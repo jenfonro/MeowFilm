@@ -5,6 +5,17 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace MeowFilm.Capabilities;
 
+public sealed class NovelChapterListView : ListView
+{
+    internal ScrollViewer? ScrollHost { get; private set; }
+
+    protected override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        ScrollHost = GetTemplateChild("ScrollViewer") as ScrollViewer;
+    }
+}
+
 public sealed partial class NovelBookView : UserControl
 {
     private readonly NovelCapability module;
@@ -30,7 +41,7 @@ public sealed partial class NovelBookView : UserControl
         ChaptersList.ItemsSource = chapters;
     }
 
-    internal ScrollViewer ScrollHost => Scroller;
+    internal ScrollViewer? ScrollHost => ChaptersList.ScrollHost;
 
     internal void Present(NovelBookSession? current)
     {
@@ -59,6 +70,9 @@ public sealed partial class NovelBookView : UserControl
             AuthorText.Text = book.Author;
             LatestText.Text = book.LatestChapterTitle;
             IntroText.Text = book.Intro;
+            string readLabel = session.Entry.Anchor is null ? "开始阅读" : "继续阅读";
+            ReadButton.Content = readLabel;
+            AutomationProperties.SetName(ReadButton, readLabel);
             displayedBook = book;
             displayedEntry = session.Entry;
         }
@@ -70,8 +84,8 @@ public sealed partial class NovelBookView : UserControl
 
         ReadButton.IsEnabled = !session.Loading;
         CancelButton.IsEnabled = session.Loading;
-        if (session.Loading) FindName(nameof(LoadingRing));
-        else if (LoadingRing is not null) UnloadObject(LoadingRing);
+        LoadingRing.IsActive = session.Loading;
+        LoadingRing.Visibility = session.Loading ? Visibility.Visible : Visibility.Collapsed;
 
         if (!ReferenceEquals(displayedEntries, module.Library.Entries))
         {

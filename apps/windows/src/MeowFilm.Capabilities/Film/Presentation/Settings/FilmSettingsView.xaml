@@ -7,17 +7,17 @@
   </Grid.RowDefinitions>
   <Border Style="{StaticResource MeowFilm.SettingsNavigationBar}">
    <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
-    <StackPanel x:Name="SettingsNavigation" Orientation="Horizontal" AutomationProperties.Name="影视设置分类">
-     <RadioButton Content="魔法匹配" Tag="rules" GroupName="FilmSettingsSection" IsChecked="True" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" AutomationProperties.Name="魔法匹配" KeyDown="Section_KeyDown" />
-     <RadioButton Content="猫源管理" Tag="cats" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" AutomationProperties.Name="猫源管理" KeyDown="Section_KeyDown" />
-     <RadioButton Content="视频源管理" Tag="videos" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" AutomationProperties.Name="视频源管理" KeyDown="Section_KeyDown" />
-     <RadioButton Content="数据源" Tag="metadata" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" AutomationProperties.Name="数据源设置" Visibility="{x:Bind HasMetadataSettings, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" KeyDown="Section_KeyDown" />
-     <RadioButton Content="网盘账号" Tag="pan" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" AutomationProperties.Name="网盘账号" KeyDown="Section_KeyDown" />
-     <RadioButton Content="内置网盘接管" Tag="pan-routing" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" AutomationProperties.Name="内置网盘接管" KeyDown="Section_KeyDown" />
-     <StackPanel x:Name="BusinessNavigation" Orientation="Horizontal" Visibility="Collapsed">
-      <RadioButton Content="智能播放设置" Tag="preferences" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Section_Checked" KeyDown="Section_KeyDown" />
+    <desktop:SettingsTabHost>
+     <StackPanel x:Name="SettingsNavigation" Orientation="Horizontal" AutomationProperties.Name="影视设置分类">
+      <RadioButton Content="魔法匹配" Tag="rules" GroupName="FilmSettingsSection" IsChecked="True" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="魔法匹配" KeyDown="Section_KeyDown" />
+      <RadioButton Content="猫源管理" Tag="cats" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="猫源管理" KeyDown="Section_KeyDown" />
+      <RadioButton Content="视频源管理" Tag="videos" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="视频源管理" KeyDown="Section_KeyDown" />
+      <RadioButton Content="数据源" Tag="metadata" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="数据源设置" Visibility="{x:Bind HasMetadataSettings, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" KeyDown="Section_KeyDown" />
+      <RadioButton Content="网盘账号" Tag="pan" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="网盘账号" KeyDown="Section_KeyDown" />
+      <RadioButton Content="内置网盘接管" Tag="pan-routing" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="内置网盘接管" KeyDown="Section_KeyDown" />
+      <RadioButton x:Name="BusinessNavigation" Visibility="Collapsed" Content="智能播放设置" Tag="preferences" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" KeyDown="Section_KeyDown" />
      </StackPanel>
-    </StackPanel>
+    </desktop:SettingsTabHost>
    </ScrollViewer>
   </Border>
   <Grid x:Name="MetadataPage" Grid.Row="1" Visibility="Collapsed">
@@ -28,7 +28,7 @@
    <Button Content="重试" Click="MetadataRetry_Click" Style="{StaticResource Settings.Button}" Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="{x:Bind MetadataFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind MetadataIdle, Mode=OneWay}" AutomationProperties.Name="重新读取数据源设置" />
    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="数据源配置">
     <ContentControl IsEnabled="{x:Bind MetadataLoaded, Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
-     <StackPanel Visibility="{x:Bind MetadataLoaded, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+     <StackPanel>
       <Border Style="{StaticResource Settings.Section}">
        <StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
@@ -36,13 +36,13 @@
          <Button Content="保存" Tag="douban" Click="MetadataSave_Click" Style="{StaticResource Settings.PrimaryButton}" Margin="12,0,0,0" AutomationProperties.Name="保存豆瓣设置" />
         </StackPanel>
         <TextBlock Text="豆瓣数据代理" Margin="0,0,0,8" />
-        <ComboBox x:Name="DoubanDataProxy" ItemsSource="{x:Bind DoubanDataRoutes}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="DoubanRoute_Changed" Style="{StaticResource MeowFilm.SettingsComboBox}" AutomationProperties.Name="豆瓣数据代理" />
+        <ComboBox x:Name="DoubanDataProxy" HorizontalAlignment="Stretch" ItemsSource="{x:Bind DoubanDataRoutes}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="DoubanRoute_Changed" Style="{StaticResource MeowFilm.SettingsComboBox}" AutomationProperties.Name="豆瓣数据代理" />
         <StackPanel x:Name="DoubanDataAddressField" Visibility="Collapsed">
          <TextBlock Text="豆瓣代理地址" Margin="0,12,0,8" />
          <TextBox x:Name="DoubanDataAddress" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="豆瓣代理地址" />
         </StackPanel>
         <TextBlock Text="豆瓣图片代理" Margin="0,12,0,8" />
-        <ComboBox x:Name="DoubanImageProxy" ItemsSource="{x:Bind DoubanImageRoutes}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="DoubanRoute_Changed" Style="{StaticResource MeowFilm.SettingsComboBox}" AutomationProperties.Name="豆瓣图片代理" />
+        <ComboBox x:Name="DoubanImageProxy" HorizontalAlignment="Stretch" ItemsSource="{x:Bind DoubanImageRoutes}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="DoubanRoute_Changed" Style="{StaticResource MeowFilm.SettingsComboBox}" AutomationProperties.Name="豆瓣图片代理" />
         <StackPanel x:Name="DoubanImageAddressField" Visibility="Collapsed">
          <TextBlock Text="豆瓣图片代理地址" Margin="0,12,0,8" />
          <TextBox x:Name="DoubanImageAddress" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="豆瓣图片代理地址" />
@@ -92,17 +92,18 @@
     </ContentControl>
    </ScrollViewer>
   </Grid>
-  <Grid x:Name="BusinessPage" Grid.Row="1" Visibility="Collapsed" />
+  <ScrollViewer x:Name="BusinessPage" Grid.Row="1" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
   <local:PanAccountsView x:Name="PanPage" Grid.Row="1" Visibility="Collapsed" />
   <ScrollViewer x:Name="PanInterceptionPage" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="内置网盘接管设置">
    <StackPanel>
-    <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重新读取内置网盘接管设置" />
+    <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重新读取内置网盘接管设置" />
     <Border Style="{StaticResource Settings.Section}">
      <StackPanel>
       <TextBlock Text="内置网盘接管" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
       <ItemsControl ItemsSource="{x:Bind PanRoutes}" IsEnabled="{x:Bind CanEditPanInterception, Mode=OneWay}">
+       <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="12" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
        <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:FilmPanRoute">
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+        <StackPanel Orientation="Horizontal">
          <TextBlock Text="{x:Bind Title}" Width="120" VerticalAlignment="Center" />
          <CheckBox Tag="{x:Bind Id}" IsChecked="{x:Bind Enabled, Mode=OneWay}" Style="{StaticResource MeowFilm.Switch}" Click="PanInterception_Click" AutomationProperties.Name="{x:Bind AccessibleName}" />
         </StackPanel>
@@ -121,16 +122,35 @@
    <ScrollViewer x:Name="RulesScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="魔法匹配设置">
     <StackPanel>
      <ContentControl IsEnabled="{x:Bind RulesLoaded, Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
-      <StackPanel x:Name="RuleSections" Visibility="{x:Bind RulesLoaded, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-       <local:FilmSettingsRuleEditor x:Name="EpisodeEditor" Title="集数匹配规则" Tag="episode" Section="Episode" HasReplacement="True">
-        <local:FilmSettingsRuleEditor.LeadingEditor><local:FilmSettingsRuleEditor Title="剧集列表净化规则" Tag="episodeClean" /></local:FilmSettingsRuleEditor.LeadingEditor>
-       </local:FilmSettingsRuleEditor>
-       <local:FilmSettingsRuleEditor x:Name="MovieEditor" Title="电影匹配规则" Tag="movie" Section="Movie" HasReplacement="True" />
-       <local:FilmSettingsRuleEditor x:Name="SearchEditor" Title="搜索列表净化规则" Tag="search" Section="Search" InputLabel="结果标题" QueryLabel="搜索词（可空）" />
-       <local:FilmSettingsRuleEditor x:Name="SeasonEditor" Title="原始标题季度提取规则" Tag="season" Section="Season" InputLabel="原始标题" QueryLabel="基础片名（可空）" HasReplacement="True" />
+      <StackPanel x:Name="RuleSections">
+       <Border Style="{StaticResource Settings.Section}">
+        <StackPanel>
+         <TextBlock Text="列表净化设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
+         <local:FilmSettingsRuleEditor x:Name="EpisodeCleanEditor" Title="剧集列表净化规则" Tag="episodeClean" />
+         <local:FilmSettingsRuleEditor x:Name="EpisodeEditor" Title="集数匹配规则" Tag="episode" Section="Episode" HasReplacement="True" />
+        </StackPanel>
+       </Border>
+       <Border Style="{StaticResource Settings.Section}">
+        <StackPanel>
+         <TextBlock Text="电影匹配设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
+         <local:FilmSettingsRuleEditor x:Name="MovieEditor" Title="电影匹配规则" Tag="movie" Section="Movie" HasReplacement="True" />
+        </StackPanel>
+       </Border>
+       <Border Style="{StaticResource Settings.Section}">
+        <StackPanel>
+         <TextBlock Text="搜索列表净化设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
+         <local:FilmSettingsRuleEditor x:Name="SearchEditor" Title="搜索列表净化规则" Tag="search" Section="Search" InputLabel="结果标题" QueryLabel="搜索词（可空）" />
+        </StackPanel>
+       </Border>
+       <Border Style="{StaticResource Settings.Section}">
+        <StackPanel>
+         <TextBlock Text="原始标题季度提取设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
+         <local:FilmSettingsRuleEditor x:Name="SeasonEditor" Title="原始标题季度提取规则" Tag="season" Section="Season" InputLabel="原始标题" QueryLabel="基础片名（可空）" HasReplacement="True" />
+        </StackPanel>
+       </Border>
       </StackPanel>
      </ContentControl>
-     <ContentControl x:Name="SiteCleanHost" />
+     <ContentControl x:Name="SiteCleanHost" HorizontalContentAlignment="Stretch" />
     </StackPanel>
    </ScrollViewer>
   </Grid>
@@ -150,15 +170,7 @@
     <desktop:ManagementList.RowTemplate>
      <DataTemplate x:DataType="local:FilmSettingsCatRow">
       <Grid>
-       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" MinWidth="88" />
-        <ColumnDefinition Width="*" MinWidth="64" />
-        <ColumnDefinition Width="*" MinWidth="52" />
-        <ColumnDefinition Width="*" MinWidth="76" />
-        <ColumnDefinition Width="*" MinWidth="128" />
-        <ColumnDefinition Width="*" MinWidth="76" />
-        <ColumnDefinition Width="*" MinWidth="196" />
-       </Grid.ColumnDefinitions>
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
        <TextBlock Grid.Column="0" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="6,0" />
        <TextBlock Grid.Column="1" Text="{x:Bind TypeText, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" />
        <CheckBox Grid.Column="2" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="CatEnabled_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
@@ -191,14 +203,7 @@
     <desktop:ManagementList.RowTemplate>
      <DataTemplate x:DataType="local:FilmSettingsVideoRow">
       <Grid>
-       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" MinWidth="80" />
-        <ColumnDefinition Width="*" MinWidth="76" />
-        <ColumnDefinition Width="*" MinWidth="52" />
-        <ColumnDefinition Width="*" MinWidth="68" />
-        <ColumnDefinition Width="*" MinWidth="68" />
-        <ColumnDefinition Width="*" MinWidth="148" />
-       </Grid.ColumnDefinitions>
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
         <Border Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
          <TextBlock Text="聚合" Style="{StaticResource FilmSettings.AggregateText}" Margin="6,0" />

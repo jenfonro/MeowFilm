@@ -28,8 +28,7 @@
    <RowDefinition />
   </Grid.RowDefinitions>
   <Button Content="重试" Click="Retry_Click" Style="{StaticResource Settings.Button}" Margin="0,8,0,0" HorizontalAlignment="Left" IsEnabled="{x:Bind CanRetryRead, Mode=OneWay}" Visibility="{x:Bind HasReadFailure, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="重新读取智能播放设置" />
-  <ScrollViewer Grid.Row="1" Style="{StaticResource MeowFilm.SettingsScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-   <StackPanel>
+  <StackPanel Grid.Row="1">
     <StackPanel x:Name="PreferencesForm" Visibility="Collapsed">
      <Border Style="{StaticResource Settings.Section}">
       <Grid local:SettingsLayout.Mode="Pair">
@@ -70,6 +69,7 @@
        </StackPanel>
       </Grid>
      </Border>
+     <ContentControl IsEnabled="{x:Bind Idle, Mode=OneWay}" HorizontalContentAlignment="Stretch" IsTabStop="False">
      <Border Style="{StaticResource Settings.Section}">
       <StackPanel>
        <Grid Margin="0,0,0,12">
@@ -88,6 +88,7 @@
        <TextBox x:Name="Keywords" Style="{StaticResource Settings.TextBox}" PlaceholderText="DDP,H.265" AutomationProperties.Name="关键字匹配规则" />
       </StackPanel>
      </Border>
+     </ContentControl>
      <ContentControl IsEnabled="{x:Bind CanEditLibrary, Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
       <Border Style="{StaticResource Settings.Section}">
        <StackPanel>
@@ -115,13 +116,13 @@
             </Grid.RowDefinitions>
             <TextBlock Text="TMDB 数据" Style="{StaticResource Settings.ListHeader}" Margin="10,12,0,12" Grid.Row="0" />
             <Grid Grid.Row="1">
-             <ListView x:Name="ManualTargets" ItemsSource="{x:Bind ManualGroups, Mode=OneWay}" SelectionChanged="ManualTargets_SelectionChanged" ItemTemplate="{StaticResource GroupTemplate}" ItemContainerStyle="{StaticResource Settings.ListItem}" Style="{StaticResource Settings.List}" AutomationProperties.Name="TMDB 数据" />
+             <ListView ScrollViewer.VerticalScrollMode="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" x:Name="ManualTargets" ItemsSource="{x:Bind ManualGroups, Mode=OneWay}" SelectionChanged="ManualTargets_SelectionChanged" ItemTemplate="{StaticResource GroupTemplate}" ItemContainerStyle="{StaticResource Settings.ListItem}" Style="{StaticResource Settings.List}" AutomationProperties.Name="TMDB 数据" />
             </Grid>
            </Grid>
           </Border>
           <Grid Grid.Column="1" Margin="12,0,0,0">
-           <ListView x:Name="ManualRows" ItemsSource="{x:Bind SelectedManualRows, Mode=OneWay}" AutomationProperties.Name="人工匹配源" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" HorizontalContentAlignment="Stretch">
-            <ListView.Header><Grid MinWidth="800" Padding="6,10"><Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="140" /><ColumnDefinition Width="90" /><ColumnDefinition Width="90" /><ColumnDefinition Width="90" /><ColumnDefinition Width="80" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions><TextBlock Grid.Column="0" Text="站源" /><TextBlock Grid.Column="1" Text="详情编号" /><TextBlock Grid.Column="2" Text="网盘标识" /><TextBlock Grid.Column="3" Text="季度补全" /><TextBlock Grid.Column="4" Text="自动失效" /><TextBlock Grid.Column="5" Text="状态" /></Grid></ListView.Header>
+           <ListView x:Name="ManualRows" ItemContainerStyle="{StaticResource MeowFilm.ContentListItem}" ItemsSource="{x:Bind SelectedManualRows, Mode=OneWay}" AutomationProperties.Name="人工匹配源" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" HorizontalContentAlignment="Stretch">
+            <ListView.Header><Grid MinWidth="800" Padding="6,10"><Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="140" /><ColumnDefinition Width="90" /><ColumnDefinition Width="90" /><ColumnDefinition Width="90" /><ColumnDefinition Width="80" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions><TextBlock Grid.Column="0" Text="站源" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="1" Text="详情编号" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="2" Text="网盘标识" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="3" Text="季度补全" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="4" Text="自动失效" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="5" Text="状态" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="6" Text="操作" Style="{StaticResource Settings.ListHeader}" /></Grid></ListView.Header>
             <ListView.ItemTemplate><DataTemplate x:DataType="local:FilmSettingRow"><Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"><Grid MinWidth="800" Padding="6,8"><Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="140" /><ColumnDefinition Width="90" /><ColumnDefinition Width="90" /><ColumnDefinition Width="90" /><ColumnDefinition Width="80" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions><TextBlock Grid.Column="0" Text="{x:Bind Source}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="1" Text="{x:Bind DetailId}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="2" Text="{x:Bind Pan}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="3" Text="{x:Bind Season}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="4" Text="{x:Bind AutoDisable}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="5" Text="{x:Bind State}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><StackPanel Grid.Column="6" Orientation="Horizontal"><Button Content="编辑" Style="{StaticResource Settings.Button}" Tag="{x:Bind}" Click="Edit_Click" AutomationProperties.Name="{x:Bind Title}" /><Button Content="删除" Style="{StaticResource Settings.DangerButton}" Margin="6,0,0,0" Tag="{x:Bind}" Click="Remove_Click" AutomationProperties.Name="{x:Bind Title}" /></StackPanel></Grid></Border></DataTemplate></ListView.ItemTemplate>
            </ListView>
            <TextBlock Text="暂无人工匹配源" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Style="{StaticResource Settings.Subtitle}" Visibility="{x:Bind HasNoManualRows, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
@@ -159,13 +160,13 @@
             </Grid.RowDefinitions>
             <TextBlock Text="禁用数据" Style="{StaticResource Settings.ListHeader}" Margin="10,12,0,12" Grid.Row="0" />
             <Grid Grid.Row="1">
-             <ListView x:Name="BlockTargets" ItemsSource="{x:Bind BlockGroups, Mode=OneWay}" SelectionChanged="BlockTargets_SelectionChanged" ItemTemplate="{StaticResource GroupTemplate}" ItemContainerStyle="{StaticResource Settings.ListItem}" Style="{StaticResource Settings.List}" AutomationProperties.Name="禁用关键词" />
+             <ListView ScrollViewer.VerticalScrollMode="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" x:Name="BlockTargets" ItemsSource="{x:Bind BlockGroups, Mode=OneWay}" SelectionChanged="BlockTargets_SelectionChanged" ItemTemplate="{StaticResource GroupTemplate}" ItemContainerStyle="{StaticResource Settings.ListItem}" Style="{StaticResource Settings.List}" AutomationProperties.Name="禁用关键词" />
             </Grid>
            </Grid>
           </Border>
           <Grid Grid.Column="1" Margin="12,0,0,0">
-           <ListView x:Name="BlockRows" ItemsSource="{x:Bind SelectedBlockRows, Mode=OneWay}" AutomationProperties.Name="匹配禁用源" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" HorizontalContentAlignment="Stretch">
-            <ListView.Header><Grid MinWidth="670" Padding="6,10"><Grid.ColumnDefinitions><ColumnDefinition Width="200" /><ColumnDefinition Width="160" /><ColumnDefinition Width="160" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions><TextBlock Grid.Column="0" Text="站源" /><TextBlock Grid.Column="1" Text="网盘标识" /><TextBlock Grid.Column="2" Text="详情编号" /></Grid></ListView.Header>
+           <ListView x:Name="BlockRows" ItemContainerStyle="{StaticResource MeowFilm.ContentListItem}" ItemsSource="{x:Bind SelectedBlockRows, Mode=OneWay}" AutomationProperties.Name="匹配禁用源" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" HorizontalContentAlignment="Stretch">
+            <ListView.Header><Grid MinWidth="670" Padding="6,10"><Grid.ColumnDefinitions><ColumnDefinition Width="200" /><ColumnDefinition Width="160" /><ColumnDefinition Width="160" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions><TextBlock Grid.Column="0" Text="站源" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="1" Text="网盘标识" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="2" Text="详情编号" Style="{StaticResource Settings.ListHeader}" /><TextBlock Grid.Column="3" Text="操作" Style="{StaticResource Settings.ListHeader}" /></Grid></ListView.Header>
             <ListView.ItemTemplate><DataTemplate x:DataType="local:FilmSettingRow"><Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"><Grid MinWidth="670" Padding="6,8"><Grid.ColumnDefinitions><ColumnDefinition Width="200" /><ColumnDefinition Width="160" /><ColumnDefinition Width="160" /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions><TextBlock Grid.Column="0" Text="{x:Bind Source}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="1" Text="{x:Bind Pan}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><TextBlock Grid.Column="2" Text="{x:Bind DetailId}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" /><StackPanel Grid.Column="3" Orientation="Horizontal"><Button Content="删除" Style="{StaticResource Settings.DangerButton}" Margin="6,0,0,0" Tag="{x:Bind}" Click="Remove_Click" AutomationProperties.Name="{x:Bind Title}" /></StackPanel></Grid></Border></DataTemplate></ListView.ItemTemplate>
            </ListView>
            <TextBlock Text="暂无禁用片源" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Style="{StaticResource Settings.Subtitle}" Visibility="{x:Bind HasNoBlockRows, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
@@ -177,7 +178,8 @@
       </Border>
      </ContentControl>
     </StackPanel>
-    <Border x:Name="CleanForm" Style="{StaticResource Settings.Section}" Visibility="Collapsed">
+    <ContentControl x:Name="CleanForm" Visibility="Collapsed" IsEnabled="{x:Bind Idle, Mode=OneWay}" HorizontalContentAlignment="Stretch" IsTabStop="False">
+    <Border Style="{StaticResource Settings.Section}">
      <StackPanel>
       <Grid Margin="0,0,0,12">
        <Grid.ColumnDefinitions>
@@ -196,7 +198,7 @@
       <TextBox x:Name="CleanKeywords" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="站点净化关键词" />
      </StackPanel>
     </Border>
+    </ContentControl>
    </StackPanel>
-  </ScrollViewer>
  </Grid>
 </UserControl>

@@ -33,10 +33,14 @@
         <TextBlock Text="{x:Bind Detail}" Style="{StaticResource MeowFilm.MutedText}"
                    FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0" TextWrapping="Wrap"/>
        </StackPanel>
-       <Border Grid.Column="2" Style="{StaticResource MeowFilm.ImportStatusBadge}"
-               CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
+       <Border Grid.Column="2" Style="{StaticResource MeowFilm.ImportStatusBadge.Existing}"
+               Visibility="{x:Bind ExistingVisibility}" CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
         <TextBlock Text="{x:Bind Status}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}"
-                   Style="{StaticResource MeowFilm.AccentText}" Margin="0"/>
+                   Style="{StaticResource MeowFilm.MutedText}" Margin="0"/>
+       </Border>
+       <Border Grid.Column="2" Style="{StaticResource MeowFilm.ImportStatusBadge}"
+               Visibility="{x:Bind NewVisibility}" CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
+        <TextBlock Text="{x:Bind Status}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Style="{StaticResource MeowFilm.AccentText}" Margin="0"/>
        </Border>
       </Grid>
      </Border>

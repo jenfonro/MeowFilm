@@ -90,7 +90,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
             HomeState = NovelDiscoveryState.Idle;
             PublishBrowseProperties();
             if (DesktopVisual.IsVisible(view) && route == HomeRoute)
-                owner.RunUi(ct => EnsureHomeLoadedAsync(ct));
+                BeginHomeLoad();
             return;
         }
         var current = Sources.Sources.FirstOrDefault(s => s.InstallationId == selected.InstallationId);
@@ -112,7 +112,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         HomeState = current is not null && CanExplore(current) ? NovelDiscoveryState.Idle : NovelDiscoveryState.Unavailable;
         PublishBrowseProperties();
         if (DesktopVisual.IsVisible(view) && route == HomeRoute && HomeState == NovelDiscoveryState.Idle)
-            owner.RunUi(ct => EnsureHomeLoadedAsync(ct));
+            BeginHomeLoad();
     }
 
     internal void SelectExploreSource(NovelSource source, bool resetScroll = true)
@@ -136,6 +136,13 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         if (route == HomeRoute)
             await EnsureHomeLoadedAsync(token, forceReloadKinds: true);
     }
+
+    internal void BeginHomeLoad()
+    {
+        if (homeRequest is null) owner.RunUi(ct => EnsureHomeLoadedAsync(ct));
+    }
+
+    internal void BeginDataLoad() => owner.RunUi(EnsureDataLoadedAsync);
 
     internal async Task EnsureHomeLoadedAsync(CancellationToken token, bool forceReloadKinds = false)
     {
@@ -530,13 +537,13 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         {
             bool needsHome = NeedsHomeKindsLoad ||
                 Sections.Any(s => s.State is CatalogSectionState.Pending or CatalogSectionState.Cancelled);
-            if (needsHome) owner.RunUi(ct => EnsureHomeLoadedAsync(ct));
+            if (needsHome) BeginHomeLoad();
         }
         else if (IsData && DataSections.Contains(ActiveNovelData) &&
                  ActiveNovelData.State is CatalogSectionState.Pending or CatalogSectionState.Cancelled &&
                  dataRequest is null)
         {
-            owner.RunUi(EnsureDataLoadedAsync);
+            BeginDataLoad();
         }
     }
 

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Shapes;
 using Microsoft.UI.Xaml.Media;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
@@ -42,15 +43,18 @@ public partial class MusicCatalogView : UserControl
         Unloaded += (_, _) => { if (!IsLoaded) Detach(); };
     }
     internal void Bind(MusicHomeController home, MusicExploreController explore, MusicLibraryController library,
-        MusicNativeCatalogOwner catalog, MusicCatalogOptionalReadService optionalReads)
+        MusicNativeCatalogOwner catalog, MusicCatalogOptionalReadService optionalReads, bool playlistListView = false)
     {
         Detach(); Home = home; Explore = explore;
+        bool initialListView = playlistListView || home.PlaylistListView;
+        home.PlaylistListViewChanged -= PlaylistListViewChanged;
+        home.PlaylistListViewChanged += PlaylistListViewChanged;
         homeContext = new(library, home.OpenCardAsync, home.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), home.ReportUiError,
-            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot);
+            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView);
         exploreContext = new(library, explore.OpenCardAsync, explore.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), explore.ReportUiError,
-            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot);
+            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView);
         homeDisplay.SetContext(homeContext); homeDisplay.Observe(home.HomeSections);
         Bindings.Update(); if (IsLoaded) Attach(); Refresh();
     }
@@ -61,14 +65,23 @@ public partial class MusicCatalogView : UserControl
         Refresh();
     }
     private void Detach()
-    { if (Home is not null) Home.PropertyChanged -= Changed; if (Explore is not null) Explore.PropertyChanged -= Changed; }
-    private void Changed(object? sender, PropertyChangedEventArgs args) => Refresh();
+    { if (Home is not null) { Home.PropertyChanged -= Changed; Home.PlaylistListViewChanged -= PlaylistListViewChanged; } if (Explore is not null) Explore.PropertyChanged -= Changed; }
+    private void PlaylistListViewChanged(bool value)
+    {
+        if (Home is not null) homeContext = homeContext! with { PlaylistListView = value };
+        if (Explore is not null) exploreContext = exploreContext! with { PlaylistListView = value };
+        homeDisplay.SetContext(homeContext);
+        foreach (var page in channels.Values) page.Display.SetContext(exploreContext);
+    }
+    private void Changed(object? sender, PropertyChangedEventArgs args) { Refresh(); if (sender == Explore && args.PropertyName is null or "" or nameof(MusicExploreController.VipSign)) Bindings.Update(); }
     internal void ShowHome(bool value) { showHome = value; Refresh(); }
     private void Refresh()
     {
         HomeScroll.Visibility = showHome ? Visibility.Visible : Visibility.Collapsed;
         CatalogScroll.Visibility = showHome ? Visibility.Collapsed : Visibility.Visible;
         if (Explore is not { } explore) return;
+        CatalogLoading.Visibility = explore.IsLoading ? Visibility.Visible : Visibility.Collapsed;
+        CatalogLoading.IsActive = explore.IsLoading;
         ChannelHeader.Visibility = !showHome && explore.HasChannelTabs == true ? Visibility.Visible : Visibility.Collapsed;
         ChannelFilters.Visibility = !showHome && explore.HasCatalogTags == true ? Visibility.Visible : Visibility.Collapsed;
         VipCards.Visibility = !showHome && explore.HasVipCards ? Visibility.Visible : Visibility.Collapsed;
@@ -94,7 +107,15 @@ public partial class MusicCatalogView : UserControl
     private void ChannelMore_Opened(object sender, object args) { ChannelMoreChevron.RenderTransform = new RotateTransform { Angle = 180, CenterX = 4, CenterY = 2.5 }; }
     private void ChannelMore_Closed(object sender, object args) { ChannelMoreChevron.RenderTransform = new RotateTransform { Angle = 0, CenterX = 4, CenterY = 2.5 }; }
     private static SolidColorBrush? signDayAccentBrush, signDaySignedBackgroundBrush;
-    private void SignDay_Loaded(object sender, RoutedEventArgs args) { if (sender is Border border && border.DataContext is MusicVipSignDay day && (day.Today || day.Signed)) { border.BorderBrush = signDayAccentBrush ??= DesktopVisual.Brush("#FF3B4D"); if (border.Child is TextBlock text) text.Foreground = border.BorderBrush; if (day.Signed) border.Background = signDaySignedBackgroundBrush ??= DesktopVisual.Brush("#18FF3B4D"); } }
+    private void SignDay_Loaded(object sender, RoutedEventArgs args) => UpdateSignDay(sender);
+    private void UpdateSignDay(object sender)
+    {
+        if (sender is not Grid grid || grid.DataContext is not MusicVipSignDay day || grid.Children.Count < 2) return;
+        var ellipse = (Ellipse)grid.Children[0]; var text = (TextBlock)grid.Children[1];
+        ellipse.Stroke = day.Today || day.Signed ? signDayAccentBrush ??= DesktopVisual.Brush("#FF3B4D") : DesktopVisual.Brush("#FFC9A88C");
+        text.Foreground = ellipse.Stroke;
+        ellipse.Fill = day.Signed ? signDaySignedBackgroundBrush ??= DesktopVisual.Brush("#18FF3B4D") : DesktopVisual.TransparentBrush;
+    }
     private void Tag_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogTag tag }) Run(() => explore.SelectTagAsync(tag)); }
     private void HomeScrolled(object? sender, ScrollViewerViewChangedEventArgs args)
     { if (!args.IsIntermediate && Home is { CanLoadMore: true } home && HomeScroll.ScrollableHeight - HomeScroll.VerticalOffset < 240) Run(home.LoadMoreAsync); }

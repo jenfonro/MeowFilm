@@ -95,6 +95,14 @@ public sealed class MusicPlaybackIcon : UserControl
         new(Label: value, X: x, Baseline: baseline, Size: size,
             RotationAngle: rotationAngle, RotationCenterX: rotationCenterX, RotationCenterY: rotationCenterY);
 
+    internal static IconElement CreateMenuIcon(string key)
+    {
+        var group = new GeometryGroup();
+        foreach (var shape in Icons[key].Shapes)
+            if (shape.Data is { } data) group.Children.Add(DesktopVisual.Geometry(data));
+        return new PathIcon { Data = group, Width = 16, Height = 16 };
+    }
+
     private static IReadOnlyDictionary<string, Icon> CreateIcons()
     {
         // Ordinary modes follow the supplied screenshots, including solid arrowheads and the crossing gap.

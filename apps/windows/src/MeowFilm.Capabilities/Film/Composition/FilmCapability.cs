@@ -302,8 +302,9 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         await NavigateAsync(location, token);
     }
 
-    internal void SuspendPresentation()
+    internal void SuspendPresentation(bool hiddenToTray = false)
     {
+        if (hiddenToTray && filmPlayback.HasOutput) return;
         ObservePresentationLeave(filmPlayback.LeaveAsync(filmPlayback.CanRetainMedia));
     }
 

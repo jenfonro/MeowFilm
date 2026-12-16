@@ -7,6 +7,8 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Xaml.Hosting;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 
@@ -32,6 +34,7 @@ public partial class MusicPlayerDetailView : UserControl
     private bool? needlePlaying;
     private string lyricPresentationKey;
     private bool playbackSpacePressed;
+    private CompositionScopedBatch? backdropBatch;
     private CancellationTokenSource? artworkRequest;
     private IDisposable? artworkPresentation;
 
@@ -78,6 +81,8 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void SetVisible(bool visible)
     {
+        DetailRecord.Playing = Playback.IsPlaying && visible;
+        if (!visible) ResetBackdropTransition();
         LyricList.SetHostVisible(visible);
         SyncBackgroundVisuals(visible);
         if (visible)
@@ -125,8 +130,10 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void OnPlaybackChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.IsPlaying))
+            DetailRecord.Playing = Playback.IsPlaying && IsVisible;
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.PlayerBackground)) && !DesktopTheme.GetIsHighContrast(this))
-            PageBackdrop.Background = Playback.PlayerBackground;
+            SetPlayerBackground(Playback.PlayerBackground);
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) &&
             lyricPresentationKey != Playback.PlaybackPresentationKey)
         {
@@ -141,6 +148,7 @@ public partial class MusicPlayerDetailView : UserControl
     private void RefreshDetailPalette()
     {
         bool contrast = DesktopTheme.GetIsHighContrast(this);
+        if (contrast) ResetBackdropTransition();
         Foreground = contrast
             ? SystemAppearance.GetElementBrush(global::Windows.UI.ViewManagement.UIElementType.WindowText)
             : (Brush)DesktopVisual.Resource(this, "Player.DetailText");
@@ -148,6 +156,48 @@ public partial class MusicPlayerDetailView : UserControl
         PageBackdrop.Background = contrast
             ? SystemAppearance.GetElementBrush(global::Windows.UI.ViewManagement.UIElementType.Window)
             : Playback.PlayerBackground;
+    }
+
+    private void SetPlayerBackground(Brush background)
+    {
+        var previous = PageBackdrop.Background;
+        if (!IsVisible || !DesktopVisual.CanAnimate(this) || previous is null || ReferenceEquals(previous, background))
+        {
+            ResetBackdropTransition();
+            PageBackdrop.Background = background;
+            return;
+        }
+
+        ResetBackdropTransition();
+        PageBackdropPrevious.Background = previous;
+        PageBackdrop.Background = background;
+        var visual = ElementCompositionPreview.GetElementVisual(PageBackdrop);
+        visual.Opacity = 0;
+        var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
+        animation.InsertKeyFrame(0, 0);
+        animation.InsertKeyFrame(1, 1);
+        animation.Duration = TimeSpan.FromMilliseconds(300);
+        var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        backdropBatch = batch;
+        batch.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(backdropBatch, batch)) return;
+            visual.Opacity = 1;
+            PageBackdropPrevious.Background = null;
+            backdropBatch = null;
+        };
+        visual.StartAnimation("Opacity", animation);
+        batch.End();
+    }
+
+    private void ResetBackdropTransition()
+    {
+        backdropBatch?.Dispose();
+        backdropBatch = null;
+        if (PageBackdrop is null) return;
+        ElementCompositionPreview.GetElementVisual(PageBackdrop).StopAnimation("Opacity");
+        ElementCompositionPreview.GetElementVisual(PageBackdrop).Opacity = 1;
+        PageBackdropPrevious.Background = null;
     }
 
     private void RefreshTranslation()

@@ -58,6 +58,7 @@ internal sealed class NativeCaption : IDisposable
         foreach (var control in headerControls.Concat(overlayControls))
         {
             control.SizeChanged += Changed;
+            control.Loaded += ControlLoaded;
             if (control is DesktopPageHeader pageHeader)
             {
                 pageHeader.ContributionChanged += HeaderChanged;
@@ -117,6 +118,7 @@ internal sealed class NativeCaption : IDisposable
     }
 
     private void Changed(object sender, SizeChangedEventArgs args) => QueueUpdate();
+    private void ControlLoaded(object sender, RoutedEventArgs args) => QueueUpdate();
     private void HeaderChanged(object? sender, EventArgs args) => QueueUpdate();
 
     private void WindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
@@ -238,6 +240,7 @@ internal sealed class NativeCaption : IDisposable
         foreach (var control in headerControls.Concat(overlayControls))
         {
             control.SizeChanged -= Changed;
+            control.Loaded -= ControlLoaded;
             if (control is DesktopPageHeader pageHeader)
             {
                 pageHeader.ContributionChanged -= HeaderChanged;

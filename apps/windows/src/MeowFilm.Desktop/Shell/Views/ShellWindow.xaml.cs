@@ -199,9 +199,18 @@ public sealed partial class ShellWindow : DesktopWindow
         {
             bool selected = ReferenceEquals(session, _modules.CurrentSession) && _modules.CurrentPage is null;
             if (session.MainHost.Content is FrameworkElement main)
+            {
+                DesktopPresentation.SetIsHiddenToTray(main, _closeCoordinator.IsHiddenToTray);
+                DesktopPresentation.SetIsHostVisible(main, visible && selected && !session.IsSettingsOpen);
                 DesktopPresentation.SetIsVisible(main, contentVisible && selected && !session.IsSettingsOpen);
+            }
             if (session.SettingsHost.Content is FrameworkElement settings)
                 DesktopPresentation.SetIsVisible(settings, contentVisible && selected && session.IsSettingsOpen && !_modules.IsGeneralSettingsOpen);
+        }
+        if (_modules.GeneralSettingsHost.Content is FrameworkElement generalSettings)
+        {
+            DesktopPresentation.SetIsHostVisible(generalSettings, visible && _modules.IsGeneralSettingsOpen);
+            DesktopPresentation.SetIsVisible(generalSettings, contentVisible && _modules.IsGeneralSettingsOpen);
         }
         foreach (var page in _modules.Pages)
             DesktopPresentation.SetIsVisible(page.Page.View, contentVisible && ReferenceEquals(page, _modules.CurrentPage));
@@ -243,11 +252,11 @@ public sealed partial class ShellWindow : DesktopWindow
         }, DispatcherQueuePriority.Normal));
     }
 
-    private void OnModuleSelectionChanged(object sender, SelectionChangedEventArgs e) => _sidebar.OnModuleSelectionChanged(sender);
-    private void OnNavigationSelectionChanged(object sender, SelectionChangedEventArgs e) => _sidebar.OnNavigationSelectionChanged(sender);
+    private void OnModuleItemClick(object sender, ItemClickEventArgs e) => _sidebar.OnModuleItemClick(sender, e);
+    private void OnNavigationItemClick(object sender, ItemClickEventArgs e) => _sidebar.OnNavigationItemClick(sender, e);
     private void OnNavigationContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args) => _sidebar.OnContainerContentChanging(args);
     private void OnSettingsClick(object sender, RoutedEventArgs e) => RunUiAction(_modules.OpenSettingsAsync);
-    private void OnPublicPageSelectionChanged(object sender, SelectionChangedEventArgs e) => _modules.OnPublicPageSelectionChanged(sender);
+    private void OnPublicPageItemClick(object sender, ItemClickEventArgs e) => _modules.OnPublicPageItemClick(sender, e);
     private void OnQueueDismissClick(object sender, RoutedEventArgs e) => RunUiAction(_surfaces.CloseQueueAsync);
     private void OnBackClick(object sender, RoutedEventArgs e) => RunUiAction(_modules.GoBackAsync);
     private void OnForwardClick(object sender, RoutedEventArgs e) => RunUiAction(_modules.GoForwardAsync);

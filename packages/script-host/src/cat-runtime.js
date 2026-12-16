@@ -1054,8 +1054,13 @@ export class CatRuntime {
   async downloadSource(sourceUrl, signal) {
     const target = catSourceURL(sourceUrl);
     const scope = new ResourceScope(signal, this.limit('requestTimeoutMs'));
-    try { return (await this.downloader(target, { signal: scope.signal, validateURL: catSourceURL })).body; }
-    finally { scope.close(); }
+    try {
+      scope.assertOpen();
+      const response = await this.downloader({ url: target, options: {}, signal: scope.signal, validateURL: catSourceURL });
+      scope.assertOpen();
+      requireValue(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');
+      return response.body;
+    } finally { scope.close(); }
   }
   async update({ installationId, source, contentHash }, { signal } = {}) {
     // A runtime buffer is decoded here so encoding failures are visible in the

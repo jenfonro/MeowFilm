@@ -7,30 +7,52 @@ namespace MeowFilm.Capabilities;
 public sealed partial class MusicAccountLoginDialogView : UserControl
 {
     public MusicAccountsController Accounts { get; }
+    private readonly string? targetPlatform;
     public MusicAccountLoginDialogView(MusicAccountsController accounts)
     {
         Accounts = accounts;
+        targetPlatform = accounts.SelectedAccount?.Platform;
         InitializeComponent();
+        Loaded += (_, _) => Accounts.LoginSucceeded += OnLoginSucceeded;
+        Unloaded += (_, _) => Accounts.LoginSucceeded -= OnLoginSucceeded;
     }
-    private void ShowNotice(string message) => NoticeOutlet.Post(this, message);
+    private void OnLoginSucceeded(string platform)
+    {
+        if (string.Equals(platform, targetPlatform, StringComparison.Ordinal))
+            DesktopModalHost.Find(this)?.Close(this);
+    }
+    private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.Find(this)?.Close(this);
     private async Task RunAsync(Func<Task> action)
     {
         try { await action(); }
-        catch (Exception error) { ShowNotice(MusicErrors.ErrorText(error)); }
+        catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error)); }
     }
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(Accounts.BeginAccountQrAsync);
-    private async void Sms_Toggled(object sender, RoutedEventArgs e)
+    private async void RefreshQr_Click(object sender, RoutedEventArgs e) => await RunAsync(Accounts.BeginAccountQrAsync);
+    private async void SaveQr_Click(object sender, RoutedEventArgs e) => await RunAsync(Accounts.SaveAccountQrAsync);
+    private async void QrMode_Click(object sender, RoutedEventArgs e)
     {
-        await RunAsync(Accounts.CancelAccountAsync);
-        SmsFields.Visibility = SmsMode.IsOn ? Visibility.Visible : Visibility.Collapsed;
-        QrImage.Visibility = RefreshQr.Visibility = SmsMode.IsOn ? Visibility.Collapsed : Visibility.Visible;
-        if (!SmsMode.IsOn) await RunAsync(Accounts.BeginAccountQrAsync);
+        if (QrPanel.Visibility == Visibility.Visible) return;
+        SmsPanel.Visibility = Visibility.Collapsed;
+        QrPanel.Visibility = Visibility.Visible;
+        await RunAsync(Accounts.BeginAccountQrAsync);
     }
-    private async void Send_Click(object sender, RoutedEventArgs e) => await RunAsync(() => Accounts.SendAccountSmsAsync(Phone.Text, Country.Text));
-    private async void Login_Click(object sender, RoutedEventArgs e) => await RunAsync(() => Accounts.LoginAccountSmsAsync(Phone.Text, Country.Text, Captcha.Text));
-    private async void Close_Click(object sender, RoutedEventArgs e)
+    private async void SmsMode_Click(object sender, RoutedEventArgs e)
     {
-        await RunAsync(Accounts.CancelAccountAsync);
-        DesktopModalHost.Find(this)?.Close(this);
+        if (SmsPanel.Visibility == Visibility.Visible) return;
+        QrPanel.Visibility = Visibility.Collapsed;
+        SmsPanel.Visibility = Visibility.Visible;
+        SmsPhoneInput.Focus(FocusState.Programmatic);
+        await RunAsync(Accounts.BeginAccountSmsAsync);
+    }
+    private async void SmsSend_Click(object sender, RoutedEventArgs e)
+    {
+        SmsCodeInput.Password = "";
+        await RunAsync(() => Accounts.SendAccountSmsAsync(SmsPhoneInput.Text, Country.Text.TrimStart('+')));
+    }
+    private async void SmsLogin_Click(object sender, RoutedEventArgs e)
+    {
+        string code = SmsCodeInput.Password;
+        SmsCodeInput.Password = "";
+        await RunAsync(() => Accounts.LoginAccountSmsAsync(SmsPhoneInput.Text, Country.Text.TrimStart('+'), code));
     }
 }

@@ -23,7 +23,7 @@
     <Grid>
      <Grid x:Name="Person" Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}">
       <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <Grid Width="32" Height="32" VerticalAlignment="Center">
+      <Grid Width="32" Height="32" VerticalAlignment="Center" CornerRadius="16" local:CardClip.Radius="16">
        <art:ArtworkImage Address="{x:Bind Avatar,Mode=OneWay}" Width="32" Height="32" Stretch="UniformToFill"
                          Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"
                          AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=头像}">

@@ -143,14 +143,15 @@ public partial class DesktopPageHeader : UserControl
             contribution.SlotPlacement == DesktopHeaderSlotPlacement.Automatic && current.HeadingFallback is not null;
         var slotHost = leading ? LeadingSlot : TrailingSlot;
         var otherHost = leading ? TrailingSlot : LeadingSlot;
-        otherHost.Content = null;
+        ClearSlot(otherHost);
         otherHost.Visibility = Visibility.Collapsed;
         var slot = contribution.Slot;
         if (!ReferenceEquals(slotHost.Content, slot))
         {
-            slotHost.Content = null;
+            ClearSlot(slotHost);
             if (slot is not null && (!slot.DispatcherQueue.HasThreadAccess || VisualTreeHelper.GetParent(slot) is not null))
                 throw new InvalidOperationException("DESKTOP_HEADER_SLOT_ATTACHED");
+            if (slot is not null) slot.Loaded += Slot_Loaded;
             slotHost.Content = slot;
         }
         slotHost.Visibility = slot is null ? Visibility.Collapsed : Visibility.Visible;
@@ -192,7 +193,8 @@ public partial class DesktopPageHeader : UserControl
         var previous = lifetime;
         lifetime = null;
         actions.Clear();
-        LeadingSlot.Content = TrailingSlot.Content = null;
+        ClearSlot(LeadingSlot);
+        ClearSlot(TrailingSlot);
         LeadingSlot.Visibility = TrailingSlot.Visibility = TrailingHeader.Visibility = Heading.Visibility = Visibility.Collapsed;
         Contribution = null;
         if (previous is not null)
@@ -201,6 +203,16 @@ public partial class DesktopPageHeader : UserControl
             catch (Exception) { /* Contributor cancellation failures cannot reopen a retired presentation. */ }
             finally { previous.Dispose(); }
         }
+    }
+
+    private void Slot_Loaded(object sender, RoutedEventArgs args) =>
+        InteractiveRegionsChanged?.Invoke(this, EventArgs.Empty);
+
+    private void ClearSlot(ContentControl host)
+    {
+        if (host.Content is not FrameworkElement slot) return;
+        slot.Loaded -= Slot_Loaded;
+        host.Content = null;
     }
 
     internal async Task<object> InvokeDebugActionAsync(string? id, string? label, int? index)

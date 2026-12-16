@@ -1,20 +1,24 @@
 <UserControl x:Class="MeowFilm.Capabilities.PanAccountLoginDialogView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <StackPanel Spacing="12">
-  <StackPanel Orientation="Horizontal" Spacing="8">
-   <Button Content="二维码登录" Click="Qr_Click" Visibility="{x:Bind Accounts.LoginRow.SupportsQr, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay}" />
-   <Button Content="手动填写" Click="Manual_Click" IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay}" />
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities">
+ <local:AccountLoginSurface Title="{x:Bind Accounts.LoginTitle, Mode=OneWay}" Style="{StaticResource Account.LoginSurface}" CloseRequested="CloseLogin_Click">
+  <StackPanel Spacing="12">
+   <Border Background="{ThemeResource Settings.Brush.Active}" CornerRadius="6" Padding="2" Margin="0,0,0,4" Visibility="{x:Bind Accounts.LoginRow.SupportsQr, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+    <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+     <RadioButton Content="扫码登录" IsChecked="{x:Bind Accounts.QrMode, Mode=OneWay}" GroupName="PanLoginMode" Style="{StaticResource Login.Segment}" Click="Qr_Click" IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay}"/>
+     <RadioButton Grid.Column="1" Content="手动填写 Cookie" IsChecked="{x:Bind ManualMode(Accounts.QrMode), Mode=OneWay}" GroupName="PanLoginMode" Style="{StaticResource Login.Segment}" Click="Manual_Click" IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay}"/>
+    </Grid>
+   </Border>
+   <StackPanel x:Name="QrPanel" Spacing="12" HorizontalAlignment="Center" Visibility="{x:Bind Accounts.QrMode, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+    <Border Style="{StaticResource Account.QrFrame}"><Image Source="{x:Bind Accounts.QrImage, Mode=OneWay}" Stretch="Uniform" AutomationProperties.Name="{x:Bind Accounts.QrAccessibleName, Mode=OneWay}"/></Border>
+    <Button Content="刷新二维码" Click="Retry_Click" IsEnabled="{x:Bind Accounts.CanRetryQr, Mode=OneWay}" Style="{StaticResource Settings.QuietButton}" HorizontalAlignment="Center"/>
+    <TextBlock x:Name="LoginStatus" Text="{x:Bind Accounts.LoginStatus, Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" HorizontalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+   </StackPanel>
+   <StackPanel x:Name="ManualPanel" Spacing="12" Visibility="{x:Bind Accounts.QrMode, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}">
+    <StackPanel x:Name="Fields" Spacing="12"/>
+    <Button Content="保存" Click="Save_Click" IsEnabled="{x:Bind Accounts.CanSave, Mode=OneWay}" Style="{StaticResource Settings.PrimaryButton}" HorizontalAlignment="Right"/>
+   </StackPanel>
+   <ProgressRing Style="{StaticResource MeowFilm.LoadingRing}" IsActive="{x:Bind Accounts.LoginBusy, Mode=OneWay}" Visibility="{x:Bind Accounts.LoginBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
   </StackPanel>
-  <StackPanel x:Name="QrPanel" Spacing="12" Visibility="{x:Bind Accounts.QrMode, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-   <Image Source="{x:Bind Accounts.QrImage, Mode=OneWay}" Width="220" Height="220" AutomationProperties.Name="{x:Bind Accounts.QrAccessibleName, Mode=OneWay}" />
-   <Button Content="刷新二维码" Click="Retry_Click" IsEnabled="{x:Bind Accounts.CanRetryQr, Mode=OneWay}" />
-   <TextBlock Text="{x:Bind Accounts.LoginStatus, Mode=OneWay}" />
-  </StackPanel>
-  <StackPanel x:Name="ManualPanel" Spacing="12" Visibility="{x:Bind Accounts.QrMode, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}">
-   <StackPanel x:Name="Fields" Spacing="12" />
-   <Button Content="保存" Click="Save_Click" IsEnabled="{x:Bind Accounts.CanSave, Mode=OneWay}" />
-  </StackPanel>
-  <ProgressRing Style="{StaticResource MeowFilm.LoadingRing}" IsActive="{x:Bind Accounts.LoginBusy, Mode=OneWay}" />
- </StackPanel>
+ </local:AccountLoginSurface>
 </UserControl>

@@ -113,6 +113,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
             busy = true;
             ErrorSlot.Text = "";
             ErrorSlot.Visibility = Visibility.Collapsed;
+            ErrorSlot.Margin = new Thickness(0);
             SubmitRing.IsActive = true;
             SubmitRing.Visibility = Visibility.Visible;
             PrimaryButton.IsEnabled = false;
@@ -127,6 +128,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
             {
                 ErrorSlot.Text = string.IsNullOrWhiteSpace(ex.Message) ? "操作失败" : ex.Message;
                 ErrorSlot.Visibility = Visibility.Visible;
+                ErrorSlot.Margin = new Thickness(0, 14, 0, 0);
                 return;
             }
             finally

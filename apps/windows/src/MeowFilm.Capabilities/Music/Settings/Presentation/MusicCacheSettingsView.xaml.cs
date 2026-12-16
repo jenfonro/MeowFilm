@@ -9,7 +9,7 @@ public sealed partial class MusicCacheSettingsView : UserControl
     private async void ClearPlaybackCache_Click(object sender, RoutedEventArgs e)
     {
         var windowRoot = XamlRoot?.Content as UIElement;
-        try { await Settings.ClearPlaybackCacheAsync(); NoticeOutlet.Clear(windowRoot, "music.cache"); }
+        try { await Settings.ClearPlaybackCacheAsync(); NoticeOutlet.Clear(windowRoot, "music.cache"); NoticeOutlet.Post(this, "播放缓存已清空"); }
         catch (Exception error) { NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), "music.cache"); }
     }
 }

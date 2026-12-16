@@ -26,7 +26,7 @@ public sealed class FilmPlayMark : Grid
         var glyph = new Microsoft.UI.Xaml.Shapes.Path
         {
             Data = DesktopVisual.Geometry("M20,15 L34,25 L20,35 Z"),
-            Stroke = stroke, StrokeThickness = .8
+            Stroke = stroke, StrokeThickness = .8, StrokeLineJoin = PenLineJoin.Round
         };
         Children.Add(ring); Children.Add(glyph);
         void Update(bool active)

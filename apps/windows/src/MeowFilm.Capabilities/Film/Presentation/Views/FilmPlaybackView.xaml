@@ -16,7 +16,7 @@
   </ResourceDictionary>
  </UserControl.Resources>
  <Grid x:Name="PageCanvas" Background="{ThemeResource Film.PageBackground}">
-  <ScrollViewer x:Name="PageScroll" Background="Transparent" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+  <ScrollViewer x:Name="PageScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Background="Transparent" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
    <StackPanel x:Name="PageContent" Margin="32,12,32,32">
     <Grid x:Name="HeroGrid">
      <Grid.ColumnDefinitions>
@@ -47,7 +47,7 @@
            </Border>
           </Grid>
           </StackPanel>
-          <StackPanel x:Name="PlayerRecoveryActions" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0" Visibility="{x:Bind Page.PlayerRecoveryActionsVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+          <StackPanel x:Name="PlayerRecoveryActions" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0" Visibility="{x:Bind Page.PlayerRecoveryActionsVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
          <Button Content="重连" Click="Reconnect_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="4,0" Visibility="{x:Bind Page.NeedsRecovery, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
          <Button x:Name="RetryLoadingButton" Content="重新加载" Click="RetryLoading_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="4,0" Visibility="{x:Bind Page.CanRetryLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" AutomationProperties.Name="重新加载影片资料" />
          <Button x:Name="RetryMediaRecoveryButton" Content="重新取址" Click="RetryMedia_Click" Margin="4,0" AutomationProperties.Name="重试当前媒体地址" Style="{StaticResource Film.PlayerTextButton}" Visibility="Collapsed" />
@@ -66,7 +66,7 @@
             <GradientStop Color="#8C000000" Offset="1" />
            </LinearGradientBrush>
           </StackPanel.Background>
-           <desktop:SeekBar x:Name="SeekSlider" Margin="2,0,2,14" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ScrubStarted="Seek_Started" ScrubCommitted="Seek_Committed" ScrubCancelled="Seek_Cancelled" AutomationProperties.Name="播放进度" />
+           <local:FilmBufferedSlider x:Name="SeekSlider" Style="{StaticResource Film.PlayerSeek}" Margin="2,0,2,14" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ValueChanged="Seek_Preview" LostFocus="Seek_LostFocus" PreviewKeyDown="Seek_KeyDown" KeyUp="Seek_KeyUp" AutomationProperties.Name="播放进度" />
           <Grid x:Name="ControlsRow" Margin="0">
            <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -86,9 +86,9 @@
               <Button x:Name="MuteButton" Click="Mute_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.Session.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="静音">
                <Path x:Name="VolumeIcon" Style="{StaticResource Film.PlayerIcon}" Data="M3,10 V14 H7 L12,19 V5 L7,10 Z M14,8 A4.5,4.5 0 0 1 14,16 L14,14 A2.5,2.5 0 0 0 14,10 Z" />
               </Button>
-              <Slider x:Name="VolumeSlider" SizeChanged="Volume_SizeChanged" Margin="0" Width="0" VerticalAlignment="Center" Minimum="0" Maximum="100" Value="{x:Bind Page.Session.Volume, Mode=OneWay}" ValueChanged="Volume_Changed" IsEnabled="{x:Bind Page.Session.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="音量" />
+              <local:FilmBufferedSlider x:Name="VolumeSlider" Style="{StaticResource Film.PlayerVolume}" SizeChanged="Volume_SizeChanged" Margin="0" Width="0" VerticalAlignment="Center" Minimum="0" Maximum="100" Value="{x:Bind Page.Session.Volume, Mode=OneWay}" ValueChanged="Volume_Changed" IsEnabled="{x:Bind Page.Session.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="音量" />
              </StackPanel>
-             <TextBlock x:Name="PlayerTime" Style="{StaticResource Film.PlayerTime}" Margin="2,0,6,0" VerticalAlignment="Center" />
+             <TextBlock x:Name="PlayerTime" Style="{StaticResource Film.PlayerTime}" Margin="10,0,6,0" VerticalAlignment="Center" />
             </StackPanel>
            </Border>
            <Border x:Name="RightPill" Style="{StaticResource Film.PlayerPill}" HorizontalAlignment="Right">
@@ -114,15 +114,15 @@
           </Grid>
          </StackPanel>
          <Grid x:Name="ShortVideoChrome" Visibility="Collapsed" IsHitTestVisible="True">
-          <Grid VerticalAlignment="Top" Margin="12" ColumnSpacing="10">
+          <Grid VerticalAlignment="Top" Margin="12" ColumnSpacing="10" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
            <Button Click="ExitShortVideo_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="退出短视频模式"><Path Style="{StaticResource Film.PlayerIcon}" Data="M15,6 L9,12 L15,18" Stroke="#EBFFFFFF" StrokeThickness="2.2" Fill="Transparent" /></Button>
            <TextBlock x:Name="ShortVideoTitle" Grid.Column="1" Text="{x:Bind Page.PlayerEpisodeLabel, Mode=OneWay}" Foreground="#EBFFFFFF" FontSize="16" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
           </Grid>
-          <Button x:Name="ShortVideoResume" Click="PauseOrResume_Click" Style="{StaticResource Film.PlayerButton}" Width="132" Height="104" CornerRadius="22" Background="#66000000" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="继续播放"><Path Data="M8,5 V19 L19,12 Z" Fill="White" Width="42" Height="42" Stretch="Uniform" /></Button>
-          <StackPanel x:Name="ShortVideoBottom" VerticalAlignment="Bottom" Padding="12" Spacing="14">
+          <Button x:Name="ShortVideoResume" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" Click="PauseOrResume_Click" Style="{StaticResource Film.PlayerButton}" Width="132" Height="104" CornerRadius="22" Background="#66000000" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="继续播放"><Path Data="M8,5 V19 L19,12 Z" Fill="White" Width="42" Height="42" Stretch="Uniform" /></Button>
+          <StackPanel x:Name="ShortVideoBottom" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" VerticalAlignment="Bottom" Padding="12" Spacing="14">
            <Button x:Name="ShortVideoRateButton" Content="1×" Click="ShortVideoRate_Click" Style="{StaticResource Film.PlayerTextButton}" HorizontalAlignment="Right" AutomationProperties.Name="播放速度" />
-           <desktop:SeekBar x:Name="ShortVideoSeek" Height="12" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ScrubStarted="Seek_Started" ScrubCommitted="Seek_Committed" ScrubCancelled="Seek_Cancelled" AutomationProperties.Name="短视频播放进度" />
+           <local:FilmBufferedSlider x:Name="ShortVideoSeek" Style="{StaticResource Film.PlayerSeek}" TrackHeight="4" ThumbSize="12" Height="12" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ValueChanged="Seek_Preview" LostFocus="Seek_LostFocus" PreviewKeyDown="Seek_KeyDown" KeyUp="Seek_KeyUp" AutomationProperties.Name="短视频播放进度" />
           </StackPanel>
          </Grid>
          <Border x:Name="ExtraMenuPanel" Background="#EB121212" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12,12,12,82" Visibility="Collapsed" MinWidth="128" MaxWidth="300" AutomationProperties.Name="播放筛选菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
@@ -195,9 +195,9 @@
      </Grid>
      </local:AspectRatioDecorator>
      <Grid x:Name="MetadataPanel" Grid.Column="2" local:CardClip.Radius="16">
-      <ScrollViewer x:Name="MetadataScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer x:Name="MetadataScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
        <Grid x:Name="MetadataOverlay">
-        <StackPanel x:Name="MetadataContent" Margin="20,22,20,22" VerticalAlignment="Top">
+        <StackPanel x:Name="MetadataContent" Margin="20,22,20,22" VerticalAlignment="Center">
          <TextBlock x:Name="FilmTitle" Text="{x:Bind Page.Title, Mode=OneWay}" MinHeight="32" FontSize="{StaticResource MeowFilm.Font.Size.Heading}" TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
          <TextBlock x:Name="FilmMetadata" Text="{x:Bind Page.Metadata, Mode=OneWay}" MinHeight="21" Margin="0,6,0,0" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="21" TextWrapping="Wrap" TextAlignment="Center" />
          <Grid MinHeight="21" Margin="0,6,0,0">
@@ -264,15 +264,23 @@
        <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" Visibility="{x:Bind Page.HasImageEpisodes, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Grid.Column="1">
-       <Border Background="{ThemeResource MeowFilm.Brush.Hover}" CornerRadius="8" Padding="3" Margin="0,0,10,0">
+       <Border Background="{ThemeResource MeowFilm.Brush.Hover}" CornerRadius="18" Padding="3" Margin="0,0,10,0">
+        <Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries><ResourceDictionary x:Key="Default">
+         <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="MeowFilm.Brush.Surface" />
+         <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="MeowFilm.Brush.Surface" />
+         <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="MeowFilm.Brush.Surface" />
+         <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="MeowFilm.Brush.Text" />
+         <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="MeowFilm.Brush.Text" />
+         <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="MeowFilm.Brush.Text" />
+        </ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>
         <StackPanel Orientation="Horizontal">
-         <ToggleButton x:Name="HorizontalLayout" IsChecked="{x:Bind Page.IsHorizontalLayout, Mode=OneWay, FallbackValue=False}" Click="HorizontalLayout_Click" AutomationProperties.Name="横向选集" MinHeight="30" Padding="10,3">
+         <ToggleButton x:Name="HorizontalLayout" IsChecked="{x:Bind Page.IsHorizontalLayout, Mode=OneWay, FallbackValue=False}" Click="HorizontalLayout_Click" AutomationProperties.Name="横向选集" Style="{StaticResource Film.LayoutSegment}">
           <StackPanel Orientation="Horizontal">
            <TextBlock Text="&#xE8A9;" FontFamily="{StaticResource MeowFilm.Font.Icons}" Margin="0,0,6,0" VerticalAlignment="Center" />
            <TextBlock Text="横向" />
           </StackPanel>
          </ToggleButton>
-         <ToggleButton x:Name="ListLayout" IsChecked="{x:Bind Page.IsListLayout, Mode=OneWay, FallbackValue=False}" Click="ListLayout_Click" AutomationProperties.Name="列表选集" MinHeight="30" Padding="10,3">
+         <ToggleButton x:Name="ListLayout" IsChecked="{x:Bind Page.IsListLayout, Mode=OneWay, FallbackValue=False}" Click="ListLayout_Click" AutomationProperties.Name="列表选集" Style="{StaticResource Film.LayoutSegment}">
           <StackPanel Orientation="Horizontal">
            <TextBlock Text="&#xE8FD;" FontFamily="{StaticResource MeowFilm.Font.Icons}" Margin="0,0,6,0" VerticalAlignment="Center" />
            <TextBlock Text="列表" />
@@ -297,7 +305,7 @@
           </DataTemplate>
          </ComboBox.ItemTemplate>
         </desktop:EqualWidthComboBox>
-        <Button Grid.Column="1" Content="加载更多" Click="SearchMoreSources_Click" Margin="10,0,0,0" IsEnabled="{x:Bind Page.CanSearchMore, Mode=OneWay}" Visibility="{x:Bind Page.HasMoreCandidates, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" />
+        <Button Grid.Column="1" Content="加载更多" Click="SearchMoreSources_Click" Style="{StaticResource Film.PlaybackAction}" VerticalAlignment="Center" AutomationProperties.Name="加载更多站点来源" Margin="10,0,0,0" IsEnabled="{x:Bind Page.CanSearchMore, Mode=OneWay}" Visibility="{x:Bind Page.HasMoreCandidates, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" />
         <desktop:EqualWidthComboBox x:Name="LinePicker" Grid.Column="2" Width="180" Style="{StaticResource Film.SourcePicker}" IsEnabled="{x:Bind Page.CanBrowseLines, Mode=OneWay, FallbackValue=False}" SelectionChanged="Line_Changed" MinHeight="36" Margin="10,0,0,0" VerticalAlignment="Center" Visibility="{x:Bind Page.ShowLinePicker, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" AutomationProperties.Name="网盘来源" PlaceholderText="{x:Bind Page.LinePlaceholder, Mode=OneWay}">
          <ComboBox.ItemTemplate>
           <DataTemplate x:DataType="local:FilmSelection">
@@ -349,18 +357,19 @@
     <ContentControl IsEnabled="{x:Bind Page.CanSelectDirectory, Mode=OneWay, FallbackValue=False}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
      <Grid x:Name="DirectoryHost" />
     </ContentControl>
-    <Grid Margin="0,28,0,14">
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition />
-      <ColumnDefinition Width="Auto" />
-     </Grid.ColumnDefinitions>
-     <TextBlock Text="相关推荐" Margin="0" VerticalAlignment="Center" />
-     <StackPanel Grid.Column="1" Orientation="Horizontal">
-      <Button x:Name="RelatedPrevious" Content="&#xE76B;" Click="RelatedPrevious_Click" Style="{StaticResource Film.PlaybackArrow}" AutomationProperties.Name="向左浏览相关推荐" />
-      <Button x:Name="RelatedNext" Content="&#xE76C;" Click="RelatedNext_Click" Margin="6,0,0,0" Style="{StaticResource Film.PlaybackArrow}" AutomationProperties.Name="向右浏览相关推荐" />
-     </StackPanel>
-    </Grid>
-     <local:FilmListView x:Name="RelatedItems" Height="300" SelectionMode="None" ItemContainerStyle="{StaticResource MeowFilm.ContentListItem}" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Hidden" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" Padding="8" ItemsSource="{x:Bind Page.Recommendations, Mode=OneWay}" AutomationProperties.Name="相关推荐">
+    <StackPanel Visibility="{x:Bind Page.Recommendations.Count, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+     <Grid Margin="0,28,0,14">
+      <Grid.ColumnDefinitions>
+       <ColumnDefinition />
+       <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBlock Text="相关推荐" Style="{StaticResource MeowFilm.SectionHeading}" Margin="0" VerticalAlignment="Center" />
+      <StackPanel Grid.Column="1" Orientation="Horizontal">
+       <Button x:Name="RelatedPrevious" Content="&#xE76B;" Click="RelatedPrevious_Click" Style="{StaticResource Film.PlaybackArrow}" AutomationProperties.Name="向左浏览相关推荐" />
+       <Button x:Name="RelatedNext" Content="&#xE76C;" Click="RelatedNext_Click" Margin="6,0,0,0" Style="{StaticResource Film.PlaybackArrow}" AutomationProperties.Name="向右浏览相关推荐" />
+      </StackPanel>
+     </Grid>
+     <local:FilmListView x:Name="RelatedItems" Height="300" Margin="-8,0,-8,0" SelectionMode="None" ItemContainerStyle="{StaticResource MeowFilm.ContentListItem}" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Hidden" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" Padding="8" ItemsSource="{x:Bind Page.Recommendations, Mode=OneWay}" AutomationProperties.Name="相关推荐">
       <ListView.ItemsPanel>
        <ItemsPanelTemplate>
         <ItemsStackPanel Orientation="Horizontal" />
@@ -384,6 +393,7 @@
        </DataTemplate>
       </ListView.ItemTemplate>
      </local:FilmListView>
+    </StackPanel>
    </StackPanel>
   </ScrollViewer>
  </Grid>

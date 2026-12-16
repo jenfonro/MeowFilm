@@ -19,7 +19,8 @@ internal sealed class MusicPresentation(MusicCapability module)
     private MusicView CreatePage()
     {
         var view = new MusicView(module.Library, module.Home, module.Explore,
-            module.Detail, module.Discovery, module.Application.Catalog, module.OptionalReads, CreatePlaylistAction, () => { });
+            module.Detail, module.Discovery, module.Application.Catalog, module.OptionalReads, module.Search,
+            module.Playback, module.Queue, module.Preferences, CreatePlaylistAction, () => { });
         void Refresh() => module.SetContentVisible(view.IsLoaded && view.Visibility == Visibility.Visible && DesktopPresentation.GetIsVisible(view));
         view.RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) => Refresh());
         view.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Refresh());

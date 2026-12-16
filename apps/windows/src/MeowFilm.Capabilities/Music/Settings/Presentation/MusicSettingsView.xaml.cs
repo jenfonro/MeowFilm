@@ -1,8 +1,10 @@
 using System.Globalization;
 using Windows.Foundation;
+using Windows.System;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace MeowFilm.Capabilities;
 
@@ -10,16 +12,18 @@ public sealed partial class MusicSettingsView : UserControl
 {
     public MusicSettingsPageController Settings { get; }
     public MusicAccountsController Accounts { get; }
+    private readonly RadioButton[] anchors;
     private bool active;
     private string advancedKind = "songs";
-    private static readonly (string Id, string Label)[] SectionKeys = [("accounts", "账号与平台"), ("search", "搜索"), ("quality", "音质"), ("metadata", "歌词与封面"), ("sources", "音源")];
+    private static readonly (string Id, string Label)[] SectionKeys = [("accounts", "账号与平台"), ("search", "搜索"), ("quality", "播放音质"), ("metadata", "歌词与封面"), ("sources", "音源")];
     internal string CurrentSectionKey { get; private set; } = "accounts";
-    internal object[] DescribeDebugTabs() => DesktopDebugTabs.FromDefinitions(SectionKeys, CurrentSectionKey, "settings-section").ToArray();
+    internal object[] DescribeDebugTabs() => DesktopDebugTabs.FromDefinitions(SectionKeys, TabKey(CurrentSectionKey), "settings-section").ToArray();
 
     public MusicSettingsView(MusicSettingsPageController settings, MusicAccountsController accounts)
     {
         Settings = settings; Accounts = accounts;
         InitializeComponent();
+        anchors = SettingsNavigation.Children.OfType<RadioButton>().ToArray();
         ModalStash.Children.Clear();
         AccountsPanel.Bind(accounts);
         SourcesPage.Bind(settings.Sources);
@@ -35,20 +39,70 @@ public sealed partial class MusicSettingsView : UserControl
     }
     private void Section_Click(object sender, RoutedEventArgs e)
     { if (sender is RadioButton { Tag: string key }) SelectSection(key); }
-    private void SelectSection(string key)
+    private static string TabKey(string key) => key == "exclusions" ? "quality" : key;
+    private void HighlightSection(string key)
     {
         CurrentSectionKey = key;
-        foreach (var button in SettingsNavigation.Children.OfType<RadioButton>()) button.IsChecked = (button.Tag as string) == (key == "exclusions" ? "quality" : key);
+        var anchor = anchors.First(button => (string)button.Tag == TabKey(key));
+        anchor.IsChecked = true;
+        anchor.StartBringIntoView();
+    }
+    private void Anchor_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (sender is not RadioButton anchor) return;
+        int index = Array.IndexOf(anchors, anchor);
+        int next = e.Key switch
+        {
+            VirtualKey.Left => (index + anchors.Length - 1) % anchors.Length,
+            VirtualKey.Right => (index + 1) % anchors.Length,
+            VirtualKey.Home => 0,
+            VirtualKey.End => anchors.Length - 1,
+            _ => -1
+        };
+        if (next < 0) return;
+        e.Handled = true;
+        SelectSection((string)anchors[next].Tag);
+        anchors[next].Focus(FocusState.Keyboard);
+    }
+    private double SectionTop(Border section) => section.TransformToVisual(SectionsStack).TransformPoint(new Point()).Y;
+    private void Settings_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (SettingsScroller.Visibility != Visibility.Visible) return;
+        double offset = SettingsScroller.VerticalOffset + 1;
+        string key = SectionTop(MetadataSection) <= offset ? "metadata" :
+            SectionTop(ExclusionSection) <= offset ? "exclusions" :
+            SectionTop(QualitySection) <= offset ? "quality" :
+            SectionTop(SearchSection) <= offset ? "search" : "accounts";
+        if (CurrentSectionKey != key) HighlightSection(key);
+    }
+    private void SelectSection(string key)
+    {
+        HighlightSection(key);
         bool sources = key == "sources";
         SettingsScroller.Visibility = sources ? Visibility.Collapsed : Visibility.Visible;
         SourcesPage.Visibility = sources ? Visibility.Visible : Visibility.Collapsed;
-        if (sources) { DesktopModalHost.CloseFor(this); return; }
+        if (sources)
+        {
+            DesktopModalHost.CloseFor(this);
+            _ = SaveSourcesAsync();
+            return;
+        }
         var section = key switch { "accounts" => AccountsSection, "search" => SearchSection, "quality" => QualitySection, "exclusions" => ExclusionSection, _ => MetadataSection };
-        UpdateLayoutMetrics();
         SettingsScroller.UpdateLayout();
-        double offset = section.TransformToVisual((UIElement)SettingsScroller.Content).TransformPoint(new Point()).Y;
-        if (key == "exclusions") offset = ExclusionSection.TransformToVisual((UIElement)SettingsScroller.Content).TransformPoint(new Point()).Y;
-        SettingsScroller.ChangeView(null, Math.Max(0, offset), null, true);
+        UpdateLayoutMetrics();
+        SettingsScroller.ChangeView(null, Math.Max(0, SectionTop(section)), null, true);
+    }
+    private async Task SaveSourcesAsync()
+    {
+        try
+        {
+            await Settings.Sources.RefreshAsync();
+            SourcesPage.RefreshRows();
+        }
+        catch (Exception error)
+        {
+            NoticeOutlet.Post(this, MusicErrors.ErrorText(error), "music.sources");
+        }
     }
     private void UpdateLayoutMetrics() { double width = Math.Min(1248, Math.Max(0, SettingsScroller.ViewportWidth)); if (width > 0 && (double.IsNaN(SectionsStack.Width) || Math.Abs(SectionsStack.Width - width) > 0.5)) SectionsStack.Width = width; EndSpace.Height = Math.Max(0, SettingsScroller.ViewportHeight - MetadataSection.ActualHeight); }
     private void View_Loaded(object sender, RoutedEventArgs e) => UpdateLayoutMetrics();
@@ -83,14 +137,9 @@ public sealed partial class MusicSettingsView : UserControl
         {
             "catalog" => Settings.CatalogSourcePlatform == value ? Task.CompletedTask : Settings.SetCatalogSourceAsync(value),
             "quality" => Settings.PlaybackQualityRequest == value ? Task.CompletedTask : Settings.SetPlaybackQualityRequestAsync(value),
-            "layout" => Settings.DesktopLyricLayout == value ? Task.CompletedTask : Settings.SetDesktopLyricsAsync(key, value),
             _ => Task.CompletedTask
         });
     }
-    private async void Color_Committed(object? sender, ColorSelectionEventArgs e)
-    { if (sender is FrameworkElement { Tag: string key }) await SaveAsync("music." + key, () => Settings.SetDesktopLyricsAsync(key, e.Value)); }
-    private async void OnlineLyrics_Click(object sender, RoutedEventArgs e)
-    { if (sender is CheckBox box && box.IsChecked == true != Settings.OnlineLyricsEnabled) await SaveAsync("music.onlineLyrics", () => Settings.SetOnlineLyricsAsync(box.IsChecked == true)); }
     private static string Key(object row) => row switch { MusicPlatformPriorityRow platform => platform.Platform, MusicQualityRow quality => quality.Key, _ => throw new InvalidOperationException() };
     private async void Priority_Move(object? sender, SettingsPriorityMoveEventArgs e)
     { if (sender is FrameworkElement { Tag: string section }) await SaveAsync("music.priority." + section, () => Settings.ChangePriorityAsync(section, Key(e.Source), Key(e.Target))); }
@@ -102,25 +151,64 @@ public sealed partial class MusicSettingsView : UserControl
         advancedKind = kind;
         var current = kind == "songs" ? Settings.SongSearch : Settings.PlaylistSearch;
         SearchPages.Text = current.Pages.ToString(CultureInfo.InvariantCulture); SearchConcurrency.Text = current.Concurrency.ToString(CultureInfo.InvariantCulture); SearchCache.Text = current.CacheMinutes.ToString(CultureInfo.InvariantCulture);
-        _ = DesktopModalHost.ShowSurfaceAsync(this, SearchAdvancedSurface);
+        _ = DesktopModalHost.ShowSurfaceAsync(this, SearchAdvancedSurface, onOpened: () =>
+        {
+            SearchPages.Focus(FocusState.Programmatic);
+            SearchPages.SelectAll();
+        });
     }
-    private async void SearchAdvancedSave_Click(object sender, RoutedEventArgs e)
+    private async void SearchAdvanced_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        var current = advancedKind == "songs" ? Settings.SongSearch : Settings.PlaylistSearch;
-        int pages = int.TryParse(SearchPages.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var p) ? p : current.Pages;
-        int concurrency = int.TryParse(SearchConcurrency.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var c) ? c : current.Concurrency;
-        int cache = int.TryParse(SearchCache.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var m) ? m : current.CacheMinutes;
+        if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
+        }
+        else if (e.Key == VirtualKey.Enter && e.OriginalSource is not Button)
+        {
+            e.Handled = true;
+            await SaveSearchAdvancedAsync();
+        }
+    }
+    private async void SearchAdvancedSave_Click(object sender, RoutedEventArgs e) => await SaveSearchAdvancedAsync();
+    private async Task SaveSearchAdvancedAsync()
+    {
+        if (!int.TryParse(SearchPages.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int pages) || pages < 1 ||
+            !int.TryParse(SearchConcurrency.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int concurrency) || concurrency < 1)
+        {
+            NoticeOutlet.Post(this, "单次请求页数和平台并发数须为正整数");
+            return;
+        }
+        if (!int.TryParse(SearchCache.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int cache) || cache is < 1 or > 1440)
+        {
+            NoticeOutlet.Post(this, "缓存时长须为 1 到 1440 之间的整数（分钟）");
+            return;
+        }
         DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
         await SaveAsync("music.search." + advancedKind, () => Settings.SaveSearchAdvancedAsync(advancedKind, pages, concurrency, cache));
     }
     private void SearchAdvancedCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
     private void ExclusionCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
     private async void ClearHistory_Click(object sender, RoutedEventArgs e) => await SaveAsync("music.searchHistory", Settings.ClearSearchHistoryAsync);
-    private async void AddExclusion_Click(object sender, RoutedEventArgs e) => await DesktopModalHost.ShowSurfaceAsync(this, ExclusionPopupSurface);
+    private async void AddExclusion_Click(object sender, RoutedEventArgs e)
+    {
+        ExclusionSong.SelectedItem = ExclusionProvider.SelectedItem = ExclusionPlatform.SelectedItem = null;
+        await SaveAsync("music.exclusions.form", async () =>
+        {
+            await Settings.RefreshExclusionOptionsAsync();
+            if (active && DesktopVisual.IsVisible(ExclusionAddButton))
+                await DesktopModalHost.ShowSurfaceAsync(this, ExclusionPopupSurface, onOpened: () => ExclusionSong.Focus(FocusState.Programmatic));
+        });
+    }
     private async void AddExclusionConfirm_Click(object sender, RoutedEventArgs e)
     {
-        if (ExclusionSong.SelectedItem is MusicExclusionOption song && ExclusionProvider.SelectedItem is MusicExclusionOption provider && ExclusionPlatform.SelectedItem is MusicExclusionOption platform)
-        { DesktopModalHost.CloseFor(this, ExclusionPopupSurface); await SaveAsync("music.exclusions", () => Settings.AddExclusionAsync(song, provider, platform)); }
+        if (ExclusionSong.SelectedItem is not MusicExclusionOption song || ExclusionProvider.SelectedItem is not MusicExclusionOption provider || ExclusionPlatform.SelectedItem is not MusicExclusionOption platform)
+        {
+            NoticeOutlet.Post(ExclusionPopupSurface, "请选择歌曲、音源和平台");
+            return;
+        }
+        DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
+        await SaveAsync("music.exclusions", () => Settings.AddExclusionAsync(song, provider, platform));
     }
     private async void RestoreExclusion_Click(object sender, RoutedEventArgs e)
     { if (sender is Button { Tag: MusicSourceExclusionRow row }) await SaveAsync("music.exclusions", () => Settings.RestoreExclusionAsync(row)); }

@@ -11,10 +11,14 @@ public partial class PanAccountsView : UserControl
 {
     private PanAccounts? observed;
     private bool active, loginShowing;
+    private IDisposable? visibility;
+    private DesktopWindow? window;
+    private Button? loginAnchor;
     private CancellationTokenSource? loginLifetime, logoutCts;
     private (PanAccountRow Row, long? Revision)? logout;
     public PanAccounts? Accounts => DataContext as PanAccounts;
-    private bool Active => active && IsLoaded && DesktopVisual.IsVisible(this);
+    private bool Active => IsLoaded && DesktopVisual.IsVisible(this) && window is { IsVisible: true, WindowState: not DesktopWindowState.Minimized };
+    private bool DialogOpen => loginShowing || logoutCts is not null;
 
     public PanAccountsView()
     {
@@ -23,19 +27,22 @@ public partial class PanAccountsView : UserControl
         Unloaded += (_, _) => { if (!IsLoaded) Detach(); };
         DataContextChanged += (_, _) => { Bindings.Update(); if (IsLoaded) { Detach(); Attach(); } };
     }
-    private async void Attach()
+    private void Attach()
     {
-        if (active && ReferenceEquals(observed, Accounts)) return;
-        active = true;
-        observed = Accounts;
-        if (observed is null) return;
-        observed.PropertyChanged += OwnerChanged;
-        observed.NoticeRaised += Notify;
-        if (Active) await RunOwnerActionAsync(observed.ActivateAsync);
+        if (visibility is not null || Accounts is not { } owner) return;
+        observed = owner;
+        owner.PropertyChanged += OwnerChanged;
+        owner.NoticeRaised += Notify;
+        window = DesktopWindow.GetWindow(this);
+        if (window is not null) { window.WindowStateChanged += WindowChanged; window.VisibilityChanged += WindowChanged; }
+        visibility = DesktopVisual.ObserveVisibility(this, _ => UpdateActivity());
     }
     private void Detach()
     {
         active = false;
+        loginAnchor = null;
+        visibility?.Dispose(); visibility = null;
+        if (window is not null) { window.WindowStateChanged -= WindowChanged; window.VisibilityChanged -= WindowChanged; window = null; }
         loginLifetime?.Cancel(); RetireLogoutDialog();
         if (observed is not { } old) return;
         old.PropertyChanged -= OwnerChanged;
@@ -54,6 +61,21 @@ public partial class PanAccountsView : UserControl
             else loginLifetime?.Cancel();
         }
     }
+    private void WindowChanged(object? sender, EventArgs e) => UpdateActivity();
+    private void UpdateActivity()
+    {
+        bool next = Active;
+        if (active == next || observed is not { } owner) return;
+        active = next;
+        if (!active)
+        {
+            loginAnchor = null;
+            loginLifetime?.Cancel();
+            RetireLogoutDialog();
+            _ = RunOwnerActionAsync(owner.DeactivateAsync);
+        }
+        else _ = RunOwnerActionAsync(owner.ActivateAsync);
+    }
     private async Task RunOwnerActionAsync(Func<Task> action)
     {
         try { await action(); }
@@ -62,17 +84,15 @@ public partial class PanAccountsView : UserControl
     }
     private async void ShowLogin()
     {
-        if (loginShowing || !Active || observed is not { LoginOpen: true } owner) return;
+        if (DialogOpen || !Active || observed is not { LoginOpen: true } owner) return;
         loginShowing = true;
         using var lifetime = new CancellationTokenSource();
         loginLifetime = lifetime;
         var content = new PanAccountLoginDialogView(owner);
         try
         {
-            await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
-            {
-                Title = owner.LoginTitle, Content = content, CloseButtonText = "关闭", MinWidth = 320, MaxWidth = 400
-            }, lifetime.Token);
+            await DesktopModalHost.ShowSurfaceAsync(this, content, cancellationToken: lifetime.Token,
+                onOpened: () => DesktopVisual.FocusFirst(content));
         }
         catch (OperationCanceledException) { }
         catch (Exception) { Notify("网盘操作失败，请重试"); }
@@ -82,37 +102,52 @@ public partial class PanAccountsView : UserControl
             await RunOwnerActionAsync(owner.CloseLoginAsync);
             if (ReferenceEquals(loginLifetime, lifetime)) loginLifetime = null;
             loginShowing = false;
+            var anchor = loginAnchor; loginAnchor = null;
+            if (Active && !DialogOpen && anchor is { IsEnabled: true } && DesktopVisual.IsVisible(anchor)) anchor.Focus(FocusState.Programmatic);
         }
     }
-    private void RetireLogoutDialog() { logout = null; logoutCts?.Cancel(); logoutCts = null; }
-    private async void ShowLogoutDialog(PanAccountRow row, long? revision)
+    private void RetireLogoutDialog()
     {
-        if (logoutCts is not null) return;
+        logout = null;
+        logoutCts?.Cancel();
+        logoutCts = null;
+    }
+    private async void ShowLogoutDialog(PanAccountRow row, long? revision, Button? anchor)
+    {
+        if (DialogOpen || !Active) return;
         using var lifetime = new CancellationTokenSource();
         logoutCts = lifetime; logout = (row, revision);
         try
         {
             var result = await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
             {
-                Title = "退出网盘账号", Message = "退出此账号？", PrimaryButtonText = "确定", CloseButtonText = "取消"
+                Title = "退出网盘账号", Message = "退出此账号？", PrimaryButtonText = "确定", CloseButtonText = "取消", DefaultButton = DesktopDialogDefaultButton.Close
             }, lifetime.Token);
             if (result == DesktopDialogResult.Primary && Active && Accounts is { } owner && row.Revision == revision)
                 await RunOwnerActionAsync(() => owner.LogoutAsync(row));
         }
         catch (OperationCanceledException) { }
         catch (Exception) { Notify("网盘操作失败，请重试"); }
-        finally { if (ReferenceEquals(logoutCts, lifetime)) { logoutCts = null; logout = null; } }
+        finally
+        {
+            if (ReferenceEquals(logoutCts, lifetime)) { logoutCts = null; logout = null; }
+            if (Active && !DialogOpen && anchor is { IsEnabled: true } && DesktopVisual.IsVisible(anchor)) anchor.Focus(FocusState.Programmatic);
+        }
     }
-    private async void Login_Click(object sender, RoutedEventArgs e)
-    { if (Active && Accounts is { } owner && sender is Button { DataContext: PanAccountRow row }) await RunOwnerActionAsync(() => owner.OpenLoginAsync(row)); }
-    private async void EditCredentials_Click(object sender, RoutedEventArgs e)
-    { if (Active && Accounts is { } owner && sender is Button { DataContext: PanAccountRow row }) await RunOwnerActionAsync(() => owner.OpenCredentialsAsync(row)); }
+    private void Login_Click(object sender, RoutedEventArgs e) => OpenLogin(sender, false);
+    private void EditCredentials_Click(object sender, RoutedEventArgs e) => OpenLogin(sender, true);
+    private async void OpenLogin(object sender, bool edit)
+    {
+        if (DialogOpen || !Active || observed is not { } owner || sender is not Button { DataContext: PanAccountRow row } anchor) return;
+        loginAnchor = anchor;
+        await RunOwnerActionAsync(() => edit ? owner.OpenCredentialsAsync(row) : owner.OpenLoginAsync(row));
+    }
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     { if (Active && Accounts is { } owner && sender is Button { DataContext: PanAccountRow row }) await RunOwnerActionAsync(() => owner.RefreshAsync(row)); }
     private async void Reload_Click(object sender, RoutedEventArgs e)
     { if (Active && Accounts is { } owner) await RunOwnerActionAsync(owner.ReloadAsync); }
     private void Logout_Click(object sender, RoutedEventArgs e)
-    { if (Active && sender is Button { DataContext: PanAccountRow row } && row.CanLogout) ShowLogoutDialog(row, row.Revision); }
+    { if (Active && sender is Button { DataContext: PanAccountRow row } anchor && row.CanLogout) ShowLogoutDialog(row, row.Revision, anchor); }
 
     private PanAccountRow ResolveDebugRow(PanAccounts owner, string? platform)
     {
@@ -207,7 +242,7 @@ public partial class PanAccountsView : UserControl
             };
         }
         RetireLogoutDialog();
-        ShowLogoutDialog(row, row.Revision);
+        ShowLogoutDialog(row, row.Revision, null);
         return new
         {
             executed = true,

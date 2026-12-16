@@ -16,13 +16,15 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private readonly NovelOperationLifetime saves = new();
     private CatalogBrowseView? browseView;
     private NovelBookView? bookView;
-    private bool automatic, disposed;
+    private bool automatic, disposed, hostVisible;
     private Task automaticOperation = Task.CompletedTask;
     private int autoTicks;
     private string renderedRoute = "";
     private string renderedDataKey = "";
     private NovelBookSession? renderedSession;
     private DesktopWindow? attachedWindow;
+    private readonly long visibleToken;
+    private readonly long hostVisibleToken;
     private readonly Dictionary<string, double> scrollPositions = [];
 
     public NovelView(NovelCapability module)
@@ -42,8 +44,28 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         surface.UserInteracted += (_, _) => PauseReading();
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic);
         surface.RunInteraction = module.RunUi;
-        Loaded += (_, _) => { AttachWindow(); Present(); module.Discovery.ResumeDiscoveryIfVisible(); module.RefreshReaderSettings(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; PauseReading(); module.CancelPresentation(); module.Session?.Cancel(); DetachWindow(); };
+        visibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) =>
+        {
+            if (!DesktopPresentation.GetIsVisible(this)) PauseReading();
+        });
+        hostVisibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, (_, _) => SyncHostVisible());
+        Loaded += (_, _) => { AttachWindow(); SyncHostVisible(); };
+        Unloaded += (_, _) => { if (IsLoaded) return; hostVisible = false; PauseReading(); module.CancelPresentation(); module.Session?.Cancel(); DetachWindow(); };
+    }
+
+    private void SyncHostVisible()
+    {
+        bool next = !disposed && IsLoaded && DesktopPresentation.GetIsHostVisible(this);
+        if (next == hostVisible) return;
+        hostVisible = next;
+        if (next) ResumeHost();
+    }
+
+    private void ResumeHost()
+    {
+        Present();
+        module.Discovery.ResumeDiscoveryIfVisible();
+        module.RefreshReaderSettings();
     }
 
     internal FrameworkElement SidebarView => sidebar;
@@ -99,9 +121,9 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             string key = string.IsNullOrEmpty(renderedDataKey) ? NovelCapability.DataRoute : renderedDataKey;
             scrollPositions[key] = browseView.DataScrollHost.VerticalOffset;
         }
-        else if (BodyHost.Content is NovelBookView oldBook)
+        else if (renderedRoute == NovelCapability.BookRoute && bookView?.ScrollHost is { } scrollHost)
         {
-            scrollPositions[renderedRoute] = oldBook.ScrollHost.VerticalOffset;
+            scrollPositions[renderedRoute] = scrollHost.VerticalOffset;
         }
     }
 
@@ -170,7 +192,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                         case NovelCapability.BookRoute:
                             bookView ??= new NovelBookView(module, SwitchSourceAsync, CatalogAsync);
                             BodyHost.Content = bookView;
-                            RestoreScrollPosition(bookView.ScrollHost, module.Route);
+                            if (bookView.ScrollHost is { } scrollHost)
+                                RestoreScrollPosition(scrollHost, module.Route);
                             break;
                     }
                 }
@@ -382,5 +405,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         PauseReading();
         DetachWindow();
         surface.Dispose();
+        UnregisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, visibleToken);
+        UnregisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, hostVisibleToken);
     }
 }

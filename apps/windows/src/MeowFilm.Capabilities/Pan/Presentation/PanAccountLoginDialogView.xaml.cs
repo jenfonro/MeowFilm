@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using MeowFilm.Desktop;
+using Microsoft.UI.Xaml.Automation;
 
 namespace MeowFilm.Capabilities;
 
@@ -27,8 +29,11 @@ public sealed partial class PanAccountLoginDialogView : UserControl
         foreach (var field in row.CredentialFields)
         {
             Control input = field.IsSecret
-                ? new PasswordBox { Header = field.Label, PasswordRevealMode = PasswordRevealMode.Peek }
-                : new TextBox { Header = field.Label };
+                ? new PasswordBox { PasswordRevealMode = PasswordRevealMode.Peek }
+                : new TextBox { Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox") };
+            input.CornerRadius = new CornerRadius(10); input.Height = 40;
+            AutomationProperties.SetName(input, field.Label);
+            Fields.Children.Add(new TextBlock { Text = field.Label, Style = (Style)DesktopVisual.Resource(this, "Settings.Text") });
             input.Tag = field;
             inputs.Add(input); Fields.Children.Add(input);
         }
@@ -36,6 +41,8 @@ public sealed partial class PanAccountLoginDialogView : UserControl
     private void ClearInputs()
     { foreach (var input in inputs) if (input is PasswordBox secret) secret.Password = ""; else ((TextBox)input).Text = ""; }
     internal void Detach() { Accounts.PropertyChanged -= OwnerChanged; ClearInputs(); }
+    private static bool ManualMode(bool qr) => !qr;
+    private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, this);
     private async void Qr_Click(object sender, RoutedEventArgs e) { ClearInputs(); await Accounts.SwitchMethodAsync(true); }
     private async void Manual_Click(object sender, RoutedEventArgs e) => await Accounts.SwitchMethodAsync(false);
     private async void Retry_Click(object sender, RoutedEventArgs e) => await Accounts.RetryQrAsync();

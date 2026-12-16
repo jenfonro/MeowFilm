@@ -3,9 +3,15 @@
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
    <SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/>
+   <SolidColorBrush x:Key="Settings.Brush.Active" Color="#F3F4F6"/>
+   <SolidColorBrush x:Key="Settings.Brush.Selected" Color="#E8F8EE"/>
+   <SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="#A7E4BC"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
    <SolidColorBrush x:Key="Settings.Brush.Rule" Color="{ThemeResource SystemColorWindowTextColor}"/>
+   <SolidColorBrush x:Key="Settings.Brush.Active" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="Settings.Brush.Selected" Color="{ThemeResource SystemColorHighlightColor}"/>
+   <SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
   </ResourceDictionary>
  </ResourceDictionary.ThemeDictionaries>
  <local:SettingsValueConverter x:Key="Settings.ImageUri" Kind="ImageUri"/>
@@ -21,7 +27,7 @@
  <Style x:Key="Settings.TableRow" TargetType="Border">
   <Setter Property="Height" Value="76"/>
   <Setter Property="BorderBrush" Value="{ThemeResource Settings.Brush.Rule}"/>
-  <Setter Property="BorderThickness" Value="0,1,0,0"/>
+  <Setter Property="BorderThickness" Value="0,0,0,1"/>
  </Style>
  <Style x:Key="Settings.SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.SettingsSectionTitle}"/>
  <Style x:Key="Settings.PopupTitle" TargetType="TextBlock" BasedOn="{StaticResource Settings.SectionTitle}"><Setter Property="FontSize" Value="18"/></Style>
@@ -34,6 +40,10 @@
  <Style x:Key="Settings.QuietButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="MinHeight" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="8,5"/>
   <Setter Property="Margin" Value="0"/><Setter Property="FontSize" Value="13"/><Setter Property="CornerRadius" Value="10"/>
+ </Style>
+ <Style x:Key="Settings.PopupClose" TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}">
+  <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="Padding" Value="0"/>
+  <Setter Property="FontFamily" Value="{StaticResource MeowFilm.Font.Icons}"/>
  </Style>
  <Style x:Key="Settings.PrimaryButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.PrimaryButton}">
   <Setter Property="MinHeight" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="12,5"/><Setter Property="FontSize" Value="13"/>
@@ -61,7 +71,32 @@
   <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled"/>
  </Style>
  <Style x:Key="Settings.ListItem" TargetType="ListViewItem">
+  <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="FontWeight" Value="Normal"/>
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListViewItem">
+   <Grid>
+    <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates">
+    <VisualState x:Name="Normal"><VisualState.Setters><Setter Target="Surface.Background" Value="Transparent"/><Setter Target="Surface.BorderBrush" Value="Transparent"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Active}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Active}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Selected"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Selected}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource Settings.Brush.SelectedBorder}"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.ItemSelectedForeground}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="PointerOverSelected"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Selected}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource Settings.Brush.SelectedBorder}"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.ItemSelectedForeground}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="PressedSelected"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Selected}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource Settings.Brush.SelectedBorder}"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.ItemSelectedForeground}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Disabled"/>
+    </VisualStateGroup></VisualStateManager.VisualStateGroups>
+    <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+     <ContentPresenter x:Name="Content" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="Center" Foreground="{TemplateBinding Foreground}"/>
+    </Border>
+   </Grid>
+  </ControlTemplate></Setter.Value></Setter>
   <Setter Property="MinHeight" Value="52"/><Setter Property="Height" Value="52"/><Setter Property="Padding" Value="10,0"/>
   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+ </Style>
+ <Style x:Key="Settings.Grip" TargetType="Thumb">
+  <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="IsTabStop" Value="True"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="Transparent" CornerRadius="6">
+   <Path Width="14" Height="10" Data="M 0,1 H 14 M 0,5 H 14 M 0,9 H 14" Stroke="{ThemeResource MeowFilm.Brush.Muted}" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+  </Border></ControlTemplate></Setter.Value></Setter>
  </Style>
 </ResourceDictionary>

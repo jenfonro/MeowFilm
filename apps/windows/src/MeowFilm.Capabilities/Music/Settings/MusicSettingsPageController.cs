@@ -65,6 +65,10 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(HasSearchHistory)));
         await Sources.RefreshAsync();
         await ReloadExclusionsAsync();
+    }
+    internal async Task RefreshExclusionOptionsAsync()
+    {
+        await Sources.RefreshAsync();
         var currentQueue = await queue.ReadQueueAsync();
         var songRecords = await songs.ReadSongsAsync(currentQueue.Entries.Select(e => e.SongId).Distinct().ToArray());
         Reconcile(ExclusionSongs, songRecords.Values.Select(s => new MusicExclusionOption(s.SongId, s.Title, s.Artist)).ToArray(), r => r.Key);

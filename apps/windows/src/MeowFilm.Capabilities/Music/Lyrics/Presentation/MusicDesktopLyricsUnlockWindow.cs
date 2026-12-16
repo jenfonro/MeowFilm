@@ -14,30 +14,58 @@ internal sealed class MusicDesktopLyricsUnlockWindow : Window
 {
     private readonly NativeWin32.SubclassProc hook;
     private readonly NativeBorderlessChildHost childHost;
+    private bool subclassed, cleanedUp;
     internal nint Handle { get; }
     internal MusicDesktopLyricsUnlockWindow(MusicDesktopLyricsWindow lyrics)
     {
         Title = "解锁桌面歌词";
         var button = new Button { Content = new FontIcon { Glyph = "\uE785", FontSize = 15 }, Width = 32, Height = 32,
             Padding = new Thickness(0), CornerRadius = new CornerRadius(5), Background = DesktopVisual.Brush("#D2212121"),
-            Foreground = DesktopVisual.Brush("#F5F5F5") };
+            Foreground = DesktopVisual.Brush("#F5F5F5"), RequestedTheme = ElementTheme.Dark,
+            BorderThickness = new Thickness(0) };
+        button.Resources["ButtonBackgroundPointerOver"] = DesktopVisual.Brush("#E6383838");
+        button.Resources["ButtonBackgroundPressed"] = DesktopVisual.Brush("#F24A4A4A");
+        button.Resources["ButtonForegroundPointerOver"] = DesktopVisual.Brush("#F5F5F5");
+        button.Resources["ButtonForegroundPressed"] = DesktopVisual.Brush("#F5F5F5");
+        button.Resources["ButtonBorderBrushPointerOver"] = DesktopVisual.TransparentBrush;
+        button.Resources["ButtonBorderBrushPressed"] = DesktopVisual.TransparentBrush;
         AutomationProperties.SetName(button, Title); button.Click += (_, _) => lyrics.UnlockLyrics(); Content = button;
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         childHost = new NativeBorderlessChildHost(Handle);
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        { presenter.SetBorderAndTitleBar(false, false); presenter.IsResizable = false; presenter.IsAlwaysOnTop = true; }
-        AppWindow.IsShownInSwitchers = false; AppWindow.Resize(new(32, 32));
-        NativeBorderlessChildHost.DisableDwmNonClientFrame(Handle);
-        MusicDesktopLyricsNative.SetInputStyle(Handle, false);
-        childHost.RefreshChildren();
-        hook = (hwnd, message, wParam, lParam, _, _) => message == 0x0021 ? 3 : NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
-        if (!NativeWin32.SetWindowSubclass(Handle, hook, 1, 0)) throw new Win32Exception();
-        Closed += (_, _) =>
+        hook = (hwnd, message, wParam, lParam, _, _) =>
         {
-            childHost.Dispose();
-            NativeWin32.RemoveWindowSubclass(Handle, hook, 1);
+            if (message == 0x0021) return 3;
+            if (message == 0x0083 && wParam != 0) return 0;
+            if (message == 0x0024 && lParam != 0) { var info = Marshal.PtrToStructure<UnlockMinMaxInfo>(lParam); info.MinTrackSize.X = info.MinTrackSize.Y = 1; Marshal.StructureToPtr(info, lParam, false); return 0; }
+            if (message == 0x0014) return NativeBorderlessChildHost.EraseBackgroundBlack(hwnd, (nint)wParam);
+            if (message == 0x031E) NativeBorderlessChildHost.EnableTransparentClientGlass(hwnd);
+            return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
         };
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+            { presenter.SetBorderAndTitleBar(false, false); presenter.IsResizable = false; presenter.IsAlwaysOnTop = true; }
+            AppWindow.IsShownInSwitchers = false;
+            if (!NativeWin32.SetWindowSubclass(Handle, hook, 1, 0)) throw new Win32Exception();
+            subclassed = true;
+            double dpi = NativeWin32.GetDpiForWindow(Handle) / 96d; AppWindow.Resize(new((int)Math.Round(32 * dpi), (int)Math.Round(32 * dpi)));
+            NativeBorderlessChildHost.DisableDwmNonClientFrame(Handle);
+            SystemBackdrop = new LyricsTransparentBackdrop();
+            NativeBorderlessChildHost.EnableTransparentClientGlass(Handle);
+            MusicDesktopLyricsNative.SetInputStyle(Handle, false);
+            childHost.RefreshChildren();
+        }
+        catch { Cleanup(); Close(); throw; }
+        Closed += (_, _) => Cleanup();
     }
+    private void Cleanup()
+    {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        childHost.Dispose();
+        if (subclassed) { NativeWin32.RemoveWindowSubclass(Handle, hook, 1); subclassed = false; }
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct UnlockMinMaxInfo { internal NativeWin32.NativePoint Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
     internal void Show() { AppWindow.Show(false); childHost.RefreshChildren(); }
     internal void Hide() => AppWindow.Hide();
     internal void ApplyHighContrast(bool enabled)
@@ -46,6 +74,12 @@ internal sealed class MusicDesktopLyricsUnlockWindow : Window
         DesktopTheme.SetIsHighContrast(button, enabled);
         button.Background = enabled ? SystemAppearance.GetElementBrush(UIElementType.Window) : DesktopVisual.Brush("#D2212121");
         button.Foreground = enabled ? SystemAppearance.GetElementBrush(UIElementType.WindowText) : DesktopVisual.Brush("#F5F5F5");
+        button.Resources["ButtonBackgroundPointerOver"] = enabled ? SystemAppearance.GetElementBrush(UIElementType.Highlight) : DesktopVisual.Brush("#E6383838");
+        button.Resources["ButtonBackgroundPressed"] = enabled ? SystemAppearance.GetElementBrush(UIElementType.Highlight) : DesktopVisual.Brush("#F24A4A4A");
+        button.Resources["ButtonForegroundPointerOver"] = enabled ? SystemAppearance.GetElementBrush(UIElementType.HighlightText) : DesktopVisual.Brush("#F5F5F5");
+        button.Resources["ButtonForegroundPressed"] = enabled ? SystemAppearance.GetElementBrush(UIElementType.HighlightText) : DesktopVisual.Brush("#F5F5F5");
+        button.Resources["ButtonBorderBrushPointerOver"] = enabled ? SystemAppearance.GetElementBrush(UIElementType.Highlight) : DesktopVisual.TransparentBrush;
+        button.Resources["ButtonBorderBrushPressed"] = enabled ? SystemAppearance.GetElementBrush(UIElementType.Highlight) : DesktopVisual.TransparentBrush;
     }
 }
 

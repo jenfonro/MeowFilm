@@ -40,6 +40,7 @@ internal sealed class NoticeEntry(
             if (level == value) return;
             level = value;
             PropertyChanged?.Invoke(this, new(nameof(Level)));
+            RefreshCardLevel();
         }
     }
 
@@ -67,6 +68,12 @@ internal sealed class NoticeEntry(
     }
 
     public string ActionText => actionText ?? "";
+    public void RefreshCardLevel()
+    {
+        if (Card is not { } card) return;
+        card.Background = (Brush)DesktopVisual.Resource(card, Level == "error" ? "MeowFilm.Brush.ErrorSurface" : "MeowFilm.Brush.FloatingSurface");
+        card.BorderBrush = (Brush)DesktopVisual.Resource(card, Level == "error" ? "MeowFilm.Brush.Error" : "MeowFilm.Brush.Border");
+    }
     public Action? Action => action;
     public Visibility DismissVisibility => Persistent ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ActionVisibility => action is not null && !string.IsNullOrWhiteSpace(actionText) ? Visibility.Visible : Visibility.Collapsed;
@@ -188,6 +195,7 @@ public sealed partial class NoticeStack : UserControl
     {
         if (sender is not Border { DataContext: NoticeEntry entry } card) return;
         entry.Card = card;
+        entry.RefreshCardLevel();
         if (!entry.Presented)
         {
             entry.Presented = true;

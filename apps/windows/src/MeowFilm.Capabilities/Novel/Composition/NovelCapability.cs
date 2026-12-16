@@ -172,9 +172,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         discovery.PublishBrowseProperties();
         Publish();
         if (route == HomeRoute)
-            await discovery.EnsureHomeLoadedAsync(token);
+            discovery.BeginHomeLoad();
         else if (route == DataRoute)
-            await discovery.EnsureDataLoadedAsync(token);
+            discovery.BeginDataLoad();
         else if (route == BookRoute && Session is { Chapters.Count: 0 })
             await Session.LoadMetadataAsync(token);
     }

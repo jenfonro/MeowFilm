@@ -13,12 +13,15 @@ public sealed class MusicSearchController : MusicContentController
     private readonly MusicSearchCoordinator coordinator;
     private readonly MusicPreferencesService preferences;
     private readonly MusicAccountOwner accounts;
+    private readonly MusicNativeCatalogOwner catalog;
+    private readonly MusicPlaybackCoordinator playback;
     private readonly IMusicContentActions actions;
     private readonly Dictionary<string, Task> starts = [];
     private readonly Dictionary<string, MusicSearchSnapshot> snapshots = [];
     private readonly Dictionary<string, string> sessionIds = [];
     private readonly Dictionary<string, MusicCatalogCard> cards = [];
     private readonly HashSet<Task> historyWrites = [];
+    private readonly Dictionary<string, double> scrollOffsets = new(StringComparer.Ordinal);
     private string signature = "";
     private int loadingKinds;
     public string ActiveQuery { get; private set; } = "";
@@ -42,11 +45,14 @@ public sealed class MusicSearchController : MusicContentController
     public ObservableCollection<MusicCatalogSection> PlaylistSections { get; } = [];
     public ObservableCollection<SongRow> SearchSongsSource { get; } = [];
     public SongRow? SearchSelectedSong { get; set; }
+    public string PlaybackCurrentSongId => playback.CurrentSongId;
+    public double GetScrollOffset(string tab) => scrollOffsets.GetValueOrDefault(tab);
+    public void SetScrollOffset(string tab, double offset) => scrollOffsets[tab] = offset;
 
     internal MusicSearchController(MusicSearchCoordinator coordinator, MusicPreferencesService preferences,
-        MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
+        MusicAccountOwner accounts, MusicNativeCatalogOwner catalog, MusicPlaybackCoordinator playback, IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
     {
-        (this.coordinator, this.preferences, this.accounts, this.actions) = (coordinator, preferences, accounts, actions);
+        (this.coordinator, this.preferences, this.accounts, this.catalog, this.playback, this.actions) = (coordinator, preferences, accounts, catalog, playback, actions);
         coordinator.Changed += SearchChanged; preferences.SearchPolicyChanged += PolicyChanged; accounts.SessionChanged += AccountChanged;
     }
     public Task BeginSearchAsync(string query, string tab) => TrackAsync(async () =>
@@ -155,6 +161,8 @@ public sealed class MusicSearchController : MusicContentController
     public Task AppendSongAsync(SongRow song) => TrackAsync(() => actions.AppendAsync([song.Record],
         MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery }));
     public Task OpenCardAsync(MusicCatalogCard card) => card.Song is { } song ? PlaySongAsync(song) : TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card));
+    public Task AppendCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card, append: true));
     private void PolicyChanged(MusicSearchPolicyRecord policy) => _ = Dispatcher.EnqueueAsync(async () =>
     { if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
     private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
