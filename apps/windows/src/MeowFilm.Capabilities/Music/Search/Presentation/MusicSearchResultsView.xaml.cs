@@ -93,7 +93,7 @@ public partial class MusicSearchResultsView : UserControl
             if (SongsList.ContainerFromIndex(index) is ListViewItem item && item.ContentTemplateRoot is FrameworkElement root)
             {
                 var song = item.Content as SongRow;
-                bool playing = song is not null && Search.PlaybackCurrentSongId == song.Id;
+                bool playing = song is not null && !string.IsNullOrEmpty(song.Id) && Search.PlaybackCurrentSongId == song.Id;
                 if (root.FindName("SongTitle") is TextBlock title) title.Foreground = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, playing ? "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text");
                 bool visible = ReferenceEquals(hoveredSongRow, root) || item.IsSelected || root.FocusState != FocusState.Unfocused;
                 if (root.FindName("SongActions") is StackPanel actions) { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }

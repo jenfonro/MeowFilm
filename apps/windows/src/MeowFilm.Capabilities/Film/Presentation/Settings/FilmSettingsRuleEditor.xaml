@@ -13,8 +13,14 @@
     <ColumnDefinition Width="Auto" />
    </Grid.ColumnDefinitions>
    <StackPanel Spacing="8">
-    <TextBox x:Name="NewPattern" Style="{StaticResource Settings.TextBox}" Header="新正则" AutomationProperties.Name="新增正则" />
-    <TextBox x:Name="NewReplace" Style="{StaticResource Settings.TextBox}" Header="替换" AutomationProperties.Name="新增替换" Visibility="{x:Bind HasReplacement, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" />
+    <StackPanel Spacing="4">
+     <TextBlock Text="新正则" />
+     <TextBox x:Name="NewPattern" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="新增正则" />
+    </StackPanel>
+    <StackPanel Spacing="4" Visibility="{x:Bind HasReplacement, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+     <TextBlock Text="替换" />
+     <TextBox x:Name="NewReplace" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="新增替换" />
+    </StackPanel>
    </StackPanel>
    <TextBox x:Name="NewFlags" Style="{StaticResource Settings.TextBox}" Grid.Column="1" Width="88" Margin="8,0,0,0" PlaceholderText="标志 (i)" AutomationProperties.Name="新增标志" VerticalAlignment="Bottom" Visibility="{x:Bind HasReplacement, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" />
    <Button x:Name="AddButton" Grid.Column="2" Content="添加" Style="{StaticResource Settings.PrimaryButton}" Click="Add_Click" VerticalAlignment="Bottom" Margin="8,0,0,2" />

@@ -89,7 +89,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void UpdateSongRow(ListViewItem item)
     {
         if (item.Content is not SongRow song || item.ContentTemplateRoot is not FrameworkElement root) return;
-        bool playing = song.Id == Playback.CurrentSongId;
+        bool playing = !string.IsNullOrEmpty(song.Id) && song.Id == Playback.CurrentSongId;
         if (root.FindName("SongTitle") is TextBlock title)
             title.Foreground = playing ? (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Accent") : (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Text");
         bool visible = ReferenceEquals(hoveredSongRow, root) || item.IsSelected || root.FocusState != FocusState.Unfocused;
