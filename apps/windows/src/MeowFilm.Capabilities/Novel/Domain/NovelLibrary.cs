@@ -422,7 +422,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
             {
                 string encoded = image.GetString()!;
                 var buffer = new byte[encoded.Length];
-                if (Convert.TryFromBase64String(encoded, buffer, out int count)) bgImg = buffer[..count];
+                if (Convert.TryFromBase64String(encoded, buffer, out int count)) bgImg = count > 0 ? buffer[..count] : null;
             }
         }
         double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;

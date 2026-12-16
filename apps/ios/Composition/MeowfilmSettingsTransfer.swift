@@ -149,7 +149,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
         if filmTouched { try await assembly.filmSettings?.reloadAfterImport() }
         let music = root.fields("music")
-        if let accounts = music?["accounts"] { try await resources.music.accountTransfers.importOfflineTransferJSON(accounts) }
+        if let accounts = music?["accounts"] as? [Any] { try await resources.music.accountTransfers.importOfflineTransferJSON(accounts) }
         if music?.fields("playback") != nil || music?.fields("online") != nil {
             let fields = music?.fields("playback") ?? JSONObject.Fields()
             let modeChanged = try await resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))

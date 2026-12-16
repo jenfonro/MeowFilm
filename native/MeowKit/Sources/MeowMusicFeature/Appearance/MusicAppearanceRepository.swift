@@ -144,12 +144,17 @@ enum MusicAppearanceRepository {
         }
     }
 
-    static func decodePalette(_ text: String) throws -> PagePalette {
+    static func parsePalette(_ text: String) -> PagePalette? {
         if let preset = PageColorway(rawValue: text) { return .preset(preset) }
         if text.count == 7, text.first == "#", let rgb = UInt32(text.dropFirst(), radix: 16) {
             return .custom(rgb)
         }
-        throw SQLiteStorageError.invalidValue
+        return nil
+    }
+
+    static func decodePalette(_ text: String) throws -> PagePalette {
+        guard let palette = parsePalette(text) else { throw SQLiteStorageError.invalidValue }
+        return palette
     }
 
     static func encodePalette(_ palette: PagePalette) -> String {
