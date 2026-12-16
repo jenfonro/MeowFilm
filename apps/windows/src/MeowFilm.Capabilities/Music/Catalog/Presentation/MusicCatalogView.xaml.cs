@@ -60,7 +60,11 @@ public partial class MusicCatalogView : UserControl
     }
     private void Attach()
     {
-        if (Home is not null) { Home.PropertyChanged -= Changed; Home.PropertyChanged += Changed; }
+        if (Home is not null)
+        {
+            Home.PropertyChanged -= Changed; Home.PropertyChanged += Changed;
+            Home.PlaylistListViewChanged -= PlaylistListViewChanged; Home.PlaylistListViewChanged += PlaylistListViewChanged;
+        }
         if (Explore is not null) { Explore.PropertyChanged -= Changed; Explore.PropertyChanged += Changed; }
         Refresh();
     }
