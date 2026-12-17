@@ -6,7 +6,7 @@
 
 `MusicNativeApplication` 借用 App 的 `IRuntimeClient`，创建唯一 `MusicPlatformClient`，注入目录、音频／歌词、账号协议、同步及反馈。客户端发送业务 operation 与参数，共同 Node 持有上游 HTTP、签名、加解密、QIMEI、匿名设备、prepare 与协议缓存。原生账号 owner 不另建匿名状态库。
 
-`ReadAsync` 取得当前会话后进入 `RequestAsync`；`Publish` 串行执行 `music.platform.session.update` 并确认 `published:true`。账号凭据先持久提交，再发布 scope／userId／cookie。撤销取消旧 scope 的工作并等待 Node 失效回执，客户端跟踪 publication 与 active task；关闭停止准入并排空自身工作，不释放借用运行器。
+`ReadAsync` 取得当前会话后进入 `RequestAsync`；账号 scope 撤销不打断正在播放的音乐；活动渐进 `.part` 流脱离后继续供流。`Publish` 串行执行 `music.platform.session.update` 并确认 `published:true`。账号凭据先持久提交，再发布 scope／userId／cookie。撤销取消旧 scope 的工作并等待 Node 失效回执，客户端跟踪 publication 与 active task；关闭停止准入并排空自身工作，不释放借用运行器。
 
 ## 账号 owner 与持久关系
 

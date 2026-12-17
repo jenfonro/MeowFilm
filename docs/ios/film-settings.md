@@ -56,7 +56,7 @@
 
 默认规则唯一来自共享 `packages/film-rules/defaults.json`，构建时复制到 App 根资源 `defaults.json`，原生从 `Bundle.main` 读取并解码为 `FilmRuleSet`，支持离线初始化和恢复默认。原生保存仅过滤空 `pattern` 行，保留原始 `flags`／`replace`；正则字面量解析、文本归一化及空白行跳过统一由运行器加载原生 `film_rules` 行和预览时处理，不维护客户端归一化算法。空集数匹配组仍返回清理结果与 previews，同时报告“无匹配规则”，不自动回填规则。
 
-`FilmRuleService(settingsRepository:connection:)` 的 initialize、保存和默认值直接访问强类型 `FilmSettingsRepository`；分组保存通过 `FilmSettingsRepository` 事务更新对应规则组，保留其他组字段。`FilmRulesDraft` 仅替换保存成功的那组草稿，其他未保存组原样保留。只有 `rules.group.preview`／`rules.preview` 等实际执行借用 App runtime epoch，关联组读取 Node 当前已保存快照；iOS 不通过 HTTP 修改规则。正常空／非法正则的业务结果与运行器不可用明确区分；离线仍可保存，测试执行真实失败，不启用旧引擎。
+`FilmRuleService(settingsRepository:connection:)` 的 initialize、保存和默认值直接访问强类型 `FilmSettingsRepository`；分组保存通过 `FilmSettingsRepository` 事务更新对应规则组，保留其他组字段。`FilmRulesDraft` 仅替换保存成功的那组草稿，其他未保存组原样保留。只有 `rules.group.preview`／`rules.preview` 等实际执行借用 App runtime 活动请求身份，关联组读取 Node 当前已保存快照；iOS 不通过 HTTP 修改规则。正常空／非法正则的业务结果与运行器不可用明确区分；离线仍可保存，测试执行真实失败，不启用旧引擎。
 
 原生读取、保存与恢复默认通过本地 repository 完成，与在线预览分别管理；规则以强类型关系持久化，JSON 仅用于共享默认资源和运行器交换。本地保存不等待在线预览，关闭与清除仍等待已接纳操作实际结算，不提前释放借用资源。
 
@@ -74,11 +74,11 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 `initialize()` 同步读取原生意图与本地目录，随后只调度独立观察，不等待连接或 status；`run` 登记可取消的业务任务，并非把所有操作排在同一在线 tail 后。显式运行器管理及状态合并通过 `managed` 串行，本地配置 CAS 不等待该队列或观察回执。
 
-来源 owner 在 initialize／start／refresh／保存／resume 后可观察已有运行器，只借用已启动或正在启动的当前 RuntimeSession，没有已开始会话时不为观察启动、不重放管理命令。实际 status 以连接、安装身份、输入 revision 和当前来源意图归属，不通过页面轮询或客户端配置 epoch 掩盖状态；已在途短请求自然完成，不覆盖新来源。prepareShutdown／close 停止新调度并等待观察和已接纳任务结算，不关闭借用 client。
+来源 owner 在 initialize／start／refresh／保存／resume 后可观察已有运行器，只借用已启动或正在启动的当前 RuntimeSession，没有已开始会话时不为观察启动、不重放管理命令。实际 status 以连接、安装身份、输入 revision 和当前来源意图归属，不通过页面轮询或客户端配置 活动请求身份 掩盖状态；已在途短请求自然完成，不覆盖新来源。prepareShutdown／close 停止新调度并等待观察和已接纳任务结算，不关闭借用 client。
 
 ## 客户端视频清单
 
-`FilmSourceService` 是持久化事实来源，以 `installationId + siteKey` 标识条目，按公开协议的原始字符串精确区分，不合并 Unicode 规范等价但码点不同的 key；不以运行端口或 generation 作持久身份。保存四选项、排序、检测结果和删除记录，聚合图片全表单选。[影视搜索](film-search.md)消费启用／允许搜索、来源顺序和聚合图片选项，并观察源代次／禁用；首页可见选项尚无首页消费者。检测不修改这些选项。列表复用书源的 `ManagementListView`，保留整表圆角、搜索和底部批量栏；提供直接启停、编辑和检测状态，检测／取消保留在更多菜单，删除通过勾选批量确认。排序在详情的单项排序行编辑，详情仍可修改四开关，列表按保存后的来源顺序展示。
+`FilmSourceService` 是持久化事实来源，以 `installationId + siteKey` 标识条目，按公开协议的原始字符串精确区分，不合并 Unicode 规范等价但码点不同的 key；不以运行端口或 generation 作持久身份。保存四选项、排序、检测结果和删除记录，聚合图片全表单选。[影视搜索](film-search.md)消费启用／允许搜索、来源顺序和聚合图片选项，并观察源目标身份／禁用；首页可见选项尚无首页消费者。检测不修改这些选项。列表复用书源的 `ManagementListView`，保留整表圆角、搜索和底部批量栏；提供直接启停、编辑和检测状态，检测／取消保留在更多菜单，删除通过勾选批量确认。排序在详情的单项排序行编辑，详情仍可修改四开关，列表按保存后的来源顺序展示。
 
 普通更新、编辑保存、重启、同步、App 重建均不恢复用户删除项；重新添加匹配到同一猫源时清除该安装的墓碑并恢复视频源，保留已有开关与排序。同步仅采用与当前原生 `inputRevision` 匹配的 ready 状态；失败、starting、迟到旧输入都不能抹掉新删除或发布旧来源目录。同步失败不把空清单当成功，未 ready 的猫源保留已知清单。
 
@@ -88,7 +88,7 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 检测按实际返回分支取列表和播放地址，不把业务 JSON 中的 `statusCode/ok/success/error` 或未采用的 `data` 当成通用失败信封。真实 transport／Spider 调用失败、JSON 解析失败仍记 failed；未取得有效列表或地址仍记 empty，不因删掉预检就视为已解析成功。
 
-完整结果返回后，检测在管理串行边界读取一次宿主权威 status，再检查原检测资格、原 generation 和站点存在性才保存。响应完成与本地落盘之间仍可能发生独立管理换代，因此不能仅使用检测开始前的本地代次；最终确认失败也不发布检测。此确认只属于显式检测，与来源 owner 的只读状态观察分开；页面消费已发布快照，不在每次渲染时自行请求运行器。
+完整结果返回后，检测在管理串行边界读取一次宿主权威 status，再检查原检测资格、原 generation 和站点存在性才保存。响应完成与本地落盘之间仍可能发生独立管理换代，因此不能仅使用检测开始前的本地目标身份；最终确认失败也不发布检测。此确认只属于显式检测，与来源 owner 的只读状态观察分开；页面消费已发布快照，不在每次渲染时自行请求运行器。
 
 ## 生命周期与领域设置
 
