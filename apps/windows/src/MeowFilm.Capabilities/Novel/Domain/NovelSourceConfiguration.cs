@@ -216,6 +216,15 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 ("$enabled", value.Enabled), ("$enabledExplore", value.EnabledExplore), ("$id", value.InstallationId),
                 ("$expectedSourceRev", value.Revision - 1));
             if (changed != 1) throw new BridgeException("STALE_SOURCE");
+            var storedDefinition = NovelSourceStore.LoadDefinition(db, value.InstallationId);
+            var definition = JsonNode.Parse(StorageValueJson.ToJsonString(storedDefinition))!.AsObject();
+            definition["bookSourceName"] = value.Name;
+            definition["bookSourceGroup"] = value.Group;
+            definition["customOrder"] = value.Order;
+            definition["enabled"] = value.Enabled;
+            definition["enabledExplore"] = value.EnabledExplore;
+            TypedValueNodes.Replace(db, "novel_source_definition_nodes",
+                [("installation_id", value.InstallationId)], StorageValueJson.FromJsonElement(JsonSerializer.SerializeToElement(definition)), omitEmptyObject: false);
         }
         return (targets, []);
     }, token);
@@ -411,7 +420,9 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 var url = string.IsNullOrWhiteSpace(raw.SourceUrl) ? parsed.SourceUrl : raw.SourceUrl.Trim();
                 if (string.IsNullOrWhiteSpace(url)) throw new StorageException(StorageError.InvalidRequest);
                 var name = string.IsNullOrWhiteSpace(raw.Name) ? parsed.Name : raw.Name.Trim();
-                return new NovelSourceDefinition(id, raw.Revision, name, url, raw.Group,
+                long nextRevision = saved!.TryGetValue(id, out var prior) ? Math.Max(raw.Revision, prior.Revision + 1) : Math.Max(1L, raw.Revision);
+                if (nextRevision > MaximumRevision) throw new BridgeException("LIMIT");
+                return new NovelSourceDefinition(id, nextRevision, name, url, raw.Group,
                     raw.Order, raw.Enabled, raw.EnabledExplore, parsed.Protocol, parsed.Definition);
             }).ToArray();
             var removed = Sources.Where(source => !identities.Contains(source.InstallationId)).Select(source => source.InstallationId).ToArray();

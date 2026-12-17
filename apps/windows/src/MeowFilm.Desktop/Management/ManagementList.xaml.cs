@@ -34,6 +34,7 @@ public sealed partial class ManagementList : UserControl
     public bool IsPageVisible { get => isPageVisible; set { if (isPageVisible == value) return; isPageVisible = value; UpdateDragAdmission(); } }
     public bool CanReorder { get => canReorder; set { if (canReorder == value) return; canReorder = value; UpdateDragAdmission(); } }
     public DataTemplate? RowTemplate { get => rowTemplate; set { if (ReferenceEquals(rowTemplate, value)) return; rowTemplate = value; ColumnsChanged?.Invoke(); } }
+    internal bool UsesRoundCheck => RowTemplate is null && Header.Visibility != Visibility.Visible;
     public bool ShowToolbar { get => Toolbar.Visibility == Visibility.Visible; set => Toolbar.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
     public bool ShowBulkActions
     {

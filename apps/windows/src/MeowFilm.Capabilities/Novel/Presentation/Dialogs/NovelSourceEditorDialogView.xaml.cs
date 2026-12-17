@@ -154,12 +154,14 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
                 {
                     Title = "保存更改",
                     Message = "当前更改未保存，是否保存",
-                    PrimaryButtonText = "是",
-                    CloseButtonText = "否",
+                    PrimaryButtonText = "保存",
+                    SecondaryButtonText = "丢弃",
+                    CloseButtonText = "取消",
                     DefaultButton = DesktopDialogDefaultButton.Primary
                 };
                 var choice = await DesktopModalHost.ShowDialogAsync(this, confirm, token, stack: true);
                 if (token.IsCancellationRequested) return;
+                if (choice == DesktopDialogResult.None) return;
                 if (choice == DesktopDialogResult.Primary && !await SaveCoreAsync()) return;
             }
             if (!token.IsCancellationRequested) continuation();

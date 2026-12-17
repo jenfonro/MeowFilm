@@ -15,7 +15,8 @@ public sealed partial class MusicAppearanceView : UserControl
     {
         var windowRoot = XamlRoot?.Content as UIElement;
         try { await action(); NoticeOutlet.Clear(windowRoot, key); }
-        catch (Exception error) { restore?.Invoke(); NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { restore?.Invoke(); if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key); else NoticeOutlet.Post(this, MusicErrors.ErrorText(error), key, level: "error"); }
     }
     private async void Choice_Changed(object sender, SelectionChangedEventArgs e)
     {

@@ -52,6 +52,21 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
     public void OnPreviewKeyDown(KeyRoutedEventArgs e)
     {
         if (e.Handled || shell.MediaControls?.IsRecording == true) return;
+        if (e.Key == VirtualKey.Escape && DesktopVisual.Modifiers == VirtualKeyModifiers.None)
+        {
+            if (DropdownPlacement.ActiveComboBox is { IsDropDownOpen: true } combo)
+            {
+                combo.IsDropDownOpen = false;
+                e.Handled = true;
+                return;
+            }
+            if (DropdownPlacement.ActiveSearchScope is { IsDropDownOpen: true } scope)
+            {
+                scope.Close();
+                e.Handled = true;
+                return;
+            }
+        }
         if (shell.ActiveModalHost is { } activeModal)
         {
             if (!activeModal.HandleEscape(e)) ProtectModalKeyboard(activeModal, e);
@@ -66,6 +81,12 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
 
     public bool TryExecuteShortcut(VirtualKey key, VirtualKeyModifiers modifiers)
     {
+        if (key == VirtualKey.Escape && modifiers == VirtualKeyModifiers.None &&
+            DropdownPlacement.ActiveSearchScope is { IsDropDownOpen: true } scope)
+        {
+            scope.Close();
+            return true;
+        }
         if (shell.IsClosing || shell.IsAnyModalOpen) return false;
         if (key == VirtualKey.Escape && (DesktopVisual.Focused(shell.Root) is Slider || HasOpenPopup())) return false;
         if (key is VirtualKey.F or VirtualKey.K && modifiers == VirtualKeyModifiers.Control &&

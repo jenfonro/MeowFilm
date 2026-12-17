@@ -67,7 +67,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     internal string TargetId => snapshot?.TargetId is { Length: > 0 } id ? id : Entry.TargetId;
     internal bool NoSources => snapshot?.NoSources == true;
     internal bool HasPlaybackSnapshot => snapshot is not null;
-    internal bool HasExecution => Session.IsCurrentPage(this) && Session.HasSession && !ConnectionFailed;
+    public bool HasExecution => Session.IsCurrentPage(this) && Session.HasSession && !ConnectionFailed;
     internal double PageOffset { get; set; }
     internal double MetadataOffset { get; set; }
     internal double RecommendationOffset { get; set; }
@@ -150,6 +150,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool ShowListMessage => ShowListStatus;
 
     public bool CanPlay => HasExecution && snapshot is not null && !NoSources;
+    public bool CanPrevious => HasExecution && snapshot?.Player.CanPrevious == true && !NoSources;
+    public bool CanNext => HasExecution && snapshot?.Player.CanNext == true && !NoSources;
     public bool CanSelectDirectory => HasExecution && !NoSources &&
         (Episodes.Count > 0 || Candidates.Count > 0);
     public bool CanRetryMedia => HasExecution && !NoSources &&
@@ -577,7 +579,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool PlayerBusy => !ConnectionFailed && !ExecutionFailed && !NoSources &&
         (snapshot is null || HasExecution &&
-            PlayerStage is "loading" or "searching" or "history" or "manual" or "cached" or "resolving" or "pending");
+            PlayerStage is "loading" or "searching" or "history" or "manual" or "cached" or "resolving" or "pending" || Session.IsTransitioning);
 
     public bool PlayerBuffering => Session.HasOutput && Session.IsBuffering == true;
 

@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using MeowFilm.Capabilities.Sync;
 using MeowFilm.Core.Debug;
+using Microsoft.UI.Dispatching;
 
 namespace MeowFilm.Capabilities;
 
@@ -39,6 +40,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
 {
     private readonly MusicLibrarySyncService service;
     private readonly Func<bool> isClosed;
+    private readonly DispatcherQueue? dispatcher;
     private CancellationTokenSource? visibility;
     private Task? disposal;
     private bool busy, disposed;
@@ -48,10 +50,12 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
     internal MusicLibrarySyncViewModel(
         MusicLibrarySyncService service,
         Func<string, CancellationToken, Task<bool>>? confirmResetAccount = null,
-        Func<bool>? isClosed = null)
+        Func<bool>? isClosed = null, DispatcherQueue? dispatcher = null)
     {
         this.service = service ?? throw new ArgumentNullException(nameof(service));
         this.isClosed = isClosed ?? (() => false);
+        this.dispatcher = dispatcher;
+        service.StateChanged += OnServiceStateChanged;
     }
 
     public ObservableCollection<MusicLibrarySyncPlatformRow> Platforms { get; } =
@@ -147,6 +151,12 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         {
             var result = await action(CancellationToken.None);
             Apply(result);
+            if (result.Code == "REVISION_CONFLICT")
+            {
+                var latest = await service.GetStateAsync(CancellationToken.None);
+                Apply(latest);
+                throw new MusicOperationException("REVISION_CONFLICT");
+            }
             if (!result.Ok)
             {
                 if (result.Code == "ACCOUNT_REBIND_REQUIRED" && rebindPlatformCandidate is not null)
@@ -246,9 +256,25 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
     {
         if (disposal is not null) return new(disposal);
         disposed = true;
+        service.StateChanged -= OnServiceStateChanged;
         return new(disposal = DeactivateAsync());
     }
 
     private void Changed([CallerMemberName] string name = "") =>
         PropertyChanged?.Invoke(this, new(name));
+    private void OnServiceStateChanged()
+    {
+        void Refresh()
+        {
+            if (!IsActive || busy || disposed) return;
+            _ = RefreshObservedAsync();
+        }
+        if (dispatcher is null) Refresh();
+        else dispatcher.TryEnqueue(Refresh);
+    }
+    private async Task RefreshObservedAsync()
+    {
+        try { await RefreshStatusAsync(); }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_view_refresh_failed", new { error = error.Message }); }
+    }
 }

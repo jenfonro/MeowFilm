@@ -1,6 +1,7 @@
 using MeowFilm.Capabilities.Library;
 using System.Collections.Concurrent;
 using MeowFilm.Capabilities.PlaybackCache;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities;
 
@@ -62,10 +63,12 @@ internal sealed class MusicPreloadCacheObserver(MusicQueueService queue, MusicSo
                 Current, CancellationToken.None, speculative: true));
         }
         catch (OperationCanceledException) when (closed || observedEntry != entry) { }
-        catch (Exception error) { Failure?.Invoke(error); }
+        catch (Exception error)
+        {
+            DebugLog.Debug(DebugCategories.MusicPlayback, "preload", "cache.failed", new { error = error.Message });
+        }
         finally { if (prepared is not null && !ReferenceEquals(session, prepared)) { await prepared.DisposeAsync(); await prepared.DrainAsync(); } }
     }
-    internal event Action<Exception>? Failure;
     public async ValueTask DisposeAsync()
     {
         closed = true;

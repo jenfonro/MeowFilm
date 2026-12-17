@@ -20,6 +20,18 @@
      <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="Transparent"/>
      <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="Transparent"/>
     </ResourceDictionary>
+    <ResourceDictionary x:Key="HighContrast">
+     <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{ThemeResource SystemColorHighlightColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+     <SolidColorBrush x:Key="ToggleButtonForegroundPressed" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+    </ResourceDictionary>
    </ResourceDictionary.ThemeDictionaries>
    <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
     <Setter Property="MinWidth" Value="36"/>
@@ -106,7 +118,7 @@
     </Grid.ColumnDefinitions>
     <Button x:Name="AutomaticSourceButton" Content="自动选择" Tag="{x:Bind Playback.AutomaticSourceChoice,Mode=OneWay}" Click="SourceChoice_Click" IsEnabled="{x:Bind Playback.CanSwitchSource,Mode=OneWay}"/>
     <TextBlock Grid.Column="1" Text="正在搜索音源…" FontSize="12" VerticalAlignment="Center" Visibility="{x:Bind Playback.IsLoadingSources,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
-    <Button x:Name="LoadMoreSourcesButton" Grid.Column="2" Content="加载更多" Click="LoadMoreSources_Click" IsEnabled="{x:Bind Playback.CanLoadMoreSources,Mode=OneWay}" AutomationProperties.Name="加载更多"/>
+    <Button x:Name="LoadMoreSourcesButton" Style="{StaticResource Settings.Button}" Grid.Column="2" Content="加载更多" Click="LoadMoreSources_Click" IsEnabled="{x:Bind Playback.CanLoadMoreSources,Mode=OneWay}" AutomationProperties.Name="加载更多"/>
    </Grid>
   </Grid>
  </Border>

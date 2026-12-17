@@ -28,6 +28,7 @@ public sealed class DesktopLyricsController : MusicStateObject, IAsyncDisposable
     private async void PreferencesChanged(MusicDesktopLyricsRecord value)
     {
         try { await dispatcher.EnqueueAsync(() => { if (closed || settings is { } current && value.Revision < current.Revision) return; settings = value; RaisePropertyChanged(""); lyrics.RefreshDesktop(); }); }
+        catch (OperationCanceledException) { }
         catch (Exception error) { Failed?.Invoke(error); }
     }
     internal static readonly (string Name, string Color)[] Presets =

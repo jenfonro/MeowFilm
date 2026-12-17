@@ -58,7 +58,7 @@
              Background="{ThemeResource MeowFilm.Brush.InputSurface}" Height="32" MinHeight="32"
              Padding="16,0" Margin="4,0,0,0" AutomationProperties.Name="批量更多操作" Click="More_Click"/>
     </StackPanel>
-    <CheckBox x:Name="SelectAllCheck" Style="{StaticResource MeowFilm.ManagementCheck}"
+    <CheckBox x:Name="SelectAllCheck" Style="{StaticResource MeowFilm.ManagementCheck.Round}"
               VerticalAlignment="Center" AutomationProperties.AutomationId="management.selectAll"
               Click="SelectAll_Click"/>
    </local:DockPanel>

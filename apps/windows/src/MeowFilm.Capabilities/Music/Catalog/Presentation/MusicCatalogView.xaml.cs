@@ -78,14 +78,34 @@ public partial class MusicCatalogView : UserControl
         foreach (var page in channels.Values) page.Display.SetContext(exploreContext);
     }
     private void Changed(object? sender, PropertyChangedEventArgs args) { Refresh(); if (sender == Explore && args.PropertyName is null or "" or nameof(MusicExploreController.VipSign)) Bindings.Update(); }
+    internal void ClearChannelPages()
+    {
+        foreach (var page in channels.Values)
+        {
+            page.Display.Observe([]);
+            page.View.ItemsSource = null;
+            ChannelPages.Children.Remove(page.View);
+        }
+        channels.Clear(); activeChannel = null;
+    }
     internal void ShowHome(bool value) { showHome = value; Refresh(); }
     private void Refresh()
     {
         HomeScroll.Visibility = showHome ? Visibility.Visible : Visibility.Collapsed;
         CatalogScroll.Visibility = showHome ? Visibility.Collapsed : Visibility.Visible;
         if (Explore is not { } explore) return;
-        CatalogLoading.Visibility = explore.IsLoading ? Visibility.Visible : Visibility.Collapsed;
-        CatalogLoading.IsActive = explore.IsLoading;
+        foreach (var stale in channels.Keys.Where(sections => !explore.OwnsChannelSections(sections)).ToArray())
+        {
+            var page = channels[stale];
+            page.Display.Observe([]);
+            page.View.ItemsSource = null;
+            ChannelPages.Children.Remove(page.View);
+            channels.Remove(stale);
+            if (ReferenceEquals(activeChannel, page.View)) activeChannel = null;
+        }
+        bool loading = showHome ? Home?.IsLoading == true : explore.IsLoading;
+        CatalogLoading.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        CatalogLoading.IsActive = loading;
         ChannelHeader.Visibility = !showHome && explore.HasChannelTabs == true ? Visibility.Visible : Visibility.Collapsed;
         ChannelFilters.Visibility = !showHome && explore.HasCatalogTags == true ? Visibility.Visible : Visibility.Collapsed;
         VipCards.Visibility = !showHome && explore.HasVipCards ? Visibility.Visible : Visibility.Collapsed;

@@ -412,9 +412,33 @@ static unsigned __stdcall meow_render_thread_proc(void* arg) {
         }
 
         UINT32 available = output->buffer_frame_count > padding ? (output->buffer_frame_count - padding) : 0;
+        uint64_t w = atomic_load_explicit(&output->write_frames, memory_order_acquire);
+        uint64_t r = atomic_load_explicit(&output->read_frames, memory_order_relaxed);
+        uint64_t ring_avail = w > r ? (w - r) : 0;
+        bool playing = atomic_load_explicit(&output->playing_requested, memory_order_acquire);
+        bool eof = atomic_load_explicit(&output->eof_marked, memory_order_acquire);
+        if (playing && eof && ring_avail == 0) {
+            if (padding == 0) {
+                IAudioClient_Stop(output->audio_client);
+                atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
+                atomic_store_explicit(&output->buffered_frames, 0u, memory_order_release);
+                atomic_store_explicit(&output->buffered_seconds_bits, meow_double_to_bits(0.0), memory_order_release);
+                atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_DRAINED, memory_order_release);
+                meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
+                prev_state = MEOW_AUDIO_STATE_DRAINED;
+                prev_buffering = 0u;
+                prev_first = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
+                continue;
+            }
+            atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
+            atomic_store_explicit(&output->buffered_frames, padding, memory_order_release);
+            atomic_store_explicit(&output->buffered_seconds_bits, meow_double_to_bits((double)padding / (double)output->sample_rate), memory_order_release);
+            available = 0;
+        }
         if (available > 0) {
+            UINT32 req_frames = (playing && eof && ring_avail > 0 && ring_avail < available) ? (uint32_t)ring_avail : available;
             BYTE* raw_dst = NULL;
-            hr = IAudioRenderClient_GetBuffer(output->render_client, available, &raw_dst);
+            hr = IAudioRenderClient_GetBuffer(output->render_client, req_frames, &raw_dst);
             if (FAILED(hr)) {
                 atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
                 atomic_store_explicit(&output->state,
@@ -425,17 +449,11 @@ static unsigned __stdcall meow_render_thread_proc(void* arg) {
             }
 
             float* dst = (float*)raw_dst;
-            uint64_t w = atomic_load_explicit(&output->write_frames, memory_order_acquire);
-            uint64_t r = atomic_load_explicit(&output->read_frames, memory_order_relaxed);
-            uint64_t ring_avail = w > r ? (w - r) : 0;
-            bool playing = atomic_load_explicit(&output->playing_requested, memory_order_acquire);
-            bool eof = atomic_load_explicit(&output->eof_marked, memory_order_acquire);
-
             if (!playing) {
-                memset(dst, 0, (size_t)available * output->channels * sizeof(float));
-                silence_frames += available;
-            } else if (ring_avail >= available) {
-                meow_ring_read(output, dst, available);
+                memset(dst, 0, (size_t)req_frames * output->channels * sizeof(float));
+                silence_frames += req_frames;
+            } else if (ring_avail >= req_frames) {
+                meow_ring_read(output, dst, req_frames);
                 atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
                 atomic_store_explicit(&output->first_frame_rendered, 1u, memory_order_release);
             } else {
@@ -444,30 +462,16 @@ static unsigned __stdcall meow_render_thread_proc(void* arg) {
                     meow_ring_read(output, dst, copy_frames);
                     atomic_store_explicit(&output->first_frame_rendered, 1u, memory_order_release);
                 }
-                uint32_t zero_frames = available - copy_frames;
+                uint32_t zero_frames = req_frames - copy_frames;
                 memset(dst + (size_t)copy_frames * output->channels, 0, (size_t)zero_frames * output->channels * sizeof(float));
                 silence_frames += zero_frames;
 
-                if (eof && ring_avail == 0) {
-                    IAudioRenderClient_ReleaseBuffer(output->render_client, available, 0);
-                    IAudioClient_Stop(output->audio_client);
-                    atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
-                    atomic_store_explicit(&output->buffered_frames, 0u, memory_order_release);
-                    atomic_store_explicit(&output->buffered_seconds_bits, meow_double_to_bits(0.0), memory_order_release);
-                    atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_DRAINED, memory_order_release);
-                    meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
-                    prev_state = MEOW_AUDIO_STATE_DRAINED;
-                    prev_buffering = 0u;
-                    prev_first = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
-                    continue;
-                } else {
-                    atomic_store_explicit(&output->is_buffering, 1u, memory_order_release);
-                    atomic_fetch_add_explicit(&output->underrun_count, 1u, memory_order_relaxed);
-                    atomic_store_explicit(&output->last_underrun_unix_ms, meow_unix_ms_now(), memory_order_release);
-                }
+                atomic_store_explicit(&output->is_buffering, 1u, memory_order_release);
+                atomic_fetch_add_explicit(&output->underrun_count, 1u, memory_order_relaxed);
+                atomic_store_explicit(&output->last_underrun_unix_ms, meow_unix_ms_now(), memory_order_release);
             }
 
-            hr = IAudioRenderClient_ReleaseBuffer(output->render_client, available, 0);
+            hr = IAudioRenderClient_ReleaseBuffer(output->render_client, req_frames, 0);
             if (FAILED(hr)) {
                 atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
                 atomic_store_explicit(&output->state,

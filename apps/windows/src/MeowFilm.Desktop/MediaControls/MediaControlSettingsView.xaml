@@ -82,7 +82,7 @@
       </Grid>
      </DataTemplate></ItemsControl.ItemTemplate>
     </ItemsControl>
-    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
      <Button x:Name="RefreshButton" Content="重新检测" Style="{StaticResource MeowFilm.QuietButton}" Click="Refresh_Click"/>
      <Button x:Name="ReloadButton" Content="重新读取" Style="{StaticResource MeowFilm.QuietButton}" Click="Reload_Click"/>
     </StackPanel>

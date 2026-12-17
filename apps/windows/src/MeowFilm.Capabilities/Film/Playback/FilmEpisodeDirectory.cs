@@ -295,7 +295,7 @@ internal sealed class FilmDirectory
     internal bool CanBack => current.Parent is not null;
     internal IReadOnlyList<FilmDirectoryRow> Rows => current.Children.Select(pair =>
         new FilmDirectoryRow(pair.Key, pair.Value.Path, true, null, false)).Concat(current.Files.Select(row =>
-            row.WithCurrent(row.IsCurrent || (currentItemId.Length > 0 && row.ItemId == currentItemId)))).ToArray();
+            row.WithCurrent(currentItemId.Length > 0 ? row.ItemId == currentItemId : row.IsCurrent))).ToArray();
 
     internal bool UpdateCurrent(string itemId)
     {

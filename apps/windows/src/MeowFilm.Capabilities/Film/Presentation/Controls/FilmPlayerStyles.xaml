@@ -44,6 +44,7 @@
   <Setter Property="RenderTransformOrigin" Value=".5,.5" />
   <Setter Property="BorderBrush" Value="{ThemeResource Film.TileBorder}" />
   <Setter Property="BorderThickness" Value="{ThemeResource Film.TileBorderThickness}" />
+  <Setter Property="HorizontalAlignment" Value="Stretch" />
   <Setter Property="Padding" Value="0" />
   <Setter Property="HorizontalContentAlignment" Value="Stretch" />
   <Setter Property="VerticalContentAlignment" Value="Top" />
@@ -119,8 +120,8 @@
   <Setter Property="BorderBrush" Value="#1FFFFFFF" />
  </Style>
  <Style x:Key="Film.PlayerIcon" TargetType="Path">
-  <Setter Property="Width" Value="18" /><Setter Property="Height" Value="18" />
-  <Setter Property="Fill" Value="#EBFFFFFF" /><Setter Property="Stretch" Value="Uniform" />
+  <Setter Property="Width" Value="24" /><Setter Property="Height" Value="24" />
+  <Setter Property="Fill" Value="#EBFFFFFF" /><Setter Property="Stretch" Value="None" />
  </Style>
  <Style x:Key="Film.PlayerPill" TargetType="Border">
   <Setter Property="CornerRadius" Value="25" /><Setter Property="Padding" Value="10,8" />

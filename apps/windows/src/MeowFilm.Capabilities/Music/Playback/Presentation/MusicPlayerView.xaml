@@ -3,22 +3,22 @@
  xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" x:Name="Root" RequestedTheme="Light" Height="80">
  <UserControl.Resources><ResourceDictionary>
   <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Player.Foreground}"/><Setter Property="MinWidth" Value="36"/><Setter Property="MinHeight" Value="36"/><Setter Property="Margin" Value="4,0"/><Setter Property="Padding" Value="6"/><Setter Property="CornerRadius" Value="8"/></Style>
-  <MenuFlyout x:Name="ModeMenu" Placement="Top" MenuFlyoutPresenterStyle="{StaticResource MeowFilm.ContextMenu}"/>
+  <Flyout x:Name="ModeMenu" Placement="Top"><Flyout.FlyoutPresenterStyle><Style TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}"><Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="0"/><Setter Property="Padding" Value="4"/></Style></Flyout.FlyoutPresenterStyle><StackPanel x:Name="ModeMenuItems" RequestedTheme="Light" Spacing="2"/></Flyout>
   <MenuFlyout x:Name="QualityMenu" Placement="Top" MenuFlyoutPresenterStyle="{StaticResource MeowFilm.ContextMenu}"/>
   <MenuFlyout x:Name="MoreMenu" Placement="Top" MenuFlyoutPresenterStyle="{StaticResource MeowFilm.ContextMenu}"/>
   <Flyout x:Name="PlaylistPopup" Placement="Top" FlyoutPresenterStyle="{StaticResource MeowFilm.PopupFlyoutPresenter}">
    <ScrollViewer MaxHeight="300" MinWidth="180"><ItemsControl ItemsSource="{x:Bind Playlists}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:PlaylistRow">
-    <Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Tag="{x:Bind Id}" Content="{x:Bind Name}" Click="AddCurrent_Click" HorizontalAlignment="Stretch"/>
+    <Button Style="{StaticResource MeowFilm.GhostButton}" HorizontalContentAlignment="Left" Padding="10,7" Tag="{x:Bind Id}" Content="{x:Bind Name}" Click="AddCurrent_Click" HorizontalAlignment="Stretch"/>
    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
   </Flyout>
   <Flyout x:Name="VolumePopup" Placement="Top" FlyoutPresenterStyle="{StaticResource MeowFilm.PopupFlyoutPresenter}"><StackPanel Width="180">
    <TextBlock Text="音量" Margin="0,0,0,8"/>
-   <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="{x:Bind ToVolumeDouble(Playback.Volume),Mode=TwoWay,BindBack=FromVolumeDouble}" PointerReleased="VolumeCommit_PointerReleased" KeyUp="VolumeCommit_KeyUp" AutomationProperties.Name="音量"/>
+   <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="{x:Bind ToVolumeDouble(Playback.Volume),Mode=TwoWay,BindBack=FromVolumeDouble}" KeyUp="VolumeCommit_KeyUp" AutomationProperties.Name="音量"/>
   </StackPanel></Flyout>
   <Flyout x:Name="RatePopup" Placement="Top" FlyoutPresenterStyle="{StaticResource MeowFilm.PopupFlyoutPresenter}"><StackPanel Width="210">
    <TextBlock Text="播放倍速" Margin="0,0,0,8"/>
-   <Slider x:Name="RateSlider" Minimum="0.5" Maximum="3" StepFrequency="0.1" Value="{x:Bind Playback.PlaybackRate,Mode=OneWay}" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" PointerReleased="Rate_PointerReleased" KeyUp="Rate_KeyUp" AutomationProperties.Name="播放倍速"/>
-   <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"><Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Content="−" FontSize="16" Click="RateDown_Click" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" AutomationProperties.Name="降低播放倍速"/><Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Content="1.0×" FontSize="12" Click="RateReset_Click" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" AutomationProperties.Name="恢复正常播放倍速"/><Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Content="+" FontSize="16" Click="RateUp_Click" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" AutomationProperties.Name="提高播放倍速"/></StackPanel>
+   <Slider x:Name="RateSlider" Minimum="0.5" Maximum="3" StepFrequency="0.1" Value="{x:Bind Playback.PlaybackRate,Mode=OneWay}" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" KeyUp="Rate_KeyUp" AutomationProperties.Name="播放倍速"/>
+   <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,8,0,0"><Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Content="−" FontSize="16" Click="RateDown_Click" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" AutomationProperties.Name="降低播放倍速"/><Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Content="1.0×" FontSize="12" Click="RateReset_Click" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" AutomationProperties.Name="恢复正常播放倍速"/><Button Foreground="{ThemeResource MeowFilm.Brush.Text}" Content="+" FontSize="16" Click="RateUp_Click" IsEnabled="{x:Bind Playback.CanChangePlaybackRate,Mode=OneWay}" AutomationProperties.Name="提高播放倍速"/></StackPanel>
   </StackPanel></Flyout>
  </ResourceDictionary></UserControl.Resources>
  <Grid x:Name="PlayerSurface" Background="Transparent" PointerPressed="Surface_PointerPressed" PointerReleased="Surface_PointerReleased">
@@ -34,7 +34,7 @@
    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
     <Button x:Name="ModeButton" Click="Mode_Click" IsEnabled="{x:Bind Queue.CanChangePlaybackMode,Mode=OneWay}" AutomationProperties.Name="{x:Bind Queue.PlaybackModeText,Mode=OneWay}"><local:MusicPlaybackIcon Key="{x:Bind Queue.PlaybackModeIcon,Mode=OneWay}" Foreground="{x:Bind ModeButton.Foreground,Mode=OneWay}"/></Button>
     <local:SkipButton x:Name="PreviousButton" Foreground="{ThemeResource MeowFilm.Player.Foreground}" Next="False" Click="Previous_Click" IsEnabled="{x:Bind Playback.CanStep,Mode=OneWay}" AutomationProperties.Name="上一首"/>
-    <Button x:Name="PlayButton" Style="{StaticResource MeowFilm.PrimaryButton}" Click="Play_Click" IsEnabled="{x:Bind Playback.CanTogglePlayback,Mode=OneWay}" Width="40" Height="40" MinWidth="40" MinHeight="40" Padding="0" Margin="8,0" CornerRadius="20" BorderThickness="0" Background="{ThemeResource MeowFilm.Brush.Accent}" Foreground="White" AutomationProperties.Name="播放或暂停">
+    <Button x:Name="PlayButton" Style="{StaticResource MeowFilm.PrimaryButton}" Click="Play_Click" IsEnabled="{x:Bind Playback.CanTogglePlayback,Mode=OneWay}" Width="40" Height="40" MinWidth="40" MinHeight="40" Padding="0" Margin="8,0" CornerRadius="20" BorderThickness="0" Background="{ThemeResource MeowFilm.Brush.Accent}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" AutomationProperties.Name="播放或暂停">
      <Grid Width="40" Height="40">
       <Path x:Name="PlayGlyph" Width="40" Height="40" Stretch="None" Fill="{x:Bind PlayButton.Foreground,Mode=OneWay}" Visibility="{x:Bind Playback.IsBuffering,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}" Data="M15.5,11 L29,20 L15.5,29 Z"/>
       <ProgressRing x:Name="PlayBufferingRing" Width="22" Height="22" Foreground="{x:Bind PlayButton.Foreground,Mode=OneWay}" IsActive="{x:Bind Playback.IsBuffering,Mode=OneWay}" Visibility="{x:Bind Playback.IsBuffering,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" IsHitTestVisible="False" AutomationProperties.Name="正在缓冲"/>

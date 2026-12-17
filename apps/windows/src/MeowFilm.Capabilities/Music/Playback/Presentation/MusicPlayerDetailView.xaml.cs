@@ -16,6 +16,12 @@ namespace MeowFilm.Capabilities;
 
 public partial class MusicPlayerDetailView : UserControl
 {
+    private async Task RunUiAction(Func<Task> action)
+    {
+        try { await action(); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), this); }
+    }
     public MusicPlaybackCoordinator Playback { get; }
     public MusicLyricCoordinator Lyrics { get; }
     private readonly Action<bool>? onDetailVisibilityChanged;
@@ -213,13 +219,12 @@ public partial class MusicPlayerDetailView : UserControl
         if (e.Key != VirtualKey.Space) return;
         var command = HandlePlaybackSpace(e.OriginalSource, true, e.KeyStatus.WasKeyDown, DesktopVisual.Modifiers);
         e.Handled |= command.Handled;
-        await command.Work;
+        await RunUiAction(() => command.Work);
     }
 
     private void DelayLyric_Click(object sender, RoutedEventArgs e) => Lyrics.AdjustLyricOffset(.5);
     private void AdvanceLyric_Click(object sender, RoutedEventArgs e) => Lyrics.AdjustLyricOffset(-.5);
-    private async void Translation_Click(object sender, RoutedEventArgs e) =>
-        await Playback.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleTranslation);
+    private async void Translation_Click(object sender, RoutedEventArgs e) => await RunUiAction(() => Playback.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleTranslation));
 
     private void Detail_KeyUp(object sender, KeyRoutedEventArgs e)
     {
@@ -403,13 +408,13 @@ public partial class MusicPlayerDetailView : UserControl
         if (!Lyrics.CanConfirmLyricPreview) return;
         CancelLyricResume();
         LyricList.StopMotion();
-        await Lyrics.ConfirmLyricPreviewAsync();
+        await RunUiAction(Lyrics.ConfirmLyricPreviewAsync);
         QueueLyricAlignment();
     }
 
     private async void DetailRecord_SwipeCommitted(object? sender, MusicRecordSwipeEventArgs e)
     {
-        try { await Playback.StepFromPresentationAsync(e.Direction > 0, e.Identity); }
+        try { await RunUiAction(() => Playback.StepFromPresentationAsync(e.Direction > 0, e.Identity)); }
         finally { DetailRecord.ResolveSwipe(e.Identity); }
     }
 }

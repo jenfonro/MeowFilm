@@ -439,7 +439,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         foreach (string platform in MusicCollectionService.SyncPlatforms)
         {
             var state = await GetStateAsync(ct);
-            if (!state.Ok) break;
+            if (!state.Ok) throw new MusicOperationException(string.IsNullOrEmpty(state.Code) ? "STORAGE" : state.Code);
             bool favorites = false, playlists = false;
             if (TryGetObject(block, platform, out var value))
             {
@@ -448,7 +448,8 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
             }
             var current = state.Platforms?.GetValueOrDefault(platform);
             if (current is not null && current.Favorites == favorites && current.Playlists == playlists) continue;
-            await SetPlatformAsync(platform, favorites, playlists, state.Revision, confirm: true, ct);
+            var saved = await SetPlatformAsync(platform, favorites, playlists, state.Revision, confirm: true, ct);
+            if (!saved.Ok) throw new MusicOperationException(string.IsNullOrEmpty(saved.Code) ? "STORAGE" : saved.Code);
         }
     }
 }

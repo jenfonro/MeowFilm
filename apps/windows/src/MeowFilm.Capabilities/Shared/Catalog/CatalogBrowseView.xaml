@@ -78,7 +78,7 @@
      <TextBlock x:Name="DataTitle" Text="{x:Bind Controller.BrowseActiveData.Title, Mode=OneWay}" Style="{StaticResource MeowFilm.SectionHeading}" />
      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
       <Button Content="{x:Bind Controller.BrowseActiveData.ActionText, Mode=OneWay}" Click="DataAction_Click" Style="{StaticResource Catalog.MoreButton}" IsEnabled="{x:Bind Controller.BrowseActiveData.CanAction, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.ShowAction, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind Controller.DataActionAutomationName, Mode=OneWay}" />
-      <Button Content="刷新" Click="DataRefresh_Click" Style="{StaticResource Catalog.MoreButton}" IsEnabled="{x:Bind Controller.BrowseActiveData.CanRefresh, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.ShowRefresh, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind Controller.DataRefreshAutomationName}" />
+      <Button Content="刷新" Click="DataRefresh_Click" Style="{StaticResource Catalog.MoreButton}" IsEnabled="{x:Bind Controller.BrowseActiveData.CanRefresh, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.ShowRefresh, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind Controller.DataRefreshAutomationName, Mode=OneWay}" />
      </StackPanel>
     </Grid>
     <Border Margin="0,0,0,20" Visibility="{x:Bind Controller.BrowseActiveData.FiltersVisibility, Mode=OneWay}">
@@ -105,7 +105,7 @@
            </ItemsControl.ItemsPanel>
            <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="local:CatalogFilterOption">
-             <ToggleButton Content="{x:Bind Label}" Tag="{x:Bind}" IsChecked="{x:Bind IsSelected, Mode=OneWay}" Style="{StaticResource Catalog.FilterChip}" Click="Filter_Click" AutomationProperties.Name="{x:Bind AutomationName}" />
+             <ToggleButton Content="{x:Bind Label}" Tag="{x:Bind}" IsChecked="{x:Bind IsSelected, Mode=OneWay}" Style="{StaticResource Catalog.FilterChip}" Click="Filter_Click" AutomationProperties.Name="{x:Bind AutomationName, Mode=OneWay}" />
             </DataTemplate>
            </ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -117,7 +117,7 @@
     </Border>
     <Grid MinHeight="260">
      <ProgressRing x:Name="DataLoadingRing" x:Load="{x:Bind Controller.BrowseActiveData.ShowLoading, Mode=OneWay, FallbackValue=False}" IsActive="True" />
-     <ItemsControl x:Name="DataItems" ItemsSource="{x:Bind Controller.BrowseActiveData.Items, Mode=OneWay}" AutomationProperties.Name="{x:Bind Controller.DataListAutomationName}" Visibility="{x:Bind Controller.BrowseActiveData.HasItems, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+     <ItemsControl x:Name="DataItems" ItemsSource="{x:Bind Controller.BrowseActiveData.Items, Mode=OneWay}" AutomationProperties.Name="{x:Bind Controller.DataListAutomationName, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.HasItems, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
       <ItemsControl.ItemsPanel>
        <ItemsPanelTemplate>
         <local:AdaptiveCardPanel />
@@ -131,10 +131,10 @@
      </ItemsControl>
      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Controller.BrowseActiveData.ShowStatus, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
       <TextBlock Text="{x:Bind Controller.BrowseActiveData.StatusText, Mode=OneWay}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="15" TextAlignment="Center" />
-      <Button Content="重试" Margin="0,14,0,0" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.BrowseActiveData.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="DataRetry_Click" AutomationProperties.Name="{x:Bind Controller.DataRetryAutomationName}" />
+      <Button Content="重试" HorizontalAlignment="Center" Margin="0,14,0,0" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.BrowseActiveData.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="DataRetry_Click" AutomationProperties.Name="{x:Bind Controller.DataRetryAutomationName, Mode=OneWay}" />
      </StackPanel>
     </Grid>
-    <Button x:Name="DataPageAction" HorizontalAlignment="Center" Content="{x:Bind Controller.BrowseActiveData.PageActionText, Mode=OneWay}" IsEnabled="{x:Bind Controller.BrowseActiveData.CanPage, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.ShowPageAction, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Style="{StaticResource Catalog.PageButton}" Click="DataPageAction_Click" AutomationProperties.Name="{x:Bind Controller.DataMoreAutomationName}" />
+    <Button x:Name="DataPageAction" HorizontalAlignment="Center" Content="{x:Bind Controller.BrowseActiveData.PageActionText, Mode=OneWay}" IsEnabled="{x:Bind Controller.BrowseActiveData.CanPage, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.ShowPageAction, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Style="{StaticResource Catalog.PageButton}" Click="DataPageAction_Click" AutomationProperties.Name="{x:Bind Controller.DataMoreAutomationName, Mode=OneWay}" />
    </StackPanel>
   </ScrollViewer>
  </Grid>

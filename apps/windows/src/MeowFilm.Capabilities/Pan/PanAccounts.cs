@@ -146,6 +146,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
             row.Publish(saved);
             ValidateOnlineAccount(row.Provider, reported, saved);
             row.Publish(saved with { Status = reported.Status });
+            await settings.SetVerifiedAsync(saved with { Status = reported.Status }, request.Token);
         });
     }
 
@@ -188,7 +189,9 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                             if (!Current()) return;
                             bool expired = error is PanAccountException { Code: "AUTH_REQUIRED" or "AUTH_FAILED" } &&
                                 saved.Configured == true && saved.Revision == revision;
-                            row.Publish(expired ? saved with { Status = "expired" } : saved);
+                            var expiredSnapshot = expired ? saved with { Status = "expired" } : saved;
+                            row.Publish(expiredSnapshot);
+                            if (expired) await settings.SetVerifiedAsync(expiredSnapshot, request.Token);
                         }
                         catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
                         catch (Exception readError)

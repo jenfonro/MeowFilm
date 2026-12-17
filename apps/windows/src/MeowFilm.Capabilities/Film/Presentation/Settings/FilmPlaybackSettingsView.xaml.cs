@@ -79,10 +79,12 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     internal void Deactivate()
     {
         active = false;
+        libraryLoaded = false;
         editorLifetime?.Cancel();
         confirmLifetime?.Cancel();
         Changed();
     }
+    internal void InvalidateCache() { preferences = null; libraryLoaded = false; }
     internal async Task PrepareShutdownAsync()
     {
         stopping = true; Deactivate();

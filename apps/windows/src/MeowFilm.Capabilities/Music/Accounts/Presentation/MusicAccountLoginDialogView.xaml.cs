@@ -25,6 +25,7 @@ public sealed partial class MusicAccountLoginDialogView : UserControl
     private async Task RunAsync(Func<Task> action)
     {
         try { await action(); }
+        catch (OperationCanceledException) { }
         catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error)); }
     }
     private async void RefreshQr_Click(object sender, RoutedEventArgs e) => await RunAsync(Accounts.BeginAccountQrAsync);

@@ -42,7 +42,12 @@ public sealed partial class NovelAppearanceEditor : UserControl
         Register("背景颜色", BackgroundBox, display.Background);
         Register("文字颜色", ForegroundBox, display.Foreground);
         backgroundImage = display.BackgroundImage;
-        Loaded += async (_, _) => await PresentBackgroundAsync();
+        Loaded += async (_, _) =>
+        {
+            try { await PresentBackgroundAsync(); }
+            catch (OperationCanceledException) { }
+            catch (Exception) { ShowError("背景图片读取失败"); }
+        };
         initializing = false;
     }
 
@@ -79,9 +84,16 @@ public sealed partial class NovelAppearanceEditor : UserControl
         try
         {
             string? path = await NovelPresentation.OpenFileAsync(this, ".png", ".jpg", ".jpeg", ".bmp", ".webp", "*");
-            if (path is not null) { backgroundImage = await File.ReadAllBytesAsync(path); await PresentBackgroundAsync(); }
+            if (path is not null)
+            {
+                var bytes = await File.ReadAllBytesAsync(path);
+                await DecodeBackgroundAsync(bytes);
+                backgroundImage = bytes;
+                await PresentBackgroundAsync();
+            }
         }
-        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "背景图片选择失败，请重试"); }
+        catch (OperationCanceledException) { }
+        catch { if (IsLoaded) ShowError("所选图片无法读取"); }
     }
 
     private void RemoveBackground_Click(object sender, RoutedEventArgs e)
@@ -90,13 +102,19 @@ public sealed partial class NovelAppearanceEditor : UserControl
     private async Task PresentBackgroundAsync()
     {
         if (backgroundImage is not { } bytes) { BackgroundPreview.Source = null; return; }
+        var bitmap = await DecodeBackgroundAsync(bytes);
+        if (ReferenceEquals(bytes, backgroundImage)) BackgroundPreview.Source = bitmap;
+    }
+
+    private static async Task<Microsoft.UI.Xaml.Media.Imaging.BitmapImage> DecodeBackgroundAsync(byte[] bytes)
+    {
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
         using (var writer = new Windows.Storage.Streams.DataWriter(stream.GetOutputStreamAt(0)))
         { writer.WriteBytes(bytes); await writer.StoreAsync(); }
         stream.Seek(0);
         var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
         await bitmap.SetSourceAsync(stream);
-        if (ReferenceEquals(bytes, backgroundImage)) BackgroundPreview.Source = bitmap;
+        return bitmap;
     }
 
 
@@ -109,8 +127,8 @@ public sealed partial class NovelAppearanceEditor : UserControl
         {
             if (!Edited(name)) return original;
             if (!double.TryParse(fields[name].Text, out double value) || !double.IsFinite(value) || value < 0 || positive && value == 0)
-                throw new InvalidDataException("INVALID_APPEARANCE");
-            if (name == "字号" && !NovelAppearance.ValidSize(value)) throw new InvalidDataException("INVALID_APPEARANCE");
+                throw new InvalidDataException("输入的排版数值无效");
+            if (name == "字号" && !NovelAppearance.ValidSize(value)) throw new InvalidDataException("字号无效");
             return value;
         }
         string ReadColor(string name, string original)
@@ -121,12 +139,12 @@ public sealed partial class NovelAppearanceEditor : UserControl
             return value;
         }
         double speed = Get("自动阅读速度（1–10）", initial.AutoSpeed);
-        if (Edited("自动阅读速度（1–10）") && speed is < 1 or > 10) throw new InvalidDataException("INVALID_SPEED");
+        if (Edited("自动阅读速度（1–10）") && speed is < 1 or > 10) throw new InvalidDataException("自动阅读速度应为 1–10");
         string font = FontsBox.Text == initialFont ? initial.FontFamily : FontsBox.Text;
-        if (FontsBox.Text != initialFont && !NovelAppearance.ValidFamily(font)) throw new InvalidDataException("INVALID_FONT");
+        if (FontsBox.Text != initialFont && !NovelAppearance.ValidFamily(font)) throw new InvalidDataException("字体无效");
         double fontSize = Get("字号", initial.FontSize), lineHeight = Get("行距倍数", initial.LineHeight);
         if ((Edited("字号") || Edited("行距倍数")) && !NovelAppearance.ValidLineHeight(fontSize, lineHeight))
-            throw new InvalidDataException("INVALID_APPEARANCE");
+            throw new InvalidDataException("字号与行距组合无效");
         return initial with
         {
             Mode = modeChanged ? Modes[ModeBox.SelectedIndex] : initial.Mode,

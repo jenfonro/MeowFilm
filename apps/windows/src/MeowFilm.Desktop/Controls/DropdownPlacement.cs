@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Text;
 using Windows.Foundation;
 
 namespace MeowFilm.Desktop;
@@ -19,6 +20,8 @@ public static class DropdownPlacement
         new PropertyMetadata(false, OnEnabledChanged));
     private static readonly DependencyProperty OpenCleanupProperty = DependencyProperty.RegisterAttached(
         "OpenCleanup", typeof(Action), typeof(DropdownPlacement), new PropertyMetadata(null));
+    private static readonly DependencyProperty OpenMirrorTextProperty = DependencyProperty.RegisterAttached(
+        "OpenMirrorText", typeof(TextBlock), typeof(DropdownPlacement), new PropertyMetadata(null));
     private static readonly DependencyProperty MountedRegistryProperty = DependencyProperty.RegisterAttached(
         "MountedRegistry", typeof(List<ComboBox>), typeof(DropdownPlacement), new PropertyMetadata(null));
     private static readonly DependencyProperty ActiveScopeProperty = DependencyProperty.RegisterAttached(
@@ -284,6 +287,7 @@ public static class DropdownPlacement
         if (sender is ComboBox combo && !combo.IsLoaded)
         {
             DetachOpenSubscriptions(combo);
+            HideOpenTriggerMirror(combo);
             ClearActiveCombo(combo);
             UnregisterCombo(combo);
         }
@@ -294,6 +298,7 @@ public static class DropdownPlacement
         if (sender is ComboBox combo)
         {
             DetachOpenSubscriptions(combo);
+            HideOpenTriggerMirror(combo);
             ClearActiveCombo(combo);
         }
     }
@@ -305,6 +310,7 @@ public static class DropdownPlacement
             combo.ClearValue(OpenCleanupProperty);
             cleanup();
         }
+        HideOpenTriggerMirror(combo);
     }
 
     private static void ClearActiveCombo(ComboBox combo)
@@ -329,6 +335,10 @@ public static class DropdownPlacement
         if (combo.XamlRoot?.Content is FrameworkElement root)
             root.SetValue(ActiveComboProperty, combo);
         var popup = GetTemplatePopup(combo);
+        combo.SelectionChanged += OnOpenSelectionChanged;
+        void OnOpenSelectionChanged(object _, SelectionChangedEventArgs __) => SyncOpenTriggerMirror(combo);
+        void CleanupSelection() => combo.SelectionChanged -= OnOpenSelectionChanged;
+        Action? popupCleanup = null;
         if (popup is not null)
         {
             ApplyMenuChrome(combo, popup);
@@ -339,16 +349,51 @@ public static class DropdownPlacement
                 popup.Closed -= OnPopupClosed;
                 if (menuChild is not null) menuChild.SizeChanged -= ChildSized;
             }
+            popupCleanup = Cleanup;
             void OnPopupClosed(object? _, object __) => DetachOpenSubscriptions(combo);
-            combo.SetValue(OpenCleanupProperty, (Action)Cleanup);
             popup.Closed += OnPopupClosed;
             if (menuChild is not null) menuChild.SizeChanged += ChildSized;
         }
+        combo.SetValue(OpenCleanupProperty, (Action)(() => { CleanupSelection(); popupCleanup?.Invoke(); HideOpenTriggerMirror(combo); }));
+        SyncOpenTriggerMirror(combo);
         PositionPopup(combo, popup);
         combo.DispatcherQueue?.TryEnqueue(() =>
         {
-            if (combo.IsLoaded && combo.IsDropDownOpen) PositionPopup(combo, popup);
+            if (combo.IsLoaded && combo.IsDropDownOpen) { PositionPopup(combo, popup); SyncOpenTriggerMirror(combo); }
         });
+    }
+
+    private static void SyncOpenTriggerMirror(ComboBox combo)
+    {
+        if (combo.IsEditable) { HideOpenTriggerMirror(combo); return; }
+        ContentPresenter? presenter = VisualTreeHelper.GetChildrenCount(combo) > 0
+            ? (VisualTreeHelper.GetChild(combo, 0) as FrameworkElement)?.FindName("ContentPresenter") as ContentPresenter
+            : null;
+        if (presenter?.Parent is not Grid parent || !combo.IsDropDownOpen || combo.SelectedItem is null ||
+            !(presenter.Content is null || presenter.Visibility != Visibility.Visible || presenter.Opacity <= 0.01 || presenter.ActualWidth <= 0))
+        { HideOpenTriggerMirror(combo); return; }
+        var mirror = combo.GetValue(OpenMirrorTextProperty) as TextBlock;
+        if (mirror is null)
+        {
+            mirror = new TextBlock { IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeights.Normal };
+            combo.SetValue(OpenMirrorTextProperty, mirror);
+            parent.Children.Add(mirror);
+        }
+        else if (!ReferenceEquals(mirror.Parent, parent))
+        {
+            if (mirror.Parent is Panel oldParent) oldParent.Children.Remove(mirror);
+            parent.Children.Add(mirror);
+        }
+        mirror.Text = DescribeItemLabel(combo, combo.SelectedItem) ?? string.Empty;
+        mirror.Margin = presenter.Margin; mirror.HorizontalAlignment = presenter.HorizontalAlignment; mirror.VerticalAlignment = presenter.VerticalAlignment;
+        mirror.FontFamily = combo.FontFamily; mirror.FontSize = combo.FontSize; mirror.Foreground = combo.Foreground;
+        Grid.SetRow(mirror, Grid.GetRow(presenter)); Grid.SetColumn(mirror, Grid.GetColumn(presenter));
+        mirror.Visibility = Visibility.Visible;
+    }
+
+    private static void HideOpenTriggerMirror(ComboBox combo)
+    {
+        if (combo.GetValue(OpenMirrorTextProperty) is TextBlock mirror) mirror.Visibility = Visibility.Collapsed;
     }
 
     private static void ApplyMenuChrome(ComboBox combo, Popup popup)

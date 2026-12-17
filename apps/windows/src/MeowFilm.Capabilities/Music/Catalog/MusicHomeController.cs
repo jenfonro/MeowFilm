@@ -53,11 +53,12 @@ public sealed class MusicHomeController : MusicContentController
         await SelectSourceAsync(false);
     }
 
-    private void AppearanceChanged(MusicAppearanceRecord value)
+    private void AppearanceChanged(MusicAppearanceRecord value) => _ = Dispatcher.EnqueueAsync(() =>
     {
+        if (!CanEdit) return;
         playlistListView = value.PlaylistView == "list";
         PlaylistListViewChanged?.Invoke(playlistListView);
-    }
+    });
 
     private async Task HydrateAsync()
     {

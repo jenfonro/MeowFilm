@@ -120,11 +120,13 @@ public sealed partial class MusicSettingsView : UserControl
     {
         DesktopModalHost.CloseFor(this); DesktopModalHost.CloseFor(AccountsPanel); SourcesPage.CloseTransientModals();
     }
-    private async Task SaveAsync(string key, Func<Task> work)
+    private async Task<bool> SaveAsync(string key, Func<Task> work)
     {
         var windowRoot = XamlRoot?.Content as UIElement;
-        try { await work(); NoticeOutlet.Clear(windowRoot, key); }
-        catch (Exception error) { if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key); else NoticeOutlet.Post(this, MusicErrors.ErrorText(error), key); }
+        try { await work(); NoticeOutlet.Clear(windowRoot, key); return true; }
+        catch (OperationCanceledException) { return false; }
+        catch (Exception error) { if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key); else NoticeOutlet.Post(this, MusicErrors.ErrorText(error), key, level: "error"); }
+        return false;
     }
     private async void Import_Click(object sender, RoutedEventArgs e) => await SaveAsync("accounts.import", Accounts.ImportAccountsFileAsync);
     private async void Export_Click(object sender, RoutedEventArgs e) => await SaveAsync("accounts.export", Accounts.ExportAccountsFileAsync);
@@ -133,12 +135,14 @@ public sealed partial class MusicSettingsView : UserControl
         if (!active || !Settings.CanEdit || sender is not ComboBox { Tag: string key } box) return;
         string? value = box.SelectedValue as string ?? box.SelectedItem as string;
         if (value is null) return;
-        await SaveAsync("music." + key, () => key switch
+        string? previous = key switch { "catalog" => Settings.CatalogSourcePlatform, "quality" => Settings.PlaybackQualityRequest, _ => null };
+        bool saved = await SaveAsync("music." + key, () => key switch
         {
             "catalog" => Settings.CatalogSourcePlatform == value ? Task.CompletedTask : Settings.SetCatalogSourceAsync(value),
             "quality" => Settings.PlaybackQualityRequest == value ? Task.CompletedTask : Settings.SetPlaybackQualityRequestAsync(value),
             _ => Task.CompletedTask
         });
+        if (!saved && previous is not null) box.SelectedValue = previous;
     }
     private static string Key(object row) => row switch { MusicPlatformPriorityRow platform => platform.Platform, MusicQualityRow quality => quality.Key, _ => throw new InvalidOperationException() };
     private async void Priority_Move(object? sender, SettingsPriorityMoveEventArgs e)

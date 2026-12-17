@@ -4,7 +4,7 @@
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop">
  <StackPanel Spacing="10">
-  <CheckBox x:Name="SelectAllCheck" Style="{StaticResource MeowFilm.ManagementCheck}"
+  <CheckBox x:Name="SelectAllCheck" Style="{StaticResource MeowFilm.ManagementCheck.Round}"
             Click="SelectAll_Click"/>
   <ListView x:Name="PreviewList" MaxHeight="390" SelectionMode="None"
             HorizontalContentAlignment="Stretch"
@@ -23,7 +23,7 @@
         <ColumnDefinition Width="Auto"/>
        </Grid.ColumnDefinitions>
        <CheckBox IsChecked="{x:Bind Selected, Mode=OneWay}"
-                 Style="{StaticResource MeowFilm.ManagementCheck}"
+                 Style="{StaticResource MeowFilm.ManagementCheck.Round}"
                  VerticalAlignment="Center"
                  AutomationProperties.Name="{x:Bind CheckAutomationName}"
                  Click="ItemCheck_Click"/>

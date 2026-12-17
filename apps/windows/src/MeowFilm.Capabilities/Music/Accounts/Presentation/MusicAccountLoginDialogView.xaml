@@ -6,7 +6,7 @@
          Style="{StaticResource Account.LoginSurface}" CloseRequested="CloseLogin_Click">
   <Grid>
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <Border Visibility="{x:Bind Accounts.ShowAccountSms,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" Background="{ThemeResource Settings.Brush.Active}" CornerRadius="6" Margin="0,0,0,16" Padding="2">
+   <Border Visibility="{x:Bind Accounts.ShowAccountSms,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" Background="{ThemeResource Settings.Brush.Active}" CornerRadius="20" Margin="0,0,0,18" Padding="3">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
      <RadioButton x:Name="QrModeButton" IsChecked="True" IsEnabled="{x:Bind Accounts.CanBeginAccountQr,Mode=OneWay}" GroupName="MusicLoginMode" Content="二维码登录" Click="QrMode_Click"
              Style="{StaticResource Login.Segment}"/>
@@ -28,30 +28,35 @@
       <Button x:Name="SaveQrButton" Content="保存二维码" Click="SaveQr_Click" Style="{StaticResource Settings.Button}" IsEnabled="{x:Bind Accounts.CanSaveAccountQr,Mode=OneWay,FallbackValue=False}"/>
      </StackPanel>
     </StackPanel>
-    <StackPanel x:Name="SmsPanel" Visibility="Collapsed" VerticalAlignment="Center">
-     <Border CornerRadius="6" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
-             BorderThickness="1" Height="40" Margin="0,0,0,12">
+   <StackPanel x:Name="SmsPanel" Visibility="Collapsed" VerticalAlignment="Center">
+     <StackPanel.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>
+      <ResourceDictionary x:Key="Default"><SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/></ResourceDictionary>
+      <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/></ResourceDictionary>
+      <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/><SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/><SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{ThemeResource SystemColorHighlightColor}"/></ResourceDictionary>
+     </ResourceDictionary.ThemeDictionaries></ResourceDictionary></StackPanel.Resources>
+     <Border CornerRadius="22" Background="{ThemeResource MeowFilm.Brush.InputSurface}" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
+             BorderThickness="1" Height="44" Margin="0,0,0,12">
       <Grid>
        <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="1"/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <TextBox x:Name="Country" Text="+86" BorderThickness="0" Background="Transparent" TextAlignment="Center" Padding="4,6" AutomationProperties.Name="国家区号"/>
+       <TextBox x:Name="Country" Text="+86" Style="{StaticResource Login.InlineTextBox}" TextAlignment="Center" Padding="8,0" AutomationProperties.Name="国家区号"/>
        <Border Grid.Column="1" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,8"/>
-       <TextBox x:Name="SmsPhoneInput" Grid.Column="2" BorderThickness="0" Background="Transparent"
-                MinHeight="0" Padding="12,6" AutomationProperties.Name="手机号"/>
+       <TextBox x:Name="SmsPhoneInput" Grid.Column="2" Style="{StaticResource Login.InlineTextBox}"
+                Padding="12,0" PlaceholderText="手机号" AutomationProperties.Name="手机号"/>
       </Grid>
      </Border>
-     <Border CornerRadius="6" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
-             BorderThickness="1" Height="40" Margin="0,0,0,16">
+     <Border CornerRadius="22" Background="{ThemeResource MeowFilm.Brush.InputSurface}" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
+             BorderThickness="1" Height="44" Margin="0,0,0,18">
       <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="1"/><ColumnDefinition Width="104"/></Grid.ColumnDefinitions>
-       <PasswordBox x:Name="SmsCodeInput" BorderThickness="0" Background="Transparent"
-                    Padding="12,6" Style="{StaticResource Account.Password}" VerticalContentAlignment="Center"
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="1"/><ColumnDefinition Width="112"/></Grid.ColumnDefinitions>
+       <PasswordBox x:Name="SmsCodeInput" Style="{StaticResource Login.InlinePasswordBox}"
+                    Padding="16,0,12,0" PlaceholderText="验证码"
                     AutomationProperties.Name="验证码"/>
        <Border Grid.Column="1" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,8"/>
        <Button x:Name="SmsSendButton" Grid.Column="2" Content="{x:Bind Accounts.AccountSmsSendText,Mode=OneWay,TargetNullValue=''}" Click="SmsSend_Click"
-               Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Accounts.CanSendAccountSms,Mode=OneWay,FallbackValue=False}"/>
+               Style="{StaticResource Settings.QuietButton}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Height="42" MinHeight="0" CornerRadius="0,21,21,0" Padding="8,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" IsEnabled="{x:Bind Accounts.CanSendAccountSms,Mode=OneWay,FallbackValue=False}"/>
       </Grid>
      </Border>
-     <Button x:Name="SmsLoginButton" Content="登录" Click="SmsLogin_Click"
+     <Button x:Name="SmsLoginButton" Content="登录" Click="SmsLogin_Click" HorizontalAlignment="Stretch" Height="44" MinHeight="44" CornerRadius="22"
              Style="{StaticResource Settings.PrimaryButton}" IsEnabled="{x:Bind Accounts.CanLoginAccountSms,Mode=OneWay,FallbackValue=False}"/>
      <TextBlock Text="{x:Bind Accounts.AccountStatus,Mode=OneWay,TargetNullValue=''}" Style="{StaticResource Settings.Subtitle}"
                 HorizontalAlignment="Center" Margin="0,12,0,0" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"/>

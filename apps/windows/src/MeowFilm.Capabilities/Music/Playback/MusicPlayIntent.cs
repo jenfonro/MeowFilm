@@ -9,6 +9,7 @@ public interface IMusicPlayIntent
         MusicPlayContextRecord? context = null, MusicQueueSourceRecord? source = null);
     Task EnqueueAsync(IReadOnlyList<MusicSongRecord> songs, bool next = false, MusicPlayContextRecord? context = null);
     Task SelectAsync(string entryId);
+    Task AdoptQueueAsync(MusicQueueStateRecord next);
 }
 
 public sealed class MusicPlayIntent(MusicQueueService queue, MusicPlaybackCoordinator playback) : IMusicPlayIntent
@@ -28,4 +29,5 @@ public sealed class MusicPlayIntent(MusicQueueService queue, MusicPlaybackCoordi
     }
 
     public async Task SelectAsync(string entryId) => await playback.PlayQueueAsync(await queue.SelectQueueEntryAsync(entryId));
+    public Task AdoptQueueAsync(MusicQueueStateRecord next) => playback.AdoptActiveQueueAsync(next);
 }

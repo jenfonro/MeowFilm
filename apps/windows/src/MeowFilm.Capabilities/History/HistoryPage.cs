@@ -126,9 +126,9 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     private async Task OpenFilmCardAsync(FilmCardItem card)
     {
         if (!active || NavigateToPlaybackAsync is null) return;
-        var token = FilmNavigationToken?.Invoke() ?? default;
         try
         {
+            var token = FilmNavigationToken?.Invoke() ?? default;
             await NavigateToPlaybackAsync(card, token);
         }
         catch (OperationCanceledException) { }
@@ -143,9 +143,9 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     private async Task OpenNovelEntryAsync(NovelEntry entry)
     {
         if (!active || NavigateToNovelAsync is null) return;
-        var token = NovelNavigationToken?.Invoke() ?? default;
         try
         {
+            var token = NovelNavigationToken?.Invoke() ?? default;
             await NavigateToNovelAsync(entry, token);
         }
         catch (OperationCanceledException) { }

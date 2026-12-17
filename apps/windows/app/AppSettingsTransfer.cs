@@ -126,6 +126,9 @@ internal sealed class AppSettingsTransfer(
     private async Task ApplyImportRootAsync(JsonElement root, CancellationToken ct)
     {
         bool musicTouched = false;
+        bool filmTouched = false;
+        try
+        {
         if (SettingsTransferJson.TryGetObject(root, "windows", out var winEl))
         {
             await appearance.ImportTransferJsonAsync(winEl);
@@ -134,32 +137,42 @@ internal sealed class AppSettingsTransfer(
                 await mediaControls.ImportTransferJsonAsync(mediaEl);
             if (SettingsTransferJson.TryGetObject(winEl, "desktopLyrics", out var dlEl))
             {
-                await music.ImportDesktopLyricsTransferJsonAsync(dlEl, ct);
                 musicTouched = true;
+                await music.ImportDesktopLyricsTransferJsonAsync(dlEl, ct);
             }
         }
         if (SettingsTransferJson.TryGetObject(root, "general", out var genEl))
         {
             await cachePreferences.ImportTransferJsonAsync(genEl);
-            if (await music.ImportGeneralTransferJsonAsync(genEl, ct)) musicTouched = true;
+            musicTouched = true;
+            await music.ImportGeneralTransferJsonAsync(genEl, ct);
             if (SettingsTransferJson.TryGetObject(genEl, "playbackVolumes", out var volumes) &&
                 SettingsTransferJson.TryGetDouble(volumes, "film", out double volume) && volume is >= 0 and <= 1)
                 await film.ImportPlaybackVolumeTransferAsync(volume, ct);
         }
         if (SettingsTransferJson.TryGetObject(root, "pan", out var panEl))
+        {
+            filmTouched = true;
             await panAccounts.ImportTransferJsonAsync(panEl, ct);
+        }
         if (SettingsTransferJson.TryGetObject(root, "film", out var filmEl))
+        {
+            filmTouched = true;
             await film.ImportTransferJsonAsync(filmEl, ct);
-        else if (SettingsTransferJson.TryGetObject(root, "pan", out _))
-            await film.RefreshSettingsAfterImportAsync();
+        }
         if (SettingsTransferJson.TryGetObject(root, "music", out var musicEl))
         {
-            await music.ImportTransferJsonAsync(musicEl, ct);
             musicTouched = true;
+            await music.ImportTransferJsonAsync(musicEl, ct);
         }
-        if (musicTouched) await music.RefreshSettingsAfterImportAsync(ct);
         if (SettingsTransferJson.TryGetObject(root, "novel", out var novelEl))
             await novel.ImportTransferJsonAsync(novelEl, ct);
+        }
+        finally
+        {
+            if (musicTouched) await music.RefreshSettingsAfterImportAsync(CancellationToken.None);
+            if (filmTouched) await film.RefreshSettingsAfterImportAsync();
+        }
     }
 
     public async ValueTask DisposeAsync()

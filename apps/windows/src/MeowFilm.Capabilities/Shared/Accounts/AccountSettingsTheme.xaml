@@ -2,37 +2,48 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities">
  <Style x:Key="Login.Segment" TargetType="RadioButton">
-  <Setter Property="MinHeight" Value="32"/><Setter Property="Height" Value="32"/>
+  <Setter Property="MinHeight" Value="36"/><Setter Property="Height" Value="36"/>
   <Setter Property="MinWidth" Value="0"/><Setter Property="Padding" Value="10,4"/><Setter Property="Margin" Value="0"/>
   <Setter Property="FontSize" Value="13"/>
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
   <Setter Property="HorizontalAlignment" Value="Stretch"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
-  <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CornerRadius" Value="6"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CornerRadius" Value="18"/>
   <Setter Property="UseSystemFocusVisuals" Value="True"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
    <Grid>
+    <Grid.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>
+     <ResourceDictionary x:Key="Light"><StaticResource x:Key="Login.Segment.CheckedBackground" ResourceKey="MeowFilm.Brush.Surface"/><StaticResource x:Key="Login.Segment.CheckedForeground" ResourceKey="MeowFilm.Brush.Text"/></ResourceDictionary>
+     <ResourceDictionary x:Key="Default"><StaticResource x:Key="Login.Segment.CheckedBackground" ResourceKey="MeowFilm.Brush.Surface"/><StaticResource x:Key="Login.Segment.CheckedForeground" ResourceKey="MeowFilm.Brush.Text"/></ResourceDictionary>
+     <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="Login.Segment.CheckedBackground" Color="{ThemeResource SystemColorHighlightColor}"/><SolidColorBrush x:Key="Login.Segment.CheckedForeground" Color="{ThemeResource SystemColorHighlightTextColor}"/></ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries></ResourceDictionary></Grid.Resources>
     <VisualStateManager.VisualStateGroups>
      <VisualStateGroup x:Name="CommonStates">
       <VisualState x:Name="Normal"/>
-      <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="StateLayer.Background" Value="{ThemeResource MeowFilm.Brush.SubtleHover}"/></VisualState.Setters></VisualState>
-      <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="StateLayer.Background" Value="{ThemeResource MeowFilm.Brush.SubtlePressed}"/></VisualState.Setters></VisualState>
+      <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="StateLayer.Background" Value="{ThemeResource MeowFilm.Brush.SubtleHover}"/><Setter Target="StateLayer.BorderBrush" Value="{ThemeResource MeowFilm.Brush.SubtleHoverBorder}"/></VisualState.Setters></VisualState>
+      <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="StateLayer.Background" Value="{ThemeResource MeowFilm.Brush.SubtlePressed}"/><Setter Target="StateLayer.BorderBrush" Value="{ThemeResource MeowFilm.Brush.SubtlePressedBorder}"/></VisualState.Setters></VisualState>
       <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Content.Opacity" Value="0.38"/></VisualState.Setters></VisualState>
      </VisualStateGroup>
      <VisualStateGroup x:Name="CheckStates">
       <VisualState x:Name="Unchecked"/>
-      <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource MeowFilm.Brush.Surface}"/></VisualState.Setters></VisualState>
+      <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Login.Segment.CheckedBackground}"/><Setter Target="Content.Foreground" Value="{ThemeResource Login.Segment.CheckedForeground}"/></VisualState.Setters></VisualState>
       <VisualState x:Name="Indeterminate"/>
      </VisualStateGroup>
     </VisualStateManager.VisualStateGroups>
-    <Border x:Name="Surface" Background="{ThemeResource MeowFilm.Brush.InputSurface}" CornerRadius="{TemplateBinding CornerRadius}"/>
-    <Border x:Name="StateLayer" Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False"/>
-    <ContentPresenter x:Name="Content" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}"
+    <Border x:Name="Surface" Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}"/>
+    <Border x:Name="StateLayer" Background="Transparent" BorderThickness="2" BorderBrush="Transparent" CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False"/>
+      <ContentPresenter x:Name="Content" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}"
                       ContentTemplate="{TemplateBinding ContentTemplate}"
                       HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                       Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}"
                       FontSize="{TemplateBinding FontSize}" FontWeight="Normal"/>
    </Grid>
   </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="Login.InlineTextBox" TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+  <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="MinHeight" Value="0"/><Setter Property="VerticalAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+ </Style>
+ <Style x:Key="Login.InlinePasswordBox" TargetType="PasswordBox" BasedOn="{StaticResource DefaultPasswordBoxStyle}">
+  <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="MinHeight" Value="0"/><Setter Property="VerticalAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Center"/>
  </Style>
  <Style x:Key="Account.QrFrame" TargetType="Border">
   <Setter Property="Width" Value="230"/><Setter Property="Height" Value="230"/>

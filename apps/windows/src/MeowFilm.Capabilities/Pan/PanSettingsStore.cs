@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 
@@ -6,6 +8,8 @@ namespace MeowFilm.Capabilities;
 
 internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase database)
 {
+    private static readonly Dictionary<string, string> verified = new(StringComparer.Ordinal);
+    private static readonly object verificationLock = new();
     private readonly PanCredentialRepository repository = new(database);
 
     internal static IReadOnlyList<PanProviderDescriptor> Providers { get; } =
@@ -68,7 +72,22 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         catch (StorageException error) { throw MapStorageError(error); }
         (runtime as IRuntimeSettingsNotifications)?.NotifySettingsChanged(
             RuntimeSettingsChange.PanAccounts([provider], action));
+        Invalidate(provider);
         return ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider));
+    }
+
+    internal async Task SetVerifiedAsync(PanAccountSnapshot account, CancellationToken token)
+    {
+        var record = await repository.ReadOneAsync(account.Provider, token).ConfigureAwait(false);
+        string? fingerprint = Fingerprint(account.Provider, record);
+        if (fingerprint is null) return;
+        lock (verificationLock) verified[fingerprint] = account.Status;
+    }
+
+    private static void Invalidate(string provider)
+    {
+        lock (verificationLock)
+            foreach (var key in verified.Keys.Where(key => key.StartsWith(provider + ":", StringComparison.Ordinal)).ToArray()) verified.Remove(key);
     }
 
     private static PanCredentialsInput ParseCredentials(string provider, IReadOnlyDictionary<string, object> credentials, string code) =>
@@ -135,6 +154,16 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         if (allowed.Contains("password") && record.Password is { Length: > 0 }) fields.Add("password");
         if (allowed.Contains("authorization") && record.Authorization is { Length: > 0 }) fields.Add("authorization");
         if (allowed.Contains("refreshedAt") && record.RefreshedAtMs is > 0) fields.Add("refreshedAt");
-        return new(provider, record.AccountRevision, fields.Count > 0, fields.Count > 0 ? "unverified" : "signedOut", fields.ToArray());
+        string status = fields.Count > 0 ? "unverified" : "signedOut";
+        if (fields.Count > 0 && Fingerprint(provider, record) is { } fingerprint)
+            lock (verificationLock) if (verified.TryGetValue(fingerprint, out var cached)) status = cached;
+        return new(provider, record.AccountRevision, fields.Count > 0, status, fields.ToArray());
+    }
+
+    private static string? Fingerprint(string provider, PanAccountRecord record)
+    {
+        if (record.AccountRevision <= 0) return null;
+        var value = string.Join("\0", provider, record.Cookie, record.Username, record.Password, record.Authorization, record.RefreshedAtMs?.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return provider + ":" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     }
 }

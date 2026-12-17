@@ -222,14 +222,14 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         UpdateVisibility();
     }
 
-    internal void Restart()
+    internal void Restart(bool force = false)
     {
         RefreshItemsBinding();
         bool matches = itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false;
         bool retain = lease is not null && (matches
             ? DisplayIdentity.Length > 0 && displayedIdentity == DisplayIdentity && Address.Length > 0
             : itemsBinding?.RetainsIdentity(displayedIdentity, ResourceSlot) == true);
-        if (matches && retain && lease is not null && string.Equals(displayedAddress, Address, StringComparison.Ordinal))
+        if (!force && matches && retain && lease is not null && string.Equals(displayedAddress, Address, StringComparison.Ordinal))
         {
             var priorRequest = request;
             request = null;
@@ -244,7 +244,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             return;
         }
         viewport.Reset(WantsViewport);
-        Retire(retain);
+        Retire(force ? false : retain);
         UpdateVisibility();
     }
 

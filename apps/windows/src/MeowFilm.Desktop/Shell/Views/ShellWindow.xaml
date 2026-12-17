@@ -18,12 +18,12 @@
        <VisualState x:Name="Normal"/>
        <VisualState x:Name="PointerOver">
         <VisualState.Setters>
-         <Setter Target="ScopeSurface.Background" Value="{ThemeResource MeowFilm.Brush.SubtleHover}"/>
+         <Setter Target="ScopeSurface.Background" Value="{ThemeResource MeowFilm.Brush.SubtleHover}"/><Setter Target="ScopeSurface.BorderBrush" Value="{ThemeResource MeowFilm.Brush.SubtleHoverBorder}"/>
         </VisualState.Setters>
        </VisualState>
        <VisualState x:Name="Pressed">
         <VisualState.Setters>
-         <Setter Target="ScopeSurface.Background" Value="{ThemeResource MeowFilm.Brush.SubtlePressed}"/>
+         <Setter Target="ScopeSurface.Background" Value="{ThemeResource MeowFilm.Brush.SubtlePressed}"/><Setter Target="ScopeSurface.BorderBrush" Value="{ThemeResource MeowFilm.Brush.SubtlePressedBorder}"/>
         </VisualState.Setters>
        </VisualState>
        <VisualState x:Name="Disabled">
@@ -35,7 +35,7 @@
       </VisualStateGroup>
      </VisualStateManager.VisualStateGroups>
      <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
-     <Border x:Name="ScopeSurface" Grid.ColumnSpan="3" Background="Transparent" CornerRadius="8"/>
+     <Border x:Name="ScopeSurface" Grid.ColumnSpan="3" Background="Transparent" BorderThickness="2" CornerRadius="8"/>
      <ContentPresenter x:Name="ContentPresenter" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12"/>
      <FontIcon x:Name="DropDownGlyph" Grid.Column="2" Glyph="&#xE70D;" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" IsHitTestVisible="False"/>
     </Grid>
@@ -131,8 +131,8 @@
       <Grid.RenderTransform><TranslateTransform x:Name="PlayerDetailTransform"/></Grid.RenderTransform>
       <ContentControl x:Name="PlayerDetailHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
       <Grid x:Name="PlayerDetailChrome">
-       <Button x:Name="PlayerDetailBackButton" x:FieldModifier="internal" HorizontalAlignment="Left" VerticalAlignment="Top" Style="{StaticResource MeowFilm.IconButton}" Width="40" Height="40" Margin="20,12,0,0" Foreground="#ECECEE" Click="OnBackClick" AutomationProperties.Name="收起播放器">
-        <Path Data="M1,1 L8,8 15,1" Width="16" Height="10" Stretch="Uniform" Stroke="#ECECEE" StrokeThickness="1.5"/>
+       <Button x:Name="PlayerDetailBackButton" x:FieldModifier="internal" HorizontalAlignment="Left" VerticalAlignment="Top" Style="{StaticResource MeowFilm.IconButton}" Width="40" Height="40" Margin="20,12,0,0" Foreground="{ThemeResource MeowFilm.Brush.WindowCaptionForeground}" Click="OnBackClick" AutomationProperties.Name="收起播放器">
+        <Path Data="M1,1 L8,8 15,1" Width="16" Height="10" Stretch="Uniform" Stroke="{ThemeResource MeowFilm.Brush.WindowCaptionForeground}" StrokeThickness="1.5"/>
        </Button>
       </Grid>
      </Grid>

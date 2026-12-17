@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using MeowFilm.Desktop;
+using Windows.UI.ViewManagement;
 
 namespace MeowFilm.Capabilities;
 
@@ -117,7 +118,7 @@ public sealed partial class MusicLyricRowView : UserControl
         {
             lastSelected = selected;
             lastHighContrast = contrast;
-            var normal = selected ? SelectedTextBrush : UnselectedTextBrush;
+            var normal = contrast ? SystemAppearance.GetElementBrush(selected ? UIElementType.Highlight : UIElementType.WindowText) : (selected ? SelectedTextBrush : UnselectedTextBrush);
             PlainText.Foreground = LyricTranslation.Foreground = RomanizationText.Foreground = normal;
             var wordNormal = selected ? SelectedWordNormalBrush : UnselectedWordNormalBrush;
             var wordHighlight = selected ? SelectedWordHighlightBrush : UnselectedWordHighlightBrush;

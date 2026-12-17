@@ -13,7 +13,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
     private MusicRecommendationSession? session;
     private readonly MusicFmPreferences fmPreferences = new(database);
     private readonly ConcurrentDictionary<Task, byte> operations = new();
-    private bool closed;
+    private bool closed, subscribed;
     public event Action<MusicRecommendationSnapshot>? Changed;
     public event Action<Exception>? Failed;
     public Task<MusicRecommendationSnapshot> GetAsync(string? id = null, CancellationToken cancellationToken = default)
@@ -89,11 +89,20 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
     public MusicRecommendationFeedback? GetFeedback(string entryId) => session is { Active: true } active ? active.Feedback.GetValueOrDefault(entryId) : null;
     public void Invalidate(string? platform = null)
     { if (session is { } active && (platform is null || active.Request.Platform == platform)) { active.Active = false; Publish(); } }
+    private void QueueChanged(MusicQueueStateRecord saved)
+    {
+        if (session is not { Active: true } active) return;
+        if (active.Queue?.Source?.Id == active.Id && saved.Source?.Id != active.Id || saved.Entries.Length == 0)
+        { active.Active = false; Publish(); }
+    }
     public void ObservePlayback(MusicRecommendationPlaybackState state)
     {
         if (session is not { Active: true } active || !state.HasStarted) return;
+        if (active.Started) return;
         active.Started = true; Publish();
     }
+    internal Task RetireContinueAsync() => session is { Active: true, Continue: true } active
+        ? SetContinueAsync(active.Id, false) : Task.CompletedTask;
     private Task LoadAsync(MusicRecommendationSession active, bool initial)
     {
         if (active.Flight is { IsCompleted: false } flight) return flight;
@@ -192,7 +201,11 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
                             RecommendationJson.NativeId(adopted.Single(song => song.SongId == admitted.SongId))) is { ValueKind: JsonValueKind.Object } metadata
                             ? metadata.Clone() : null : null
                 };
-            if (ReferenceEquals(session, active) && active.Active && request.Play && initial && saved.CurrentId is { } entry) await play.SelectAsync(entry);
+            if (ReferenceEquals(session, active) && active.Active && request.Play && initial && saved.CurrentId is { } entry)
+            {
+                if (seed is not null && before.CurrentId == seed.EntryId) await play.AdoptQueueAsync(saved);
+                else await play.SelectAsync(entry);
+            }
         }
         catch (Exception error) { if (ReferenceEquals(session, active) && active.Active) Failed?.Invoke(error); throw; }
         finally { active.Loading = false; if (ReferenceEquals(session, active)) Publish(); }
@@ -200,6 +213,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
     /// <summary>Restores the durable session/checkpoint without starting transport or issuing new recommendations.</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        if (!subscribed) { queue.QueueChanged += QueueChanged; subscribed = true; }
         var snapshot = await queue.ReadSnapshotAsync(cancellationToken);
         if (session is not null || snapshot.RecommendationSession is not { } saved || closed) return;
         var request = new MusicRecommendationStartRequest(saved.Kind, saved.Platform, SourceIds: saved.SourceIds,
@@ -259,5 +273,5 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
     private void Publish() => Changed?.Invoke(Snapshot());
     public async Task PrepareShutdownAsync(CancellationToken token = default)
     { closed = true; if (session is not null) session.Active = false; await Task.WhenAll(operations.Keys.ToArray()).WaitAsync(token); }
-    public async ValueTask DisposeAsync() => await PrepareShutdownAsync();
+    public async ValueTask DisposeAsync() { if (subscribed) queue.QueueChanged -= QueueChanged; await PrepareShutdownAsync(); }
 }

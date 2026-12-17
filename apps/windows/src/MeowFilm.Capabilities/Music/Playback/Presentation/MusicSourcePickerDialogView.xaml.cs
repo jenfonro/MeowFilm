@@ -30,8 +30,10 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
     {
         if (sender is ButtonBase { Tag: MusicSourceChoice choice })
         {
-            closeRequested();
-            await RunAsync(() => Playback.SelectSourceChoiceAsync(choice));
+        var windowRoot = XamlRoot?.Content as FrameworkElement;
+            try { await Playback.SelectSourceChoiceAsync(choice); closeRequested(); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { NoticeOutlet.Post(windowRoot ?? this, MusicErrors.ErrorText(error), Playback); }
         }
     }
 
@@ -39,7 +41,7 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         await RunAsync(Playback.LoadMoreSourcesAsync);
 
     private async Task RunAsync(Func<Task> work)
-    { try { await work(); } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), Playback); } }
+    { try { await work(); } catch (OperationCanceledException) { } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), Playback); } }
 
     private void CloseSources_Click(object sender, RoutedEventArgs e) => closeRequested();
 }

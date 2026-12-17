@@ -167,6 +167,23 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     const canPrevious = !session.candidates.noSources && Boolean(selection.adjacent(session, -1));
     const canNext = !session.candidates.noSources && Boolean(selection.adjacent(session, 1));
     const hasActiveMedia = Boolean(active);
+    const siteLabel = (() => {
+      if (!activeCand) return '';
+      const source = activeCand.source ?? {};
+      const match = session.candidates.results.find(r =>
+        r.source?.key === source.key && r.source?.detailId === activeCand.detailId);
+      const siteName = text(source.name) || text(source.key);
+      const title = text(match?.rawTitle || match?.title);
+      if (siteName && title) return `${siteName}-${title}`;
+      return siteName || title;
+    })();
+    const lineLabel = text(activeCand?.lineLabel || activeCand?.flag);
+    const rawPath = text(activeCand?.path);
+    const pathParts = rawPath.split(/[\\/]+/).filter(Boolean);
+    const path = pathParts.length > 1 ? `/${pathParts.slice(0, -1).join('/')}` : '';
+    const rawFileName = text(activeCand?.rawName || activeCand?.fileName || activeCand?.name);
+    const fileNameParts = rawFileName.split(/[\\/]+/).filter(Boolean);
+    const fileName = fileNameParts.at(-1) || '';
 
     return {
       shortVideo: session.playback.shortVideo,
@@ -199,6 +216,10 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         sourceLabel: formatSourceLabel(active.candidate),
         quality: formatQualityBadge(active.candidate.quality),
         provider: providerFamily(active.candidate.panProvider) ?? null,
+        siteLabel,
+        lineLabel,
+        path,
+        fileName,
       } : null,
     };
   }

@@ -10,6 +10,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Desktop single-color lyric/status text rendered via Win2D with solid-backed vector stroke.</summary>
 public sealed class MusicDesktopLyricTextView : UserControl
 {
+    internal bool HasRenderedText => Visibility == Visibility.Visible && image.Width > 0 && image.Height > 0;
     public static readonly DependencyProperty TextProperty = DependencyProperty.Register(nameof(Text), typeof(string),
         typeof(MusicDesktopLyricTextView), new PropertyMetadata("", (owner, _) => ((MusicDesktopLyricTextView)owner).Refresh()));
     public static readonly DependencyProperty MaxLineWidthProperty = DependencyProperty.Register(nameof(MaxLineWidth), typeof(double),

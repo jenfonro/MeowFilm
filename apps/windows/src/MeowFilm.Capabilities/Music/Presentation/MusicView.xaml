@@ -12,8 +12,8 @@
   <DataTemplate x:Key="SongHeader"><Grid Height="34" Margin="0,0,12,0"><Grid.ColumnDefinitions><ColumnDefinition Width="3*" MinWidth="200"/><ColumnDefinition Width="2*" MinWidth="100"/><ColumnDefinition Width="68"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions><TextBlock Text="歌曲 / 歌手" Margin="8,0" VerticalAlignment="Center"/><TextBlock Text="专辑" Grid.Column="1" Margin="8,0" VerticalAlignment="Center"/><TextBlock Text="时长" Grid.Column="2" VerticalAlignment="Center"/><TextBlock Text="操作" Grid.Column="3" VerticalAlignment="Center"/></Grid></DataTemplate>
   <Flyout x:Name="DailyStylePopup" Placement="Bottom">
    <StackPanel Width="508" Spacing="12">
-    <ComboBox x:Name="DailyStyleCategoryPicker" DisplayMemberPath="Name" SelectionChanged="DailyStyleCategory_Changed"/>
-    <ScrollViewer MaxHeight="230"><StackPanel x:Name="DailyStyleTags" Orientation="Vertical"/></ScrollViewer>
+    <ComboBox x:Name="DailyStyleCategoryPicker" DisplayMemberPath="Name" HorizontalAlignment="Stretch" SelectionChanged="DailyStyleCategory_Changed"/>
+    <ScrollViewer MaxHeight="230"><desktop:WrapPanel x:Name="DailyStyleTags"/></ScrollViewer>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="取消" Click="DailyStyleCancel_Click"/><Button Content="确认" Click="DailyStyleConfirm_Click" Margin="8,0,0,0"/></StackPanel>
    </StackPanel>
   </Flyout>
@@ -26,9 +26,9 @@
   <StackPanel x:Name="ChartFilters" Orientation="Horizontal" Spacing="12" Margin="0,12,0,0">
    <ComboBox x:Name="ChartKindPicker" Width="160" SelectedValuePath="Tag" SelectionChanged="Chart_Changed" FontWeight="Normal"><ComboBoxItem Content="数字专辑" Tag="albums"/><ComboBoxItem Content="数字单曲" Tag="singles"/><ComboBoxItem Content="歌曲畅销指数" Tag="song-sales"/></ComboBox>
    <ComboBox x:Name="ChartPeriodPicker" Width="90" SelectedValuePath="Tag" SelectionChanged="Chart_Changed" FontWeight="Normal"><ComboBoxItem Content="日榜" Tag="daily"/><ComboBoxItem Content="周榜" Tag="weekly"/><ComboBoxItem Content="年榜" Tag="yearly"/><ComboBoxItem Content="总榜" Tag="overall"/></ComboBox>
-   <TextBox x:Name="ChartYearPicker" Width="74" TextChanged="ChartYear_Changed" FontWeight="Normal"/>
+   <TextBox x:Name="ChartYearPicker" Width="74" TextChanged="ChartYear_Changed" KeyDown="ChartYearPicker_KeyDown" LostFocus="ChartYearPicker_LostFocus" FontWeight="Normal"/>
   </StackPanel>
-  <StackPanel x:Name="BatchToolbar" Orientation="Horizontal" Margin="0,12,0,0" Visibility="Collapsed"><Button Content="下一首播放" Click="AppendSelected_Click" FontWeight="Normal"/><Button Content="添加到歌单" Click="AddSelected_Click" FontWeight="Normal" Margin="12,0,0,0"/></StackPanel>
+  <StackPanel x:Name="BatchToolbar" Orientation="Horizontal" Margin="0,12,0,0" Visibility="Collapsed"><Button x:Name="AppendSelectedButton" Content="下一首播放" Click="AppendSelected_Click" FontWeight="Normal"/><Button x:Name="AddSelectedButton" Content="添加到歌单" Click="AddSelected_Click" FontWeight="Normal" Margin="12,0,0,0"/></StackPanel>
   </StackPanel><ComboBox x:Name="HistoryPicker" ItemsSource="{x:Bind Library.HistoryDates}" SelectionChanged="HistoryDate_Changed" Margin="40,12,40,12" FontWeight="Normal" AutomationProperties.Name="播放日期" Visibility="Collapsed"/><ProgressRing x:Name="DetailLoadingRing" Margin="0,16" IsActive="False" Visibility="Collapsed" AutomationProperties.Name="正在加载歌曲"/><StackPanel x:Name="DetailSectionHeader" Orientation="Horizontal" Margin="40,0,40,10" MaxWidth="1490" Visibility="Collapsed"><TextBlock x:Name="DetailSectionTitleText" FontSize="20" FontWeight="Normal"/><TextBlock x:Name="DetailCountTextBlock" FontSize="11" FontWeight="Normal" Margin="3,1,0,0"/></StackPanel></StackPanel>
   <Grid Grid.Row="1" x:Name="BodyPages">
    <ScrollViewer x:Name="DetailCardsScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="DetailCards" Margin="40,12,40,20" ItemTemplate="{StaticResource Section}"/></ScrollViewer>
@@ -40,6 +40,6 @@
     <ListView.Footer><Border Height="1" EffectiveViewportChanged="End_Visible"/></ListView.Footer>
    </ListView></Grid>
   </Grid>
-  <Grid x:Name="Pager" Grid.Row="2" Margin="40,16,40,20"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{x:Bind Library.PageText,Mode=OneWay}" VerticalAlignment="Center" FontWeight="Normal" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/><StackPanel Grid.Column="1" Orientation="Horizontal"><Button Content="上一页" Click="PreviousPage_Click" IsEnabled="{x:Bind Library.CanPreviousPage,Mode=OneWay}" FontWeight="Normal"/><Button Content="下一页" Click="NextPage_Click" IsEnabled="{x:Bind Library.CanNextPage,Mode=OneWay}" FontWeight="Normal"/></StackPanel></Grid>
+  <Grid x:Name="Pager" Grid.Row="2" Margin="40,16,40,20"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{x:Bind Library.PageText,Mode=OneWay}" VerticalAlignment="Center" FontWeight="Normal" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/><StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"><Button Content="上一页" Click="PreviousPage_Click" IsEnabled="{x:Bind Library.CanPreviousPage,Mode=OneWay}" FontWeight="Normal"/><Button Content="下一页" Click="NextPage_Click" IsEnabled="{x:Bind Library.CanNextPage,Mode=OneWay}" FontWeight="Normal"/></StackPanel></Grid>
  </Grid>
 </UserControl>

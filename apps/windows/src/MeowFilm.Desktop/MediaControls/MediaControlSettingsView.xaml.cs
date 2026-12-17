@@ -220,11 +220,13 @@ public partial class MediaControlSettingsView : UserControl
         }
         catch (ArgumentException)
         {
-            NoticeOutlet.PostPersistent(windowRoot, "快捷键设置无效", settings);
+            if (DesktopVisual.IsVisible(this)) NoticeOutlet.Post(this, "快捷键设置无效", settings, level: "error");
+            else NoticeOutlet.PostPersistent(windowRoot, "快捷键设置无效", settings);
         }
         catch
         {
-            NoticeOutlet.PostPersistent(windowRoot, failureMessage, settings);
+            if (DesktopVisual.IsVisible(this)) NoticeOutlet.Post(this, failureMessage, settings, level: "error");
+            else NoticeOutlet.PostPersistent(windowRoot, failureMessage, settings);
         }
         if (subscribed) Refresh();
     }

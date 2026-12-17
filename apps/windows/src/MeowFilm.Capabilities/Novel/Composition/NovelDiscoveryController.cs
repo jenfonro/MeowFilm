@@ -128,6 +128,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         HomeState = CanExplore(source) ? NovelDiscoveryState.Idle : NovelDiscoveryState.Unavailable;
         if (resetScroll) view.ResetBrowseScroll();
         PublishBrowseProperties();
+        view.Present();
     }
 
     internal async Task SwitchExploreSourceAsync(NovelSource source, CancellationToken token)

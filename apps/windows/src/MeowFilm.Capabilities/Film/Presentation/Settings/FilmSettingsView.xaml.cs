@@ -4,10 +4,12 @@ using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Automation;
 using MeowFilm.Capabilities.Film.Rules;
 using MeowFilm.Desktop;
 using MeowFilm.Threading;
 using System.Collections.ObjectModel;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace MeowFilm.Capabilities;
 
@@ -78,6 +80,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         metadataLoaded = false;
         sourcesLoaded = false;
         panInterception = null;
+        playbackSettings?.InvalidateCache();
+        siteCleanSettings?.InvalidateCache();
         if (Active)
         {
             if (section == "pan") await panAccounts.ReloadAsync();
@@ -312,9 +316,9 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         return true;
     }
 
-    private readonly TextBox CatNameBox = new() { Header = "名称" };
-    private readonly TextBox CatUrlBox = new() { Header = "地址" };
-    private readonly ComboBox CatTypeBox = new() { Header = "类型", SelectedValuePath = "Tag" };
+    private readonly TextBox CatNameBox = new();
+    private readonly TextBox CatUrlBox = new();
+    private readonly ComboBox CatTypeBox = new() { SelectedValuePath = "Tag" };
     private readonly Button CatFileButton = new() { Content = "选择文件" };
     private readonly StackPanel CatUrlField = new();
     private readonly StackPanel CatFileField = new();
@@ -342,11 +346,12 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             CatTypeBox.Visibility = cat is null ? Visibility.Collapsed : Visibility.Visible;
             CatTypeBox.SelectionChanged += CatType_Changed;
             CatFileButton.Click += CatFile_Click;
-            CatUrlField.Children.Add(CatUrlBox);
+            CatUrlField.Children.Add(new TextBlock { Text = "地址" }); CatUrlBox.SetValue(AutomationProperties.NameProperty, "地址"); CatUrlField.Children.Add(CatUrlBox);
             CatFileField.Children.Add(new TextBlock { Text = "文件", Margin = new(0, 0, 0, 8) });
             CatFileField.Children.Add(CatFileButton);
             fields = new StackPanel { Spacing = 12 };
-            fields.Children.Add(CatNameBox); fields.Children.Add(CatTypeBox);
+            fields.Children.Add(new TextBlock { Text = "名称" }); CatNameBox.SetValue(AutomationProperties.NameProperty, "名称"); fields.Children.Add(CatNameBox);
+            if (cat is not null) { fields.Children.Add(new TextBlock { Text = "类型" }); CatTypeBox.SetValue(AutomationProperties.NameProperty, "类型"); fields.Children.Add(CatTypeBox); }
             fields.Children.Add(CatUrlField); fields.Children.Add(CatFileField);
             UpdateCatInput();
         }
@@ -780,9 +785,9 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (!Active || section != "pan-routing" || !CanEditPanInterception || sender is not CheckBox { Tag: string provider } control) return;
         bool enabled = control.IsChecked == true;
-        await RunSourcesAsync(async token =>
-            ReplacePanInterception(await sources.SavePanInterceptionAsync(provider, enabled, token)));
-        if (panInterception is not null) ReplacePanInterception(panInterception);
+        var previous = panInterception is not null && panInterception.TryGetValue(provider, out var value) && value;
+        try { await RunSourcesAsync(async token => ReplacePanInterception(await sources.SavePanInterceptionAsync(provider, enabled, token))); }
+        finally { if (panInterception is not null) ReplacePanInterception(panInterception); else control.IsChecked = previous; }
     }
 
     private Task LoadSourcesAsync() => RunSourcesAsync(async token =>
@@ -795,6 +800,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (!Active || SourcesBusy) return;
         using var operation = new CancellationTokenSource();
+        bool loading = !sourcesLoaded;
         sourcesBusy = true; sourcesFailed = false;
         SourceStateChanged();
         try
@@ -811,7 +817,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         {
             if (Active)
             {
-                sourcesFailed = true;
+                if (loading && !sourcesLoaded) sourcesFailed = true;
                 Notify("来源操作失败：" + error.Message);
             }
         }
@@ -884,6 +890,35 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         new("搜索启用", new(1, GridUnitType.Star), 68),
         new("操作", new(1, GridUnitType.Star), 148)];
 
+    private readonly HashSet<Grid> catRowGrids = [];
+    private readonly HashSet<Grid> videoRowGrids = [];
+    private void CatRow_Loaded(object sender, RoutedEventArgs e) { if (sender is Grid grid) { grid.Unloaded -= CatRow_Unloaded; grid.Unloaded += CatRow_Unloaded; catRowGrids.Add(grid); SyncRow(grid, CatsList, CatColumns); } }
+    private void VideoRow_Loaded(object sender, RoutedEventArgs e) { if (sender is Grid grid) { grid.Unloaded -= VideoRow_Unloaded; grid.Unloaded += VideoRow_Unloaded; videoRowGrids.Add(grid); SyncRow(grid, VideosList, VideoColumns); } }
+    private void CatRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) catRowGrids.Remove(grid); }
+    private void VideoRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) videoRowGrids.Remove(grid); }
+    private void SourceList_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var list = (ManagementList)sender;
+        var definitions = list == CatsList ? CatColumns : VideoColumns;
+        var grids = list == CatsList ? catRowGrids : videoRowGrids;
+        bool wide = e.NewSize.Width >= 720;
+        list.SetColumns(wide ? definitions : definitions.Select(column => column with
+        {
+            Width = new GridLength(1, GridUnitType.Star), MinWidth = 0
+        }).ToArray());
+        foreach (var grid in grids.ToArray()) SyncRow(grid, list, definitions);
+    }
+    private static void SyncRow(Grid grid, ManagementList list, ManagementColumn[] definitions)
+    {
+        bool wide = list.ActualWidth >= 720;
+        for (int i = 0; i < grid.ColumnDefinitions.Count; i++)
+        {
+            var column = grid.ColumnDefinitions[i];
+            column.Width = wide ? definitions[i].Width : new GridLength(1, GridUnitType.Star);
+            column.MinWidth = wide ? definitions[i].MinWidth : 0;
+        }
+    }
+
     private void ConfigureSourceLists()
     {
         CatsList.ShowToolbar = VideosList.ShowToolbar = false;
@@ -929,8 +964,11 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
 
     private async void VideoAggregate_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleMenuFlyoutItem { Tag: FilmSourceKey key } && VideoRows.FirstOrDefault(row => row.Source.Key == key) is { } row)
+        if (sender is ToggleMenuFlyoutItem item && item.Tag is FilmSourceKey key && VideoRows.FirstOrDefault(row => row.Source.Key == key) is { } row)
+        {
             await SetAggregateImagesAsync(row);
+            item.IsChecked = VideoRows.FirstOrDefault(r => r.Source.Key == key)?.AggregateImages ?? row.AggregateImages;
+        }
     }
 
     private bool CurrentCat(FrameworkElement element, FilmSettingsCatRow row) =>

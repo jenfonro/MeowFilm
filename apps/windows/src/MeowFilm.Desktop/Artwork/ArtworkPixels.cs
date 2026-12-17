@@ -395,7 +395,7 @@ internal sealed unsafe class CompositionGraphicsHost
             catch (ArtworkException) { }
         }
         foreach (var img in activeImages)
-            img.Restart();
+            img.Restart(force: true);
     }
 
     private void ReleaseNativeDevices()

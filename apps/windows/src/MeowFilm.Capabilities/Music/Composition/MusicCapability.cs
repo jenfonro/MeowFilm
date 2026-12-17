@@ -70,6 +70,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         optionalReads = new(Application.Catalog, Application.Accounts, this);
         Playback.OpenDetail = OpenPlayerDetailAsync; Playback.OpenQueue = OpenPlayQueueAsync;
         Playback.MediaShortcut = ExecuteMediaShortcutAsync; Playback.AdvanceRecommendation = recommendations.AdvanceAsync;
+        Playback.RetireRecommendationContinue = recommendations.RetireContinueAsync;
         Playback.Selected += (entry, song) => Application.Feedback.Select(new(entry.EntryId, song, entry.Context)
         { Recommendation = recommendations.GetFeedback(entry.EntryId) is { } feedback ? new(feedback, () => recommendations.GetFeedback(entry.EntryId) == feedback) : null });
         Playback.Sampled += (entry, pos, duration, playing, rate, mode) =>
@@ -126,13 +127,13 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
     public event EventHandler<DesktopGlobalSurfaceRequestEventArgs>? GlobalSurfaceRequested;
     private void Notify(string message) => NoticeOutlet.Post(Presentation.ResolveModalAnchor(MusicModalAnchor.Active), message, this);
-    private void Report(Exception error) => _ = dispatcher.EnqueueAsync(() => { LastPlaybackError = MusicErrors.ErrorCode(error); Notify(MusicErrors.ErrorText(error)); });
+    private void Report(Exception error) => _ = dispatcher.EnqueueAsync(() => { if (error is OperationCanceledException) return; LastPlaybackError = MusicErrors.ErrorCode(error); Notify(MusicErrors.ErrorText(error)); });
     private void TrackChange(Func<Task> action)
     {
         if (stopping) return;
         var task = action(); changes.Add(task);
         _ = Observe();
-        async Task Observe() { try { await task; } catch (Exception error) { Report(error); } finally { changes.Remove(task); } }
+        async Task Observe() { try { await task; } catch (OperationCanceledException) { } catch (Exception error) { Report(error); } finally { changes.Remove(task); } }
     }
     private void AccountChanged(string platform) => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
     {
@@ -161,7 +162,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         chorus = await chorus.GetStatsAsync(token), homeSnapshot = await homeSnapshots.GetStatsAsync(token),
         application = await Application.GetCacheStatsAsync(token)
     };
-    public async Task RunAsync(Func<Task> action) { try { await action(); } catch (Exception error) { Report(error); } }
+    public async Task RunAsync(Func<Task> action) { try { await action(); } catch (OperationCanceledException) { } catch (Exception error) { Report(error); } }
     public string OperationErrorText(Exception error) => MusicErrors.ErrorText(error);
     public Task PrepareStartupAsync(CancellationToken token = default) => Task.CompletedTask;
     public FrameworkElement GetGlobalSurface(DesktopGlobalSurface surface)
@@ -217,6 +218,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         Preferences.ImportDesktopLyricsTransferJsonAsync(block, ct);
     public async Task ImportTransferJsonAsync(JsonElement musicBlock, CancellationToken ct = default)
     {
+        if (Playback.OwnsCurrent) await Playback.StopAsync();
         if (SettingsTransferJson.TryGetArray(musicBlock, "accounts", out var accounts))
             await Application.Accounts.ImportOfflineEntriesAsync(accounts, ct);
         await Preferences.ImportMusicPreferencesTransferJsonAsync(musicBlock, ct);
@@ -230,7 +232,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         if (SettingsTransferJson.TryGetArray(musicBlock, "scripts", out var scripts)) await Application.Scripts.ImportNetworkTransferJsonAsync(scripts, ct);
     }
     public async Task RefreshSettingsAfterImportAsync(CancellationToken token = default)
-    { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Playback.InitializeAsync(); }
+    { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Settings.Sources.RefreshAsync(); await Settings.ReloadExclusionsAsync(); await Accounts.ReadAccountsAsync(); if (Accounts.LibrarySync.IsActive) await Accounts.LibrarySync.RefreshStatusAsync(); await Playback.InitializeAsync(); }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {

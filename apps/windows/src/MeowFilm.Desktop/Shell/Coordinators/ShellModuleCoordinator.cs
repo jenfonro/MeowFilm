@@ -65,7 +65,7 @@ internal sealed class ShellModuleCoordinator
                 EventHandler handler = (_, _) => _shell.QueueUi(() =>
                 {
                     if (!_shell.IsClosing && ReferenceEquals(_current, session) && CurrentPage is null)
-                        _shell.RunUiAction(OpenSettingsAsync);
+                        _shell.RunUiAction(() => EnterModuleSettingsAsync(session));
                 });
                 sidebar.SettingsRequested += handler;
                 _sidebarSubscriptions.Add((sidebar, handler));

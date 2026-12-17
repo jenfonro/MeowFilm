@@ -44,7 +44,13 @@ public abstract class MusicContentController : INotifyPropertyChanged, IAsyncDis
     protected MusicContentController(OwnerDispatcher dispatcher) => Dispatcher = dispatcher;
     protected void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
     protected void NotifyAll() => Changed("");
-    public void ReportUiError(Exception error) { Status = MusicErrors.ErrorText(error); Changed(nameof(Status)); }
+    private static readonly ConditionalWeakTable<Exception, object> ReportedErrors = new();
+    public void ReportUiError(Exception error)
+    {
+        if (error is OperationCanceledException || !ReportedErrors.TryAdd(error, new object())) return;
+        Status = MusicErrors.ErrorText(error);
+        Changed(nameof(Status));
+    }
     protected void ClearStatus() { if (Status.Length == 0) return; Status = ""; Changed(nameof(Status)); }
     public virtual void Activate() { IsActive = true; Changed(nameof(IsActive)); }
     public virtual void Deactivate() { IsActive = false; Changed(nameof(IsActive)); }

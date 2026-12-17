@@ -154,6 +154,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             PurchaseButton.Visibility = module.Session is { Chapter: { IsVip: true, IsPay: false } } session &&
                 module.Sources.Sources.Any(s => s.InstallationId == session.Book.InstallationId && s.Enabled && s.Actions.Contains("payAction")) ? Visibility.Visible : Visibility.Collapsed;
             surface.Present(module.Session!, module.Library.ReadingAppearance);
+            if (renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session))
+                _ = surface.Focus(FocusState.Programmatic);
             surface.ResumeImages();
             PageStatusText.Text = surface.PageStatus;
             if (renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session))
@@ -226,7 +228,11 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         else PauseReading();
     }
     private void Purchase_Click(object sender, RoutedEventArgs e) => module.RunUi(PurchaseAsync);
-    private void HideControls_Click(object sender, RoutedEventArgs e) => ReaderControls.Visibility = Visibility.Collapsed;
+    private void HideControls_Click(object sender, RoutedEventArgs e)
+    {
+        ReaderControls.Visibility = Visibility.Collapsed;
+        _ = surface.Focus(FocusState.Programmatic);
+    }
     private void ProgressSlider_KeyUp(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End)

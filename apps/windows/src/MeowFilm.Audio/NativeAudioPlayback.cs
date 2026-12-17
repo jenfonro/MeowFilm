@@ -25,6 +25,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     private volatile bool _devicePaused;
     private volatile bool _hasMedia;
     private volatile bool _isPlaying;
+    private volatile bool _isReconfiguring;
     private volatile bool _isBuffering;
     private volatile string? _identity;
     private volatile string? _lastErrorCode;
@@ -55,6 +56,8 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     public string Title => _title;
     public bool HasMedia => _hasMedia;
     public bool IsPlaying => _isPlaying;
+    public bool IsReconfiguring => _isReconfiguring;
+    public bool IsClockAdvancing => _isPlaying && !_isReconfiguring && !_isBuffering;
     public bool IsBuffering => _isBuffering;
     public bool CanSeek => Volatile.Read(ref _session)?.Decoder.CanSeek == true;
     public double Rate => Volatile.Read(ref _rate);
@@ -69,6 +72,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     {
         get
         {
+            if (_isReconfiguring) return Volatile.Read(ref _stoppedPosition);
             var active = Volatile.Read(ref _session);
             if (active?.Output is { } output)
             {
@@ -124,6 +128,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     {
         ThrowIfDisposed();
         _pauseRequested = true;
+        _isReconfiguring = false;
         _devicePaused = false;
         if (_session?.Output is { } output)
         {
@@ -207,7 +212,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         candidate.Lifetime.Token.ThrowIfCancellationRequested();
 
         var donor = _session;
-        double handoffPosition = PositionSeconds;
+        double handoffPosition = donor is null ? Volatile.Read(ref _stoppedPosition) : PositionSeconds;
         if (handoffPosition > 0 && !candidate.Decoder.CanSeek)
             throw new PlaybackException(PlaybackError.NotSeekable);
 
@@ -268,6 +273,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     {
         _disposed = true;
         _isPlaying = false;
+        _isReconfiguring = false;
         _isBuffering = false;
 
         _authority?.Cancel();
@@ -384,7 +390,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     {
         ThrowIfDisposed();
         token.ThrowIfCancellationRequested();
-        if (_authority is null || _identity is null)
+        if (_identity is null || _authority is not { IsCancellationRequested: false })
             throw new PlaybackException(PlaybackError.CommandFailed);
         await DiscardPreparedCoreAsync().ConfigureAwait(false);
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _authority.Token);
@@ -415,6 +421,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         if (!target.Decoder.CanSeek)
             throw new PlaybackException(PlaybackError.NotSeekable);
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token, target.Lifetime.Token);
+        bool wasPlaying = _isPlaying && !_pauseRequested;
         try
         {
             operation.Token.ThrowIfCancellationRequested();
@@ -422,8 +429,8 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 throw new PlaybackException(PlaybackError.CommandFailed);
 
             double holdPosition = reason == "seek" ? seconds : PositionSeconds;
+            _isReconfiguring = wasPlaying;
             Volatile.Write(ref _stoppedPosition, holdPosition);
-            _isPlaying = false;
             _isBuffering = false;
             RaiseStateChanged();
 
@@ -431,7 +438,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 configured: () =>
                 {
                     operation.Token.ThrowIfCancellationRequested();
-
                     Volatile.Write(ref _rate, requestedRate);
                     Volatile.Write(ref _basePosition, target.BasePosition);
                     Volatile.Write(ref _stoppedPosition, target.BasePosition);
@@ -450,6 +456,12 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 if (!_disposed) PublishFailure(error);
             }
             throw;
+        }
+        finally
+        {
+            _isReconfiguring = false;
+            if (_session?.Output is null || _pauseRequested) _isPlaying = false;
+            RaiseStateChanged();
         }
     }
 
@@ -474,10 +486,14 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             configured?.Invoke();
             if (start) await StartOutputAsync(target, token).ConfigureAwait(false);
             else RaiseStateChanged();
+            if (_pauseRequested || _isPlaying && ReferenceEquals(target, _session) && target.Output is not null)
+            { _isReconfiguring = false; RaiseStateChanged(); }
         }
         catch (PlaybackException error) when (markDeviceUnavailable && error.Code == PlaybackError.AudioDeviceUnavailable &&
             ReferenceEquals(target, _session) && !_disposed)
         {
+            _isReconfiguring = false;
+            _isPlaying = false;
             _devicePaused = !_pauseRequested;
             _lastErrorCode = PlaybackError.AudioDeviceUnavailable;
             RaiseStateChanged();
@@ -525,7 +541,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         {
             if (ReferenceEquals(_session, target) && ReferenceEquals(target.Output, output))
             {
-                bool next = state && _isPlaying;
+                bool next = state && _isPlaying && !_isReconfiguring;
                 if (_isBuffering != next)
                 {
                     _isBuffering = next;
@@ -655,6 +671,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         }
         catch (PlaybackException ex) when (ex.Code == PlaybackError.AudioDeviceUnavailable)
         {
+            _isReconfiguring = false;
             _devicePaused = shouldResume;
             _isPlaying = false;
             _isBuffering = false;
@@ -727,10 +744,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         if (DebugLog.IsEnabled)
             DebugLog.Error(DebugCategories.MusicPlayback, "audiokernel", "playback.error",
                 new { identity = _identity, title = _title, code = _lastErrorCode }, error: error);
-        if (_lastErrorCode == PlaybackError.ReadRevoked)
-        {
-            RevokeAuthority();
-        }
+        if (_lastErrorCode == PlaybackError.ReadRevoked) _ = RetireSessionAsync();
         RaiseStateChanged();
         Failed?.Invoke(this, EventArgs.Empty);
     }
@@ -747,6 +761,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     private async Task StopCoreAsync()
     {
+        _isReconfiguring = false;
         if (_disposed) return;
         _devicePaused = false;
         RevokeAuthority();
@@ -770,6 +785,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     private async Task RetireSessionAsync()
     {
+        _isReconfiguring = false;
         var old = _session;
         _session = null;
         _isPlaying = false;

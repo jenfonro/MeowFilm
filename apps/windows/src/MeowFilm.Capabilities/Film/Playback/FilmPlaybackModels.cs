@@ -457,7 +457,11 @@ internal sealed record FilmPlayerCurrent(
     string EpisodeLabel,
     string SourceLabel,
     string Quality,
-    string? Provider)
+    string? Provider,
+    string SiteLabel,
+    string LineLabel,
+    string Path,
+    string FileName)
 {
     internal static FilmPlayerCurrent? Read(JsonElement value)
     {
@@ -476,7 +480,9 @@ internal sealed record FilmPlayerCurrent(
             FilmJson.Text(value, "episodeLabel"),
             FilmJson.Text(value, "sourceLabel"),
             FilmJson.Text(value, "quality"),
-            FilmJson.Text(value, "provider") is { Length: > 0 } prov ? prov : null);
+            FilmJson.Text(value, "provider") is { Length: > 0 } prov ? prov : null,
+            FilmJson.Text(value, "siteLabel"), FilmJson.Text(value, "lineLabel"),
+            FilmJson.Text(value, "path"), FilmJson.Text(value, "fileName"));
     }
 }
 

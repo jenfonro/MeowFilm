@@ -25,6 +25,8 @@
 - 0.5–3.0 倍速中，1 倍完全旁路 `AVFilterGraph`，其余倍率经单次 `Reconfigure` 拆成两个参数为倍率平方根的 `atempo` 滤镜。换源在独立候选 decoder 上静默准备，`CommitHandoffAsync` 读取 donor 位置并直接 seek／prime，就绪后停止旧输出、原子交换会话并启动新输出；候选失败只释放候选。具体交接与恢复预算见[准备与交接](music-sources-playback.md#准备与交接)。
 - `AudioEndpointMonitor` 封装原生 `IMMDeviceEnumerator` + `IMMNotificationClient`（`eRender` + `eMultimedia`），在设备变更或拔插时向音频串行执行器投递通知并对比 `ActiveDeviceId` 就地重建 `AudioOutputSession`；全部输出设备移除时保留曲目并暂停上报 `MEDIA_AUDIO_DEVICE_UNAVAILABLE`。`audio.kernel` 调试租约按需实时采样输出状态与欠载统计。
 
+Seek 与倍速重配置期间，`IsPlaying` 保持逻辑播放状态，`IsReconfiguring` 表示输出暂时重建，`IsClockAdvancing` 仅在输出实际推进且不缓冲时为真；位置在重配置期间保持目标位置。共享模式 WASAPI 在 EOF 且环缓冲为空时停止提交新帧，待硬件 padding 自然排干后标记结束；最后一批帧以相同帧数调用 `GetBuffer` 与 `ReleaseBuffer`，不补尾部静音。
+
 ## 完整文件校验
 
 `MusicAudioFileCache` 的完整文件下载使用 `MeowFilm.Core.Media.NativeHttpMediaTransfer.CopyCompleteAsync`，独立实现 10 跳重定向透传规范化请求头、自适应清单 Content-Type 与前 512 字节嗅探拒绝、截短 `206` 续段与总长度一致性检查。

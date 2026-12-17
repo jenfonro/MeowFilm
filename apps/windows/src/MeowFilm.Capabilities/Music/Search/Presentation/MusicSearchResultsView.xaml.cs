@@ -16,15 +16,16 @@ public partial class MusicSearchResultsView : UserControl
 {
     public MusicSearchController Search { get; }
     private readonly MusicLibraryController library;
+    private readonly MusicPlaybackCoordinator playback;
     private readonly MusicCatalogSectionDisplayCollection overview = new(), playlists = new();
     private readonly MusicCatalogContext context;
     private bool loadingMore;
     private MenuFlyout? menu;
     private string lastTab = "overview";
     private FrameworkElement? hoveredSongRow;
-    internal MusicSearchResultsView(MusicSearchController search, MusicLibraryController library)
+    internal MusicSearchResultsView(MusicSearchController search, MusicLibraryController library, MusicPlaybackCoordinator playback)
     {
-        Search = search; this.library = library;
+        Search = search; this.library = library; this.playback = playback;
         context = new(library, search.OpenCardAsync, search.PlayCardAsync, search.AppendCardAsync,
             search.ReportUiError, _ => { }, More: section => search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs"));
         InitializeComponent();
@@ -32,8 +33,8 @@ public partial class MusicSearchResultsView : UserControl
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
-        Loaded += (_, _) => { Search.PropertyChanged += Changed; Search.PlaylistSections.CollectionChanged += PlaylistsChanged; Refresh(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; Search.PropertyChanged -= Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; menu?.Hide(); };
+        Loaded += (_, _) => { Search.PropertyChanged -= Changed; Search.PropertyChanged += Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; Search.PlaylistSections.CollectionChanged += PlaylistsChanged; playback.PropertyChanged -= PlaybackChanged; playback.PropertyChanged += PlaybackChanged; Refresh(); };
+        Unloaded += (_, _) => { if (IsLoaded) return; Search.PropertyChanged -= Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; playback.PropertyChanged -= PlaybackChanged; menu?.Hide(); };
         Refresh();
     }
     private void PlaylistsChanged(object? sender, NotifyCollectionChangedEventArgs args) => RefreshPlaylists();
@@ -47,6 +48,10 @@ public partial class MusicSearchResultsView : UserControl
     {
         if (args.PropertyName == nameof(MusicContentController.Status)) NoticeOutlet.Post(this, Search.Status, Search);
         if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(MusicSearchController.ActiveTab)) Refresh();
+    }
+    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) RefreshSongRows();
     }
     private void Refresh()
     {
@@ -93,8 +98,9 @@ public partial class MusicSearchResultsView : UserControl
             if (SongsList.ContainerFromIndex(index) is ListViewItem item && item.ContentTemplateRoot is FrameworkElement root)
             {
                 var song = item.Content as SongRow;
-                bool playing = song is not null && !string.IsNullOrEmpty(song.Id) && Search.PlaybackCurrentSongId == song.Id;
+                bool playing = song is not null && !string.IsNullOrEmpty(song.Id) && playback.CurrentSongId == song.Id;
                 if (root.FindName("SongTitle") is TextBlock title) title.Foreground = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, playing ? "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text");
+                AutomationProperties.SetItemStatus(item, playing ? "正在播放" : "");
                 bool visible = ReferenceEquals(hoveredSongRow, root) || item.IsSelected || root.FocusState != FocusState.Unfocused;
                 if (root.FindName("SongActions") is StackPanel actions) { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }
                 if (visible && song is not null && root.FindName("SongFavoriteButton") is FavoriteButton fav) _ = UpdateFavoriteAsync(item, song, fav);
