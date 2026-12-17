@@ -189,18 +189,18 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
 
         override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath,
                                 to destinationIndexPath: IndexPath) {
-            var snapshot = snapshot()
-            guard sourceIndexPath.section < snapshot.sectionIdentifiers.count,
+            var snap = snapshot()
+            guard sourceIndexPath.section < snap.sectionIdentifiers.count,
                   destinationIndexPath.section == sourceIndexPath.section,
                   sourceIndexPath.row < snapshot.itemIdentifiers(inSection: snapshot.sectionIdentifiers[sourceIndexPath.section]).count else { return }
-            let section = snapshot.sectionIdentifiers[sourceIndexPath.section]
-            var items = snapshot.itemIdentifiers(inSection: section)
+            let section = snap.sectionIdentifiers[sourceIndexPath.section]
+            var items = snap.itemIdentifiers(inSection: section)
             let item = items.remove(at: sourceIndexPath.row)
             let target = min(destinationIndexPath.row, items.count)
             items.insert(item, at: target)
-            snapshot.deleteItems(snapshot.itemIdentifiers(inSection: section))
-            snapshot.appendItems(items, toSection: section)
-            apply(snapshot, animatingDifferences: false)
+            snap.deleteItems(snap.itemIdentifiers(inSection: section))
+            snap.appendItems(items, toSection: section)
+            apply(snap, animatingDifferences: false)
             owner?.didMoveRow(from: sourceIndexPath, to: destinationIndexPath)
         }
     }
@@ -308,7 +308,8 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
             let hasTitle = section.title?.isEmpty == false
             return hadTitle != hasTitle ? section.id : nil
         }
-        if update.hasChanges {
+        let currentSnapshot = dataSource.snapshot()
+        if update.hasChanges || currentSnapshot.itemIdentifiers != update.snapshot.itemIdentifiers || currentSnapshot.sectionIdentifiers != update.snapshot.sectionIdentifiers {
             dataSource.apply(update.snapshot, animatingDifferences: animated)
         }
         if !headerTransitionSections.isEmpty {

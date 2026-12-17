@@ -70,10 +70,13 @@ final class MeowfilmSettingsTransfer: ObservableObject {
     }
 
     func runManagedImport(_ url: URL) -> Task<Void, Error> {
-        activeImportTask?.cancel()
+        if activeImportTask != nil || isBusy {
+            return Task { throw MeowfilmSettingsTransferError.busy }
+        }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             let bytes = try await ImportedFileReader.read(url)
+            defer { if self.activeImportTask?.isCancelled == false { self.activeImportTask = nil } }
             try await self.importData(bytes)
         }
         activeImportTask = task

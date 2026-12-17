@@ -82,12 +82,13 @@ final class PageFeedbackQueue {
     ) {
         guard let message, !message.isEmpty else {
             presentedErrorSources.removeValue(forKey: sourceKey)
+            clearNotice(key: "source:\(sourceKey)", presenter: presenter)
             return
         }
         let resolvedToken = token ?? AnyHashable(message)
         guard presentedErrorSources[sourceKey] != resolvedToken else { return }
         presentedErrorSources[sourceKey] = resolvedToken
-        enqueueError(message, sourceKey: sourceKey, retry: retry, acknowledged: acknowledged, presenter: presenter)
+        enqueueError(message, key: "source:\(sourceKey)", sourceKey: sourceKey, retry: retry, acknowledged: acknowledged, presenter: presenter)
     }
 
     func clearErrorSource(_ sourceKey: String) { presentedErrorSources.removeValue(forKey: sourceKey) }
@@ -99,6 +100,7 @@ final class PageFeedbackQueue {
 public final class PageNoticeBannerView: UIView, PageThemeable {
     private let label = UILabel()
     private let retryButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
     private var queue: [PageNoticeItem] = []
     private var current: PageNoticeItem?
     private var dismissTask: Task<Void, Never>?
@@ -133,8 +135,12 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         retryButton.setContentHuggingPriority(.required, for: .horizontal)
         retryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         retryButton.addAction(UIAction { [weak self] _ in self?.settle(runRetry: true) }, for: .touchUpInside)
+        closeButton.setImage(UIImage(systemName: "xmark")?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)), for: .normal)
+        closeButton.accessibilityLabel = "关闭"
+        closeButton.accessibilityIdentifier = "page.notice.close"
+        closeButton.addAction(UIAction { [weak self] _ in self?.settle(runRetry: false) }, for: .touchUpInside)
 
-        let row = UIStackView(arrangedSubviews: [label, retryButton])
+        let row = UIStackView(arrangedSubviews: [label, retryButton, closeButton])
         row.alignment = .center
         row.spacing = 10
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -163,6 +169,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         if !retryButton.isHidden, retryButton.bounds.insetBy(dx: -6, dy: -8).contains(convert(point, to: retryButton)) {
             return retryButton
         }
+        if closeButton.bounds.insetBy(dx: -8, dy: -8).contains(convert(point, to: closeButton)) { return closeButton }
         return self
     }
 
@@ -173,6 +180,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         layer.borderColor = UIColor(s.border).cgColor
         label.textColor = UIColor(s.ink)
         retryButton.configuration?.baseForegroundColor = UIColor(s.accent)
+        closeButton.tintColor = UIColor(s.muted)
     }
 
     public func enqueue(_ item: PageNoticeItem) {
@@ -182,6 +190,11 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         }
         if let index = queue.firstIndex(where: { $0.key == item.key }) {
             queue[index] = item
+            return
+        }
+        if let current, current.persistent, !item.persistent {
+            if !queue.contains(where: { $0.key == current.key }) { queue.append(current) }
+            present(item)
             return
         }
         queue.append(item)
