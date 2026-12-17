@@ -30,6 +30,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     }
 
     let model: MusicFeature
+    weak var router: (any MusicUIRouting)?
     let content: Content
     let table = UITableView(frame: .zero, style: .plain)
     lazy var detailHeader = MusicCollectionDetailHeaderView(themeProvider: themeProvider)
@@ -84,25 +85,26 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     convenience init(model: MusicFeature, page: MusicCollectionViewModel,
                      appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
                      router: any MusicUIRouting) {
-        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider)
+        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
     public convenience init(model: MusicFeature, collection: MusicPublicBrowseCollection,
                             appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
                             router: any MusicUIRouting) {
         let page = MusicPublicBrowseViewModel(catalog: model.services.catalog, songs: model.services.songs,
             accounts: model.accounts, preferences: model.services.preferences, request: .detail(collection))
-        self.init(model: model, content: .remote(collection, page), appearance: appearance, themeProvider: themeProvider)
+        self.init(model: model, content: .remote(collection, page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
     public convenience init(model: MusicFeature, recommendation request: MusicPublicBrowseRequest,
                             appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
                             router: any MusicUIRouting) {
         let page = MusicPublicBrowseViewModel(catalog: model.services.catalog, songs: model.services.songs,
             accounts: model.accounts, preferences: model.services.preferences, request: request)
-        self.init(model: model, content: .remote(nil, page), appearance: appearance, themeProvider: themeProvider)
+        self.init(model: model, content: .remote(nil, page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
     private init(model: MusicFeature, content: Content,
-                 appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+                 appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, router: any MusicUIRouting) {
         self.model = model
+        self.router = router
         self.content = content
         super.init(appearance: appearance, themeProvider: themeProvider)
     }

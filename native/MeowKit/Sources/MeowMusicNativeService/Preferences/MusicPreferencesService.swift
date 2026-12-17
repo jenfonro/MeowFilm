@@ -3,6 +3,7 @@ import Foundation
 import MeowJSON
 import MeowMusicPlatform
 import MeowStorage
+import Synchronization
 
 func ensurePlaybackSettingsRow(_ db: SQLiteConnection, scope: String) throws {
     let inserted = try db.execute("INSERT OR IGNORE INTO music_playback_settings(scope) VALUES(?)", [.text(scope)])
@@ -55,6 +56,10 @@ public final class MusicPreferencesService: Sendable {
     private let dataDatabase: SQLiteDatabase
     private let songs: MusicSongService
     private let scope: String
+    private let homeSourceInvalidation = Mutex<(@Sendable () async throws -> Void)?>(nil)
+    func setHomeSourceInvalidation(_ handler: (@Sendable () async throws -> Void)?) {
+        homeSourceInvalidation.withLock { $0 = handler }
+    }
     public init(dataDatabase: SQLiteDatabase, songs: MusicSongService, scope: String = "device") {
         self.dataDatabase = dataDatabase
         self.songs = songs
@@ -210,7 +215,17 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func selectHomeSource(_ platform: MusicPlatformID, ifRevision: Int) async throws -> MusicHomeSourceSelection {
-        try await dataDatabase.transaction { [self] db in try applyHomeSelection(db, platform: platform, ifRevision: ifRevision) }
+        let (value, changed) = try await dataDatabase.transaction { [self] db -> (MusicHomeSourceSelection, Bool) in
+            let existing = try readHomeSelection(db)
+            guard existing.revision == ifRevision else { throw MusicServiceError.staleRevision }
+            guard existing.selected != platform else { return (existing, false) }
+            return (try applyHomeSelection(db, platform: platform, ifRevision: ifRevision), true)
+        }
+        if changed {
+            let invalidate = homeSourceInvalidation.withLock { $0 }
+            try await invalidate?()
+        }
+        return value
     }
 
     private func applyHomeSelection(_ db: SQLiteConnection, platform: MusicPlatformID, ifRevision: Int) throws -> MusicHomeSourceSelection {

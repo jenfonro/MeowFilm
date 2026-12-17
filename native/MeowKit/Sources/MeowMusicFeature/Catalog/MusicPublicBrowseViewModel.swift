@@ -151,6 +151,8 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         let dependency: MusicAccountPlatform?
         switch request {
         case .accountRecommendation(let value, _, _), .discovery(.daily(let value)): dependency = value
+        case .discovery(.home), .discovery(.channels): dependency = displayedHomeSource.flatMap { MusicAccountPlatform(rawValue: $0.selected.rawValue) }
+        case .discovery(.channel(let channel, _)): dependency = MusicAccountPlatform(rawValue: channel.platform.rawValue)
         case .homeAction(.songCollection, _): dependency = nil
         case .homeAction: dependency = .netease
         default: dependency = nil
@@ -386,11 +388,11 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
     public func observeHomeChanges() async {
         guard case .discovery = request else { return }
         let changes = await catalog.homeChanges()
-        for await _ in changes {
+        for await change in changes {
             guard !closed, !Task.isCancelled else { return }
             do {
                 let source = try await preferences.homeSourceSelection()
-                if isHome, displayedHomeSource == source {
+                if change == .updated, isHome, displayedHomeSource == source {
                     // A home read publishes its own cache receipt. It is already current.
                     continue
                 }

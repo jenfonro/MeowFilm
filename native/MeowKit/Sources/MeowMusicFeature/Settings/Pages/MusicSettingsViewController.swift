@@ -82,7 +82,13 @@ public final class MusicSettingsViewController: SettingsListViewController {
 
     func selectHomeSource(_ platform: MusicPlatformID) {
         guard isPageVisible else { return }
-        runPageTask { [self] in try await applyHomeSource(platform) }
+        runPageTask(onFinally: { [weak self] in self?.render() }) { [self] in
+            do { try await applyHomeSource(platform) }
+            catch {
+                selection = try? await model.services.preferences.homeSourceSelection()
+                throw error
+            }
+        }
     }
 
     func applyHomeSource(_ platform: MusicPlatformID) async throws {

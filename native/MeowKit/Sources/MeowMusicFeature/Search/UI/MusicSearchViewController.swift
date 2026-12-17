@@ -38,6 +38,7 @@ public final class MusicSearchViewController: SearchPageViewController,
     let discoveryPage: MusicSearchDiscoveryModel?
     private var historyExpanded = false
     private var applyingSnapshot = false, needsRender = false
+    private var isLayingOut = false
     private var renderedTheme: PageTheme?
     var renderedHistory: [String] = [], renderedSuggestions: [String] = []
     private var renderedExpanded = false
@@ -206,6 +207,17 @@ public final class MusicSearchViewController: SearchPageViewController,
         case .charts: return chartsCell.height(for: tableView.bounds.width)
         case nil: return 0
         }
+    }
+    public override func viewDidLayoutSubviews() {
+        isLayingOut = true
+        defer { isLayingOut = false }
+        super.viewDidLayoutSubviews()
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { if !isLayingOut { measureMemberDemand() } }
+    public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if !isLayingOut { measureMemberDemand() }
+        if cell === chartsCell { chartsCell.onScrollChanged = { [weak self] in self?.measureMemberDemand() } }
     }
 
 
@@ -385,7 +397,7 @@ public final class MusicSearchViewController: SearchPageViewController,
                 guard let self, !Task.isCancelled, self.isPageVisible, !self.playback.isClosed else { return }
                 try await self.queue.play(value.tracks, index: value.index)
             } catch {
-                guard let self, !Task.isCancelled, self.isPageVisible else { return }
+                guard let self, !Task.isCancelled, self.isPageVisible, (error as? MusicServiceError) != .cancelled else { return }
                 self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
             }
         }

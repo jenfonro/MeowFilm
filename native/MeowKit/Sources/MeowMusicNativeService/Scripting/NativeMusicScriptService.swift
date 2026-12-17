@@ -40,6 +40,7 @@ public actor NativeMusicScriptService {
     private var starting: Task<Void, Error>?
     private var closing: Task<Void, Error>?
     private var closed = false
+    private var onRemoved: (@Sendable (String) async throws -> Void)?
     private struct Work: Sendable {
         let cancel: @Sendable () -> Void
         let drain: @Sendable () async -> Void
@@ -77,6 +78,7 @@ public actor NativeMusicScriptService {
     public func close() async throws {
         if let closing { return try await closing.value }
         closed = true
+        onRemoved = nil
         starting?.cancel()
         let work = Array(pending.values)
         for item in work { item.cancel() }
@@ -179,9 +181,11 @@ public actor NativeMusicScriptService {
             return try Self.item(await service.row(enabled ? "sources.enable" : "sources.disable", ["installationId": .string(id)]))
         }
     }
+    public func setOnRemoved(_ handler: (@Sendable (String) async throws -> Void)?) { onRemoved = handler }
     public func removeScriptSource(_ id: String) async throws {
         try await perform { service in
             _ = try await service.call("sources.remove", ["installationId": .string(id)])
+            try await service.onRemoved?(id)
         }
     }
     public func scriptSourceDetail(_ id: String) async throws -> MusicScriptSourceDetail {
@@ -385,14 +389,12 @@ extension NativeMusicScriptService {
 
     }
     public func importTransferFields(_ scriptsArr: [Any]) async throws {
-        let existing = try await scriptSources()
-        for item in existing {
-            if Task.isCancelled { return }
-            try await removeScriptSource(item.id)
-        }
+        let existing = try await scriptSources().filter { if case .network = $0.origin { return true }; return false }
         var seenUrls = Set<String>()
+        var imported: [MusicScriptSourceItem] = []
+        do {
         for raw in scriptsArr {
-            if Task.isCancelled { return }
+            try Task.checkCancellation()
             guard let obj = JSONObject.dict(raw) else { continue }
             let urlText = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !urlText.isEmpty,
@@ -406,13 +408,19 @@ extension NativeMusicScriptService {
             }
             let enabled = JSONObject.bool(obj["enabled"]) ?? true
             let downloaded = try await downloadScriptSource(from: url)
+            imported.append(downloaded)
             if let desiredName, desiredName != downloaded.name {
-                _ = try await editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
+                imported[imported.count - 1] = try await editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
             }
-            if enabled != downloaded.enabled {
-                _ = try await setScriptSourceEnabled(downloaded.id, enabled: enabled)
+            if enabled != imported[imported.count - 1].enabled {
+                imported[imported.count - 1] = try await setScriptSourceEnabled(imported[imported.count - 1].id, enabled: enabled)
             }
         }
+        } catch {
+            for item in imported { _ = try? await removeScriptSource(item.id) }
+            throw error
+        }
+        for item in existing { try await removeScriptSource(item.id) }
 
     }
 }
