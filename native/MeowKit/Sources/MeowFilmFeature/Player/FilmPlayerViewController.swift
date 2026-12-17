@@ -528,19 +528,47 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private func updateInfoPanel() {
         let snapshot = model.snapshot
         let current = snapshot?.current
-        let values = [("名称", snapshot?.work.title ?? current?.title ?? ""), ("站源", current?.siteLabel ?? ""),
-                      ("网盘", current?.lineLabel ?? ""), ("路径", current?.path ?? ""), ("文件", current?.fileName ?? "")].filter { !$0.1.isEmpty }
-        guard values.elementsEqual(displayedInfo, by: { $0.0 == $1.0 && $0.1 == $1.1 }) else {
-            displayedInfo = values
-            infoRows.arrangedSubviews.forEach { infoRows.removeArrangedSubview($0); $0.removeFromSuperview() }
-            for (name, value) in values {
-                let label = UILabel(); label.text = name; label.font = .systemFont(ofSize: 12, weight: .regular); label.textColor = .lightGray
-                let text = UITextView(); text.text = value; text.font = .systemFont(ofSize: 15, weight: .regular); text.textColor = .white
-                text.backgroundColor = .clear; text.isEditable = false; text.isSelectable = true; text.isScrollEnabled = false
-                text.textContainerInset = .zero; text.textContainer.lineFragmentPadding = 0
-                let row = UIStackView(arrangedSubviews: [label, text]); row.axis = .vertical; row.spacing = 3; infoRows.addArrangedSubview(row)
+        let workTitle = snapshot?.work.title ?? ""
+        let titleText = workTitle.isEmpty ? (current?.title ?? "") : workTitle
+        let candidates: [(String, String)] = [
+            ("名称", titleText),
+            ("站源", current?.siteLabel ?? ""),
+            ("网盘", current?.lineLabel ?? ""),
+            ("路径", current?.path ?? ""),
+            ("文件", current?.fileName ?? ""),
+        ]
+        let values = candidates.filter { !$0.1.isEmpty }
+        if values.count == displayedInfo.count {
+            var identical = true
+            for index in values.indices {
+                if values[index].0 != displayedInfo[index].0 || values[index].1 != displayedInfo[index].1 {
+                    identical = false
+                    break
+                }
             }
-            return
+            if identical { return }
+        }
+        displayedInfo = values
+        infoRows.arrangedSubviews.forEach { infoRows.removeArrangedSubview($0); $0.removeFromSuperview() }
+        for (name, value) in values {
+            let label = UILabel()
+            label.text = name
+            label.font = .systemFont(ofSize: 12, weight: .regular)
+            label.textColor = .lightGray
+            let text = UITextView()
+            text.text = value
+            text.font = .systemFont(ofSize: 15, weight: .regular)
+            text.textColor = .white
+            text.backgroundColor = .clear
+            text.isEditable = false
+            text.isSelectable = true
+            text.isScrollEnabled = false
+            text.textContainerInset = .zero
+            text.textContainer.lineFragmentPadding = 0
+            let row = UIStackView(arrangedSubviews: [label, text])
+            row.axis = .vertical
+            row.spacing = 3
+            infoRows.addArrangedSubview(row)
         }
     }
     private func confirmBlock() {
