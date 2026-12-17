@@ -423,7 +423,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         )
     }
 
-    isolated deinit {
+    nonisolated deinit {
         MainActor.assumeIsolated {
             morphAnimator?.stopAnimation(true)
             morphAnimator = nil

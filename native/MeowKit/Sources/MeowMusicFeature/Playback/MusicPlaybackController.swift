@@ -28,6 +28,7 @@ public final class MusicPlaybackController: ObservableObject {
     let seekEvents = PassthroughSubject<Void, Never>()
     public private(set) var candidate: MusicPlaybackCandidate?
     public private(set) var nativeAttempt: PlayAttempt?
+    @Published public private(set) var activeAudioDelivery: MusicAudioDelivery?
     public private(set) var isClosed = false
     public private(set) var isClosing = false
     private let services: MusicNativeApplication
@@ -45,6 +46,7 @@ public final class MusicPlaybackController: ObservableObject {
     private var byteUpdates: Task<Void, Never>?
     private var wantsPlay = false
     private var automatic = false
+    private var streamSubscription: AnyCancellable?
 
     public init(services: MusicNativeApplication, queue: MusicQueueController,
                 sourceSession: MusicSourceSessionController, accounts: MusicAccountAccessStore,
@@ -55,6 +57,14 @@ public final class MusicPlaybackController: ObservableObject {
         self.accounts = accounts
         self.transport = transport
         feedback = MusicPlaybackFeedbackConsumer(service: services.feedback)
+        streamSubscription = transport.$activeAudioStreamInfo.sink { [weak self] stream in
+            guard let self, let stream, let candidate = self.candidate, self.nativeAttempt != nil else { return }
+            let duration = self.clock.duration ?? 0
+            guard let measured = MusicAudioQualityClassifier.apply(existing: candidate.delivery, stream: stream, totalBytes: nil, fallbackDuration: duration > 0 ? duration : nil) else { return }
+            self.activeAudioDelivery = measured
+            self.sourceSession.updateActiveAudioDelivery(measured)
+            Task { await self.services.playbackSession.recordMeasuredDelivery(attemptID: candidate.attemptId, delivery: measured) }
+        }
     }
 
     func bind(metadata: MusicMetadataController) { self.metadata = metadata }
@@ -64,7 +74,6 @@ public final class MusicPlaybackController: ObservableObject {
     public var activeResourceID: String? { candidate?.resourceId }
     public var activeOccurrenceID: String? { candidate?.occurrenceId }
     public var activeNativeAttemptID: UUID? { nativeAttempt?.id }
-    public var activeAudioDelivery: MusicAudioDelivery? { nativeAttempt == nil ? nil : candidate?.delivery }
     public var canNext: Bool { canNavigate && queue.previewID(.next) != nil }
     public var canPrevious: Bool { canNavigate && queue.previewID(.previous) != nil }
     var canNavigate: Bool {
@@ -80,8 +89,11 @@ public final class MusicPlaybackController: ObservableObject {
 
     func beginAdmission(_ value: MusicPlaybackCandidate) {
         candidate = value
+        activeAudioDelivery = value.delivery
         activeAttemptID = value.attemptId
         nativeAttempt = nil
+        activeAudioDelivery = nil
+        sourceSession.updateActiveAudioDelivery(nil)
         pendingResourceID = value.resourceId
         terminalAttemptID = nil
         phase = .preparing
@@ -99,6 +111,7 @@ public final class MusicPlaybackController: ObservableObject {
 
     func restoreAdmission(_ value: MusicPlaybackCandidate?, native: PlayAttempt?) {
         candidate = value
+        activeAudioDelivery = value.delivery
         activeAttemptID = value?.attemptId
         nativeAttempt = native
         pendingResourceID = nil
@@ -139,7 +152,6 @@ public final class MusicPlaybackController: ObservableObject {
 
     private func pause() {
         wantsPlay = false
-        control?.cancel()
         queue.cancelPendingPlayback()
         if !sourceSession.pausePending(), let nativeAttempt { transport.pause(attempt: nativeAttempt) }
         phase = .paused
@@ -195,8 +207,6 @@ public final class MusicPlaybackController: ObservableObject {
                           onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil,
                           onCompletion: (@MainActor () -> Void)? = nil) -> Bool {
         guard direction == .next ? canNext : canPrevious else { return false }
-        control?.cancel()
-        navigation?.cancel()
         let access = accounts.snapshots
         let identity = NSObject()
         navigationIdentity = identity
@@ -274,12 +284,12 @@ public final class MusicPlaybackController: ObservableObject {
         if [.stopped, .ended, .failed].contains(kind) { terminalAttemptID = candidate.attemptId }
         enqueue(fact, event: event)
         if kind == .stopped {
-            navigation?.cancel()
             queue.cancelPendingPlayback()
             nativeAttempt = nil
             pendingResourceID = nil
             sourceSession.cancelSelection()
-            control?.cancel()
+            activeAudioDelivery = nil
+            sourceSession.updateActiveAudioDelivery(nil)
             byteUpdates?.cancel()
         }
     }
@@ -345,6 +355,8 @@ public final class MusicPlaybackController: ObservableObject {
         feedback.invalidate(rejecting: rejecting, reason: reason)
         let old = nativeAttempt
         nativeAttempt = nil
+        activeAudioDelivery = nil
+        sourceSession.updateActiveAudioDelivery(nil)
         pendingResourceID = nil
         candidate = nil
         activeAttemptID = nil
@@ -368,14 +380,14 @@ public final class MusicPlaybackController: ObservableObject {
 
     public func stopForMediaHandoff() {
         wantsPlay = false
-        control?.cancel()
-        navigation?.cancel()
         navigation = nil
         queue.cancelPendingPlayback()
         sourceSession.cancelSelection()
         // Freeze the donor exit before dropping its native address; accepted facts retain their attempt.
         if let nativeAttempt { transport.stop(attempt: nativeAttempt) }
         nativeAttempt = nil
+        activeAudioDelivery = nil
+        sourceSession.updateActiveAudioDelivery(nil)
         pendingResourceID = nil
         phase = .idle
     }

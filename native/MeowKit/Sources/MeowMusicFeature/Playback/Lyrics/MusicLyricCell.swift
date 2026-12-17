@@ -323,7 +323,7 @@ private final class MusicTimedLyricView: UIView {
         }
     }
 
-    isolated deinit {
+    nonisolated deinit {
         boundaryTask?.cancel()
     }
 

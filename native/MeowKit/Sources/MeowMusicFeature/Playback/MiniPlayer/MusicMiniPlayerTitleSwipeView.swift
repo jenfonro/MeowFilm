@@ -101,7 +101,7 @@ final class MusicMiniPlayerTitleSwipeView: UIView {
         if window == nil { cancel() }
     }
 
-    isolated deinit {
+    nonisolated deinit {
         MainActor.assumeIsolated {
             animator?.stopAnimation(true)
             animator = nil

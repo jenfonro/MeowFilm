@@ -388,7 +388,7 @@ final class MusicPlaybackControlsView: UIView {
     private func updatePlayback() {
         let open = !presentation.playback.isClosed
         if scrubFence?.admits(presentation.fence, permitted: open) == false { cancelSeek() }
-        let playing = presentation.playback.phase == .playing
+        let playing = presentation.playback.phase == .playing || (presentation.playback.phase == .buffering && presentation.playback.wantsPlayback)
         let playKind: PageIcon.Kind = layout == .full
             ? (playing ? .playerPause : .playerPlay) : (playing ? .pause : .play)
         play.setImage(PageIcon.image(playKind, size: layout == .full ? 34 : 28),
