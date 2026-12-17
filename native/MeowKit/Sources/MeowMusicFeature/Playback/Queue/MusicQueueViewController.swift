@@ -239,6 +239,8 @@ public final class MusicQueueViewController: MusicPageViewController,
     public override func pageDidBecomeActive() { reconcileAccess() }
     public override func pageDidBecomeHidden() { reorder?.cancel(); sheet.cancelInteraction(); dragIntent = nil }
     public override func pageDidBecomeInactive() {
+        for card in histories.values { PageViewController.invalidatePages(in: card) }
+        histories.removeAll()
         reorder?.cancel()
         dragIntent = nil
         for card in histories.values { PageViewController.invalidatePages(in: card) }
@@ -617,11 +619,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         return card
     }
 
-    isolated deinit {
-        MainActor.assumeIsolated {
-            for card in histories.values { PageViewController.invalidatePages(in: card) }
-        }
-    }
+    nonisolated deinit {}
 }
 
 @MainActor

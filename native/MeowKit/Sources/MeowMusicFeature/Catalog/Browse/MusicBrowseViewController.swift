@@ -213,6 +213,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBrowseCell }) { cell.setDisplayVisible(false) }
         observationNeedsRestart = true
         observation?.cancel()
+        cancelObservationTask(key: "observeHome")
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) { cell.setActive(false) }
         page?.disappear()
         playbackOrigin = nil
@@ -289,8 +290,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                 }
                 if self?.isPageVisible == true { await page.restoreHomeIfNeeded() }
                 if self?.isPageVisible == true { await page.loadIfNeeded() }
-                guard !Task.isCancelled, self?.isPageActive == true else { return }
-                await page.observeHomeChanges()
             }
             observation = work
         } else if !observationNeedsRestart, !page.isLoading {
@@ -300,6 +299,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                 if self?.isPageVisible == true { await page.loadIfNeeded() }
             }
         }
+        runObservationTask(key: "observeHome") { await page.observeHomeChanges() }
         render()
         loadVisibleFMPreviews()
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) {
@@ -309,7 +309,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
 
     func resetFMPreviews() {
         guard !fmPreviews.isEmpty || !previewRequests.isEmpty || !previewTasks.isEmpty else { return }
-        for task in previewTasks.values { task.cancel() }
         fmPreviews.removeAll()
         previewRequests.removeAll()
         previewTasks = [:]

@@ -123,29 +123,23 @@ public final class MusicLibraryController: ObservableObject {
     public func saveNetworkPlaylist(_ collection: MusicPublicBrowseCollection) async throws {
         let permission = MusicQueueAuthorization()
         defer { permission.revoke() }
-        try await withTaskCancellationHandler {
-            try await change { _ = try await self.service.saveNetworkPlaylist(collection, intent: permission) }
-        } onCancel: { permission.revoke() }
+        try await change { _ = try await self.service.saveNetworkPlaylist(collection, intent: permission) }
     }
 
     public func removeNetworkPlaylist(_ collection: MusicCollection) async throws {
         let permission = MusicQueueAuthorization()
         defer { permission.revoke() }
-        try await withTaskCancellationHandler {
-            try await change { try await self.service.removeNetworkPlaylist(collection, intent: permission) }
-        } onCancel: { permission.revoke() }
+        try await change { try await self.service.removeNetworkPlaylist(collection, intent: permission) }
     }
 
     public func saveRemoteCollection(songs: [MusicSong], title: String,
                                       reference: MusicNetworkPlaylistReference?) async throws {
         let permission = MusicQueueAuthorization()
         defer { permission.revoke() }
-        try await withTaskCancellationHandler {
-            try await change {
-                _ = try await self.service.saveRemoteCollection(songs: songs, title: title,
-                    reference: reference, intent: permission)
-            }
-        } onCancel: { permission.revoke() }
+        try await change {
+            _ = try await self.service.saveRemoteCollection(songs: songs, title: title,
+                reference: reference, intent: permission)
+        }
     }
 
     public func tracks(in collection: MusicCollection) async throws -> [MusicSong] {
