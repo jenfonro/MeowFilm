@@ -110,9 +110,10 @@ public actor MusicOfficialAudioClient {
         try urlCache.clear(platform: platform)
         for (id, entry) in pending where !MusicDomainWork.runIDs.contains(id) { await entry.drain() }
     }
-    public func updateMeasuredDelivery(_ candidate: MusicPlaybackCandidate, delivery: MusicAudioDelivery) async {
-        guard let platform = MusicAccountPlatform(rawValue: candidate.resolvedSelection.siteId), let account = try? await accountSessions.acquireSession(platform: platform, authenticated: false), let scope = account.scope else { return }
-        try? urlCache.updateMeasured(scope: scope, platform: platform.rawValue, nativeID: candidate.resolvedSelection.sourceKey, quality: candidate.requestedQuality, delivery: delivery)
+    public func updateMeasuredDelivery(platform: MusicAccountPlatform, nativeID: String, quality: String, delivery: MusicAudioDelivery) async {
+        guard let account = try? await accountSessions.acquireSession(platform: platform, authenticated: false) else { return }
+        let scope = account.scope ?? "guest:" + platform.rawValue
+        try? urlCache.updateMeasured(scope: scope, platform: platform.rawValue, nativeID: nativeID, quality: quality, delivery: delivery)
     }
     public func debugCacheStats() throws -> DebugJSONValue { try urlCache.debugStats() }
     public func close() async {
