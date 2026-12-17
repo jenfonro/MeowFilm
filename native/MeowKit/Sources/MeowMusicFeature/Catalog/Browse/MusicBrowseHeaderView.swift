@@ -21,6 +21,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
     private var channelAction: (() -> Void)?
     private var headingHeight: CGFloat = 0
     private var leadingAvatars = false
+    private var isPlaying = false
 
     static func height(for section: MusicPublicBrowseSection, showsSectionPlayback: Bool = true) -> CGFloat {
         headingHeight(for: section, showsSectionPlayback: showsSectionPlayback) + (section.tabs.isEmpty ? 0 : 36)
@@ -60,14 +61,17 @@ final class MusicBrowseHeader: UICollectionReusableView {
         choiceAction = nil
         choices.menu = nil
         tabIDs.removeAll()
+        isPlaying = false
+        setPlaying(false)
 
     }
 
 
-    func configure(section: MusicPublicBrowseSection,
+    func configure(section: MusicPublicBrowseSection, isPlaying: Bool = false,
                    theme: PageTheme, images: MusicArtworkImages, showsSectionPlayback: Bool = true, onPlay: @escaping () -> Void,
                    onChannel: @escaping () -> Void, onChoice: @escaping (String) -> Void) {
         headingHeight = Self.headingHeight(for: section, showsSectionPlayback: showsSectionPlayback)
+        setPlaying(isPlaying)
         leadingAvatars = section.layout == .artistUpdates
         title.text = section.title
         title.textColor = UIColor(theme.ink)
@@ -120,6 +124,12 @@ final class MusicBrowseHeader: UICollectionReusableView {
         tabs.isHidden = section.tabs.isEmpty
         accessibilityIdentifier = "music.browse.heading.\(section.id)"
         setNeedsLayout()
+    }
+
+    func setPlaying(_ playing: Bool) {
+        isPlaying = playing
+        play.setImage(PageIcon.image(playing ? .pause : .play), for: .normal)
+        play.accessibilityLabel = playing ? "暂停" : "播放全部"
     }
 
     override func layoutSubviews() {

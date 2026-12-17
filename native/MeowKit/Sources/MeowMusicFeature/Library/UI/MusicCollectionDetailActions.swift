@@ -96,7 +96,7 @@ extension MusicCollectionViewController {
     func isCurrentRemoteCollection(_ page: MusicPublicBrowseViewModel) -> Bool {
         guard remoteFilter.isEmpty else { return false }
         if let reference = page.networkSaveCollection {
-            return model.queue.queueState.source?.sourceId == reference.nativeID
+            return MusicPlaybackMatch.matchesCollection(reference, queue: model.queue)
         }
         return model.queue.queueState.source?.sourceTitle == collectionTitle
     }
@@ -106,8 +106,9 @@ extension MusicCollectionViewController {
         let reference = page.networkSaveCollection.map { value in
             MusicNetworkPlaylistReference(platform: value.platform, remoteID: value.nativeID, creator: value.creator)
         }
+        let sourceType = page.networkSaveCollection.map { $0.kind == .album ? "album" : "playlist" } ?? "playlist"
         performRemote(page: page, operation: "播放歌曲") { [model] in
-            try await model.queue.playRemoteSongs(songs, title: self.collectionTitle ?? "歌单", reference: reference, index: index)
+            try await model.queue.playRemoteSongs(songs, title: self.collectionTitle ?? "歌单", reference: reference, index: index, sourceType: sourceType)
         }
     }
     func showSources(_ song: MusicSong) {

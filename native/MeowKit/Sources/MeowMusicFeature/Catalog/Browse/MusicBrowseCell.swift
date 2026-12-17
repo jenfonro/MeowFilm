@@ -23,6 +23,9 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let regularPlayImage = PageIcon.image(.play, size: 17)
     private let rankingPlayImage = PageIcon.image(.play, size: 23)
+    private let regularPauseImage = PageIcon.image(.pause, size: 17)
+    private let rankingPauseImage = PageIcon.image(.pause, size: 23)
+    private var isPlayingItem = false
     private var action: (() -> Void)?
     private var style = MusicPublicBrowseSection.Layout.list
     private var representedArtworkURL: URL?
@@ -118,6 +121,9 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         paletteTask = nil
 
         resetPressFeedback()
+        isPlayingItem = false
+        setPlaying(false)
+        setCurrentPreviewSongID(nil)
         setPlaybackLoading(nil, visible: false)
     }
 
@@ -180,7 +186,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         let loading: Bool
         if case .card? = playbackLoading { loading = visible && !play.isHidden }
         else { loading = false }
-        play.setImage(loading ? nil : style == .rankingStack ? rankingPlayImage : regularPlayImage, for: .normal)
+        play.setImage(loading ? nil : (style == .rankingStack ? (isPlayingItem ? rankingPauseImage : rankingPlayImage) : (isPlayingItem ? regularPauseImage : regularPlayImage)), for: .normal)
         play.isEnabled = !loading
         play.accessibilityValue = loading ? "加载中" : nil
         spinner.color = play.tintColor
@@ -191,6 +197,16 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
                 button.setPlaybackLoading(visible && !previews.isHidden && !button.isHidden && reference == button.reference)
             } else { button.setPlaybackLoading(false) }
         }
+    }
+
+    func setPlaying(_ playing: Bool) {
+        isPlayingItem = playing
+        play.setImage(style == .rankingStack ? (playing ? rankingPauseImage : rankingPlayImage) : (playing ? regularPauseImage : regularPlayImage), for: .normal)
+        play.accessibilityLabel = (playing ? "暂停" : "播放") + (title.text ?? "")
+    }
+    func setCurrentPreviewSongID(_ songID: String?) {
+        for button in previewButtons { button.setCurrent(button.reference?.id == songID, theme: currentTheme) }
+        for row in rankingRows { row.setCurrent(row.songID == songID, theme: currentTheme) }
     }
 
     private func applyPressFeedback() {
@@ -278,7 +294,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         }
         title.textColor = UIColor(theme.ink); subtitle.textColor = UIColor(theme.muted)
         preview.textColor = UIColor(theme.ink)
-        play.setImage(layout == .rankingStack ? rankingPlayImage : regularPlayImage, for: .normal)
+        play.setImage(layout == .rankingStack ? (isPlayingItem ? rankingPauseImage : rankingPlayImage) : (isPlayingItem ? regularPauseImage : regularPlayImage), for: .normal)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if layout == .rankingStack || layout == .artistUpdates {
             play.tintColor = UIColor.white.withAlphaComponent(0.9)
@@ -549,6 +565,7 @@ final class MusicBrowseRankingPreviewRow: UIView {
     private let rank = UILabel()
     private let song = UILabel()
     private let change = UILabel()
+    private(set) var songID: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -573,6 +590,7 @@ final class MusicBrowseRankingPreviewRow: UIView {
 
     func configure(_ entry: MusicPublicBrowseRanking.Entry?, fallbackRank: Int, theme: PageTheme) {
         guard let entry else {
+            songID = nil
             isHidden = true
             rank.text = nil
             song.attributedText = nil
@@ -582,6 +600,7 @@ final class MusicBrowseRankingPreviewRow: UIView {
             return
         }
         isHidden = false
+        songID = entry.id
         rank.text = String(entry.rank ?? fallbackRank)
         rank.textColor = UIColor(theme.ink)
         let copy = NSMutableAttributedString(string: entry.title, attributes: [
@@ -604,6 +623,9 @@ final class MusicBrowseRankingPreviewRow: UIView {
         accessibilityLabel = [rank.text ?? "", entry.title, entry.artist, movement?.label ?? ""]
             .filter { !$0.isEmpty }.joined(separator: "，")
         setNeedsLayout()
+    }
+    func setCurrent(_ current: Bool, theme: PageTheme) {
+        song.textColor = UIColor(current ? theme.accent : theme.ink)
     }
 
     override func layoutSubviews() {
@@ -689,6 +711,7 @@ final class MusicBrowsePreviewButton: UIButton {
         resetPressFeedback()
         action = nil
         reference = nil
+        setCurrent(false, theme: PageTheme())
         playbackLoading = false
         isHidden = true
         updatePlaybackLoading()
@@ -708,6 +731,7 @@ final class MusicBrowsePreviewButton: UIButton {
         spinner.accessibilityIdentifier = "music.browse.preview.loading.\(track.songID)"
         updatePlaybackLoading()
     }
+    func setCurrent(_ current: Bool, theme: PageTheme) { title.textColor = UIColor(current ? theme.accent : theme.ink) }
 
     func setPlaybackLoading(_ loading: Bool) {
         playbackLoading = loading
