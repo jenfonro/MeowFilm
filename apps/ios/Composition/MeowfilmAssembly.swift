@@ -96,7 +96,13 @@ final class MeowfilmAssembly: ObservableObject {
         guard let resources = await self?.resources else { throw FilmHomeError.runtimeUnavailable }
         return try await resources.scriptSession.connection()
     }]
-    lazy var filmHome = FilmHomeModel(sources: filmSources)
+    private var initializedFilmHome: FilmHomeModel?
+    var filmHome: FilmHomeModel {
+        if let initializedFilmHome { return initializedFilmHome }
+        let value = FilmHomeModel(sources: filmSources)
+        initializedFilmHome = value
+        return value
+    }
     private let filmHTTP = FilmHTTP()
     private var initializedFilmImages: ArtworkImages?
     var filmImages: ArtworkImages {
@@ -415,7 +421,7 @@ final class MeowfilmAssembly: ObservableObject {
             guard let self else { return }
             self.networkAccess.stop()
             self.music?.prepareForClose()
-            await self.filmHome?.close()
+            await self.initializedFilmHome?.close()
             await self.filmSettings?.close()
             await self.filmHistory?.close()
             await self.automaticSync?.close()

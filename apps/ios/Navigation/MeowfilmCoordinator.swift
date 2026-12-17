@@ -569,7 +569,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private func install(_ model: MusicFeature) {
         guard main == nil, !model.playback.isClosed else { return }
         let appearance = assembly.appearance
-        guard let filmHome = assembly.filmHome else { return }
+        let filmHome = assembly.filmHome
         let factories: [@MainActor () -> UIViewController] = [
             { [weak self] in
                 guard let self else { return UIViewController() }
