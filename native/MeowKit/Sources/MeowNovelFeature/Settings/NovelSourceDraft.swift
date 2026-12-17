@@ -215,7 +215,7 @@ enum NovelSourceFieldCatalog {
             .init(path: "ruleToc.chapterUrl", label: "章节 URL 规则（chapterUrl）", rows: 4, kind: .text),
             .init(path: "ruleToc.formatJs", label: "格式化规则(formatJs)", rows: 3, kind: .text),
             .init(path: "ruleToc.isVolume", label: "Volume 标识（isVolume）", rows: 1, kind: .text),
-            .init(path: "ruleToc.chapterInfo", label: "更新时间（ChapterInfo）", rows: 1, kind: .text),
+            .init(path: "ruleToc.updateTime", label: "更新时间（ChapterInfo）", rows: 1, kind: .text),
             .init(path: "ruleToc.isVip", label: "VIP 标识（isVip）", rows: 1, kind: .text),
             .init(path: "ruleToc.isPay", label: "购买标识（isPay）", rows: 1, kind: .text),
             .init(path: "ruleToc.nextTocUrl", label: "目录下一页规则（nextTocUrl）", rows: 1, kind: .text),
