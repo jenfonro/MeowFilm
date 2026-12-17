@@ -297,6 +297,7 @@ public final class MusicSourceSessionController: ObservableObject {
     private func installRecovery(_ candidate: MusicPlaybackCandidate, autoplay: Bool, own: [MusicAccountPlatform: MusicAccountSnapshot]?, occurrence: String?) async throws {
         guard let playback else { throw MusicServiceError.closed }
         let old = playback.nativeAttempt
+        let previous = playback.candidate
         let resource = try candidate.resource()
         let media: PlaybackPreparedReplacement
         if let old, transport.isCurrent(old) { media = try await transport.prepareReplacement(resource: resource, replacing: old) }
@@ -314,7 +315,7 @@ public final class MusicSourceSessionController: ObservableObject {
             observeAuthorization(candidate, native: native)
         } catch {
             media.cancel()
-            playback.restoreAdmission(playback.candidate, native: old)
+            playback.restoreAdmission(previous, native: old)
             await services.playbackSession.discardSource(attemptID: candidate.attemptId)
             throw error
         }
