@@ -679,7 +679,7 @@ final class MusicPlaybackControlsView: UIView {
             CATransaction.commit()
             return
         }
-        if scrubFence == nil {
+        if scrubFence == nil && !presentation.playback.transport.isSeeking {
             let maxDuration = Float(max(1, clock.duration ?? 0))
             if progress.maximumValue != maxDuration { progress.maximumValue = maxDuration }
             let nextValue = Float(max(0, min(clock.duration ?? 0, clock.position)))

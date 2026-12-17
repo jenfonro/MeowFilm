@@ -170,7 +170,7 @@ public final class MusicFMSettingsViewController: PageViewController {
                 self.selection = value
                 self.render()
             } catch {
-                if self.hasAccess { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+                if self.hasAccess, MusicServiceError.sanitized(error) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
             }
         }
     }
@@ -198,7 +198,8 @@ public final class MusicFMSettingsViewController: PageViewController {
                 self.onSelected()
                 self.close()
             } catch {
-                guard self.hasAccess, !Task.isCancelled else { return }
+                guard self.hasAccess, !Task.isCancelled,
+                      MusicServiceError.sanitized(error) != .cancelled else { return }
                 self.lastFailure = MusicServiceError.sanitized(error).localizedDescription
                 self.enqueueError(self.lastFailure)
             }

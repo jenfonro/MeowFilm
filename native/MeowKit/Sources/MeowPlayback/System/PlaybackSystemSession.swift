@@ -164,7 +164,7 @@ final class PlaybackSystemSession {
         rate: Float, canSeek: Bool,
         navigation: PlaybackNavigationRoutes, playPause: PlaybackPlayPauseRoute?,
         showsNowPlaying: Bool = true,
-        forceTimeSync: Bool = false
+        forceTimeSync: Bool = false, isSeeking: Bool = false
     ) {
         guard let attempt, attempt.id == generation,
               snapshot.owner == attempt.owner, snapshot.resourceID == attempt.resourceID,
@@ -176,6 +176,7 @@ final class PlaybackSystemSession {
         }
         updateNavigation(navigation)
         updatePlayPause(playPause)
+        if isSeeking { return }
         guard showsNowPlaying, let metadata else {
             cancelArtworkDecode()
             artworkData = nil; artwork = nil

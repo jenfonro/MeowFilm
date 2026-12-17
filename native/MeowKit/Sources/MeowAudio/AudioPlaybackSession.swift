@@ -51,10 +51,12 @@ public actor AudioPlaybackSession {
     private var anchorPosition: Double = 0
     private var engine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
-    private var varispeedNode: AVAudioUnitVarispeed?
+    private var timePitchNode: AVAudioUnitTimePitch?
     private var configObserver: NSObjectProtocol?
 
     private var decodeTask: Task<Void, Never>?
+    private var activeSeekTask: Task<Double, Error>?
+    private var seekResumeRate: Float?
     private var progressTask: Task<Void, Never>?
     private var isDecoding = false
     private var closed = false
@@ -152,6 +154,7 @@ public actor AudioPlaybackSession {
     }
 
     public func pause() {
+        seekResumeRate = nil
         guard isPlaying || rate != 0 else { return }
         let current = position
         confirmedPosition = current
@@ -172,9 +175,10 @@ public actor AudioPlaybackSession {
         guard requested.isFinite, (0.5...3).contains(requested) else {
             throw AudioCoreError.outputFailed
         }
-        varispeedNode?.rate = requested
+        timePitchNode?.rate = requested
         if isPlaying {
             rate = requested
+            seekResumeRate = requested
             stateContinuation.yield(.playing(rate: requested))
         }
     }
@@ -190,19 +194,41 @@ public actor AudioPlaybackSession {
     public func seek(to target: Double) async throws -> Double {
         try check()
         guard target.isFinite, target >= 0 else { throw AudioCoreError.seekFailed }
-        let wasPlaying = isPlaying
-        let activeRate = rate > 0 ? rate : 1.0
-        let previousPosition = confirmedPosition
+        let previous = activeSeekTask
+        if isPlaying { seekResumeRate = rate }
+        previous?.cancel()
+        decoder.interrupt()
+        let task = Task { [self] in
+            if let previous { _ = try? await previous.value }
+            try Task.checkCancellation()
+            return try await performSeek(to: target)
+        }
+        activeSeekTask = task
+        do {
+            let result = try await task.value
+            if activeSeekTask == task { activeSeekTask = nil }
+            return result
+        } catch {
+            if activeSeekTask == task { activeSeekTask = nil }
+            throw error
+        }
+    }
 
+    private func performSeek(to target: Double) async throws -> Double {
+        let activeRate = seekResumeRate ?? (rate > 0 ? rate : 1.0)
+        let shouldResume = seekResumeRate != nil
+        let previousPosition = confirmedPosition
         isPlaying = false
         ring.setPlaybackActive(false)
         stopProgressLoop()
         await cancelDecodeLoop()
 
         do {
+            engine?.pause()
             try await decoder.seek(to: target)
             try check()
             ring.reset()
+            timePitchNode?.reset()
             anchorPosition = target
             let filled = try await fillInitialBuffer()
             try check()
@@ -211,7 +237,7 @@ public actor AudioPlaybackSession {
             }
             confirmedPosition = anchorPosition
             progressContinuation.yield(confirmedPosition)
-            if wasPlaying {
+            if shouldResume {
                 if ring.isEOF && ring.availableReadFrames() == 0 {
                     finishAtEnd()
                 } else {
@@ -226,7 +252,7 @@ public actor AudioPlaybackSession {
             }
             return confirmedPosition
         } catch {
-            confirmedPosition = previousPosition
+            if !(error is CancellationError) { confirmedPosition = previousPosition }
             if error is CancellationError {
                 throw error
             }
@@ -245,6 +271,10 @@ public actor AudioPlaybackSession {
         ring.setPlaybackActive(false)
         stopProgressLoop()
         let task = Task { [self] in
+            activeSeekTask?.cancel()
+            decoder.interrupt()
+            if let activeSeekTask { _ = try? await activeSeekTask.value }
+            self.activeSeekTask = nil
             await cancelDecodeLoop()
             await teardownEngine()
             try await decoder.close()
@@ -300,7 +330,7 @@ public actor AudioPlaybackSession {
     }
 
     private func scheduleRefillIfNeeded() {
-        guard !closed, !isDecoding, !ring.isEOF,
+        guard !closed, activeSeekTask == nil, !isDecoding, !ring.isEOF,
               ring.availableReadFrames() < Self.highWaterFrames else { return }
         isDecoding = true
         decodeTask = Task { [weak self] in
@@ -403,7 +433,7 @@ public actor AudioPlaybackSession {
         if engine == nil {
             try buildEngine(rate: requestedRate)
         } else {
-            varispeedNode?.rate = requestedRate
+            timePitchNode?.rate = requestedRate
             engine?.mainMixerNode.outputVolume = volume
         }
         guard let engine else { throw AudioCoreError.outputFailed }
@@ -437,20 +467,21 @@ public actor AudioPlaybackSession {
             let result = ringRef.render(frameCount: Int(frameCount), leftOut: leftOut, rightOut: rightOut)
             if result.hitEnd {
                 wakeRef.or(data: WakeFlags.ended.rawValue)
-            } else if ringRef.availableReadFrames() < lowWater {
+            } else if (result.rendered > 0 || result.underrun) && !ringRef.isEOF && ringRef.availableReadFrames() < lowWater {
                 wakeRef.or(data: WakeFlags.refill.rawValue)
             }
             return noErr
         }
 
-        let varispeed = AVAudioUnitVarispeed()
-        varispeed.rate = requestedRate
+        let timePitch = AVAudioUnitTimePitch()
+        timePitch.rate = requestedRate
+        timePitch.pitch = 0
 
         let newEngine = AVAudioEngine()
         newEngine.attach(source)
-        newEngine.attach(varispeed)
-        newEngine.connect(source, to: varispeed, format: format)
-        newEngine.connect(varispeed, to: newEngine.mainMixerNode, format: format)
+        newEngine.attach(timePitch)
+        newEngine.connect(source, to: timePitch, format: format)
+        newEngine.connect(timePitch, to: newEngine.mainMixerNode, format: format)
         newEngine.mainMixerNode.outputVolume = volume
         newEngine.prepare()
 
@@ -464,7 +495,7 @@ public actor AudioPlaybackSession {
 
         self.engine = newEngine
         self.sourceNode = source
-        self.varispeedNode = varispeed
+        self.timePitchNode = timePitch
         self.configObserver = observer
     }
 
@@ -497,7 +528,7 @@ public actor AudioPlaybackSession {
         engine?.reset()
         engine = nil
         sourceNode = nil
-        varispeedNode = nil
+        timePitchNode = nil
     }
 }
 
@@ -596,8 +627,9 @@ private final class PlanarAudioRingBuffer: @unchecked Sendable {
         }
 
         let r = readIndex.load(ordering: .relaxed)
+        let eof = eofReached.load(ordering: .acquiring)
         let w = writeIndex.load(ordering: .acquiring)
-        let available = w - r
+        let available = max(0, w - r)
         let toCopy = min(frameCount, available)
 
         if toCopy > 0 {
@@ -621,8 +653,8 @@ private final class PlanarAudioRingBuffer: @unchecked Sendable {
             (leftOut + toCopy).initialize(repeating: 0, count: remaining)
             (rightOut + toCopy).initialize(repeating: 0, count: remaining)
 
-            if eofReached.load(ordering: .acquiring) && available == toCopy {
-                let firstEnd = !endNotified.exchange(true, ordering: .acquiring)
+            if eof && available == toCopy {
+                let firstEnd = !endNotified.exchange(true, ordering: .acquiringAndReleasing)
                 if firstEnd {
                     playbackActive.store(false, ordering: .releasing)
                 }
