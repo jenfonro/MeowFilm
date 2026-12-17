@@ -28,7 +28,7 @@ public actor AudioPlaybackSession {
     private static let decodeChunkFrames = 4_096
     private static let lowWaterFrames = 32_768
     private static let highWaterFrames = 98_304
-    private static let progressIntervalNanoseconds: UInt64 = 250_000_000
+    private static let progressIntervalNanoseconds: UInt64 = 50_000_000
 
     public nonisolated let stateEvents: AsyncStream<StateEvent>
     public nonisolated let progressEvents: AsyncStream<Double>
@@ -116,7 +116,8 @@ public actor AudioPlaybackSession {
         let filled = try await fillInitialBuffer()
         try check()
         guard filled > 0 else { throw AudioCoreError.invalidMedia }
-        information = info
+        let updated = try await decoder.currentInformation()
+        information = updated
         confirmedPosition = anchorPosition
         DebugRuntime.log(.musicPlayback, sub: "audio.kernel", event: "prepare.ok", level: .debug, data: .object([
             "position": .number(confirmedPosition),
@@ -124,9 +125,9 @@ public actor AudioPlaybackSession {
             "seekable": .bool(info.seekable),
             "bufferedFrames": .int(filled)
         ]))
-        stateContinuation.yield(.prepared(info))
+        stateContinuation.yield(.prepared(updated))
         progressContinuation.yield(confirmedPosition)
-        return info
+        return updated
     }
 
     public func play(rate requested: Float = 1.0) throws {

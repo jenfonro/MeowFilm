@@ -204,6 +204,10 @@ public final class AudioDecoder: @unchecked Sendable {
                      decodedSourceFrames: value.decoded_source_frames, isComplete: value.complete != 0, codec: codec, lossless: value.lossless != 0, bitDepth: Int(value.bit_depth), bitrate: value.bitrate)
     }
 
+    func currentInformation() async throws -> AudioStreamInformation {
+        try await run { try self.readInformation() }
+    }
+
     private func failure(_ code: Int32) -> Error {
         if code == -1 {
             _ = callbacks.takeFailure()
