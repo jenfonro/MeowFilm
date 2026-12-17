@@ -221,7 +221,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     }
 
     private var canBeginTitleSwipe: Bool {
-        form == .compact && morphAnimator == nil && window != nil && foreground &&
+        form == .compact && morphAnimator == nil && window != nil && foreground && !isHidden &&
             !presentation.isFullPlayerPresented && presentation.playback.canNavigate &&
             titleTransition.phase != .dragging && titleTransition.phase != .awaiting
     }
@@ -388,7 +388,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
 
 
     public func updateVisibility() {
-        let visible = window != nil && foreground && !presentation.isFullPlayerPresented
+        let visible = window != nil && foreground && !isHidden && !presentation.isFullPlayerPresented
         if !visible { cancelTitleSwipe() }
         controls.setRendering(visible)
     }
@@ -420,7 +420,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         cardBackground.apply(
             palette: palette,
             dark: isDark,
-            animated: foreground && window != nil && presentation.appearance.animatesPaletteChanges
+            animated: foreground && window != nil && !isHidden && presentation.appearance.animatesPaletteChanges
         )
     }
 

@@ -81,10 +81,7 @@ extension MusicFullPlayerView {
     func updateLyricClock(forceCalibrate: Bool = false) {
         updatePreviewControls()
         guard !applyingLyrics else { return }
-        if centerAfterSeekSample {
-            centerAfterSeekSample = false
-            followedLine = nil
-        }
+        if centerAfterSeekSample || presentation.playback.transport.isSeeking { return }
         let active = activeLine
         let visualActive = visualActiveLine
         let selected = lyricSelection.selected
@@ -207,10 +204,13 @@ extension MusicFullPlayerView {
     func confirmLyric() {
         guard let target = lyricSelection.target(lines: presentation.metadata.lyricLines, current: presentation.fence,
             permitted: !presentation.playback.isClosed, duration: presentation.playback.clock.duration) else { return }
+        centerAfterSeekSample = true
+        cancelLyricAutoReturn()
         _ = presentation.playback.seek(to: target)
     }
 
     func resumeLyricFollowing() {
+        cancelLyricAutoReturn()
         lyricSelection.cancel()
         followedLine = nil
         updateLyricClock()
@@ -223,6 +223,7 @@ extension MusicFullPlayerView {
     }
 
     func toggleLyrics() {
+        cancelLyricAutoReturn()
         lyricSelection.cancel()
         centerAfterSeekSample = false
         lyricExpanded.toggle()
