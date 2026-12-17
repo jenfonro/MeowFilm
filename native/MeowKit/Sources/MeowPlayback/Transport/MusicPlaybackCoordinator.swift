@@ -57,6 +57,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     public var hasActiveMusicInput: Bool { activeMedia != nil }
     public var hasMusicOutput: Bool { activeMedia?.session != nil }
     public var isMusicPrepared: Bool { activeMedia?.isReady == true }
+    public var isSeeking: Bool { core.state.outstandingSeek != nil }
 
     private let core: PlaybackCoordinatorCore
     private let driver = MusicAudioDriver()
@@ -215,7 +216,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             return prepared
         } catch {
             discardReplacement(prepared)
-            throw error
+            throw audioFailure(error)
         }
     }
 
@@ -241,7 +242,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             return prepared
         } catch {
             discardReplacement(prepared)
-            throw error
+            throw audioFailure(error)
         }
     }
 
@@ -269,7 +270,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             guard !prepared.committed, acceptsReplacement(prepared) else {
                 throw NativePlaybackError.preparationFailed
             }
-            try await prepared.seek(to: replacementPosition(prepared), deadline: deadline)
+            do { try await prepared.seek(to: replacementPosition(prepared), deadline: deadline) }
+            catch { throw audioFailure(error) }
             guard acceptsReplacement(prepared) else { throw NativePlaybackError.preparationFailed }
             let delta = abs(prepared.position - replacementPosition(prepared))
             if delta.isFinite, delta <= 0.25 { return }
@@ -355,13 +357,14 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             Task { await session.pause() }
         }
         isOutputPlaying = false; actualRate = 0
+        syncNowPlaying(forceTimeSync: true)
         publish()
         return true
     }
 
     @discardableResult
     public func resume(attempt: PlayAttempt? = nil, userInitiated: Bool = true) -> Bool {
-        core.resume(attempt: attempt, userInitiated: userInitiated, forceTimeSync: false)
+        core.resume(attempt: attempt, userInitiated: userInitiated, forceTimeSync: true)
     }
 
     @discardableResult
@@ -543,6 +546,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                 core.state.rateChanged(generation: token, rate: Double(rate), position: media.position)
                 core.state.transport(generation: token, state: .playing, rate: Double(rate))
             }
+            syncNowPlaying(forceTimeSync: true)
             publish()
         case .paused:
             isOutputPlaying = false; actualRate = 0
@@ -609,9 +613,10 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    guard let self, self.core.activeToken == token else { return }
+                    guard let self, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
                     self.core.state.failSeek(seek)
                     self.progressSubject.send(PlaybackProgress(position: self.core.state.position, duration: self.core.state.snapshot.duration))
+                    self.drivePlayback(token: token)
                     self.publish(forceTimeSync: true)
                 }
             }
@@ -673,6 +678,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     }
 
     private func audioFailure(_ error: Error) -> Error {
+        if error is CancellationError { return error }
         if let error = error as? PlaybackNetworkError { return error }
         if error as? AudioCoreError == .seekFailed { return NativePlaybackError.seekFailed }
         if error as? AudioCoreError == .outputFailed { return NativePlaybackError.outputFailed }

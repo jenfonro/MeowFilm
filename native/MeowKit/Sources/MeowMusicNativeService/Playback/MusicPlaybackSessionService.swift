@@ -330,6 +330,14 @@ public actor MusicPlaybackSessionService {
         if let attempt, attempt.selection.siteId == platform.rawValue, attempt.selection.installationId.hasPrefix(provider) { try cancel(attemptID: attempt.id) }
         try await officialAudio.revoke(platform: platform)
     }
+    public func revoke(scriptInstallationID id: String) throws {
+        for (attemptID, value) in prepared where value.source.resolvedSelection.installationId == id && value.file == nil {
+            discardSource(attemptID: attemptID)
+        }
+        if let active, active.source.resolvedSelection.installationId == id && active.file == nil {
+            try cancel(attemptID: active.source.attemptId)
+        }
+    }
     public func close() async throws {
         try cancel()
         closed = true
