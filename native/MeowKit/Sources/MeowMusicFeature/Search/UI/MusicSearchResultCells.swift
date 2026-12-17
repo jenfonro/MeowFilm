@@ -261,6 +261,7 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
         content.secondaryTextProperties.color = UIColor(theme.muted)
         content.directionalLayoutMargins = .zero
         copy.configuration = content
+        playPause.tintColor = UIColor(theme.accent)
         favorite.setImage(PageIcon.image(.heart, filled: liked, size: 20), for: .normal)
         favorite.tintColor = UIColor(liked ? theme.accent : theme.muted)
         append.setImage(PageIcon.image(.append, size: 20), for: .normal)

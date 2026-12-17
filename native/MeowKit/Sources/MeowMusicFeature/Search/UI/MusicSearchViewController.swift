@@ -383,7 +383,7 @@ public final class MusicSearchViewController: SearchPageViewController,
 
     private func play(chartID: String, nativeID: String?) {
         guard let chart = discoveryPage?.charts.first(where: { $0.id == chartID }) else { return }
-        if MusicPlaybackMatch.matchesCollection(chart, queue: queue) {
+        if nativeID == nil, MusicPlaybackMatch.matchesCollection(chart, queue: queue) {
             togglePlayback()
             return
         }

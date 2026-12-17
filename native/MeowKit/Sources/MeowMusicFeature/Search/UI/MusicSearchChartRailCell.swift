@@ -275,7 +275,6 @@ private final class MusicSearchChartCardView: UIView, PageThemeable {
         play.isHidden = !data.showsPlayButton
         playBackground.isHidden = play.isHidden
         play.isEnabled = data.showsPlayButton && data.state == .loaded && !orderedRows.isEmpty
-        play.accessibilityLabel = "播放" + data.title
         play.accessibilityLabel = (data.isPlaying ? "暂停" : "播放") + data.title
         empty.text = data.rowsAreMusic ? "暂无榜单歌曲" : "暂无热搜关键词"
         empty.isHidden = data.state != .loaded || !orderedRows.isEmpty

@@ -41,7 +41,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 `MeowfilmLaunchController` 先完成用户数据清除的冷启动屏障，SQLite 尚未打开时由 `MeowfilmLaunchViewController` 展示等待或错误／重启确认，不提供设置入口。屏障成功后创建 `MeowfilmAssembly`，复用同一启动视图进入本地与运行器准备阶段，此时可以打开并保留设置栈。
 
-装配并发等待本地音乐／账号基线与 `RuntimeSession.connection()` 首次九模块 `/v1/describe` 校验结算。数据库基线失败停留在错误阻断态；数据库正常时，无论运行器成功或失败都安装五主栏。冷启动在实体设备上先由 MeowfilmAssembly 通过 MeowfilmNetworkAccessMonitor 等待无线数据权限；初始网络失败由 MeowfilmCoordinator 协调，并通过中性的 PageViewController.retryIfInitialNetworkFailed() 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与  在前台执行健康检查，并通过持久 AF_UNIX 监督通道原地 rebind；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
+装配并发等待本地音乐／账号基线与 `RuntimeSession.connection()` 首次九模块 `/v1/describe` 校验结算。数据库基线失败停留在错误阻断态；数据库正常时，无论运行器成功或失败都安装五主栏。冷启动在实体设备上先由 `MeowfilmAssembly` 通过 `MeowfilmNetworkAccessMonitor` 等待无线数据权限；初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
 
 原生音乐和账号服务准备本地账号、首页来源与展示快照后发布模型；不等待远端账号校验、首页 HTTP 或全部脚本装载完成。关闭后不再发布迟到模型。普通终止停止播放，不等待业务排空；同进程用户数据重置先持久记录请求并停止交互／新任务准入，再等待音乐、影视、小说、图片、Web、运行器与存储所有者实际关闭。排空成功后删除应用自有数据根，释放旧装配、页面、导航和缓存，在同一进程内建立新双库、业务 owner、运行器及根页面。任一步失败均阻断新装配，保留未完成重置请求；中断后的冷启动在开库前完成该请求。正常重置无需退出或手动重启应用。
 
@@ -59,7 +59,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 | `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
-| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
+| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与持久 `AF_UNIX` 监督通道（支持前台探活、原地 `rebind` 与单次会话重建）；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
 | `MeowMusicPlatform` | 唯一歌曲与领域值契约、平台客户端与目录解码、账号会话／交换、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
 | `MeowMusicNativeService` | `MusicNativeApplication` 装配按表直写的 Songs、Preferences、Library、Sync、Queue、History、Search 与 Catalog 服务／Store，以及 Recommendations、Playback、Feedback、Lyrics、Scripting | Contracts、Debug、JSON、Platform、Runtime、Storage |
 | `MeowMusicFeature` | `MusicFeature` 生命周期、曲库／队列／来源会话／播放／元数据窄控制器、UIKit 界面、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
@@ -143,7 +143,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 页面跳转由路由显式调用，不通过业务状态标志触发。
 - 上层呈现通过视图层级阻挡下层触摸。
 - 资源活跃、页面可见及浮层呈现时机分别管理；待处理的错误在页面稳定出现或导航／呈现转场完成后处理，不因此重新加载业务。
-- `PageViewController.enqueueError` / `enqueueNotice` / `syncErrorSource` 作为瞬时错误与状态提示唯一入口，以窗口顶部居中非阻塞下滑提示条呈现并自动收起消失（对当前展示中与队列中的同内容提示统一去重，不阻塞下层触摸或模态呈现；需要显式恢复的页面通过 `retry:` 在提示条右侧提供“重试”；持久状态错误通过 `syncErrorSource` 按源去重并随成功或重试自动复位）。页面根据实际呈现关系和呈现完成回执记录已接受的浮层身份，不只检查同步的 `presentingViewController`；`dismissPageModal` 以实际退出回执结算该次转场后调用业务动作，系统文件选择器等浮层正在自动退出时复用已有转场，不再次发起退出；已有转场被取消时保留浮层及 picker 身份，继续接收选择／取消，不执行业务动作；UIKit 已自动退出才触发的 action 仍可消费一次，已失效页面不再重试。
+- `PageViewController.enqueueError` / `enqueueNotice` / `syncErrorSource` 作为瞬时错误与状态提示唯一入口，以窗口顶部居中非阻塞下滑提示条呈现并自动收起消失（对当前展示中与队列中的同内容提示统一去重，仅承载纯文本提示与关闭按钮，不阻塞下层触摸或模态呈现；持久状态错误通过 `syncErrorSource` 按源去重并随成功或重试自动复位）。页面根据实际呈现关系和呈现完成回执记录已接受的浮层身份，不只检查同步的 `presentingViewController`；`dismissPageModal` 以实际退出回执结算该次转场后调用业务动作，系统文件选择器等浮层正在自动退出时复用已有转场，不再次发起退出；已有转场被取消时保留浮层及 picker 身份，继续接收选择／取消，不执行业务动作；UIKit 已自动退出才触发的 action 仍可消费一次，已失效页面不再重试。
 
 ## 页面加载与刷新
 

@@ -24,6 +24,7 @@ final class MeowfilmNetworkAccessMonitor {
     private var stopped = false
     private var initialCheckDone = false
     private var onStateUpdated: ((CTCellularDataRestrictedState) -> Void)?
+    private var activeWaitCancel: (() -> Void)?
     #endif
 
     init() {
@@ -60,11 +61,11 @@ final class MeowfilmNetworkAccessMonitor {
         }
 
         DebugRuntime.log(.lifecycle, sub: "network_access", event: "gate.probe_begin", data: .object([
-            "restrictedState": .int(cellularData.restrictedState.rawValue)
+            "restrictedState": .int(Int(cellularData.restrictedState.rawValue))
         ]))
         await runInitialPermissionProbe()
         DebugRuntime.log(.lifecycle, sub: "network_access", event: "gate.probe_settled", data: .object([
-            "restrictedState": .int(cellularData.restrictedState.rawValue)
+            "restrictedState": .int(Int(cellularData.restrictedState.rawValue))
         ]))
         #endif
     }
@@ -84,6 +85,9 @@ final class MeowfilmNetworkAccessMonitor {
             NotificationCenter.default.removeObserver(observer)
         }
         lifecycleObservers.removeAll()
+        let cancelWait = activeWaitCancel
+        activeWaitCancel = nil
+        cancelWait?()
         #endif
     }
 
@@ -116,45 +120,55 @@ final class MeowfilmNetworkAccessMonitor {
     }
 
     private func hasAvailableNetworkInterface() async -> Bool {
-        await withCheckedContinuation { continuation in
+        guard !stopped else { return false }
+        return await withCheckedContinuation { continuation in
             let monitor = NWPathMonitor()
             let state = SingleShotState()
             self.pathMonitor = monitor
             let finish: @MainActor (Bool) -> Void = { [weak self] available in
                 guard !state.settled else { return }
                 state.settled = true
+                state.timeoutTask?.cancel()
+                state.timeoutTask = nil
                 monitor.pathUpdateHandler = nil
                 monitor.cancel()
-                if self?.pathMonitor === monitor { self?.pathMonitor = nil }
+                if let self {
+                    if self.pathMonitor === monitor { self.pathMonitor = nil }
+                    self.activeWaitCancel = nil
+                }
                 continuation.resume(returning: available)
             }
+            self.activeWaitCancel = { finish(false) }
             monitor.pathUpdateHandler = { path in
                 let available = !path.availableInterfaces.isEmpty
                 Task { @MainActor in finish(available) }
             }
             monitor.start(queue: DispatchQueue(label: "meowfilm.network.access.path"))
-            Task { @MainActor [weak self] in
+            state.timeoutTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
-                guard self != nil else { return }
                 finish(true)
             }
         }
     }
 
     private func waitUntilApplicationActive() async {
-        guard UIApplication.shared.applicationState != .active else { return }
+        guard !stopped, UIApplication.shared.applicationState != .active else { return }
         await withCheckedContinuation { continuation in
             let state = SingleShotState()
             let finish: @MainActor () -> Void = { [weak self] in
                 guard !state.settled else { return }
                 state.settled = true
+                state.timeoutTask?.cancel()
+                state.timeoutTask = nil
                 if let token = state.token {
                     NotificationCenter.default.removeObserver(token)
                     self?.lifecycleObservers.removeAll { $0 === token }
                     state.token = nil
                 }
+                self?.activeWaitCancel = nil
                 continuation.resume()
             }
+            self.activeWaitCancel = { finish() }
             let token = NotificationCenter.default.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil,
@@ -164,7 +178,7 @@ final class MeowfilmNetworkAccessMonitor {
             }
             state.token = token
             lifecycleObservers.append(token)
-            Task { @MainActor in
+            state.timeoutTask = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 finish()
             }
@@ -172,32 +186,37 @@ final class MeowfilmNetworkAccessMonitor {
     }
 
     private func runInitialPermissionProbe() async {
+        guard !stopped else { return }
         await withCheckedContinuation { continuation in
             let state = SingleShotState()
             let finish: @MainActor () -> Void = { [weak self] in
                 guard !state.settled else { return }
                 state.settled = true
                 state.timeoutTask?.cancel()
+                state.timeoutTask = nil
                 state.graceTask?.cancel()
+                state.graceTask = nil
+                if let observer = state.resignObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    self?.lifecycleObservers.removeAll { $0 === observer }
+                    state.resignObserver = nil
+                }
+                if let observer = state.activeObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    self?.lifecycleObservers.removeAll { $0 === observer }
+                    state.activeObserver = nil
+                }
                 if let self {
                     self.onStateUpdated = nil
+                    self.activeWaitCancel = nil
                     self.probeTask?.cancel()
                     self.probeTask = nil
                     self.probeSession?.invalidateAndCancel()
                     self.probeSession = nil
-                    if let observer = state.resignObserver {
-                        NotificationCenter.default.removeObserver(observer)
-                        self.lifecycleObservers.removeAll { $0 === observer }
-                        state.resignObserver = nil
-                    }
-                    if let observer = state.activeObserver {
-                        NotificationCenter.default.removeObserver(observer)
-                        self.lifecycleObservers.removeAll { $0 === observer }
-                        state.activeObserver = nil
-                    }
                 }
                 continuation.resume()
             }
+            self.activeWaitCancel = { finish() }
 
             onStateUpdated = { restricted in
                 if restricted == .notRestricted { finish() }

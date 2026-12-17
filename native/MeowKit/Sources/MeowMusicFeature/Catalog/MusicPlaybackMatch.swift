@@ -1,4 +1,5 @@
 #if os(iOS)
+import MeowContracts
 import MeowMusicPlatform
 
 @MainActor

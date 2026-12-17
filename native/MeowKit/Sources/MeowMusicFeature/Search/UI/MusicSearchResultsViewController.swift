@@ -374,7 +374,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }
     }
     func updateVisiblePlayback() {
-        for (kind, page) in pages {
+        for (_, page) in pages {
             for path in page.table.indexPathsForVisibleRows ?? [] {
                 guard let cell = page.table.cellForRow(at: path) else { continue }
                 if case .song(let key)? = page.dataSource.itemIdentifier(for: path), let row = songRows[key], let songCell = cell as? MusicSearchSongCell {
@@ -425,10 +425,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         if MusicPlaybackMatch.matchesCollection(collection, queue: queue) {
             perform { try await self.playback.togglePlayback() }; return
         }
-        guard loadingPlaylistID == nil, !busy else { return }
+        guard loadingPlaylistID == nil, isPageVisible, !busy, !playback.isClosed else { return }
         loadingPlaylistID = collection.id
         updateVisiblePlayback()
-        perform {
+        let task = perform {
             defer {
                 self.loadingPlaylistID = nil
                 self.updateVisiblePlayback()
@@ -437,6 +437,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             try await self.queue.playRemoteSongs(tracks, title: collection.title,
                 reference: .init(platform: collection.platform, remoteID: collection.nativeID), index: 0,
                 sourceType: collection.kind == .album ? "album" : "playlist")
+        }
+        if task == nil {
+            loadingPlaylistID = nil
+            updateVisiblePlayback()
         }
     }
     func playSingle(_ song: MusicSearchSong) {

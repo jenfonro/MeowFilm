@@ -201,12 +201,18 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     func setPlaying(_ playing: Bool) {
         isPlayingItem = playing
-        play.setImage(style == .rankingStack ? (playing ? rankingPauseImage : rankingPlayImage) : (playing ? regularPauseImage : regularPlayImage), for: .normal)
         play.accessibilityLabel = (playing ? "暂停" : "播放") + (title.text ?? "")
+        updatePlaybackLoading()
     }
     func setCurrentPreviewSongID(_ songID: String?) {
-        for button in previewButtons { button.setCurrent(button.reference?.id == songID, theme: currentTheme) }
-        for row in rankingRows { row.setCurrent(row.songID == songID, theme: currentTheme) }
+        for button in previewButtons {
+            let matched = songID.map { !$0.isEmpty && button.reference?.id == $0 } ?? false
+            button.setCurrent(matched, theme: currentTheme)
+        }
+        for row in rankingRows {
+            let matched = songID.map { !$0.isEmpty && row.songID == $0 } ?? false
+            row.setCurrent(matched, theme: currentTheme)
+        }
     }
 
     private func applyPressFeedback() {
@@ -566,6 +572,9 @@ final class MusicBrowseRankingPreviewRow: UIView {
     private let song = UILabel()
     private let change = UILabel()
     private(set) var songID: String?
+    private var entryTitle = ""
+    private var entryArtist = ""
+    private var isCurrentSong = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -591,6 +600,9 @@ final class MusicBrowseRankingPreviewRow: UIView {
     func configure(_ entry: MusicPublicBrowseRanking.Entry?, fallbackRank: Int, theme: PageTheme) {
         guard let entry else {
             songID = nil
+            entryTitle = ""
+            entryArtist = ""
+            isCurrentSong = false
             isHidden = true
             rank.text = nil
             song.attributedText = nil
@@ -601,19 +613,12 @@ final class MusicBrowseRankingPreviewRow: UIView {
         }
         isHidden = false
         songID = entry.id
+        entryTitle = entry.title
+        entryArtist = entry.artist
+        isCurrentSong = false
         rank.text = String(entry.rank ?? fallbackRank)
         rank.textColor = UIColor(theme.ink)
-        let copy = NSMutableAttributedString(string: entry.title, attributes: [
-            .font: UIFont.systemFont(ofSize: 13),
-            .foregroundColor: UIColor(theme.ink),
-        ])
-        if !entry.artist.isEmpty {
-            copy.append(NSAttributedString(string: " − " + entry.artist, attributes: [
-                .font: UIFont.systemFont(ofSize: 13),
-                .foregroundColor: UIColor(theme.muted),
-            ]))
-        }
-        song.attributedText = copy
+        applySongText(theme: theme)
         let movement = entry.rankingMovement
         let symbol = movement?.symbol ?? ""
         change.text = symbol
@@ -625,7 +630,25 @@ final class MusicBrowseRankingPreviewRow: UIView {
         setNeedsLayout()
     }
     func setCurrent(_ current: Bool, theme: PageTheme) {
-        song.textColor = UIColor(current ? theme.accent : theme.ink)
+        isCurrentSong = current
+        applySongText(theme: theme)
+    }
+    private func applySongText(theme: PageTheme) {
+        guard !entryTitle.isEmpty else {
+            song.attributedText = nil
+            return
+        }
+        let copy = NSMutableAttributedString(string: entryTitle, attributes: [
+            .font: UIFont.systemFont(ofSize: 13),
+            .foregroundColor: UIColor(isCurrentSong ? theme.accent : theme.ink),
+        ])
+        if !entryArtist.isEmpty {
+            copy.append(NSAttributedString(string: " − " + entryArtist, attributes: [
+                .font: UIFont.systemFont(ofSize: 13),
+                .foregroundColor: UIColor(theme.muted),
+            ]))
+        }
+        song.attributedText = copy
     }
 
     override func layoutSubviews() {

@@ -404,7 +404,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private func updateFontLayout() {
         cancelTitleSwipe()
         controls.updateFonts(compatibleWith: traitCollection)
-        onSizeChanged?()
         onDockLayoutChange?()
         setNeedsLayout()
     }

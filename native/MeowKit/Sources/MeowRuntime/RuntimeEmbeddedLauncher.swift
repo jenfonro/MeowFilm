@@ -333,7 +333,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         }
         let configuration = try RuntimeJSON.encode(.object(fields))
         let baseURL = try await startSession(sessionID: nextSessionID, configuration: configuration).value
-        recordSession(sessionID: nextSessionID, endpoint: baseURL)
+        try recordSession(sessionID: nextSessionID, endpoint: baseURL)
         return try await connect(to: baseURL)
     }
 
@@ -341,9 +341,16 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         try lock.withLock {
             guard !shutdownRequested, !executorExited else { throw RuntimeHTTPError.closed }
             running = true
+            activeSessionID = sessionID
+            endpoint = nil
             let task = Task { [self] in
-                try await supervisor.startSession(sessionID: sessionID, configurationLine: configuration,
-                    onUnexpectedExit: { [weak self] in self?.executorDidExit() })
+                do {
+                    return try await supervisor.startSession(sessionID: sessionID, configurationLine: configuration,
+                        onUnexpectedExit: { [weak self] in self?.executorDidExit() })
+                } catch {
+                    clearSessionEndpoint(matching: sessionID)
+                    throw error
+                }
             }
             pendingOperation = task
             return task
@@ -388,11 +395,13 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         self.endpoint = endpoint
     }
 
-    private func recordSession(sessionID: String, endpoint: URL) {
-        lock.lock(); defer { lock.unlock() }
-        self.activeSessionID = sessionID
-        self.endpoint = endpoint
-        self.running = true
+    private func recordSession(sessionID: String, endpoint: URL) throws {
+        try lock.withLock {
+            guard !shutdownRequested, !executorExited else { throw RuntimeHTTPError.closed }
+            self.activeSessionID = sessionID
+            self.endpoint = endpoint
+            self.running = true
+        }
     }
 
     private func clearSessionEndpoint(matching sessionID: String) {
@@ -409,7 +418,8 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         state.client?.invalidate()
         await state.client?.close()
         _ = await state.pendingOperation?.result
-        if let sessionID = state.sessionID {
+        let sessionID = lock.withLock { activeSessionID }
+        if let sessionID {
             await supervisor.stopSession(sessionID: sessionID)
         }
         finishExit()
