@@ -114,7 +114,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
             Playback.PropertyChanged += PlaybackChanged;
             Settings.PropertyChanged += SettingsChanged;
             AppWindow.Closing += Closing;
-            AppWindow.Changed += (_, args) =>
+            AppWindow.Changed += (sender, args) =>
             {
                 if (args.DidSizeChange || args.DidPresenterChange || args.DidVisibilityChange)
                     childHost.RefreshChildren();

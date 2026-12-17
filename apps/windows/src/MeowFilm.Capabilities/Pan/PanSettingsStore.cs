@@ -80,8 +80,8 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
     {
         var record = await repository.ReadOneAsync(account.Provider, token).ConfigureAwait(false);
         string? fingerprint = Fingerprint(account.Provider, record);
-        if (fingerprint is null) return;
-        lock (verificationLock) verified[fingerprint] = account.Status;
+        if (fingerprint is null || account.Status is not { Length: > 0 } status) return;
+        lock (verificationLock) verified[fingerprint] = status;
     }
 
     private static void Invalidate(string provider)
