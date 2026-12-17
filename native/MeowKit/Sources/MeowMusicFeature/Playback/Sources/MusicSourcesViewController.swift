@@ -114,7 +114,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     }
 
     private func closeInspection() {
-        cancelPageTask(key: "inspect")
+        cancelObservationTask(key: "inspect")
         if ownsInspection, let session { Task { await session.close() } }
         ownsInspection = false
         session = nil

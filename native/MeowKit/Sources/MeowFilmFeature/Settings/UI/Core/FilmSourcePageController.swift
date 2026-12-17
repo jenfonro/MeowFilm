@@ -45,7 +45,7 @@ final class FilmSourcePageState {
     }
 
     func cancelBatch() {
-        host?.cancelPageTask(key: "batch")
+        host?.cancelObservationTask(key: "batch")
     }
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void,

@@ -74,14 +74,14 @@ public final class NovelDetailViewController: PageViewController {
         }
     }
     public override func pageDidBecomeInactive() {
-        feature.web.suspend(); cancelPageTask(key: "detail")
+        feature.web.suspend(); cancelObservationTask(key: "detail")
         coverTask?.cancel(); coverTask = nil
     }
     public override func pageDidBecomeHidden() {
         guard !isCoveredByOwnedNovelWeb(feature) else { return }
         if navigationController?.topViewController !== self || UIApplication.shared.applicationState != .active {
             feature.web.suspend()
-            cancelPageTask(key: "detail")
+            cancelObservationTask(key: "detail")
         }
     }
     public override func applyTheme() {

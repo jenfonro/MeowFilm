@@ -757,7 +757,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
     }
 
-    private func cancelAutoHide() { cancelPageTask(key: "hideControls") }
+    private func cancelAutoHide() { cancelObservationTask(key: "hideControls") }
 
     @objc func toggleControls() {
         if hasOpenOverlayPanel {

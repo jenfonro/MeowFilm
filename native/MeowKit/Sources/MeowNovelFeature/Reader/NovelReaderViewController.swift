@@ -149,7 +149,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public override func pageDidBecomeInactive() {
         commitScrollAnchor()
         session.suspend(); stopClock(); cancelImages(clearLoaded: true)
-        cancelPageTask(key: "backdropDecode")
+        cancelObservationTask(key: "backdropDecode")
         closing = Task { [session, tasks = Array(runningImages.values)] in
             for task in tasks { await task.value }; await session.close()
         }
@@ -229,7 +229,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     private func updateBackdropImage(_ data: Data?) {
         guard renderedBackdropData != data else { return }
-        cancelPageTask(key: "backdropDecode")
+        cancelObservationTask(key: "backdropDecode")
         guard let data, !data.isEmpty else {
             renderedBackdropData = data
             backdrop.image = nil

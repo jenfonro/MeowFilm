@@ -123,7 +123,7 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
 
     private func cancelDetection() {
         let wasDetecting = detecting || !detectingKeys.isEmpty
-        cancelPageTask(key: "detect")
+        cancelObservationTask(key: "detect")
         detecting = false
         detectingKeys = []
         if wasDetecting, isViewLoaded { render() }
@@ -228,7 +228,7 @@ final class FilmVideoDetailController: FilmSourcePageController {
 
     func cancelDetection() {
         let wasDetecting = detecting
-        cancelPageTask(key: "detect")
+        cancelObservationTask(key: "detect")
         detecting = false
         if wasDetecting, isViewLoaded { render() }
     }
