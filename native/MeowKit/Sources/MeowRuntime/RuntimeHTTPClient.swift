@@ -1,8 +1,10 @@
 import Foundation
+import MeowContracts
 import MeowDebug
 
-public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable {
+public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable, CancellationErrorRepresentable {
     case cancelled, timeout, closed, invalidRequest, invalidResponse, remote(String)
+    public var isCancellationError: Bool { self == .cancelled }
 
     public var errorDescription: String? {
         switch self {

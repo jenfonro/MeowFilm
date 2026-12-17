@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 public final class RetainedPagesController: UIViewController, UIScrollViewDelegate {
     public weak var noticeHost: (any PageNoticeHost)? {
-        didSet { for page in pages.compactMap({ $0 as? PageViewController }) { page.noticeHost = noticeHost } }
+        didSet { if let host = noticeHost { for page in pages.compactMap({ $0 as? PageViewController }) { page.noticeHost = host } } }
     }
     public private(set) var visibleIndices: [Int]
     public private(set) var selectedIndex: Int
@@ -91,7 +91,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         pendingVisibleIndices = nil
         finishSwitchAppearance()
         transitioning = false
-        pendingSelection = nil
+        if let pending = pendingSelection, !indices.contains(pending.index) { pendingSelection = nil }
         visibleIndices = indices
         if !indices.contains(selectedIndex) { select(indices[0], animated: false) }
         if let scroll = pagingScrollView { layoutVisiblePages(in: scroll) }
@@ -213,7 +213,8 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
                     self.onScrollProgress?(CGFloat(position))
                     self.finishSwitchAppearance()
                     self.transitioning = false
-                    self.didSelect?(index)
+                    let superseded = self.pendingSelection.map { $0.index != index } ?? false
+                    if !superseded { self.didSelect?(index) }
                     self.selectPendingPage()
                 }
             }
@@ -226,7 +227,8 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
             next.view.transform = .identity
             self.finishSwitchAppearance()
             self.transitioning = false
-            self.didSelect?(index)
+            let superseded = self.pendingSelection.map { $0.index != index } ?? false
+            if !superseded { self.didSelect?(index) }
             self.selectPendingPage()
         }
         if duration == 0 {
@@ -297,7 +299,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     private func loadPage(at index: Int) -> UIViewController {
         if let page = pages[index] { return page }
         let page = pageFactories[index]()
-        (page as? PageViewController)?.noticeHost = noticeHost
+        if let host = noticeHost { (page as? PageViewController)?.noticeHost = host }
         pages[index] = page
         addChild(page)
         if allowsHorizontalPaging, let scroll = pagingScrollView {

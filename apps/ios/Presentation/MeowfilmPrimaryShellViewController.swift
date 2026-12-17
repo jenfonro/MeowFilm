@@ -8,6 +8,9 @@ import MeowUI
 final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRecognizerDelegate {
     /// Recommend, channels, film and library are separate pages with separate headers.
     override var usesPageHeader: Bool { false }
+    override var noticeHost: (any PageNoticeHost)? {
+        didSet { pages.noticeHost = noticeHost }
+    }
 
     var onSelectionChanged: ((MeowfilmPrimaryPage, TimeInterval) -> Void)?
     private let pageFactories: [@MainActor () -> UIViewController]
@@ -52,6 +55,7 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "app.primary"
+        pages.noticeHost = noticeHost
         channelBackGesture.edges = .left
         channelBackGesture.delegate = self
         channelBackGesture.addTarget(self, action: #selector(channelBackPanned))
@@ -160,6 +164,9 @@ private final class MeowfilmPrimaryPageViewController: PageViewController {
     let content: UIViewController
     var themeHeader: ((PageTheme) -> Void)?
     private let page: MeowfilmPrimaryPage
+    override var noticeHost: (any PageNoticeHost)? {
+        didSet { (content as? PageViewController)?.noticeHost = noticeHost }
+    }
 
     init(page: MeowfilmPrimaryPage, content: UIViewController, themeProvider: any PageThemeProviding) {
         self.page = page

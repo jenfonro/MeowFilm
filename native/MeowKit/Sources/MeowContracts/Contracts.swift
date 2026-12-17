@@ -1,5 +1,9 @@
 import Foundation
 
+public protocol CancellationErrorRepresentable: Error {
+    var isCancellationError: Bool { get }
+}
+
 public enum ContractError: Error, Equatable, LocalizedError {
     case invalidIdentifier
     case invalidInput
