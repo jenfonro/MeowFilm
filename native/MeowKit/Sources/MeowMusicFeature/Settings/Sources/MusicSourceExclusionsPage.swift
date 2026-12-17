@@ -19,6 +19,7 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
     var platform = MusicPlatformID.netease
     var busy = false
     private var loaded = false
+    private var dirty = false
 
     init(exclusions: MusicExclusionService, queue: MusicQueueController, scripts: NativeMusicScriptService,
          appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
@@ -31,18 +32,24 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        runObservationTask(key: "music.exclusions.changes") { [weak self] in
-                guard let self else { return }
-                for await _ in exclusions.changes() {
-                    guard isPageVisible else { continue }
-                    perform { try await self.reload() }
-                }
-            }
-        if !loaded { perform { try await self.reload() } }
+        if !loaded || dirty {
+            dirty = false
+            perform { try await self.reload() }
+        }
     }
 
-    override func pageDidBecomeInactive() {
-        super.pageDidBecomeInactive()
+    override func pageDidBecomeActive() {
+        super.pageDidBecomeActive()
+        runObservationTask(key: "music.exclusions.changes") { [weak self] in
+            guard let self else { return }
+            for await _ in exclusions.changes() {
+                if isPageVisible {
+                    if busy { dirty = true }
+                    else { perform { try await self.reload() } }
+                }
+                else { dirty = true }
+            }
+        }
     }
 
     func reload() async throws {
@@ -50,6 +57,7 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
         scripts = try await scriptService.scriptSources()
         songs = queue.entries.map { queue.song(for: $0) }
         loaded = true
+        dirty = false
         if !queue.entries.contains(where: { $0.songID == song }) { song = queue.current?.songID ?? queue.entries.first?.songID ?? "" }
         render()
     }
@@ -59,8 +67,13 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
         busy = true
         render()
         runPageTask(onFinally: { [weak self] in
-            self?.busy = false
-            self?.render()
+            guard let self else { return }
+            self.busy = false
+            if self.dirty, self.isPageVisible {
+                self.dirty = false
+                self.perform { try await self.reload() }
+            }
+            self.render()
         }) { try await work() }
     }
 
