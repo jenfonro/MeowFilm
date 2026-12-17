@@ -30,6 +30,7 @@ extension FilmPlayerViewController {
         guard point.x > horizontalInset, point.x < video.bounds.width - horizontalInset,
               point.y > 20, point.y < video.bounds.height - 20 else { return false }
         if let hit = view.hitTest(touch.location(in: view), with: nil) {
+            if hasOpenOverlayPanel { return true }
             guard hit === video || hit.isDescendant(of: video) else { return false }
             var ancestor: UIView? = hit
             while let current = ancestor, current !== video {
@@ -42,7 +43,7 @@ extension FilmPlayerViewController {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canUseVideoGestures else { return false }
-        if !settingsPanel.isHidden { return gestureRecognizer === singleTap }
+        if hasOpenOverlayPanel { return gestureRecognizer === singleTap }
         if gestureRecognizer === hold || gestureRecognizer === videoPan {
             guard model.controlIdentity != nil else { return false }
         }
@@ -59,9 +60,11 @@ extension FilmPlayerViewController {
             openMenus.isEmpty && presentedViewController == nil
     }
 
+    var hasOpenOverlayPanel: Bool { !settingsPanel.isHidden }
+
     @objc private func tapVideo(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, canUseVideoGestures else { return }
-        if !settingsPanel.isHidden { toggleControls(); return }
+        if hasOpenOverlayPanel { toggleControls(); return }
         let region = FilmPlayerScreenRegion(x: Double(gesture.location(in: video).x), width: Double(video.bounds.width))
         let preferences = model.playerPreferences
         let isDouble = gesture === doubleTap

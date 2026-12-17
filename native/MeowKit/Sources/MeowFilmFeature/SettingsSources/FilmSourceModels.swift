@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 
 public struct FilmSourceKey: Codable, Hashable, Sendable {
     public let installationId: String
@@ -144,16 +145,27 @@ public struct FilmSourceSnapshot: Equatable, Sendable {
     }
 }
 
-public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError, MeowContracts.CancellationErrorRepresentable {
+public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError {
     public let code: String
     public let message: String
     public init(code: String, message: String? = nil) { self.code = code; self.message = message ?? code }
-    public var errorDescription: String? { message }
+    public var errorDescription: String? { message != code ? message : Self.localizedMessage(for: code) }
     public var isCancellationError: Bool { code == "CANCELLED" }
+    public static func localizedMessage(for code: String) -> String {
+        let messages = [
+            "CANCELLED": "操作已取消", "TIMEOUT": "请求超时", "HOST_CLOSED": "本地运行器已关闭",
+            "HOST_UNAVAILABLE": "本地运行器不可用", "CLOSED": "操作已关闭", "SHUTTING_DOWN": "正在关闭",
+            "BUSY": "操作尚未完成", "DISABLED": "功能已禁用", "NOT_FOUND": "未找到请求的内容",
+            "NOT_READY": "尚未准备就绪", "INVALID_ARGUMENT": "参数无效", "INVALID_REQUEST": "请求无效",
+            "INVALID_RESPONSE": "返回数据格式错误", "INVALID_SOURCE": "数据源无效",
+            "STORAGE_ERROR": "本地存储失败", "STORAGE_CONFLICT": "本地数据已被其他操作修改",
+            "NETWORK_ERROR": "网络连接失败", "AUTH_FAILED": "认证失败，请检查凭据",
+        ]
+        return messages[code] ?? code
+    }
     public static func localizedMessage(for error: Error) -> String {
         if let e = error as? FilmSourceError, e.message != e.code { return e.message }
-        let code = (error as? FilmSourceError)?.code ?? ""
-        let map = ["CANCELLED": "操作已取消", "TIMEOUT": "请求超时", "HOST_UNAVAILABLE": "本地运行器不可用", "NETWORK_ERROR": "网络连接失败", "AUTH_FAILED": "认证失败", "STORAGE_CONFLICT": "本地数据已被其他操作修改"]
-        return map[code] ?? (error as NSError).localizedDescription
+        guard let e = error as? FilmSourceError else { return (error as NSError).localizedDescription }
+        return localizedMessage(for: e.code)
     }
 }

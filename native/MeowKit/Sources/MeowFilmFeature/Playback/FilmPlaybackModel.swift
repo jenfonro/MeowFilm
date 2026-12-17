@@ -185,6 +185,7 @@ public final class FilmPlaybackModel: ObservableObject {
     var hasSessionBeenOpened = false
     var autoPrepareTriggered = false
     var playbackTask: Task<FilmPlaybackSnapshot, Error>?
+    var pendingOpenActionTask: Task<Void, Never>?
     var stoppingMedia: Task<Void, Never>?
     var commandWorker: Task<Void, Never>?
     var queuedCommands: [Command] = []
@@ -523,11 +524,11 @@ public final class FilmPlaybackModel: ObservableObject {
     private func reconcileMediaState(with value: FilmPlaybackSnapshot) {
         guard let liveResolution, liveResolution.sessionID == value.sessionID,
               value.current?.occurrenceID != liveResolution.occurrenceID,
-              stoppingMedia == nil else { return }
+              playbackTask == nil, value.current == nil, stoppingMedia == nil else { return }
         let previousOccurrenceID = liveResolution.occurrenceID
         stoppingMedia = Task { [weak self, media] in
             do {
-                try await media.stop(sessionID: value.sessionID)
+                try await media.stop(sessionID: value.sessionID, occurrenceID: previousOccurrenceID)
                 guard let self, self.liveResolution?.occurrenceID == previousOccurrenceID else { return }
                 self.liveResolution = nil
                 self.mediaState = FilmMediaState()
@@ -600,7 +601,7 @@ public final class FilmPlaybackModel: ObservableObject {
             }
             _ = await commandWorker?.value
             do { try await flushProgress() }
-            catch { failure = failure ?? FilmPlaybackError.from(error) }
+            catch { if !FilmPlaybackError.isCancelled(error), (error as? FilmPlaybackError)?.code != "STALE_SESSION" { failure = failure ?? FilmPlaybackError.from(error) } }
             if !keepNative, media.isLocallyDrained(sessionID: sessionID) {
                 liveResolution = nil; mediaState = FilmMediaState(); nativeStatus = nil
             }
@@ -615,9 +616,11 @@ public final class FilmPlaybackModel: ObservableObject {
                     released = !keepNative
                     sessionReleaseError = nil
                 } catch {
-                    sessionReleaseError = FilmPlaybackError.from(error)
-                    failure = failure ?? sessionReleaseError
-                    DebugRuntime.logError(.filmPlayback, sub: "session", event: "close.release.error", error: error)
+                    if !FilmPlaybackError.isCancelled(error), (error as? FilmPlaybackError)?.code != "STALE_SESSION" {
+                        sessionReleaseError = FilmPlaybackError.from(error)
+                        failure = failure ?? sessionReleaseError
+                        DebugRuntime.logError(.filmPlayback, sub: "session", event: "close.release.error", error: error)
+                    }
                 }
             }
             if let failure { actionError = failure }
@@ -676,14 +679,17 @@ extension FilmPlaybackModel {
         let explicitPlayback = Self.resolveActions.contains(action)
         if (explicitPlayback || runtimeClosed || openingTask != nil),
            closed || openingTask != nil || reopeningTask != nil {
+            pendingOpenActionTask?.cancel()
             let opening = open()
-            return Task { [weak self] in
+            let pending = Task { [weak self] in
                 await opening?.value
                 guard let self else { return }
                 guard !Task.isCancelled, !self.closed else { return }
                 guard self.allocatedSessionID != nil else { return }
                 await self.enqueueAction(action, parameters: parameters, ui: true)?.value
             }
+            pendingOpenActionTask = pending
+            return pending
         }
         guard allocatedSessionID != nil, !closed else { return nil }
         return enqueueAction(action, parameters: parameters, ui: true)
@@ -700,10 +706,21 @@ extension FilmPlaybackModel {
     @discardableResult
     func enqueueAction(_ action: String, parameters: RuntimeObject, ui: Bool) -> Task<Void, Never>? {
         let mediaIntent = Self.resolveActions.contains(action) || action == "block" || action == "stop"
+        if mediaIntent { cancelPlaybackAdmission() }
         let browsing = action.hasPrefix("browse.")
         let key = browsing ? "browse.selection" : !mediaIntent ? action : "media.intent"
         enqueue(.init(action: action, parameters: parameters, key: key, mediaIntent: mediaIntent, ui: ui))
         return commandWorker
+    }
+
+    func cancelPlaybackAdmission() {
+        guard let task = playbackTask else { return }
+        task.cancel()
+        Task { [weak self] in
+            _ = try? await task.value
+            guard let self, self.playbackTask == task else { return }
+            self.playbackTask = nil
+        }
     }
 
     func enqueue(_ command: Command) {
@@ -887,6 +904,7 @@ extension FilmPlaybackModel {
             if playbackTask == task {
                 playbackTask = nil
             }
+            if snapshot?.current == nil, let snapshot { reconcileMediaState(with: snapshot) }
         }
         return try await task.value
     }
@@ -926,8 +944,6 @@ extension FilmPlaybackModel {
                 let resolution = try FilmPlayResolution(value: value)
                 allocatedSessionID = resolution.sessionID
                 accept(resolution.snapshot, reconcileMedia: false)
-                liveResolution = resolution
-                mediaStopped = false
                 actionError = nil
 
                 guard let current = resolution.snapshot.current,
@@ -958,15 +974,21 @@ extension FilmPlaybackModel {
                     continue
                 }
                 guard self.allocatedSessionID == sessionID, !Task.isCancelled,
-                      liveResolution?.occurrenceID == resolution.occurrenceID,
                       media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID) else {
                     throw CancellationError()
                 }
+                liveResolution = resolution
+                mediaStopped = false
+                if let state = media.state(sessionID: sessionID, occurrenceID: resolution.occurrenceID) { mediaState = state }
                 nativeStatus = paused ? .paused : .playing
-                if !paused { try await reportProgress(force: true) }
+                if !paused { await reportProgressWithFeedback() }
                 return resolution.snapshot
             } catch {
-                if self.allocatedSessionID == sessionID, !Task.isCancelled {
+                if FilmPlaybackError.isCancelled(error) || (error as? FilmPlaybackError)?.code == "STALE_SESSION" { throw error }
+                let donorStillPlaying = liveResolution.map { media.isCurrent(sessionID: sessionID, occurrenceID: $0.occurrenceID) } ?? false
+                if donorStillPlaying {
+                    actionError = FilmPlaybackError.from(error)
+                } else if self.allocatedSessionID == sessionID, !Task.isCancelled {
                     actionError = FilmPlaybackError.from(error)
                     nativeStatus = .failed
                 }
@@ -992,7 +1014,7 @@ extension FilmPlaybackModel {
 
     private func reportProgressWithFeedback() async {
         do { try await reportProgress(force: true) }
-        catch { actionError = FilmPlaybackError.from(error) }
+        catch { if !FilmPlaybackError.isCancelled(error), (error as? FilmPlaybackError)?.code != "STALE_SESSION" { actionError = FilmPlaybackError.from(error) } }
     }
 
     private func receiveMedia(_ event: FilmMediaEvent, resolution: FilmPlayResolution) {

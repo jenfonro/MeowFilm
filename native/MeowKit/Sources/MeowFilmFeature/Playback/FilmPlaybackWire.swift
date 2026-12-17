@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowDebug
 import MeowRuntime
 
@@ -57,8 +58,6 @@ public enum FilmPlaybackIdentifier: Hashable, Codable, Sendable {
 
 public struct FilmTmdbRef: Hashable, Codable, Sendable {
     public let kind: String
-    public let sourceKey: String?
-    public let detailID: FilmPlaybackIdentifier?
     public let id: Int
     public init(kind: String, id: Int) { self.kind = kind; self.id = id }
 }
@@ -320,6 +319,8 @@ public struct FilmSelectionOption: Equatable, Sendable {
     public let id: String
     public let label: String
     public let kind: String
+    public let sourceKey: String?
+    public let detailID: FilmPlaybackIdentifier?
     public let subtitle: String
     public let season: Int?
     public let provider: String?
@@ -660,7 +661,11 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         stage == other.stage && error == other.error && errorStage == other.errorStage &&
         reportError == other.reportError && noSources == other.noSources && work == other.work &&
         sourceMenu == other.sourceMenu && lineMenu == other.lineMenu && directory == other.directory &&
-        player == other.player && current == other.current
+        player == other.player &&
+        current?.occurrenceID == other.current?.occurrenceID &&
+        current?.candidateID == other.current?.candidateID &&
+        current?.siteLabel == other.current?.siteLabel && current?.lineLabel == other.current?.lineLabel &&
+        current?.path == other.current?.path && current?.fileName == other.current?.fileName
     }
 
 }
@@ -695,7 +700,7 @@ public struct FilmPlayResolution: Sendable {
 }
 
 /// Sensitive input: consumed by the native media owner, never ordinary presentation.
-public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, MeowContracts.CancellationErrorRepresentable {
+public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError {
     public let code: String
     public init(code: String) { self.code = code }
     public var isCancellationError: Bool { code == "CANCELLED" || code == "MEDIA_CANCELLED" }

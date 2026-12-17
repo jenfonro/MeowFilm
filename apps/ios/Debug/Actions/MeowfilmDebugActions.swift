@@ -533,7 +533,7 @@ extension MeowfilmDebugHost {
             return .object(["domain": .string("music"), "command": .string(command), "state": updated])
         case "film":
             if command == "panel" {
-                guard let panel = params["panel"]?.stringValue, ["settings", "pan", "quality", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
+                guard let panel = params["panel"]?.stringValue, ["settings", "info", "pan", "quality", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
                 guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
                 return .object(["domain": .string("film"), "command": .string("panel"), "state": debugPlaybackState()["film"] ?? .null])

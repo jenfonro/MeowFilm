@@ -13,21 +13,26 @@ public protocol FilmPlaybackPage: AnyObject {
 public final class FilmPlayerViewController: PageViewController, FilmPlaybackPage, UIGestureRecognizerDelegate {
     private let presentationOwner = UUID()
     public var filmPlaybackModel: FilmPlaybackModel? { model }
-    public var debugActivePanel: String { isViewLoaded && !settingsPanel.isHidden ? "settings" : "none" }
+    public var debugActivePanel: String { isViewLoaded && !settingsPanel.isHidden ? "settings" : isViewLoaded && !infoPanel.isHidden ? "info" : "none" }
     public var debugControlsVisible: Bool { isViewLoaded && top.alpha > 0.01 && !top.isHidden }
     public var debugPanOptionTitles: [String] { pan.menu?.children.compactMap { ($0 as? UIAction)?.title } ?? [] }
     public var debugQualityOptionTitles: [String] { quality.menu?.children.compactMap { ($0 as? UIAction)?.title } ?? [] }
     public func debugSetPanel(_ panel: String, open: Bool?) -> Bool {
         guard isViewLoaded else { return false }
         if open == false {
-            settingsPanel.isHidden = true; settings.isSelected = false; showControls(); return true
+            settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; showControls(); return true
         }
         switch panel {
-        case "none": settingsPanel.isHidden = true; settings.isSelected = false; showControls(); return true
+        case "none": settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; showControls(); return true
         case "settings":
             let wantOpen = open ?? settingsPanel.isHidden
-            settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen
+            settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen; infoPanel.isHidden = wantOpen
+            if wantOpen { view.layoutIfNeeded() }
             showControls(); return true
+        case "info":
+            let wantOpen = open ?? infoPanel.isHidden
+            infoPanel.isHidden = !wantOpen; settingsPanel.isHidden = wantOpen; settings.isSelected = false
+            updateInfoPanel(); showControls(); return true
         case "pan", "quality":
             let button = panel == "pan" ? pan : quality
             let options = panel == "pan" ? debugPanOptionTitles : debugQualityOptionTitles
@@ -56,6 +61,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let position = UILabel(), duration = UILabel()
     private let pip = FilmPlayerButton(type: .system), settings = FilmPlayerButton(type: .system), shortVideo = FilmPlayerButton(type: .system)
     private let sound = FilmPlayerButton(type: .system)
+    private let infoButton = FilmPlayerButton(type: .system)
     private let skipChapter = FilmPlayerButton(type: .system)
     private let rateGrid = UIStackView(), scaleGrid = UIStackView()
     private let rateRows = [UIStackView(), UIStackView()]
@@ -65,6 +71,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let change = FilmPlayerButton(type: .system), block = FilmPlayerButton(type: .system)
     private let retryMedia = FilmPlayerButton(type: .system)
     let settingsPanel = UIScrollView()
+    private let infoPanel = UIView()
+    private let infoRows = UIStackView()
+    private var displayedInfo: [(String, String)] = []
     private var videoView: UIView?
     private var videoSession: UUID?
     var scrubbing = false
@@ -132,6 +141,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         restoreBrightness()
         cancelAutoHide()
         settingsPanel.isHidden = true
+        infoPanel.isHidden = true
         settings.isSelected = false
         openMenus.removeAll()
     }
@@ -192,6 +202,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureTransport()
         configureBottom()
         configureSettings()
+        configureInfoPanel()
         configureVideoGestures()
         observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
@@ -222,6 +233,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let titles = UIStackView(arrangedSubviews: [titleLabel, sourceLabel])
         titles.axis = .vertical; titles.spacing = 3
         for child in [close, titles] { top.addArrangedSubview(child) }
+        configure(infoButton, title: "详细信息", id: "info", symbol: "info.circle") { [weak self] in self?.debugSetPanel("info", open: nil) }
+        top.addArrangedSubview(infoButton)
         configureCapsule(top)
         top.spacing = 8
         top.accessibilityIdentifier = "film.player.top-controls"
@@ -241,6 +254,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(nextButton, title: "下一集", id: "next", symbol: "forward.end.fill") { [weak model] in model?.send("next") }
         configure(sound, title: "音量", id: "volume-menu", symbol: "speaker.wave.2.fill") { [weak self] in
             guard let self else { return }
+            view.layoutIfNeeded()
             settingsPanel.isHidden = false; settings.isSelected = true
             settingsPanel.scrollRectToVisible(volume.convert(volume.bounds, to: settingsPanel), animated: false)
         }
@@ -353,7 +367,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(settings, title: "设置", id: "settings", symbol: "gearshape.fill") { [weak self] in
             guard let self else { return }
             settingsPanel.isHidden.toggle()
+            infoPanel.isHidden = !settingsPanel.isHidden
             settings.isSelected = !settingsPanel.isHidden
+            if !settingsPanel.isHidden { view.layoutIfNeeded() }
         }
         for child in [pan, quality, change, block, pip, settings] { sourceControls.addArrangedSubview(child) }
         configureCapsule(sourceControls)
@@ -475,6 +491,51 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             content.widthAnchor.constraint(equalTo: settingsPanel.frameLayoutGuide.widthAnchor),
         ])
     }
+
+    private func configureInfoPanel() {
+        let heading = UILabel()
+        heading.text = "详细信息"; heading.font = .systemFont(ofSize: 16, weight: .regular); heading.textColor = .white
+        let close = UIButton(type: .system)
+        close.setTitle("×", for: .normal); close.titleLabel?.font = .systemFont(ofSize: 24, weight: .regular)
+        close.accessibilityLabel = "关闭"
+        close.addAction(UIAction { [weak self] _ in self?.infoPanel.isHidden = true; self?.showControls() }, for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [heading, UIView(), close]); header.axis = .horizontal
+        infoRows.axis = .vertical; infoRows.spacing = 10
+        let content = UIStackView(arrangedSubviews: [header, infoRows]); content.axis = .vertical; content.spacing = 12
+        content.translatesAutoresizingMaskIntoConstraints = false
+        infoPanel.backgroundColor = UIColor(red: 18/255, green: 18/255, blue: 18/255, alpha: 0.92)
+        infoPanel.layer.cornerRadius = 14; infoPanel.layer.borderWidth = 1
+        infoPanel.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        infoPanel.clipsToBounds = true; infoPanel.isHidden = true
+        infoPanel.translatesAutoresizingMaskIntoConstraints = false
+        infoPanel.addSubview(content); view.addSubview(infoPanel)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: infoPanel.leadingAnchor, constant: 12), content.trailingAnchor.constraint(equalTo: infoPanel.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: infoPanel.topAnchor, constant: 8), content.bottomAnchor.constraint(equalTo: infoPanel.bottomAnchor, constant: -8),
+            infoPanel.trailingAnchor.constraint(equalTo: bottom.trailingAnchor), infoPanel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -4),
+            infoPanel.topAnchor.constraint(greaterThanOrEqualTo: top.bottomAnchor, constant: 8), infoPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 340), infoPanel.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
+        ])
+        updateInfoPanel()
+    }
+
+    private func updateInfoPanel() {
+        let snapshot = model.snapshot
+        let current = snapshot?.current
+        let values = [("名称", snapshot?.work.title ?? current?.title ?? ""), ("站源", current?.siteLabel ?? ""),
+                      ("网盘", current?.lineLabel ?? ""), ("路径", current?.path ?? ""), ("文件", current?.fileName ?? "")].filter { !$0.1.isEmpty }
+        guard values.elementsEqual(displayedInfo, by: { $0.0 == $1.0 && $0.1 == $1.1 }) else {
+            displayedInfo = values
+            infoRows.arrangedSubviews.forEach { infoRows.removeArrangedSubview($0); $0.removeFromSuperview() }
+            for (name, value) in values {
+                let label = UILabel(); label.text = name; label.font = .systemFont(ofSize: 12, weight: .regular); label.textColor = .lightGray
+                let text = UITextView(); text.text = value; text.font = .systemFont(ofSize: 15, weight: .regular); text.textColor = .white
+                text.backgroundColor = .clear; text.isEditable = false; text.isSelectable = true; text.isScrollEnabled = false
+                text.textContainerInset = .zero; text.textContainer.lineFragmentPadding = 0
+                let row = UIStackView(arrangedSubviews: [label, text]); row.axis = .vertical; row.spacing = 3; infoRows.addArrangedSubview(row)
+            }
+            return
+        }
+    }
     private func confirmBlock() {
         guard let snapshot = model.snapshot,
               let occurrenceID = snapshot.current?.occurrenceID else { return }
@@ -517,6 +578,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             nil
         }
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
+        updateInfoPanel()
         let playing = model.canControlPlayback
         play.isEnabled = playing || model.canStartPlayback
         let paused = !playing || state.paused
