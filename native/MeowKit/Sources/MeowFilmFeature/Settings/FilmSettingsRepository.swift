@@ -70,9 +70,9 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     private static let panProviders: Set<String> = ["baidu", "quark", "uc", "tianyi", "yidong"]
 
     let database: SQLiteDatabase
-    private let changed: @Sendable (RuntimeSettingsChange) -> Void
+    private let changed: @Sendable (RuntimeSettingsChange) async -> Void
 
-    public init(database: SQLiteDatabase, changed: @escaping @Sendable (RuntimeSettingsChange) -> Void = { _ in }) {
+    public init(database: SQLiteDatabase, changed: @escaping @Sendable (RuntimeSettingsChange) async -> Void = { _ in }) {
         self.database = database
         self.changed = changed
     }
@@ -103,7 +103,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     ]
                 )
         }
-        if !fields.isEmpty { changed(.tmdb(fields: fields)) }
+        if !fields.isEmpty { await changed(.tmdb(fields: fields)) }
         return result
     }
 
@@ -132,7 +132,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     ]
                 )
         }
-        if !fields.isEmpty { changed(.douban(fields: fields)) }
+        if !fields.isEmpty { await changed(.douban(fields: fields)) }
         return result
     }
 
@@ -194,7 +194,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         }
         let action = cookie == nil && username == nil && password == nil && authorization == nil && refreshedAtMs == nil
             ? "clear" : "replace"
-        changed(.panAccounts(providers: [provider], action: action))
+        await changed(.panAccounts(providers: [provider], action: action))
         return result
     }
 
@@ -222,7 +222,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                 return (next, nextRevision, Self.catSourcesChange(before.value ?? .empty, next))
             }
         }
-        if notify, let change = result.change { changed(change) }
+        if notify, let change = result.change { await changed(change) }
         return result
     }
 
@@ -242,7 +242,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
             defaults: { try FilmRuleSet.defaults() }, edit: edit, changedFields: Self.ruleChangedGroups) { db, next, previous in
             try Self.saveRules(db, value: next, previous: previous)
         }
-        if !groups.isEmpty { changed(.filmRules(groups: groups)) }
+        if !groups.isEmpty { await changed(.filmRules(groups: groups)) }
         return result
     }
 
@@ -261,14 +261,14 @@ public final class FilmSettingsRepository: @unchecked Sendable {
             defaults: { .defaults }, edit: edit, changedFields: Self.preferenceChangedFields) { db, next, previous in
             try Self.savePreferences(db, value: next, previous: previous)
         }
-        if !fields.isEmpty { changed(.filmPreferences(fields: fields)) }
+        if !fields.isEmpty { await changed(.filmPreferences(fields: fields)) }
         return result
     }
 
     // MARK: - Video Sources
 
-    public func notifyVideoSourcesChanged(action: String? = nil, keys: [RuntimeVideoSourceKey]? = nil) {
-        changed(.filmVideoSources(action: action, keys: keys))
+    public func notifyVideoSourcesChanged(action: String? = nil, keys: [RuntimeVideoSourceKey]? = nil) async {
+        await changed(.filmVideoSources(action: action, keys: keys))
     }
 
     // MARK: - Private SQL Helpers

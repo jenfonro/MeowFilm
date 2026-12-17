@@ -42,7 +42,7 @@ extension FilmPlayerViewController {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canUseVideoGestures else { return false }
-        if !settingsPanel.isHidden { return gestureRecognizer === singleTap }
+        if hasOpenOverlayPanel { return gestureRecognizer === singleTap }
         if gestureRecognizer === hold || gestureRecognizer === videoPan {
             guard model.controlIdentity != nil else { return false }
         }
@@ -59,9 +59,11 @@ extension FilmPlayerViewController {
             openMenus.isEmpty && presentedViewController == nil
     }
 
+    var hasOpenOverlayPanel: Bool { !settingsPanel.isHidden || !infoPanel.isHidden }
+
     @objc private func tapVideo(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, canUseVideoGestures else { return }
-        if !settingsPanel.isHidden { toggleControls(); return }
+        if hasOpenOverlayPanel { toggleControls(); return }
         let region = FilmPlayerScreenRegion(x: Double(gesture.location(in: video).x), width: Double(video.bounds.width))
         let preferences = model.playerPreferences
         let isDouble = gesture === doubleTap
@@ -81,7 +83,7 @@ extension FilmPlayerViewController {
     @objc private func holdVideo(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
-            guard canUseVideoGestures, settingsPanel.isHidden else { return }
+            guard canUseVideoGestures, !hasOpenOverlayPanel else { return }
             holdToken = model.beginTemporaryRate()
             if holdToken != nil, model.playerPreferences.hapticHold { feedback.selectionChanged() }
             showControls()
@@ -97,7 +99,7 @@ extension FilmPlayerViewController {
         let translation = gesture.translation(in: video)
         switch gesture.state {
         case .began:
-            guard canUseVideoGestures, settingsPanel.isHidden, let identity = model.controlIdentity,
+            guard canUseVideoGestures, !hasOpenOverlayPanel, let identity = model.controlIdentity,
                   let screen = view.window?.screen else { return }
             let state = model.mediaState
             panInteraction = FilmPlayerPanInteraction(identity: identity, preferences: model.playerPreferences,
@@ -108,7 +110,7 @@ extension FilmPlayerViewController {
             updatePan(translation: translation)
             showControls()
         case .changed:
-            guard canUseVideoGestures, settingsPanel.isHidden, panInteraction?.identity == model.controlIdentity else {
+            guard canUseVideoGestures, !hasOpenOverlayPanel, panInteraction?.identity == model.controlIdentity else {
                 cancelVideoGestures(); return
             }
             updatePan(translation: translation)
@@ -116,7 +118,7 @@ extension FilmPlayerViewController {
             updatePan(translation: translation)
             guard var interaction = panInteraction else { return }
             panInteraction = nil
-            switch interaction.finish(cancelled: !canUseVideoGestures || !settingsPanel.isHidden, current: model.controlIdentity) {
+            switch interaction.finish(cancelled: !canUseVideoGestures || hasOpenOverlayPanel, current: model.controlIdentity) {
             case .seek(let position): model.seek(to: position)
             case .episode(let next):
                 if model.snapshot?.player.shortVideo == true, model.playerPreferences.swipeEpisodes {

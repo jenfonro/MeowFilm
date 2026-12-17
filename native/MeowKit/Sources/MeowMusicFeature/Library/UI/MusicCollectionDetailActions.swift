@@ -50,8 +50,15 @@ extension MusicCollectionViewController {
             UIAction(title: "音源", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.showSources(song) },
             UIAction(title: "添加到播放队列", image: PageIcon.image(.append)) { [weak self] _ in
                 self?.performTrack(row) { [weak self] in try await self?.model.queue.append([song]) }
+            },
+            UIAction(title: model.library.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] _ in
+                self?.performTrack(row) { [weak self] in try await self?.model.library.toggleFavorite(song) }
             }
         ]
+        if let wyID = song.neteaseSongID { elements.append(UIAction(title: "相似歌曲") { [weak self] _ in
+            self?.performTrack(row) { [weak self] in try await self?.model.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: song.title)) }
+        }) }
+        if let album = song.neteaseAlbumCollection { elements.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
         let targets = model.library.collections.filter {
             ["playlist", "favorites"].contains($0.kind) && $0.id != localPage?.collectionID
         }

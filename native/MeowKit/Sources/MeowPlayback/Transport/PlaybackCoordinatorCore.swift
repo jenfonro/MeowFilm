@@ -158,7 +158,7 @@ final class PlaybackCoordinatorCore {
             snapshot: state.snapshot, position: state.position, attempt: attempt,
             metadata: state.isPlayable ? systemMetadata.value(for: attempt, fallbackTitle: state.title) : nil,
             rate: Float(rate()), canSeek: state.canSeek, navigation: owners.navigationRoutes,
-            playPause: owners.playPauseRoute, showsNowPlaying: visible(), forceTimeSync: forceTimeSync
+            playPause: owners.playPauseRoute, showsNowPlaying: visible(), forceTimeSync: forceTimeSync, isSeeking: state.outstandingSeek != nil
         )
         #endif
     }

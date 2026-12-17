@@ -10,7 +10,7 @@ class NovelManagementPage: ManagementPageViewController {
     let tempRoot: URL
     init(feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) { self.feature = feature; self.tempRoot = tempRoot; super.init(themeProvider: themeProvider) }
     override func pageDidBecomeVisible() { feature.web.resume() }
-    override func pageDidBecomeHidden() { feature.web.suspend() }
+    override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(feature) else { return }; feature.web.suspend() }
     override func viewDidLoad() {
         super.viewDidLoad()
         observeDistinct(feature.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }

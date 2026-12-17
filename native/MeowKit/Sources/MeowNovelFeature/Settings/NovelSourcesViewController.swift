@@ -48,7 +48,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
     override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); perform { [feature] in try await feature.refreshSources() } }
     override func render() {
         manager.setRows(visible.map { source in .init(id: source.id, title: source.name,
-            detail: ([NovelSourceProtocol(rawValue: source.protocol)?.title ?? source.protocol, source.group, source.errorCode ?? ""].filter { !$0.isEmpty }).joined(separator: " · "), enabled: source.enabled, failed: source.errorCode != nil,
+            detail: ([NovelSourceProtocol(rawValue: source.protocol)?.title ?? source.protocol, source.group, source.errorCode.map { $0 == "CORRUPT_STORAGE" ? "书源数据损坏" : $0 } ?? ""].filter { !$0.isEmpty }).joined(separator: " · "), enabled: source.enabled, failed: source.errorCode != nil,
             edit: { [weak self] in self?.edit(source) }, toggle: { [weak self] value in self?.update(source, ["enabled": .bool(value)]) }, menu: rowMenu(source)) },
             total: feature.sources.count, validIDs: Set(feature.sources.map(\.id)), emptyMessage: feature.sources.isEmpty ? "暂无书源" : "没有匹配的书源")
         menus()

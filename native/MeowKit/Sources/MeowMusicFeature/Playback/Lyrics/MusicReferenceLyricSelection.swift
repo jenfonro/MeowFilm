@@ -5,8 +5,8 @@ import MeowContracts
 import MeowMusicPlatform
 import Foundation
 
-/// Like lyrics.js, scrolling previews a line indefinitely. No timeout seeks,
-/// resumes playback, or silently re-enables following; confirmation is explicit.
+/// Like lyrics.js, scrolling previews a line. The player owns a five-second
+/// automatic return timer; confirmation remains explicit for lyric seeking.
 struct MusicReferenceLyricSelection: Equatable, Sendable {
     private(set) var fence: MusicReferencePlayerFence?
     private(set) var selected: Int?
@@ -47,6 +47,5 @@ struct MusicReferenceLyricSelection: Equatable, Sendable {
         cancel()
         return true
     }
-    mutating func endInteraction(resumeAt: Date) { cancel() }
     mutating func cancel() { fence = nil; selected = nil; playbackLine = nil; isDragging = false }
 }

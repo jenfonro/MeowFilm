@@ -72,7 +72,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
 
     private func presentRuntimeError() {
         let runtimeError = snapshot?.runtimeError
-        let message = (runtimeError?.isEmpty == false) ? "运行器不可用：\(runtimeError!)" : nil
+        let message = (runtimeError?.isEmpty == false) ? FilmSourceError.localizedMessage(for: runtimeError!) : nil
         syncErrorSource("runtime", message: message, token: runtimeError, retry: { [weak self] in
             guard let self, isPageActive else { return }
             self.perform({ [service] in try await service.start() })

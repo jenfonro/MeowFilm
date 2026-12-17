@@ -118,11 +118,12 @@ final class FilmManualMatchEditor: SettingsListViewController {
     private func siteChoices() throws -> [(title: String, sourceKey: String, detailID: String, isNumeric: Bool)] {
         guard let snapshot = owner.playbackSnapshot?() else { return [] }
         return try snapshot.sourceMenu.options.filter { $0.kind == "site" }.map { row in
-            let decoded = try RuntimeJSON.decode(Data(row.id.utf8))
-            guard let tuple = decoded.filmArray, tuple.count == 2,
-                  let sourceKey = tuple[0].filmText, !sourceKey.isEmpty,
-                  let detailScalar = tuple[1].filmScalar, !detailScalar.isEmpty else { throw FilmPlaybackError.invalidResponse }
-            return (row.displayTitle, sourceKey, detailScalar, tuple[1].filmNumber != nil)
+            guard let sourceKey = row.sourceKey, !sourceKey.isEmpty, let detailID = row.detailID else {
+                throw FilmPlaybackError.invalidResponse
+            }
+            let isNumeric: Bool
+            if case .number = detailID { isNumeric = true } else { isNumeric = false }
+            return (row.displayTitle, sourceKey, detailID.display, isNumeric)
         }
     }
     private func chooseSource() {

@@ -76,6 +76,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       options.push({
         id: result.id,
         kind: isManual ? 'manual' : 'site',
+        ...(isManual ? {} : { sourceKey: result.source.key, detailId: result.source.detailId }),
         label,
         subtitle: text(result.remark),
         state: result.state,
@@ -177,11 +178,11 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       if (siteName && title) return `${siteName}-${title}`;
       return siteName || title;
     })();
-    const lineLabel = text(activeCand?.lineLabel || activeCand?.flag);
+    const lineLabel = text(activeCand?.lineLabel) || text(activeCand?.flag);
     const rawPath = text(activeCand?.path);
     const pathParts = rawPath.split(/[\\/]+/).filter(Boolean);
     const path = pathParts.length > 1 ? `/${pathParts.slice(0, -1).join('/')}` : '';
-    const rawFileName = text(activeCand?.rawName || activeCand?.fileName || activeCand?.name);
+    const rawFileName = text(activeCand?.rawName) || text(activeCand?.fileName) || text(activeCand?.name);
     const fileNameParts = rawFileName.split(/[\\/]+/).filter(Boolean);
     const fileName = fileNameParts.at(-1) || '';
 

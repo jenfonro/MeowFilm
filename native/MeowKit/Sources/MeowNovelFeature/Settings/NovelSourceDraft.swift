@@ -26,11 +26,20 @@ struct NovelSourceDraft {
     private func object(_ value: RuntimeValue?) throws -> RuntimeObject {
         if case .object(let object) = value { return object }
         if let text = value?.string {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
             let decoded = try RuntimeJSON.decode(Data(text.utf8))
             guard case .object(let fields) = decoded else { throw NovelError.invalidResponse }
             return fields
         }
         return [:]
+    }
+    var hasChanges: Bool { !edits.isEmpty }
+    mutating func markSaved(definition: String) throws {
+        let value = try RuntimeJSON.decode(Data(definition.utf8))
+        if case .object(let object) = value { base = object }
+        else if `protocol` == .qysg, let html = value.string { base = ["html": .string(html)] }
+        else { throw NovelError.invalidResponse }
+        edits.removeAll()
     }
     private func original(_ field: NovelSourceField) throws -> RuntimeValue? {
         let parts = field.parts
@@ -208,7 +217,7 @@ enum NovelSourceFieldCatalog {
             .init(path: "ruleToc.chapterUrl", label: "章节 URL 规则（chapterUrl）", rows: 4, kind: .text),
             .init(path: "ruleToc.formatJs", label: "格式化规则(formatJs)", rows: 3, kind: .text),
             .init(path: "ruleToc.isVolume", label: "Volume 标识（isVolume）", rows: 1, kind: .text),
-            .init(path: "ruleToc.chapterInfo", label: "更新时间（ChapterInfo）", rows: 1, kind: .text),
+            .init(path: "ruleToc.updateTime", label: "更新时间（ChapterInfo）", rows: 1, kind: .text),
             .init(path: "ruleToc.isVip", label: "VIP 标识（isVip）", rows: 1, kind: .text),
             .init(path: "ruleToc.isPay", label: "购买标识（isPay）", rows: 1, kind: .text),
             .init(path: "ruleToc.nextTocUrl", label: "目录下一页规则（nextTocUrl）", rows: 1, kind: .text),

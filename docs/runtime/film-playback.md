@@ -72,7 +72,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `targetId/keyword/stage/error/errorStage/reportError/noSources` | 作品归属、业务阶段、播放错误及其反馈阶段、观看上报错误与来源可用性 |
 | `entryResolution/initializationError/metadataError` | 入口解析状态、业务初始化错误与元数据读取错误 |
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
-| `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择 |
+| `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
 | `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/current` |
 | `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |

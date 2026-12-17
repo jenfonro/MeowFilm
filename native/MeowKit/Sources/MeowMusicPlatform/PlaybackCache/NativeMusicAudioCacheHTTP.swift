@@ -14,7 +14,7 @@ struct NativeMusicAudioCacheHTTPResponse: Sendable {
     let headers: [String: String]
 }
 
-enum NativeMusicAudioCacheFailure: Error { case miss }
+public enum NativeMusicAudioCacheFailure: Error { case miss }
 
 enum NativeMusicAudioCacheHTTPPolicy {
     static let maximumBytes: Int64 = 256 * 1024 * 1024

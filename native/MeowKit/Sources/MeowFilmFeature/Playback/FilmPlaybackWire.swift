@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowDebug
 import MeowRuntime
 
@@ -318,6 +319,8 @@ public struct FilmSelectionOption: Equatable, Sendable {
     public let id: String
     public let label: String
     public let kind: String
+    public let sourceKey: String?
+    public let detailID: FilmPlaybackIdentifier?
     public let subtitle: String
     public let season: Int?
     public let provider: String?
@@ -337,6 +340,8 @@ private extension FilmSelectionOption {
         self.init(id: try number.map { "season:\($0)" } ?? fields.filmString("id"),
                   label: fields["label"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? number.map { "第\($0)季" } ?? "",
                   kind: menu == .source ? fields["kind"]?.filmText ?? "" : menu == .line ? "line" : "season",
+                  sourceKey: menu == .source ? fields["sourceKey"]?.filmText : nil,
+                  detailID: menu == .source ? (try? fields["detailId"].flatMap { try FilmPlaybackIdentifier($0) }) : nil,
                   subtitle: menu == .source ? fields["subtitle"]?.filmText ?? "" : "",
                   season: number,
                   provider: menu == .line ? fields["provider"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } : nil,
@@ -493,6 +498,10 @@ public struct FilmPlayerCurrent: Equatable, Sendable {
     public let sourceLabel: String
     public let quality: String
     public let provider: String?
+    public let siteLabel: String?
+    public let lineLabel: String?
+    public let path: String?
+    public let fileName: String?
 
     init?(_ value: RuntimeValue?) throws {
         guard let value, value != .null else { return nil }
@@ -510,6 +519,8 @@ public struct FilmPlayerCurrent: Equatable, Sendable {
         sourceLabel = fields["sourceLabel"]?.filmText ?? ""
         quality = fields["quality"]?.filmText ?? ""
         provider = fields["provider"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
+        siteLabel = fields["siteLabel"]?.filmText; lineLabel = fields["lineLabel"]?.filmText
+        path = fields["path"]?.filmText; fileName = fields["fileName"]?.filmText
     }
 }
 
@@ -650,8 +661,11 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         stage == other.stage && error == other.error && errorStage == other.errorStage &&
         reportError == other.reportError && noSources == other.noSources && work == other.work &&
         sourceMenu == other.sourceMenu && lineMenu == other.lineMenu && directory == other.directory &&
-        player == other.player && current?.occurrenceID == other.current?.occurrenceID &&
-        current?.candidateID == other.current?.candidateID
+        player == other.player &&
+        current?.occurrenceID == other.current?.occurrenceID &&
+        current?.candidateID == other.current?.candidateID &&
+        current?.siteLabel == other.current?.siteLabel && current?.lineLabel == other.current?.lineLabel &&
+        current?.path == other.current?.path && current?.fileName == other.current?.fileName
     }
 
 }
@@ -686,13 +700,22 @@ public struct FilmPlayResolution: Sendable {
 }
 
 /// Sensitive input: consumed by the native media owner, never ordinary presentation.
-public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError {
+public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, CancellationErrorRepresentable {
     public let code: String
     public init(code: String) { self.code = code }
+    public var isCancellationError: Bool { code == "CANCELLED" || code == "MEDIA_CANCELLED" }
     static let invalidResponse = Self(code: "INVALID_RESPONSE")
     static let closed = Self(code: "CLOSED")
     public var errorDescription: String? {
         switch code {
+        case "STALE_SESSION": "播放会话已变更"
+        case "CANCELLED", "MEDIA_CANCELLED": "操作已取消"
+        case "FAILED": "操作失败"
+        case "HOST_UNAVAILABLE": "本地运行器不可用"
+        case "INVALID_PREFERENCES": "播放偏好设置无效"
+        case "STORAGE_CONFLICT": "本地数据已被其他操作修改"
+        case "PICTURE_IN_PICTURE_UNAVAILABLE": "画中画不可用"
+        case "PICTURE_IN_PICTURE_FAILED": "画中画启动失败"
         case "NO_VIDEO_SOURCES": "暂无可用视频源"
         case "NO_MATCH", "MEDIA_UNAVAILABLE": "暂无可用片源"
         case "NO_EPISODE_MAPPING": "未找到对应集数"

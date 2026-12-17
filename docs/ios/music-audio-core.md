@@ -12,10 +12,10 @@
 受控本地文件 / PlaybackByteSource / HTTP / scoped HLS
 → custom AVIO → FFmpeg 音频解码与 swresample
 → 48 kHz 双声道 float PCM
-→ 无锁 planar float SPSC 环形缓冲 → AVAudioSourceNode → AVAudioUnitVarispeed → AVAudioEngine mixer / 系统输出
+→ 无锁 planar float SPSC 环形缓冲 → AVAudioSourceNode → AVAudioUnitTimePitch → AVAudioEngine mixer / 系统输出
 ```
 
-`AudioDecoder` 是独立串行 worker，AVIO 块大小为 64 KiB，网络与解码不在主线程或实时 render callback 上执行；`meow_audio_set_log_callback` 仅在 `--debug` 时显式注册脱敏日志回调。C ABI `meow_audio_decoder_read` 直接输出 48 kHz 非交织双声道 float PCM（planar `left`/`right`，`validateToEOF()` 可传空指针零拷贝计数校验），由后台 `actor AudioPlaybackSession` 写入预分配无锁 planar float SPSC 环形缓冲并驱动 `AVAudioSourceNode` 实时渲染（实时音频线程零锁、零 ARC、零堆分配）。`AVAudioUnitVarispeed` 在 0.5…3 倍速度内调整速率；媒体进度由原子渲染帧计数精确推进，不以墙钟伪造播放。音量属于原生输出图。
+`AudioDecoder` 是独立串行 worker，AVIO 块大小为 64 KiB，网络与解码不在主线程或实时 render callback 上执行；`meow_audio_set_log_callback` 仅在 `--debug` 时显式注册脱敏日志回调。C ABI `meow_audio_decoder_read` 直接输出 48 kHz 非交织双声道 float PCM（planar `left`/`right`，`validateToEOF()` 可传空指针零拷贝计数校验），由后台 `actor AudioPlaybackSession` 写入预分配无锁 planar float SPSC 环形缓冲并驱动 `AVAudioSourceNode` 实时渲染（实时音频线程零锁、零 ARC、零堆分配）。`AVAudioUnitTimePitch` 在 0.5…3 倍速度内调整速率且不改变音调；媒体进度由原子渲染帧计数精确推进，不以墙钟伪造播放。音量属于原生输出图。
 
 `native/AudioKernel` 按[构建与发布](release.md)锁定 FFmpeg 9.0.1 音频闭包。四个静态库在独立动态 framework 内隐藏上游符号，仅导出项目 C ABI；与现行视频 FFmpeg 8.1.2 共存，不升级视频来规避符号问题。没有 NAudio／WASAPI、AVPlayer 音乐回退或第二套音乐 decoder。
 
@@ -33,7 +33,7 @@
 
 decoder 操作与输入撤权由同一锁核对：取消尚未执行的请求不打断当前执行者，旧取消不能晚到下一次已恢复读取。临时取消实际退出后清除 AVIO 的 error／eof，不丢弃已保留字节。seek 先撤销旧输出 callback、取消并等待 read pump，再定位及准备新 PCM。
 
-输出 callback、准备、seek、配置重建和交接均受单调递增的 `sessionRevision` 与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束。
+输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束。
 
 输出配置重建经 100 ms 去抖，跳过中断态并从实际渲染位置保留并重排尚未消费的 PCM，不重开非 Range 输入；`setPreferredRate` 经 `drivePlayback()` 统一遵守音频激活与输出准入，`cancelSeek` 标记解码器位置脏态以便恢复时重同步。系统中断与媒体服务重置不再调用 `setActive(false)`，由系统会话仅标记失活并决定是否恢复。
 

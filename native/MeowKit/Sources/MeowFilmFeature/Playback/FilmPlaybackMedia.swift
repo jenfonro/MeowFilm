@@ -153,12 +153,6 @@ public final class FilmPlaybackMedia {
                 if FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID").code == "CANCELLED" { throw error }
             }
         }
-        do {
-            try await lease.stop()
-            current = nil; lastAttempt = nil
-        } catch {
-            throw FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID")
-        }
         throw FilmPlaybackError.from(lastError, defaultCode: "MEDIA_INPUT_INVALID")
     }
 
@@ -234,6 +228,7 @@ public final class FilmPlaybackMedia {
     func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
     func disableSubtitle(sessionID: UUID) throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
     func currentDiagnostics(sessionID: UUID) -> PlaybackVideoDiagnostics? { current?.sessionID == sessionID ? lease.diagnostics : nil }
+    func state(sessionID: UUID, occurrenceID: String) -> FilmMediaState? { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID ? current?.state : nil }
     func startPictureInPicture(sessionID: UUID) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
         #if os(iOS)
@@ -255,8 +250,8 @@ public final class FilmPlaybackMedia {
         switch scale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
     }
     #endif
-    func stop(sessionID: UUID) async throws {
-        if current?.sessionID == sessionID { try await lease.stop(); current = nil; lastAttempt = nil }
+    func stop(sessionID: UUID, occurrenceID: String? = nil) async throws {
+        if current?.sessionID == sessionID && (occurrenceID == nil || current?.occurrenceID == occurrenceID) { try await lease.stop(); current = nil; lastAttempt = nil }
         if pending?.sessionID == sessionID { try await lease.cancelPending(); pending = nil }
     }
     public func close() async throws { try await lease.close(); pending = nil; current = nil; lastAttempt = nil }
@@ -330,7 +325,7 @@ public final class FilmPlaybackChapterModel: ObservableObject {
                 self.segments = result
             } catch {
                 guard !Task.isCancelled, self.input == next else { return }
-                if !(error is CancellationError) { self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR") }
+                if !FilmPlaybackError.isCancelled(error), (error as? FilmPlaybackError)?.code != "STALE_SESSION" { self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR") }
             }
         }
     }

@@ -58,6 +58,13 @@ public actor MusicLibrarySyncService {
             try MusicSyncStore.save(db, scope: scope, ledger: ledger)
         }
         let saved = try automaticLibrarySyncPreferences()
+        if saved.selections.isEmpty {
+            for observer in events.values { observer.yield(.refreshed) }
+            return .init(preferences: saved, synchronization: Task {
+                do { return .success(try self.librarySyncState()) }
+                catch { return .failure(MusicServiceError.sanitized(error)) }
+            })
+        }
         let task = Task<Result<MusicLibrarySyncState, MusicServiceError>, Never> {
             do { return .success(try await self.synchronizeLibrary(.init(id: requestID, selections: saved.selections), authorization: authorization)) }
             catch { return .failure(MusicServiceError.sanitized(error)) }
@@ -67,6 +74,7 @@ public actor MusicLibrarySyncService {
 
     public func synchronizeLibrary(_ request: MusicLibrarySyncRequest, authorization: MusicQueueAuthorization = .init()) async throws -> MusicLibrarySyncState {
         guard !closed else { throw MusicServiceError.closed }
+        if request.selections.isEmpty { return try librarySyncState() }
         guard active == nil else { throw MusicServiceError.busy }
         guard Set(request.selections.map(\.platform)).count == request.selections.count,
               request.selections.allSatisfy({ !$0.kinds.isEmpty }) else { throw MusicServiceError.invalidRequest }
@@ -123,7 +131,8 @@ public actor MusicLibrarySyncService {
         try dataDatabase.transactionSync { db in
             var ledger = try MusicSyncStore.read(db, scope: scope)
             ledger.automatic = .init(revision: ledger.automatic.revision + 1, selections: selections.filter { !$0.kinds.isEmpty })
-            ledger.bindings = ledger.bindings.filter { key, _ in selections.contains { $0.platform.rawValue == key } }
+            let filtered = selections.filter { !$0.kinds.isEmpty }
+            ledger.bindings = ledger.bindings.filter { key, _ in filtered.contains { $0.platform.rawValue == key } }
             ledger.phase = ledger.fences.isEmpty ? .idle : .blocked
             try MusicSyncStore.save(db, scope: scope, ledger: ledger)
         }

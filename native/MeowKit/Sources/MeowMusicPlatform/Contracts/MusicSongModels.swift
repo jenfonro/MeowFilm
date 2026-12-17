@@ -3,8 +3,10 @@
 import Foundation
 import CryptoKit
 import MeowStorage
+import MeowContracts
+import MeowRuntime
 
-public enum MusicServiceError: String, Error, Sendable, LocalizedError {
+public enum MusicServiceError: String, Error, Sendable, LocalizedError, CancellationErrorRepresentable {
     case invalidRequest = "INVALID_REQUEST", invalidResponse = "INVALID_RESPONSE", limit = "LIMIT"
     case cancelled = "CANCELLED", timeout = "TIMEOUT", closed = "CLOSED", busy = "BUSY"
     case unavailable = "UNAVAILABLE", accessUnavailable = "ACCESS_UNAVAILABLE", staleAccess = "STALE_ACCESS"
@@ -77,9 +79,31 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError {
     }
 
     public var isAuthenticationFailure: Bool { self == .authRequired || self == .sessionExpired }
+    public var isCancellationError: Bool { self == .cancelled }
 
     public static func sanitized(_ error: Error) -> MusicServiceError {
-        if Task.isCancelled || error is CancellationError { return .cancelled }
+        if error is CancellationError { return .cancelled }
+        if error is NativeMusicAudioCacheFailure { return .audioUnavailable }
+        if let error = error as? MusicSMSFailure { return error.reason }
+        if error is MusicAccountCredentialError { return .invalidRequest }
+        if let error = error as? RuntimeHTTPError {
+            switch error {
+            case .cancelled: return .cancelled
+            case .timeout: return .timeout
+            case .closed: return .closed
+            case .invalidRequest: return .invalidRequest
+            case .invalidResponse: return .invalidResponse
+            case .remote(let code): return MusicServiceError(rawValue: code) ?? .unavailable
+            }
+        }
+        if let error = error as? SQLiteStorageError {
+            switch error {
+            case .conflict: return .staleRevision
+            case .corrupt, .invalidSchema: return .corruptStorage
+            case .closed: return .closed
+            default: return .storageFailed
+            }
+        }
         if let error = error as? URLError {
             switch error.code {
             case .cancelled: return .cancelled

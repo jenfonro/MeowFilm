@@ -7,6 +7,7 @@ public enum PanLoginMethod: Sendable, Hashable { case qr, manual }
 
 @MainActor
 public final class PanLoginModel: ObservableObject {
+    @MainActor private final class ActiveQRStart {}
     public let provider: PanProvider
     @Published public private(set) var method: PanLoginMethod
     @Published public private(set) var challenge: PanLoginChallenge?
@@ -24,6 +25,7 @@ public final class PanLoginModel: ObservableObject {
     private var visible = false
     private var closed = false
     private var starting: Task<Void, Never>?
+    private var activeQRStart: ActiveQRStart?
     private var saving: Task<Void, Never>?
     private(set) var polling: Task<Void, Never>?
     private(set) var closing: Task<Void, Never>?
@@ -57,15 +59,17 @@ public final class PanLoginModel: ObservableObject {
     @discardableResult
     public func start() -> Task<Void, Never>? {
         guard acceptsQR, starting == nil, polling == nil else { return starting }
+        let activeStart = ActiveQRStart()
+        activeQRStart = activeStart
         notice = nil; busy = true; progress = nil
         let provider = provider.id
         let receipt = operations.perform(provider) { [weak self, service] in
             guard let self else { return }
-            defer { self.starting = nil }
+            defer { if self.activeQRStart === activeStart { self.starting = nil; self.activeQRStart = nil } }
             guard self.acceptsQR else { return }
             do {
                 let challenge = try await service.start(provider)
-                guard self.acceptsQR else {
+                guard self.acceptsQR, self.activeQRStart === activeStart else {
                     try await service.cancel(challenge.sessionID)
                     return
                 }
@@ -80,7 +84,7 @@ public final class PanLoginModel: ObservableObject {
                 self.challenge = challenge; self.progress = .pending; self.busy = false
                 self.beginPolling(challenge)
             } catch {
-                guard self.acceptsQR else { return }
+                guard self.acceptsQR, self.activeQRStart === activeStart else { return }
                 self.busy = false
                 if panCancelled(error) { self.progress = .cancelled }
                 else { self.notice = PanAccountNotice(error) }
@@ -150,6 +154,8 @@ public final class PanLoginModel: ObservableObject {
         }
     }
     private func stopQR() {
+        activeQRStart = nil
+        starting = nil
         let runningPoll = polling
         runningPoll?.cancel(); polling = nil
         if let challenge, !confirmed { cancel(challenge.sessionID, after: runningPoll) }

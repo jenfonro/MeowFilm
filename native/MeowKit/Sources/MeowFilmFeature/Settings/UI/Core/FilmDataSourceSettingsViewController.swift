@@ -97,12 +97,15 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
     }
     private func loadSelectedProvider() {
         let isTMDB = provider.selectedSegmentIndex == 0
-        Task { [weak self] in
+        runPageTask(key: "loadDataSourceSettings") { [weak self] in
             guard let self else { return }
             do {
                 if isTMDB { try await self.loadTMDB() } else { try await self.loadDouban() }
                 self.render()
-            } catch { self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.loadSelectedProvider() }) }
+            } catch is CancellationError { } catch {
+                guard self.isPageActive else { return }
+                self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.loadSelectedProvider() })
+            }
         }
     }
     private func render() {
@@ -152,12 +155,15 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
     }
     private func save(isTMDB: Bool) {
         view.endEditing(true)
-        Task { [weak self] in
+        runPageTask(key: "saveDataSourceSettings") { [weak self] in
             guard let self else { return }
             do {
                 if isTMDB { try await self.saveTMDB() } else { try await self.saveDouban() }
                 self.render(); self.enqueueNotice(title: "已保存")
-            } catch { self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.save(isTMDB: isTMDB) }) }
+            } catch is CancellationError { } catch {
+                guard self.isPageActive else { return }
+                self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.save(isTMDB: isTMDB) })
+            }
         }
     }
     private func loadTMDB() async throws {

@@ -44,15 +44,16 @@ public actor NovelSourceConfiguration {
             }
         }
     }
-    public func definition(_ source: NovelSource) async throws -> (source: NovelSource, definition: String) {
+    public func definition(_ source: NovelSource, includeCustomOrder: Bool = false) async throws -> (source: NovelSource, definition: String) {
         try await database.snapshot { db in
             try Self.require(source, db)
-            return (source, try Self.definition(source.id, db))
+            let row = try Self.list(db).first { $0.id == source.id }!
+            return (row, try Self.definition(row, db, includeCustomOrder: includeCustomOrder))
         }
     }
     public func exportAllDefinitions() async throws -> [ExportedNovelSourceItem] {
         try await database.snapshot { db in
-            try Self.list(db).map { Self.exported($0, definition: try Self.definition($0.id, db)) }
+            try Self.list(db).map { Self.exported($0, definition: try Self.definition($0, db, includeCustomOrder: true)) }
         }
     }
     public func replaceAllDefinitions(_ items: [ExportedNovelSourceItem]) async throws {
@@ -80,9 +81,9 @@ public actor NovelSourceConfiguration {
         let definitions = normalized
         let changed = try await database.transaction { db in
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
-            let ids = try Self.list(db).map(\.id)
+            let prior = try Self.list(db); let priorRevisions = Dictionary(uniqueKeysWithValues: prior.map { ($0.id, $0.revision) }); let ids = prior.map(\.id)
             try db.execute("DELETE FROM novel_sources")
-            for item in definitions { try Self.save(item, definition: true, db) }
+            for item in definitions { let rev = priorRevisions[item.installationId].map { max(item.revision, $0 + 1) } ?? item.revision; try Self.save(.init(installationId: item.installationId, revision: rev, name: item.name, sourceUrl: item.sourceUrl, group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, protocolName: item.protocolName, definition: item.definition), definition: true, db) }
             return Array(Set(ids + definitions.map(\.installationId))).sorted()
         }
         await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changed))
@@ -148,7 +149,7 @@ public actor NovelSourceConfiguration {
     public func export(_ sources: [NovelSource]) async throws -> String {
         var values: [RuntimeValue] = []
         for source in sources {
-            let item = try await definition(source)
+            let item = try await definition(source, includeCustomOrder: true)
             values.append(try RuntimeJSON.decode(Data(item.definition.utf8)))
         }
         return String(decoding: try RuntimeJSON.encode(.array(values)), as: UTF8.self)
@@ -262,7 +263,7 @@ public actor NovelSourceConfiguration {
         else if ["ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent"].contains(where: { value[$0] != .null }) { family = "legado" }
         else if !remote.isEmpty, remote.allSatisfy({ URL(string: $0).map { ["http", "https"].contains($0.scheme ?? "") } == true }),
                 value["bookSourceName"].string?.isEmpty == false, value["bookSourceUrl"].string?.isEmpty == false { family = "qysg" }
-        else { throw NovelError.invalidInput("UNSUPPORTED_PROTOCOL") }
+        else { throw NovelError.invalidInput("不支持的书源协议") }
         let digest = SHA256.hash(data: try RuntimeJSON.encode(value)).map { String(format: "%02x", $0) }.joined()
         let sourceURL = (value["bookSourceUrl"].string ?? old?.sourceUrl ?? (family == "qysg" ? origin ?? "qysg:\(fileName ?? digest)" : "")).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sourceURL.isEmpty else { throw NovelError.invalidInput("请填写源 URL") }
@@ -294,7 +295,7 @@ public actor NovelSourceConfiguration {
         .init(installationId: source.id, revision: source.revision, name: source.name, sourceUrl: source.sourceUrl, group: source.group,
             order: source.order, enabled: source.enabled, enabledExplore: source.enabledExplore, protocolName: source.protocol, definition: definition)
     }
-    private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "weight", "lastUpdateTime", "respondTime"]
+    private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "login", "html", "weight", "lastUpdateTime", "respondTime"]
     private static func hints(_ source: NovelSource, value: RuntimeValue) -> NovelSource {
         let values = RuntimeObject(uniqueKeysWithValues: hintKeys.map { key in
             (key, key == "ruleContent.payAction" ? value["ruleContent"]["payAction"] : value[key])
@@ -313,17 +314,27 @@ public actor NovelSourceConfiguration {
         }
         var source = source
         source.actions = ["image", "loginStatus"]
-        if source.protocol == "qysg" { source.actions += ["search", "exploreKinds", "explore", "bookInfo", "toc", "content", "login"] }
+        if source.protocol == "qysg" { source.actions += ["search", "exploreKinds", "explore", "bookInfo", "toc", "content"]; if truthy("login") || hasQysgLoginScript(values["html"]) { source.actions.append("login") } }
         else {
             if has("searchUrl") { source.actions.append("search") }
             if has("exploreUrl") { source.actions += ["exploreKinds", "explore"] }
             for (key, action) in [("ruleBookInfo", "bookInfo"), ("ruleToc", "toc"), ("ruleContent", "content")] { if has(key) { source.actions.append(action) } }
-            if has("loginUrl") || has("loginUi") { source.actions.append("login") }
+            if truthy("login") || has("loginUrl") || has("loginUi") { source.actions.append("login") }
             if case .string(let action) = values["ruleContent.payAction"], !action.isEmpty { source.actions.append("payAction") }
         }
         source.hasExplore = source.protocol == "qysg" || has("exploreUrl")
         source.weight = metric("weight"); source.lastUpdateTime = metric("lastUpdateTime"); source.respondTime = metric("respondTime")
         return source
+        func truthy(_ key: String) -> Bool {
+            switch values[key] {
+            case .bool(let value): return value
+            case .number(let value): return value != 0
+            case .exactNumber(let value): return Double(value.literal) != 0
+            case .string(let value): return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: return false
+            }
+        }
+        func hasQysgLoginScript(_ value: RuntimeValue?) -> Bool { guard case .string(let html) = value else { return false }; return html.range(of: "login", options: [.caseInsensitive]) != nil }
     }
     private static func hintValues(_ id: String, _ db: SQLiteConnection) throws -> RuntimeObject {
         let root = try db.queryOne("SELECT kind FROM novel_source_definition_nodes WHERE installation_id=? AND node_id=0", [.text(id)]) { try $0.text(0) }
@@ -419,14 +430,16 @@ extension NovelSourceConfiguration {
                 enabledExplore: try c.bool(7), protocol: try c.text(8), actions: [])
         }
     }
-    static func definition(_ id: String, _ db: SQLiteConnection) throws -> String {
+    static func definition(_ source: NovelSource, _ db: SQLiteConnection, includeCustomOrder: Bool = false) throws -> String {
         do {
-            let rows = try db.query("SELECT \(SQLiteValueTree.selectColumns) FROM novel_source_definition_nodes WHERE installation_id=? ORDER BY node_id", [.text(id)]) {
+            let rows = try db.query("SELECT \(SQLiteValueTree.selectColumns) FROM novel_source_definition_nodes WHERE installation_id=? ORDER BY node_id", [.text(source.id)]) {
                 try SQLiteValueTree.readNodeRow($0)
             }
             let value = try RuntimeValue(storageTree: SQLiteValueTree.decode(rows))
-            guard case .object = value else { throw NovelError.corruptStorage }
-            return String(decoding: try RuntimeJSON.encode(value), as: UTF8.self)
+            guard case .object(var object) = value else { throw NovelError.corruptStorage }
+            object["bookSourceName"] = .string(source.name); object["bookSourceUrl"] = .string(source.sourceUrl); object["bookSourceGroup"] = .string(source.group); object["enabled"] = .bool(source.enabled); object["enabledExplore"] = .bool(source.enabledExplore)
+            if includeCustomOrder || source.protocol == "qysg" || object["customOrder"] != nil { object["customOrder"] = .number(source.order) }
+            return String(decoding: try RuntimeJSON.encode(.object(object)), as: UTF8.self)
         } catch { throw NovelError.corruptStorage }
     }
     static func require(_ source: NovelSource, _ db: SQLiteConnection) throws {
@@ -435,7 +448,7 @@ extension NovelSourceConfiguration {
     }
     static func save(_ item: ExportedNovelSourceItem, definition: Bool, _ db: SQLiteConnection, parsedDefinition: RuntimeValue? = nil) throws {
         let duplicate = try db.queryOne("SELECT installation_id FROM novel_sources WHERE source_url=? AND installation_id<>? LIMIT 1", [.text(item.sourceUrl), .text(item.installationId)]) { try $0.text(0) }
-        guard duplicate == nil else { throw NovelError.invalidInput("SOURCE_INTEGRITY") }
+        guard duplicate == nil else { throw NovelError.invalidInput("书源地址与已有书源重复") }
         let position = try db.queryOne("SELECT position FROM novel_sources WHERE installation_id=?", [.text(item.installationId)]) { try $0.integer(0) }
             ?? db.queryOne("SELECT COALESCE(MAX(position)+1,0) FROM novel_sources") { try $0.integer(0) }!
         try db.upsert("novel_sources", columns: ["installation_id", "position", "revision", "name", "source_url", "source_group", "sort_order", "enabled", "enabled_explore", "protocol"],

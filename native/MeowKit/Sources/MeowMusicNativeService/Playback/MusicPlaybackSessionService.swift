@@ -273,6 +273,7 @@ public actor MusicPlaybackSessionService {
         }
         if [.ended, .stopped, .failed].contains(fact.kind) { attempt.ended = true }
         self.attempt = attempt
+        if fact.kind == .stopped, let currentActive = self.active { self.active = nil; release(currentActive) }
         if fact.kind == .playing || fact.kind == .ended { try await recommendations.record(fact) }
         return true
     }
@@ -329,6 +330,17 @@ public actor MusicPlaybackSessionService {
         }
         if let attempt, attempt.selection.siteId == platform.rawValue, attempt.selection.installationId.hasPrefix(provider) { try cancel(attemptID: attempt.id) }
         try await officialAudio.revoke(platform: platform)
+    }
+    public func revoke(scriptInstallationID id: String) throws {
+        for (attemptID, value) in prepared where value.source.resolvedSelection.installationId == id && value.file == nil {
+            discardSource(attemptID: attemptID)
+        }
+        if let active, active.source.resolvedSelection.installationId == id && active.file == nil {
+            try cancel(attemptID: active.source.attemptId)
+        }
+        if let attempt, attempt.selection.installationId == id, active?.source.attemptId != attempt.id {
+            try cancel(attemptID: attempt.id)
+        }
     }
     public func close() async throws {
         try cancel()

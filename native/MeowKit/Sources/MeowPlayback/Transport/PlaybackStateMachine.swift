@@ -421,7 +421,10 @@ struct PlaybackStateMachine {
     mutating func stop(owner: String? = nil) -> Bool {
         guard owner == nil || owner == snapshot.owner else { return false }
         clearOutstandingSeek()
+        wantsPlayback = false
+        snapshot.phase = .idle
         record(.stopped)
+        position = 0
         attempt = nil
         snapshot = PlaybackSnapshot()
         title = ""

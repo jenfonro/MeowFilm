@@ -19,6 +19,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     private weak var filePicker: UIDocumentPickerViewController?
     private var activePicker: ActivePicker?
     private var requestingReset = false
+    private var observedTransfer: ObjectIdentifier?
 
     init(
         themeProvider: any PageThemeProviding,
@@ -39,16 +40,19 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     override func viewDidLoad() {
         super.viewDidLoad()
         table.accessibilityIdentifier = "settings.data.list"
-        if let transfer {
-            observe(transfer.$isBusy.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
-                self?.renderSections()
-            }
-        }
+        ensureObservingTransfer()
         renderSections()
+    }
+
+    private func ensureObservingTransfer() {
+        guard let transfer, observedTransfer != ObjectIdentifier(transfer) else { return }
+        observedTransfer = ObjectIdentifier(transfer)
+        observe(transfer.$isBusy.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderSections() }
     }
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        ensureObservingTransfer()
         renderSections()
     }
 
@@ -170,14 +174,19 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             enqueueError("数据服务暂不可用")
             return
         }
-        runPageTask(key: "data.import", onFinally: { [weak self] in
-            self?.activePicker = nil
+        activePicker = nil
+        renderSections()
+        let host = noticeHost
+        Task { @MainActor [weak self, host] in
+            do {
+                try await transfer.runManagedImport(url).value
+                if let self, self.isPageActive { self.enqueueNotice(title: "数据管理", message: "已导入全部设置数据") }
+                else { host?.enqueueNotice(PageNoticeItem(key: "settings.import.done", text: "已导入全部设置数据")) }
+            } catch {
+                if let self, self.isPageActive { self.enqueueError(error.localizedDescription) }
+                else { host?.enqueueNotice(PageNoticeItem(key: "settings.import.error", text: error.localizedDescription, persistent: true)) }
+            }
             self?.renderSections()
-        }) { [weak self] in
-            let bytes = try await ImportedFileReader.read(url)
-            try await transfer.importData(bytes)
-            guard let self, self.isPageActive else { return }
-            self.enqueueNotice(title: "数据管理", message: "已导入全部设置数据")
         }
         renderSections()
     }

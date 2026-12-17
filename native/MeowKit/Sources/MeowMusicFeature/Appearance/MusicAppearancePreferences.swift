@@ -243,6 +243,7 @@ import Combine
 
     @discardableResult private func edit(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async -> Bool {
         guard !closed else { return false }
+        persistenceError = nil
         do {
             let next: MusicAppearancePreferences
             if let database {

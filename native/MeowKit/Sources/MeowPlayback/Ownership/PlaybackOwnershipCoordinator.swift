@@ -161,7 +161,7 @@ public actor PlaybackOwnershipCoordinator {
         navigation: PlaybackNavigationRoutes,
         playPause: PlaybackPlayPauseRoute?,
         showsNowPlaying: Bool,
-        forceTimeSync: Bool
+        forceTimeSync: Bool, isSeeking: Bool = false
     ) {
         systemSession?.update(
             snapshot: snapshot,
@@ -173,7 +173,7 @@ public actor PlaybackOwnershipCoordinator {
             navigation: navigation,
             playPause: playPause,
             showsNowPlaying: showsNowPlaying,
-            forceTimeSync: forceTimeSync
+            forceTimeSync: forceTimeSync, isSeeking: isSeeking
         )
     }
 
