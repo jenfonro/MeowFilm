@@ -60,13 +60,13 @@ public actor MusicAccountSessionService {
                      checkedAt: Date(), recheckAt: MusicWireCodec.date(raw[music: "recheckAt"]),
                      verificationDeferred: raw[music: "verificationDeferred"].musicBool,
                      errorCode: raw[music: "errorCode"].musicText.isEmpty ? nil : raw[music: "errorCode"].musicText,
-                     audioLevels: raw[music: "audioLevels"].arrayValue?.compactMap(.stringValue) ?? [])
+                     audioLevels: raw[music: "audioLevels"].musicArray.compactMap(\.stringValue))
     }
 
     public func snapshot(platform: MusicAccountPlatform) throws -> MusicAccountSnapshot {
         guard !closed else { throw MusicServiceError.closed }
         let raw = try database.readSync { try Self.read($0, platform: platform) }
-        guard let scope = raw.scope, let userID = raw.userID, let profile = raw.profile,
+        guard let scope = raw.scope, let userID = raw.userID,
               let details = try detailsStore.load(platform: platform, scope: scope, userID: userID) else { return raw }
         return MusicAccountSnapshot(platform: platform, generation: raw.generation, scope: scope, validatedAt: raw.validatedAt, userID: userID, profile: details.profile, credential: raw.credential)
     }
@@ -168,7 +168,7 @@ public actor MusicAccountSessionService {
             return try Self.read(db, platform: platform)
         }
         try await drain(platform)
-        if let scope = current.scope, let userID = current.userID, let profile { try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: nextMembership ?? profile.membership) } else { try detailsStore.clear(platform: platform) }
+        if let scope = current.scope, let userID = current.userID, let profile, validatedAt != nil { try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: nextMembership ?? profile.membership) } else { try detailsStore.clear(platform: platform) }
         let refreshed = try snapshot(platform: platform)
         try await publish(refreshed)
         for observer in observers.values { observer.yield(.init(previous: expected, current: refreshed)) }
@@ -252,8 +252,12 @@ public actor MusicAccountSessionService {
         }
     }
     private func refreshDetailsInBackground(platform: MusicAccountPlatform) async {
+        guard !closed else { return }
+        var baseline: MusicAccountSnapshot?
         do {
-            let baseline = try snapshot(platform: platform)
+            let acquired = try await acquireSession(platform: platform, authenticated: true)
+            baseline = acquired
+            let baseline = acquired
             guard let credential = baseline.credential, let scope = baseline.scope, let userID = baseline.userID else { return }
             if let cached = try detailsStore.load(platform: platform, scope: scope, userID: userID) {
                 let now = Date()
@@ -268,12 +272,17 @@ public actor MusicAccountSessionService {
             let raw = response[music: "profile"]
             let membership = Self.membership(from: response)
             let profile = MusicAccountProfile(nickname: raw[music: "displayName"].musicText, avatarURL: MusicArtworkURL.normalized(raw[music: "avatar"].musicText), membership: membership)
-            try await self.check(baseline)
+            try check(baseline)
+            _ = try database.transactionSync { db in
+                let persisted = try Self.read(db, platform: platform)
+                guard persisted.generation == baseline.generation, persisted.scope == baseline.scope else { throw SQLiteStorageError.conflict }
+                try db.execute("UPDATE music_accounts SET profile_display_name=?,profile_avatar=? WHERE platform=?", [.text(profile.nickname), .optional(profile.avatarURL?.absoluteString), .text(platform.rawValue)])
+            }
             try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: membership)
             let updated = try snapshot(platform: platform)
             for observer in observersDetails.values { observer.yield(updated) }
         } catch {
-            if let baseline = try? snapshot(platform: platform), let scope = baseline.scope, let userID = baseline.userID {
+            if let expected = baseline, let current = try? snapshot(platform: platform), current.scope == expected.scope, let scope = current.scope, let userID = current.userID {
                 try? detailsStore.saveFailureCooldown(platform: platform, scope: scope, userID: userID, errorCode: String(describing: error), retryAt: Date().addingTimeInterval(6 * 3600))
             }
         }
