@@ -485,11 +485,10 @@ open class PageViewController: UIViewController {
             (error as? any CancellationErrorRepresentable)?.isCancellationError == true
     }
 
-    public func cancelPageTask(key: String) {
-        taskScope.cancel(key: key)
-    }
-
-    public func hasActivePageTask(key: String) -> Bool {
+        public func hasActivePageTask(key: String) -> Bool {
+    @discardableResult public func runObservationTask(key: String? = nil, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> { taskScope.runCancellable(key: key, operation) }
+    public func cancelObservationTask(key: String) { taskScope.cancelCancellable(key: key) }
+    public func hasActiveObservationTask(key: String) -> Bool { taskScope.hasActiveCancellableTask(key: key) }
         taskScope.hasActiveTask(key: key)
     }
 
@@ -758,7 +757,7 @@ open class PageViewController: UIViewController {
         themeObservation = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        taskScope.cancelAll()
+        taskScope.retireAll(); taskScope.cancelAllCancellable()()
         if wasActive { pageDidBecomeInactive() }
     }
 
@@ -770,7 +769,7 @@ open class PageViewController: UIViewController {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             themeObservation?.cancel()
             for subscription in subscriptions { subscription.cancel() }
-            taskScope.cancelAll()
+            taskScope.retireAll(); taskScope.cancelAllCancellable()()
         }
     }
 }
