@@ -158,12 +158,21 @@ public actor MusicAccountTransferService {
     public func importOfflineTransferEntries(_ entries: [MusicAccountTransferEntry]) async throws {
         // Codec owns validation for both whole-app and standalone imports.
         let entries = try MusicAccountTransfer.decode(MusicAccountTransfer.encode(entries))
+        var changed: [MusicAccountPlatform] = []
         for platform in MusicAccountPlatform.allCases {
             let baseline = try await sessions.snapshot(platform: platform)
             let credential = try entries.first { $0.platform == platform }.map(MusicAccountTransfer.credential)
+            let unchanged: Bool
+            if let old = baseline.credential, let credential {
+                let normalize: (String) -> String = { $0.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted().joined(separator: ";") }
+                unchanged = old.userID == credential.userID && normalize(old.cookie) == normalize(credential.cookie)
+            } else { unchanged = baseline.credential == nil && credential == nil }
+            if unchanged { continue }
             _ = try await sessions.replace(platform: platform, credential: credential,
                 profile: credential.map { _ in .init(nickname: "") }, validatedAt: nil, expected: baseline)
+            if credential != nil { changed.append(platform) }
         }
+        await sessions.scheduleBackgroundDetailsRefresh(platforms: changed)
     }
     public func exportAccountDocument() async throws -> Data {
         try MusicAccountTransfer.encodeDocument(await exportTransferEntries())
@@ -177,17 +186,20 @@ public actor MusicAccountTransferService {
     }
     public func executeAccountImport(_ plan: MusicAccountImportPlan, resolution: MusicAccountConflictResolution) async throws -> MusicAccountImportReceipt {
         if resolution == .cancel { return .init(imported: [], skipped: [], cancelled: true) }
-        var imported: [MusicAccountPlatform] = [], skipped: [MusicAccountPlatform] = []
+        var imported: [MusicAccountPlatform] = [], skipped: [MusicAccountPlatform] = [], failed: [MusicAccountPlatform] = []
         for entry in plan.entries {
             if resolution == .skip, plan.conflicts.contains(entry.platform) { skipped.append(entry.platform); continue }
-            let baseline = plan.baselines[entry.platform]!
-            try await sessions.check(baseline)
-            let verified = try await sessions.verify(MusicAccountTransfer.credential(entry), platform: entry.platform)
-            _ = try await sessions.replace(platform: entry.platform, credential: verified.credential,
-                profile: verified.profile, validatedAt: Date(), expected: baseline)
-            imported.append(entry.platform)
+            do {
+                let baseline = plan.baselines[entry.platform]!
+                try await sessions.check(baseline)
+                let verified = try await sessions.verify(MusicAccountTransfer.credential(entry), platform: entry.platform)
+                guard verified.credential.userID == entry.userID else { throw MusicServiceError.invalidResponse }
+                _ = try await sessions.replace(platform: entry.platform, credential: verified.credential,
+                    profile: verified.profile, validatedAt: Date(), expected: baseline)
+                imported.append(entry.platform)
+            } catch { failed.append(entry.platform) }
         }
-        return .init(imported: imported, skipped: skipped, cancelled: false)
+        return .init(imported: imported, skipped: skipped, cancelled: false, failed: failed)
     }
 }
 
