@@ -116,6 +116,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         self.router = router
         self.embedded = embedded
         page = .init(catalog: catalog, songs: songs, accounts: accounts, preferences: preferences, request: request)
+        observedAccounts = accounts.snapshots
         super.init(appearance: appearance, themeProvider: themeProvider)
         embedsInParentHeader = embedded
         pageTitle = title
@@ -303,18 +304,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         previewTasks = [:]
         updateFMArtwork()
         if isPageActive, isPageVisible { loadVisibleFMPreviews() }
-    }
-
-    func cachesCleared() {
-        guard let page else { resetFMPreviews(); return }
-        page.invalidateCachedDiscovery()
-        if isPageActive, isPageVisible {
-            runPageTask { [weak self] in
-                if self?.isPageVisible == true { await page.loadIfNeeded() }
-            }
-        } else {
-            resetFMPreviews()
-        }
     }
 
     func accountChanged(_ platform: MusicAccountPlatform) {

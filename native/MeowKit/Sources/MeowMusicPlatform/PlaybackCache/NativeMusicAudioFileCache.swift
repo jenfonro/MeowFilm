@@ -361,7 +361,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
             }
             try NativeMusicAudioCacheDirectory.write(data, to: descriptor)
             received += Int64(data.count)
-            if let expected, received < expected { cacheProgress = .init(received: received, length: expected) }
+            cacheProgress = .init(received: received, length: expected ?? received)
         }
         notifyChanges()
     }
@@ -377,6 +377,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
                 guard descriptor >= 0, !cancelled, !bodyComplete, !sealed,
                       received > 0, expected.map({ $0 == received }) ?? true else { throw NativeMusicAudioCacheFailure.miss }
                 expected = received
+                cacheProgress = .init(received: received, length: received, complete: false)
                 byteInformation = .init(length: received, mime: mime)
                 bodyComplete = true
             }
@@ -470,7 +471,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
 
     func complete(published: Bool) {
         lock.lock()
-        if published { cacheProgress = .init(received: received, length: expected ?? received, complete: true) }
+        cacheProgress = .init(received: received, length: expected ?? received, complete: published)
         lock.unlock()
         notifyChanges()
     }

@@ -53,6 +53,7 @@ public final class NovelHomeViewController: PageViewController {
     }
 
     public override func pageDidBecomeHidden() {
+        guard !isCoveredByOwnedNovelWeb(feature) else { return }
         discovery.deactivate()
         super.pageDidBecomeHidden()
     }

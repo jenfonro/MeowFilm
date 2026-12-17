@@ -77,10 +77,16 @@ public actor MusicRecommendationService {
     }
     private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
     private func publish() { for observer in observers.values { observer.yield(()) } }
-    private func retire() {
+    private func retireCurrentSession() {
         session?.authorization.revoke()
         session = nil
-        if let pending { retiring.append(pending) }
+        if let pending {
+            retiring.append(pending)
+            Task {
+                _ = await pending.task.result
+                retiring.removeAll { $0.id == pending.id }
+            }
+        }
         pending = nil
         candidates = []
         metadata = [:]
@@ -96,6 +102,14 @@ public actor MusicRecommendationService {
         failure = nil
         playing = nil
     }
+    public func retire() {
+        retireCurrentSession()
+        publish()
+    }
+    private func ensureLoopMode() throws {
+        let settings = try preferences.playbackPreferencesSync()
+        if settings.mode != .loop { _ = try preferences.updatePlaybackPreferencesSync(.init(ifRevision: settings.revision, mode: .loop)) }
+    }
     private func install(kind: Kind, seed: MusicSong, entry: String?, ids: [String], fromHome: Bool) async throws -> Session {
         guard !closed else { throw MusicServiceError.closed }
         let authenticated: Bool
@@ -104,7 +118,7 @@ public actor MusicRecommendationService {
         case .similar(let provider): authenticated = provider == .heartbeat || provider == .queueRecommendations
         }
         let account = try await accountSessions.acquireSession(platform: .netease, authenticated: authenticated)
-        retire()
+        retireCurrentSession()
         let value = Session(kind: kind, seed: seed, seedEntryID: entry, sourceIDs: ids, account: account, fromHome: fromHome)
         session = value
         return value
@@ -121,7 +135,7 @@ public actor MusicRecommendationService {
         guard case .similar(let provider) = value.kind else { throw MusicServiceError.invalidRequest }
         switch provider {
         case .heartbeat:
-            let last = try state.entries.last.map { try songs.readSongSync($0.songID) }.flatMap(nativeID)
+            let last = active ? try state.entries.last.map { try songs.readSongSync($0.songID) }.flatMap(nativeID) : nil
             return .heartbeat(lastID: last ?? nativeID(value.seed), fromHome: value.fromHome, context: heartbeatContext)
         case .songRoaming: return .songRoaming(sourceIDs: value.sourceIDs)
         case .artistRoaming: return .artistRoaming(sourceIDs: value.sourceIDs)
@@ -175,7 +189,7 @@ public actor MusicRecommendationService {
             offset = page.offset ?? offset
             metadata = Dictionary(page.recommendations.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             heartbeatContext = page.heartbeatContext ?? heartbeatContext
-            let known = try state.entries.map { try songs.readSongSync($0.songID) }
+            let known = try current.entries.map { try songs.readSongSync($0.songID) }
             candidates = unique(adopted, excluding: known)
             exhausted = page.hasMore == false
             status = candidates.isEmpty ? .empty : .ready
@@ -218,6 +232,7 @@ public actor MusicRecommendationService {
     public func startFM(_ action: MusicHomeAction, continueEnabled: Bool = true,
                         intent: MusicQueueAuthorization) async throws -> MusicQueueState {
         guard action.isPersonalFM else { throw MusicServiceError.invalidRequest }
+        try ensureLoopMode()
         let before = try await queue.state()
         let value = try await install(kind: .fm(action), seed: .init(), entry: nil, ids: [], fromHome: true)
         let rows = try await fetch(value)
@@ -250,6 +265,7 @@ public actor MusicRecommendationService {
             provider = .heartbeat
             ids = []
             fromHome = true
+            seed = MusicSong()
         case .heartbeatSong(let id):
             provider = .heartbeat
             ids = [id]
@@ -278,7 +294,8 @@ public actor MusicRecommendationService {
         }
         let checkpoint = MusicQueueSimilarState.ReturnQueue(entries: state.entries, currentID: state.currentID,
             priority: state.priority, history: state.history, source: state.source)
-        let value = try await install(kind: .similar(provider), seed: seed, entry: current?.id, ids: ids, fromHome: fromHome)
+        let value = try await install(kind: .similar(provider), seed: seed,
+            entry: start == .heartbeat ? nil : current?.id, ids: ids, fromHome: fromHome)
         returnQueue = provider == .heartbeat || provider == .queueRecommendations ? checkpoint : nil
         _ = try await fetch(value)
         return try await enterSimilarMode()
@@ -289,6 +306,8 @@ public actor MusicRecommendationService {
               entry.context.collectionId == "favorites" || entry.context.sourceId == "favorites" else { return nil }
         let seed = try songs.readSongSync(entry.songID)
         guard let id = nativeID(seed) else { return nil }
+        if let session, case .similar = session.kind,
+           active || session.seedEntryID == entry.id { return try await similarModeSnapshot() }
         let value = try await install(kind: .similar(.heartbeat), seed: seed, entry: entry.id, ids: [id], fromHome: false)
         returnQueue = .init(entries: state.entries, currentID: state.currentID,
             priority: state.priority, history: state.history, source: state.source)
@@ -298,6 +317,7 @@ public actor MusicRecommendationService {
     public func enterSimilarMode() async throws -> MusicSimilarModeResult {
         guard let session, case .similar(let provider) = session.kind else { throw MusicServiceError.targetChanged }
         try await check(session)
+        try ensureLoopMode()
         guard !candidates.isEmpty else { throw MusicServiceError.contentUnavailable }
         let before = try await queue.state()
         let seed = session.fromHome ? nil : before.entries.first { $0.id == session.seedEntryID }
@@ -409,7 +429,7 @@ public actor MusicRecommendationService {
     public func exitSimilarMode() async throws -> MusicSimilarModeResult {
         let old = try await queue.state()
         guard let checkpoint = returnQueue ?? old.similar?.returnQueue else {
-            retire()
+            retireCurrentSession()
             return .init(state: old, action: .keepCurrent)
         }
         var next = old
@@ -428,7 +448,7 @@ public actor MusicRecommendationService {
             next.currentID = current.id
         }
         let result = try await queue.updateState(next, expectedRevision: old.revision)
-        retire()
+        retireCurrentSession()
         returnQueue = nil
         publish()
         return .init(state: result, action: result.currentID == old.currentID ? .keepCurrent : .restoreOnly)
@@ -438,10 +458,21 @@ public actor MusicRecommendationService {
         try await check(session)
         continueEnabled = enabled
         if enabled {
-            let settings = try preferences.playbackPreferencesSync()
-            if settings.mode != .loop { _ = try preferences.updatePlaybackPreferencesSync(.init(ifRevision: settings.revision, mode: .loop)) }
+            try ensureLoopMode()
         }
-        let state = try await queue.state()
+        var state = try await queue.state()
+        if enabled, let current = state.entries.first(where: { $0.id == state.currentID }),
+           state.entries.last(where: { !state.failed.contains($0.id) })?.id == current.id {
+            if !candidates.isEmpty { state = try await append(session, state: state) }
+            else if !exhausted, pending == nil {
+                _ = try await fetch(session)
+                let latest = try await queue.state()
+                if !candidates.isEmpty, latest.currentID == current.id,
+                   latest.entries.last(where: { !latest.failed.contains($0.id) })?.id == current.id {
+                    state = try await append(session, state: latest)
+                }
+            }
+        }
         _ = try await persist(state)
         publish()
     }
@@ -458,7 +489,7 @@ public actor MusicRecommendationService {
                 similarBasedOnSongId: value.seed.songID.isEmpty ? nil : value.seed.songID, similarProvider: type),
             expectedRevision: state.revision, intent: value.authorization)
         if case .similar = value.kind {
-            batches.append(.init(id: "batch-\(offset)", basedOnSongID: value.seed.songID.isEmpty ? nil : value.seed.songID,
+            batches.append(.init(id: "batch-\(batches.count + 1)", basedOnSongID: value.seed.songID.isEmpty ? nil : value.seed.songID,
                 basedOnTitle: value.seed.title, provider: type, entryIDs: Array(next.entries.dropFirst(state.entries.count)).map(\.id)))
         }
         try retainProofs(next, session: value, addedIDs: Set(next.entries.dropFirst(state.entries.count).map(\.id)))
@@ -508,7 +539,9 @@ public actor MusicRecommendationService {
             if sameOccurrence { return }
         }
         let state = try await queue.state()
-        if session == nil, state.source?.sourceType == "search-song", state.source?.seedEntryId == fact.occurrenceId,
+        if session == nil, fact.kind == .playing,
+           (try await accountSessions.snapshot(platform: .netease)).status.phase == .signedIn,
+           state.source?.sourceType == "search-song", state.source?.seedEntryId == fact.occurrenceId,
            let entry = state.entries.first(where: { $0.id == fact.occurrenceId }) {
             let seed = try songs.readSongSync(entry.songID)
             if let id = nativeID(seed) {
@@ -520,7 +553,8 @@ public actor MusicRecommendationService {
         }
         guard let value = session, continueEnabled, !exhausted, pending == nil,
               playing?.attempt == fact.attemptId, playing?.occurrence == fact.occurrenceId,
-              state.currentID == fact.occurrenceId, state.entries.last?.id == fact.occurrenceId,
+              state.currentID == fact.occurrenceId,
+              state.entries.last(where: { !state.failed.contains($0.id) })?.id == fact.occurrenceId,
               try preferences.playbackPreferencesSync().mode == .loop else { return }
         let boundary = fact.occurrenceId + ":" + String(offset)
         guard attempted.insert(boundary).inserted else { return }
@@ -535,7 +569,8 @@ public actor MusicRecommendationService {
                 if candidates.isEmpty { _ = try await fetch(value) }
                 guard !preview, continueEnabled, session === value else { return }
                 let current = try await queue.state()
-                guard current.currentID == fact.occurrenceId, current.entries.last?.id == fact.occurrenceId else { return }
+                guard current.currentID == fact.occurrenceId,
+                      current.entries.last(where: { !current.failed.contains($0.id) })?.id == fact.occurrenceId else { return }
                 if !candidates.isEmpty { _ = try await append(value, state: current) }
                 publish()
             } catch {
@@ -551,7 +586,7 @@ public actor MusicRecommendationService {
         _ = try await fetch(session)
     }
     public func revoke(platform: MusicAccountPlatform) async {
-        if session?.account.platform == platform { retire() }
+        if session?.account.platform == platform { retireCurrentSession() }
         proofs = proofs.filter { $0.value.session.account.platform != platform }
         for (id, task) in Array(boundaries) {
             task.cancel()
@@ -566,7 +601,7 @@ public actor MusicRecommendationService {
     }
     public func close() async {
         closed = true
-        retire()
+        retireCurrentSession()
         proofs.removeAll()
         for (id, task) in Array(boundaries) {
             task.cancel()

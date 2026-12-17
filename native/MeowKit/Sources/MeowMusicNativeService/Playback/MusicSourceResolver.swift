@@ -170,6 +170,22 @@ public actor MusicSourceResolver {
         return try songs.readSongSync(song.songID)
     }
     func reject(songID: String, sourceKey: String) throws { try exclusions.excludeRecordingSourceSync(songID: songID, sourceKey: sourceKey) }
+    public func rejectMedia(songID: String, url: URL) {
+        guard var rows = history[songID] else { return }
+        rows.removeAll { $0.audio.url == url }
+        if rows.isEmpty { history.removeValue(forKey: songID); historyOrder.removeAll { $0 == songID } }
+        else { history[songID] = rows }
+    }
+    public func scriptRemoved(_ installationID: String) async throws {
+        for songID in Array(history.keys) {
+            guard var rows = history[songID] else { continue }
+            rows.removeAll { $0.selection.installationId == installationID }
+            if rows.isEmpty { history.removeValue(forKey: songID); historyOrder.removeAll { $0 == songID } }
+            else { history[songID] = rows }
+        }
+        try await playbackSession.revoke(scriptInstallationID: installationID)
+        await sourceConfigurationChanged()
+    }
     public func sourceConfigurationChanged() async {
         for session in sessions { await session.close() }
         await playbackSession.discardUnarmedSources()

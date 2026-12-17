@@ -5,6 +5,22 @@ import WebKit
 import MeowUI
 import MeowRuntime
 
+extension PageViewController {
+    func isCoveredByOwnedNovelWeb(_ feature: NovelFeature) -> Bool {
+        guard feature.web.isPresenting, UIApplication.shared.applicationState == .active, isPageActive, viewIfLoaded?.window != nil else { return false }
+        var ancestor: UIViewController? = self
+        while let node = ancestor {
+            var presented = node.presentedViewController
+            while let controller = presented {
+                if let web = controller as? NovelWebViewController, !web.isBeingDismissed { return true }
+                presented = controller.presentedViewController
+            }
+            ancestor = node.parent
+        }
+        return false
+    }
+}
+
 @MainActor
 public final class NovelWebViewController: PageViewController, WKNavigationDelegate, WKUIDelegate, UIAdaptivePresentationControllerDelegate {
     private let input: NovelWebRequest

@@ -50,6 +50,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let backdropMask = CAGradientLayer()
     let lyricMask = CAGradientLayer()
     var blurTask: Task<Void, Never>?
+    internal var lyricAutoReturnTask: Task<Void, Never>?
     var blurKey: String?
     lazy var contentTap: UITapGestureRecognizer = {
         let value = UITapGestureRecognizer(target: self, action: #selector(contentTapped))
@@ -216,8 +217,9 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             presentation.metadata.$artwork.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateArtwork() },
             presentation.playback.seekEvents.receive(on: RunLoop.main).sink { [weak self] _ in
                 guard let self else { return }
-                self.centerAfterSeekSample = true
-                self.lyricSelection.endInteraction(resumeAt: .distantPast)
+                self.centerAfterSeekSample = false
+                self.cancelLyricAutoReturn()
+                self.lyricSelection.cancel()
                 self.followedLine = nil
                 self.updateLyricClock(forceCalibrate: true)
                 self.updatePreviewControls()
@@ -279,6 +281,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     func setRendering(_ rendering: Bool) {
         guard self.rendering != rendering else { return }
         self.rendering = rendering
+        if !rendering { cancelLyricAutoReturn() }
         controls.setRendering(rendering)
         if rendering { readRecordSongs(); synchronizeRecords() }
         updateLyricBackdrop()
@@ -418,6 +421,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if scrollView === lyricTable {
+            cancelLyricAutoReturn()
             lyricTable.setContentOffset(lyricTable.contentOffset, animated: false)
             centerAfterSeekSample = false
             lyricSelection.begin(presentation.fence, selected: centeredLyric() ?? activeLine, dragging: true,
@@ -473,6 +477,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             if displayedFence?.occurrence != presentation.fence.occurrence { lyricsPositioned = false }
             centerAfterSeekSample = false
             displayedFence = presentation.fence
+            cancelLyricAutoReturn()
             lyricSelection.cancel()
             followedLine = nil
             updateLyricClock()
@@ -513,6 +518,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 centerLyric(id, animated: !UIAccessibility.isReduceMotionEnabled)
             }
             updateLyricClock()
+            scheduleLyricAutoReturn()
             return
         }
         guard scrollView === recordScroll, recordScroll.bounds.width > 0, records.accepts(presentation.fence),
@@ -686,7 +692,9 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                         self.recordImages[url] = image
                         if self.rendering { self.synchronizeRecords() }
                     }
-                } catch { self?.onError?(MusicServiceError.sanitized(error).localizedDescription) }
+                } catch {
+                    if MusicServiceError.sanitized(error) != .cancelled { self?.onError?(MusicServiceError.sanitized(error).localizedDescription) }
+                }
             }
         }
     }
@@ -723,6 +731,20 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
 
     deinit {
         blurTask?.cancel()
+        lyricAutoReturnTask?.cancel()
+    }
+
+    func cancelLyricAutoReturn() { lyricAutoReturnTask?.cancel(); lyricAutoReturnTask = nil }
+    func scheduleLyricAutoReturn() {
+        cancelLyricAutoReturn()
+        guard rendering, lyricExpanded, lyricSelection.isManual else { return }
+        let expectedFence = lyricSelection.fence
+        lyricAutoReturnTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled, self.rendering, self.lyricExpanded, self.lyricSelection.isManual,
+                  !self.lyricTable.isDragging, !self.lyricTable.isDecelerating, self.lyricSelection.fence == expectedFence else { return }
+            self.resumeLyricFollowing()
+        }
     }
 }
 #endif

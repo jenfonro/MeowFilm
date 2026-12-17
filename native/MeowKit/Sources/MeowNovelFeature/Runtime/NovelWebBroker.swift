@@ -19,6 +19,7 @@ public struct NovelWebRequest: Equatable, Sendable {
 public final class NovelWebBroker {
     public var present: ((NovelWebRequest) async throws -> RuntimeValue)?
     public var onError: ((String) -> Void)?
+    public private(set) var isPresenting = false
     private let runtime: NovelRuntime
     private var observation: Task<Void, Never>?
     private var events: RuntimeHTTPEvents?
@@ -102,6 +103,8 @@ public final class NovelWebBroker {
             }
             let fields: RuntimeObject
             do {
+                isPresenting = true
+                defer { isPresenting = false }
                 let value = try await present(request)
                 try Task.checkCancellation()
                 guard !closed, valid.contains(request.id), await runtime.hasActiveCalls() else { return }

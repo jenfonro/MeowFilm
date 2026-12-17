@@ -116,7 +116,7 @@ export function createPlaybackService({
       return false;
     },
     runIO, currentSource, sourceAllowed, smartSourceAllowed, currentManual, excluded, selectionError,
-    onReplacingCurrent(session, previous) { onReplacingCurrent(session, previous); },
+    onReplacingCurrent(session, previous) { return onReplacingCurrent(session, previous); },
   });
 
   const metadata = createSessionMetadata({ runtime });

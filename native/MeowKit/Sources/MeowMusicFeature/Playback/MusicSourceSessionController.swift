@@ -17,6 +17,8 @@ public final class MusicSourceSessionController: ObservableObject {
     @Published public private(set) var isResolving = false
     @Published public private(set) var hasMore = true
     @Published public private(set) var lastError: String?
+    public var activeSelection: MusicPlaybackSelection? { playback?.activePlaybackSelection }
+    public var activeAttemptPublisher: AnyPublisher<String?, Never> { playback?.$activeAttemptID.eraseToAnyPublisher() ?? Just(nil).eraseToAnyPublisher() }
     public private(set) var intent = Intent.automatic
     private let services: MusicNativeApplication
     private let queue: MusicQueueController
@@ -64,7 +66,7 @@ public final class MusicSourceSessionController: ObservableObject {
                         self.sources = snapshot.sources
                         self.hasMore = snapshot.hasMore
                     }
-                } catch { self?.lastError = MusicServiceError.sanitized(error).localizedDescription }
+                } catch { if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self?.lastError = MusicServiceError.sanitized(error).localizedDescription } }
             }
         }
         return value
@@ -120,6 +122,8 @@ public final class MusicSourceSessionController: ObservableObject {
                   selection === permission, playback.nativeAttempt == oldNative else { throw MusicServiceError.staleResult }
         }
         do {
+            oldMatch?.cancel()
+            matching = nil
             _ = await oldMatch?.result
             if case .success(let old)? = await oldPreparation?.result { old.cancel() }
             try check()
@@ -191,20 +195,19 @@ public final class MusicSourceSessionController: ObservableObject {
                     await services.playbackSession.discardSource(attemptID: selected.attemptId)
                     candidate = nil
                     let failure = MusicServiceError.sanitized(error)
-                    guard MusicSourceFailureClassifier.mayTryAnother(failure) ||
-                        MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError else { throw error }
+                    guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError || error is PlaybackNetworkError else { throw error }
                     // Media rejection exhausts peers within this selection; a healthy donor remains untouched.
                     await value.rejectMedia(selected)
+                    if case .candidate = requested { throw error }
                     if let pendingFailure, let oldCandidate {
                         await value.rejectMedia(oldCandidate)
-                        recoveryWantsPlayback = pendingFailure.kind != .paused
                     }
                 }
             }
         } catch {
             if let candidate { await services.playbackSession.discardSource(attemptID: candidate.attemptId) }
             if selection === permission {
-                lastError = MusicServiceError.sanitized(error).localizedDescription
+                lastError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
                 if oldNative == nil || pendingFailure != nil { playback.sourceFailed(error) }
             }
             throw error
@@ -250,6 +253,7 @@ public final class MusicSourceSessionController: ObservableObject {
         let occurrence = queue.current?.id
         let desired = intent
         let playing = playback.wantsPlayback
+        var failureError: Error = MusicServiceError.sourceUnavailable
         let key = previous.resolvedSelection.installationId + previous.resolvedSelection.sourceKey + previous.resolvedSelection.quality
         let mayRenew = !previous.isCachedAudio && previous.resolvedSelection.installationId.hasPrefix("official:") && renewed.insert(key).inserted
         isResolving = true
@@ -267,20 +271,22 @@ public final class MusicSourceSessionController: ObservableObject {
                     do {
                         let renewed = try await self.services.playbackSession.recoverPlayback(attemptID: previous.attemptId, position: fact.position)
                         guard playback.candidate?.attemptId == previous.attemptId else { throw MusicServiceError.staleResult }
-                        try await self.installRecovery(renewed, autoplay: playing)
+                        try await self.installRecovery(renewed, autoplay: playing, own: own, occurrence: occurrence)
                         return
                     } catch {
+                        failureError = error
                         let failure = MusicServiceError.sanitized(error)
-                        guard MusicSourceFailureClassifier.mayTryAnother(failure) ||
-                            MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError else { throw error }
+                        guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError || error is PlaybackNetworkError else { throw error }
                         self.lastError = failure.localizedDescription
                     }
                 }
                 let value = try await self.currentSession()
                 await value.rejectMedia(previous)
+                if case .candidate = desired { throw failureError }
+                guard !Task.isCancelled, self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
                 try await self.select(desired, recovering: true, position: fact.position, autoplay: playing)
             } catch {
-                guard self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { return }
+                guard !Task.isCancelled, self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { return }
                 playback.sourceFailed(error)
                 playback.finishFailedFact(fact)
             }
@@ -288,16 +294,20 @@ public final class MusicSourceSessionController: ObservableObject {
         return true
     }
 
-    private func installRecovery(_ candidate: MusicPlaybackCandidate, autoplay: Bool) async throws {
+    private func installRecovery(_ candidate: MusicPlaybackCandidate, autoplay: Bool, own: [MusicAccountPlatform: MusicAccountSnapshot]?, occurrence: String?) async throws {
         guard let playback else { throw MusicServiceError.closed }
         let old = playback.nativeAttempt
+        let previous = playback.candidate
         let resource = try candidate.resource()
         let media: PlaybackPreparedReplacement
         if let old, transport.isCurrent(old) { media = try await transport.prepareReplacement(resource: resource, replacing: old) }
         else { media = try await transport.preparePlayback(resource: resource, owner: "music", autoplay: autoplay) }
         do {
+            guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
             try await services.playbackSession.activateSource(attemptID: candidate.attemptId)
+            guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
             try await transport.synchronizeReplacement(media)
+            guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
             playback.beginAdmission(candidate)
             let native = try transport.commitReplacement(media)
             playback.completeAdmission(candidate, native: native)
@@ -305,6 +315,7 @@ public final class MusicSourceSessionController: ObservableObject {
             observeAuthorization(candidate, native: native)
         } catch {
             media.cancel()
+            playback.restoreAdmission(previous, native: old)
             await services.playbackSession.discardSource(attemptID: candidate.attemptId)
             throw error
         }
@@ -336,6 +347,8 @@ public final class MusicSourceSessionController: ObservableObject {
         selection?.revoke()
         selection = nil
         preparing?.cancel()
+        matching?.cancel()
+        matching = nil
         recovery?.cancel()
         pendingFailure = nil
         isResolving = false

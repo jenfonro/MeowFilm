@@ -125,7 +125,7 @@ public actor FilmSourceService {
                     }
                     .sorted(by: FilmSourceKey.ordered)
                     .map { RuntimeVideoSourceKey(installationId: $0.installationId, siteKey: $0.siteKey) }
-                settingsRepository.notifyVideoSourcesChanged(action: videoAction, keys: changedKeys)
+                await settingsRepository.notifyVideoSourcesChanged(action: videoAction, keys: changedKeys)
             }
         }
         document = candidate; initialized = true
@@ -138,11 +138,26 @@ public actor FilmSourceService {
                 try await self.managed {
                     _ = try await self.transport.call("start")
                     try await self.synchronize()
+                    try await self.convergeTransitionalCats { try await self.synchronize() }
                 }
             } catch {
                 if !(error is CancellationError), !Task.isCancelled { await self.reportRuntime(error) }
                 throw error
             }
+        }
+    }
+
+    private func hasTransitionalCats() -> Bool {
+        snapshot.cats.contains { $0.state == "starting" || $0.state == "stopping" }
+    }
+
+    private func convergeTransitionalCats(_ step: () async throws -> Void) async throws {
+        guard hasTransitionalCats() else { return }
+        let deadline = ContinuousClock().now.advanced(by: .seconds(30))
+        while hasTransitionalCats(), ContinuousClock().now < deadline, !Task.isCancelled {
+            try await ContinuousClock().sleep(for: .milliseconds(250))
+            try Task.checkCancellation()
+            try await step()
         }
     }
 
@@ -327,6 +342,9 @@ public actor FilmSourceService {
         guard current.hasSameInput(as: before), current.inputRevision == before.inputRevision,
               current.enabled == before.enabled else { throw CancellationError() }
         let result = try findCat(id)
+        if result.state == "starting" || result.state == "stopping" {
+            observeStartedRuntime()
+        }
         return result
     }
 
@@ -523,7 +541,8 @@ public actor FilmSourceService {
     /// Refreshes facts once from an already-running runtime.
     private func observeStartedRuntime() {
         guard !closed, !preparing else { return }
-        guard runtimeObservation == nil else { return }
+        runtimeObservation?.1.cancel()
+        runtimeObservation = nil
         let id = UUID()
         runtimeObservation = (id, Task { [weak self] in
             guard let self else { return }
@@ -540,6 +559,11 @@ public actor FilmSourceService {
         do {
             try available()
             try await managed { try await self.synchronize(using: captured) }
+            try await convergeTransitionalCats {
+                try available()
+                guard !client.isClosed else { throw CancellationError() }
+                try await managed { try await self.synchronize(using: captured) }
+            }
         } catch {
             if !(error is CancellationError), !Task.isCancelled {
                 DebugRuntime.logError(.filmCatalog, sub: "sources", event: "runtime.converge.error", error: error)
@@ -763,7 +787,8 @@ public actor FilmSourceService {
                 next.mappings = validMappings
             }
             if let scripts {
-                var seenIDs = Set<Data>()
+                let localCats = (current?.scripts ?? []).filter { $0.sourceType == "local" }
+                var seenIDs = Set(localCats.map { Data($0.installationId.utf8) })
                 var normalized: [CatSourceConfiguration] = []
                 for item in scripts {
                     let name = CatSourceSettings.trim(item.name)
@@ -789,7 +814,7 @@ public actor FilmSourceService {
                         inputRevision: rev
                     ))
                 }
-                next.scripts = normalized
+                next.scripts = localCats + normalized
             }
             return next
         }, notify: false)
@@ -806,27 +831,34 @@ public actor FilmSourceService {
         let configured = try await settings.read()
         let validIDs = Set(configured.map(\.installationId))
         let (loaded, _) = try await repository.load()
+        let localIDs = Set(configured.filter { $0.sourceType == "local" }.map(\.installationId))
+        let localVideos = loaded.videos.filter { localIDs.contains($0.key.installationId) }
+        let localDeleted = Set(loaded.deleted.filter { localIDs.contains($0.installationId) })
 
         let deletedSet: Set<FilmSourceKey>
         if let importedDeleted {
             deletedSet = Set(importedDeleted.filter {
-                validIDs.contains($0.installationId) && !$0.siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                validIDs.contains($0.installationId) && !localIDs.contains($0.installationId) &&
+                    !$0.siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                     !Self.hasControl($0.siteKey)
             })
         } else {
             deletedSet = Set(loaded.deleted.filter { validIDs.contains($0.installationId) })
         }
+        let finalDeleted = deletedSet.union(localDeleted)
+        let keptLocalVideos = localVideos.filter { !finalDeleted.contains($0.key) }
 
         let nextCats = snapshot.cats
 
         let nextVideos: [FilmVideoSource]
         if let importedVideos {
-            var seenKeys = Set<FilmSourceKey>()
+            var seenKeys = Set(keptLocalVideos.map(\.key))
             var normalized: [FilmVideoSource] = []
-            var hasAggregate = false
+            var hasAggregate = keptLocalVideos.contains { $0.options.aggregateImages }
             for (idx, v) in importedVideos.enumerated() {
                 guard validIDs.contains(v.key.installationId),
-                      !deletedSet.contains(v.key),
+                      !localIDs.contains(v.key.installationId),
+                      !finalDeleted.contains(v.key),
                       !v.key.siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       !Self.hasControl(v.key.siteKey),
                       !v.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -853,13 +885,13 @@ public actor FilmSourceService {
                     detection: v.detection
                 ))
             }
-            nextVideos = normalized.sorted { $0.order < $1.order }
+            nextVideos = (keptLocalVideos + normalized).sorted { $0.order < $1.order }
         } else {
-            nextVideos = snapshot.videos.filter { validIDs.contains($0.key.installationId) && !deletedSet.contains($0.key) }
+            nextVideos = snapshot.videos.filter { validIDs.contains($0.key.installationId) && !finalDeleted.contains($0.key) }
         }
 
         cancelDetections()
-        try await commit(cats: nextCats, videos: nextVideos, deleted: deletedSet, videoAction: "sync")
+        try await commit(cats: nextCats, videos: nextVideos, deleted: finalDeleted, videoAction: "sync")
         observeStartedRuntime()
     }
 

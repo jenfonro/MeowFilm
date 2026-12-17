@@ -27,6 +27,7 @@ public final class PanAccountsModel: ObservableObject {
     private enum Operation { case refresh, logout, login }
     private var pending: [PanProviderID: Operation] = [:]
     private var operations: [PanProviderID: Task<Void, Never>] = [:]
+    private var loadID: UUID?
     private var active = false
     private var loading: Task<Void, Never>?
 
@@ -36,30 +37,45 @@ public final class PanAccountsModel: ObservableObject {
     /// wait for retired online operations nor validate credentials upstream.
     public func start() {
         active = true
+        loading?.cancel()
+        loading = nil
         notice = nil
         providers = service.providers()
         guard loading == nil else { return }
+        let id = UUID()
+        loadID = id
         loading = Task { [weak self, service] in
-            defer { self?.loading = nil }
             do {
                 let current = try await service.accounts()
                 guard let self else { return }
+                guard active && !Task.isCancelled else { return }
                 accounts = Dictionary(uniqueKeysWithValues: current.map { ($0.provider, $0) })
             } catch {
                 guard let self else { return }
+                guard active && !Task.isCancelled else { return }
                 accounts.removeAll()
                 if !panCancelled(error) { notice = PanAccountNotice(error) }
             }
-            self?.publish()
+            guard let self, active && !Task.isCancelled else { return }
+            if self.loadID == id { self.loading = nil; self.loadID = nil }
+            self.publish()
         }
         publish()
     }
 
     public func close() {
         active = false
+        loading?.cancel()
+        loading = nil
+        for (provider, operation) in pending where operation == .refresh { operations[provider]?.cancel() }
         closeLogin()
         closing = accountOperations.drainAll()
         publish()
+    }
+
+    deinit {
+        loading?.cancel()
+        for (provider, operation) in pending where operation == .refresh { operations[provider]?.cancel() }
     }
 
     @discardableResult

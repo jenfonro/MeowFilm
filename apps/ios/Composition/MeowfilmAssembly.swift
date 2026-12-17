@@ -84,7 +84,12 @@ final class MeowfilmAssembly: ObservableObject {
     let pageAppearance = PageAppearanceStore()
     let cachePreferences = AppCachePreferencesStore()
     private var appearanceBridge: AnyCancellable?
-    lazy var settingsTransfer = MeowfilmSettingsTransfer(assembly: self)
+    lazy var settingsTransfer: MeowfilmSettingsTransfer = {
+        let value = MeowfilmSettingsTransfer(assembly: self)
+        initializedSettingsTransfer = value
+        return value
+    }()
+    private var initializedSettingsTransfer: MeowfilmSettingsTransfer?
     let filmLibrary = FilmLibrary()
     lazy var filmSources: [DoubanFilmSource] = [DoubanFilmSource { [weak self] in
         guard let resources = await self?.resources else { throw FilmHomeError.network }
@@ -397,38 +402,41 @@ final class MeowfilmAssembly: ObservableObject {
             return shutdownError
         }
         closed = true
-        music?.prepareForClose()
-        filmSettings?.close()
-        filmHistory?.close()
-        automaticSync?.stop()
-        runtimeAvailability?.cancel(); runtimeAvailability = nil
-        startup?.cancel(); scriptStartup?.cancel(); loading?.cancel(); commandRefresh?.cancel()
-        systemMetadata?.close(); systemMetadata = nil
-        commandObservation?.cancel()
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        observers.removeAll()
-        // Deliver terminal media facts before closing the same business owner.
-        // Film's async stop delivers the captured native facts before closing
-        // its Node session. Stopping only music here must not bypass that drain.
-        initializedMusicPlayback?.stop()
-        endFilmBackgroundTask()
-        let closeMusic = closeMusic
-        let resources = resources, pendingScripts = scriptStartup, lease = lease
-        let pendingStartup = startup
-        let ownership = initializedOwnership
-        let musicPlayback = initializedMusicPlayback
-        let videoPlayback = initializedVideoPlayback
-        let filmSearch = filmSearch, films = filmModels, filmMedia = filmMedia, filmBackground = filmBackground
-        filmPlayback = nil
-        let novel = novel
-        let filmImages = initializedFilmImages
-        let musicImages = self.musicImages
-        let appearance = self.appearance
-        let cachePreferences = self.cachePreferences
-        let playerPreferences = self.playerPreferences
-        let volumeStore = self.volumeStore
-        let filmLibrary = self.filmLibrary
+        let initializedSettingsTransfer = initializedSettingsTransfer
         stopping = Task { [weak self] in
+            await initializedSettingsTransfer?.waitForIdle()
+            guard let self else { return }
+            self.music?.prepareForClose()
+            self.filmSettings?.close()
+            self.filmHistory?.close()
+            self.automaticSync?.stop()
+            self.runtimeAvailability?.cancel(); self.runtimeAvailability = nil
+            self.startup?.cancel(); self.scriptStartup?.cancel(); self.loading?.cancel(); self.commandRefresh?.cancel()
+            self.systemMetadata?.close(); self.systemMetadata = nil
+            self.commandObservation?.cancel()
+            for observer in self.observers { NotificationCenter.default.removeObserver(observer) }
+            self.observers.removeAll()
+            // Deliver terminal media facts before closing the same business owner.
+            // Film's async stop delivers the captured native facts before closing
+            // its Node session. Stopping only music here must not bypass that drain.
+            self.initializedMusicPlayback?.stop()
+            self.endFilmBackgroundTask()
+            let closeMusic = self.closeMusic
+            let resources = self.resources, pendingScripts = self.scriptStartup, lease = self.lease
+            let pendingStartup = self.startup
+            let ownership = self.initializedOwnership
+            let musicPlayback = self.initializedMusicPlayback
+            let videoPlayback = self.initializedVideoPlayback
+            let filmSearch = self.filmSearch, films = self.filmModels, filmMedia = self.filmMedia, filmBackground = self.filmBackground
+            self.filmPlayback = nil
+            let novel = self.novel
+            let filmImages = self.initializedFilmImages
+            let musicImages = self.musicImages
+            let appearance = self.appearance
+            let cachePreferences = self.cachePreferences
+            let playerPreferences = self.playerPreferences
+            let volumeStore = self.volumeStore
+            let filmLibrary = self.filmLibrary
             let firstError = await ShutdownResources(
                 resources: resources,
                 closeMusic: closeMusic,
@@ -447,8 +455,8 @@ final class MeowfilmAssembly: ObservableObject {
                 closeStores: { await Self.closeStores(appearance, cachePreferences, playerPreferences, volumeStore, filmLibrary) },
                 lease: lease
             ).close()
-            if let firstError, self?.shutdownError == nil {
-                self?.shutdownError = firstError
+            if let firstError, self.shutdownError == nil {
+                self.shutdownError = firstError
             }
         }
         await stopping?.value

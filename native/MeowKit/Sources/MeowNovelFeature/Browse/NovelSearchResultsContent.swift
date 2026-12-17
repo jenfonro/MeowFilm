@@ -76,8 +76,8 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
         if !session.query.isEmpty { submit(session.query) }
         else { render() }
     }
-    public override func pageDidBecomeHidden() { cancel() }
-    public override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); cancel() }
+    public override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(session.feature) else { return }; cancel() }
+    public override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); guard !isCoveredByOwnedNovelWeb(session.feature) else { return }; cancel() }
     public func cancel() { active = false; session.cancel() }
     public func close() {
         cancel()

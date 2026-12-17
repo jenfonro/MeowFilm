@@ -28,7 +28,11 @@ public final class FilmSettingsModel: ObservableObject {
         self.player = player ?? FilmPlayerPreferencesStore()
     }
     public func start(loadError: String? = nil) {
-        guard observation == nil else { return }
+        if observation != nil, self.loadError == nil, rulesError == nil, sourcesError == nil { return }
+        if self.loadError != nil || rulesError != nil || sourcesError != nil {
+            loading?.cancel(); loading = nil
+            observation?.cancel(); observation = nil
+        }
         self.loadError = loadError
         rulesError = nil; sourcesError = nil
         if loading == nil {
@@ -64,6 +68,7 @@ public final class FilmSettingsModel: ObservableObject {
     }
     public func close() {
         pan.close()
+        loading?.cancel(); loading = nil
         observation?.cancel(); observation = nil
     }
     public func reloadAfterImport() async throws {
@@ -74,6 +79,6 @@ public final class FilmSettingsModel: ObservableObject {
         await player.reload()
         pan.start()
     }
-    deinit { observation?.cancel() }
+    deinit { loading?.cancel(); observation?.cancel() }
 }
 #endif

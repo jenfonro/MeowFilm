@@ -42,6 +42,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     var renderedSongs: [MusicSearchSong] { results.songs }
     var renderedPlaylists: [MusicPublicBrowseCollection] { results.playlists }
     var submittedKeyword: String
+    private var syncingSearchTarget = false
     var songRows: [Data: (song: MusicSearchSong, index: Int)] = [:]
     var actionTask: Task<Void, Never>?
     var busy: Bool { actionTask != nil || library.isChangingLibrary || queue.isChangingQueue }
@@ -138,10 +139,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }
         pager.didSelect = { [weak self] index in
             guard let self else { return }
-            self.selected = self.allKinds[index]
-            self.results.holdPagination()
-            self.activateSelectedContent()
-            self.render()
+            let target = self.allKinds[index]
+            if self.selected != target { self.select(target, animated: false) }
         }
         observeDistinct(results.$songs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(results.$playlists.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -167,6 +166,12 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     public override func pageDidBecomeActive() {
         _ = results.syncAccess()
         runPageTask { [preferences] in await preferences.reload() }
+    }
+    public override func searchTargetDidChange(from previousTargetID: String) {
+        guard !syncingSearchTarget else { return }
+        let target = additionalCategories.first { $0.target.id == searchTargetID }
+        let next = target.map { Kind.additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs)
+        if selected != next { select(next, animated: false) }
     }
     public override func pageDidBecomeVisible() {
         activateSelectedContent()
@@ -202,6 +207,13 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     func select(_ kind: Kind, animated: Bool) {
         guard let index = allKinds.firstIndex(of: kind) else { return }
         selected = kind
+        let targetID: String
+        if case .additional(let id) = kind { targetID = id } else { targetID = primaryTarget.id }
+        if searchTargetID != targetID {
+            syncingSearchTarget = true
+            searchTargetID = targetID
+            syncingSearchTarget = false
+        }
         pager.select(index, animated: animated)
         results.holdPagination()
         activateSelectedContent()
@@ -361,7 +373,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             do {
                 guard self.results.isCurrentQuery(request), self.accounts.snapshots == access else { throw MusicServiceError.staleAccess }
                 try await operation()
-            } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+            } catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure != .cancelled { self.enqueueError(failure.localizedDescription) }
+            }
         }
         actionTask = work
         updateVisibleSongs()
@@ -394,6 +409,16 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     private func songMenu(_ song: MusicSearchSong) -> UIMenu {
         let request = results.query
         var items: [UIMenuElement] = [
+            UIAction(title: library.isFavorite(song.track) ? "取消收藏" : "收藏") { [weak self] _ in
+                guard let self, self.results.isCurrentQuery(request) else { return }; self.toggleFavorite(song)
+            }
+        ]
+        if let wyID = song.track.neteaseSongID { items.append(UIAction(title: "相似歌曲") { [weak self] _ in
+            guard let self, self.results.isCurrentQuery(request) else { return }
+            self.perform { let track = try await self.results.refreshTrack(song); let id = track.neteaseSongID ?? wyID; try await self.queue.startSimilarMode(.songRoaming(sourceIDs: [id], sourceName: track.title)) }
+        }) }
+        if let album = song.track.neteaseAlbumCollection { items.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
+        items += [
             UIAction(title: "下一首播放") { [weak self] _ in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.perform {

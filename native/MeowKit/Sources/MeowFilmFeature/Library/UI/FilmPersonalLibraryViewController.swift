@@ -1,6 +1,7 @@
 #if os(iOS)
 import Combine
 import UIKit
+import MeowContracts
 import MeowDebug
 import MeowUI
 
@@ -73,6 +74,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
 
     public override func didRequestRefresh() {
         clearErrorSource("film.history")
+        if history.isLoading { render(); return }
         history.reload()
     }
 
@@ -111,6 +113,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
                     do {
                         try await history.clearAll()
                     } catch {
+                        if error is CancellationError || (error as? CancellationErrorRepresentable)?.isCancellationError == true || !((self?.isPageActive) ?? false) { return }
                         self?.enqueueError(error.localizedDescription)
                     }
                 }
@@ -153,7 +156,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
         applyHomeState(
             sourceID: "library.film",
             sections: sections,
-            isLoading: history.isLoading && renderedHistory.isEmpty && renderedFavorites.isEmpty,
+            isLoading: history.isLoading,
             hasError: history.error != nil || library.loadError != nil,
             emptyText: "暂无记录"
         )
@@ -239,6 +242,7 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
     public override func didRequestRefresh() {
         if sectionKind == .history {
             clearErrorSource("film.history.category")
+            if history.isLoading { render(); return }
             history.reload()
         } else {
             render()
@@ -265,6 +269,7 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
                     do {
                         try await history.clearAll()
                     } catch {
+                        if error is CancellationError || (error as? CancellationErrorRepresentable)?.isCancellationError == true || !((self?.isPageActive) ?? false) { return }
                         self?.enqueueError(error.localizedDescription)
                     }
                 }

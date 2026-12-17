@@ -3,6 +3,7 @@ import MeowJSON
 import MeowDebug
 import MeowStorage
 import MeowRuntime
+import ImageIO
 
 public struct NovelLibraryEntry: Codable, Equatable, Sendable, Identifiable {
     public var book: NovelBook
@@ -79,7 +80,7 @@ public actor NovelLibrary {
             throw NovelError.invalidInput("书籍数据无效")
         }
         return try await database.transaction { db in
-            try NovelLibraryRepository.record(book.id, anchor: anchor, db)
+            try NovelLibraryRepository.record(Self.makeStorageRecord(book, identity: identity, onShelf: false), anchor: anchor, db)
         }
     }
     public func saveSettings(_ settings: NovelReadingSettings) async throws {
@@ -298,8 +299,13 @@ extension NovelLibrary {
             if let image = readObj["backgroundImage"] {
                 if image is NSNull {
                     next.backgroundImage = nil
-                } else if let text = JSONObject.str(image), let data = Data(base64Encoded: text) {
-                    next.backgroundImage = data.isEmpty ? nil : data
+                } else if let text = JSONObject.str(image) {
+                    if text.isEmpty { next.backgroundImage = nil }
+                    else if let data = Data(base64Encoded: text) {
+                        if data.isEmpty { next.backgroundImage = nil }
+                        else if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0, CGImageSourceCreateImageAtIndex(source, 0, nil) != nil { next.backgroundImage = data }
+                        else { throw NovelError.invalidInput("阅读背景图无效") }
+                    } else { throw NovelError.invalidInput("阅读背景图无效") }
                 } else {
                     throw NovelError.invalidInput("阅读背景图无效")
                 }

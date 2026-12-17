@@ -138,7 +138,10 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
     func perform(_ action: PanAccountAction, provider: PanProviderID) {
         switch action {
         case .refresh: model.refresh(provider)
-        case .logout: model.logout(provider)
+        case .logout:
+            presentPageConfirmation(title: "退出登录？", confirmTitle: "退出", destructive: true) { [weak self] in
+                self?.model.logout(provider)
+            }
         case .login, .replaceCredentials:
             guard canPresentPageAlert, let login = model.openLogin(provider, manual: action == .replaceCredentials) else { return }
             let card = PanLoginViewController(model: login, themeProvider: themeProvider) { [weak self] in self?.closeLogin() }

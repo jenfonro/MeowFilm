@@ -106,13 +106,12 @@ public final class MusicPlaybackController: ObservableObject {
 
     private func observeBytes(_ value: MusicPlaybackCandidate) {
         byteUpdates?.cancel()
-        if value.isCachedAudio { clock.buffers = [0..<1] }
+        if value.isCachedAudio { clock.buffers = [0..<1] } else { clock.buffers = [] }
         guard let source = value.byteSource else { return }
         let stream = source.updates()
         byteUpdates = Task { [weak self] in
-            for await _ in stream {
+            for await progress in stream {
                 guard let self, !Task.isCancelled, self.candidate?.attemptId == value.attemptId else { return }
-                let progress = source.progress
                 let fraction = progress.complete ? 1 : progress.length > 0 ? Double(progress.received) / Double(progress.length) : 0
                 self.clock.buffers = fraction > 0 ? [0..<fraction] : []
             }
@@ -217,7 +216,6 @@ public final class MusicPlaybackController: ObservableObject {
         guard !isClosed, !isClosing, terminalAttemptID == nil, let nativeAttempt else { return false }
         guard transport.seek(to: seconds, attempt: nativeAttempt) else { return false }
         feedback.discontinuity()
-        seekEvents.send()
         return true
     }
 
@@ -247,7 +245,7 @@ public final class MusicPlaybackController: ObservableObject {
         case .replaced, .stopped: kind = .stopped
         case .prepared: kind = .ready
         case .preparing:
-            phase = event.snapshot.phase
+            if phase != event.snapshot.phase { phase = event.snapshot.phase }
             return
         }
         let fact = MusicPlaybackFact(attemptId: candidate.attemptId, occurrenceId: candidate.occurrenceId,
@@ -256,8 +254,9 @@ public final class MusicPlaybackController: ObservableObject {
             _ = feedback.consume(event, candidate: candidate, automatic: automatic, continuing: true)
             return
         }
-        if kind != .progress { phase = event.snapshot.phase }
+        if phase != event.snapshot.phase { phase = event.snapshot.phase }
         clock.position = event.position
+        if event.discontinuity && !transport.isSeeking { seekEvents.send() }
         clock.duration = event.snapshot.duration
         clock.rate = event.rate
         if kind == .paused || kind == .stopped || (kind == .ready && !event.wantsPlayback) { wantsPlay = false }
@@ -272,6 +271,8 @@ public final class MusicPlaybackController: ObservableObject {
             nativeAttempt = nil
             pendingResourceID = nil
             sourceSession.cancelSelection()
+            control?.cancel()
+            byteUpdates?.cancel()
         }
     }
 
@@ -320,6 +321,8 @@ public final class MusicPlaybackController: ObservableObject {
         report(error)
     }
     func report(_ error: Error) {
+        if let error = error as? PlaybackNetworkError { lastError = error.localizedDescription; return }
+        if let error = error as? NativePlaybackError { lastError = error.localizedDescription; return }
         let failure = MusicServiceError.sanitized(error)
         if failure != .cancelled { lastError = failure.localizedDescription }
     }
@@ -350,7 +353,7 @@ public final class MusicPlaybackController: ObservableObject {
         let attempt = activeAttemptID
         return { [weak self] in
             guard let self, self.accounts.snapshots == access, self.selectionIdentity == selection,
-                  self.nativeAttempt == native, self.activeAttemptID == attempt else { return }
+                  (self.nativeAttempt == native || self.nativeAttempt == nil), self.activeAttemptID == attempt else { return }
             self.stopForMediaHandoff()
         }
     }

@@ -4,6 +4,7 @@ import Combine
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+import MeowDebug
 import MeowUI
 
 @MainActor public final class MusicAccountsViewModel: ObservableObject {
@@ -56,6 +57,9 @@ import MeowUI
         self.operation = nil
         self.polling = nil
         smsAttempt = nil
+        refreshingPlatform = nil
+        sendingSMS = false
+        submittingSMS = false
         loginPlatform = nil
         challenge = nil
         loginMethod = .qr
@@ -70,7 +74,7 @@ import MeowUI
             do {
                 if let qr { try await service.cancelQR(challengeID: qr) }
                 if let sms { await service.cancelSMS(attemptID: sms) }
-            } catch { self?.error = MusicServiceError.sanitized(error).localizedDescription }
+            } catch { DebugRuntime.logError(.musicAccount, sub: "login", event: "cancel.error", error: error) }
         }
     }
     private func drainLogin() async throws {
@@ -110,7 +114,9 @@ import MeowUI
             do { try await body() }
             catch {
                 if let failure = error as? MusicSMSFailure { retryAt = failure.retryAt }
-                if active, !Task.isCancelled { self.error = MusicServiceError.sanitized(error).localizedDescription }
+                if active, !Task.isCancelled {
+                    self.error = (error as? MusicSMSFailure)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
+                }
             }
         }
     }
@@ -212,7 +218,7 @@ import MeowUI
                     self.error = MusicServiceError.sanitized(error).localizedDescription
                     progress = .expired
                     do { try await service.cancelQR(challengeID: value.id) }
-                    catch { self.error = MusicServiceError.sanitized(error).localizedDescription }
+                    catch { DebugRuntime.logError(.musicAccount, sub: "login", event: "cancel.error", error: error) }
                 }
             }
         }

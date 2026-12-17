@@ -101,6 +101,7 @@ public final class MusicArtworkImages {
 final class MusicArtworkView: ArtworkView {
     private weak var sharedImages: MusicArtworkImages?
     private var representedSongID: String?
+    private var representedDisplayIdentity: String?
     private var inputURL: URL?
     private var requestedURL: URL?
     private var selectionOriginURL: URL?
@@ -125,21 +126,26 @@ final class MusicArtworkView: ArtworkView {
 
     func load(_ track: MusicSong, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
-        sharedImages?.unregisterFailed(self)
         if representedSongID == track.songID, inputURL == track.coverURL {
             loadSelected(requestedURL, songID: track.songID)
             return
         }
+        sharedImages?.unregisterFailed(self)
         representedSongID = track.songID; inputURL = track.coverURL; requestedURL = track.coverURL
+        representedDisplayIdentity = nil
         selectionOriginURL = track.coverURL
         attempted.removeAll()
         super.load(track.coverURL, displayIdentity: track.songID)
     }
     func load(_ url: URL?, images: MusicArtworkImages? = nil) {
+        load(url, displayIdentity: nil, images: images)
+    }
+    func load(_ url: URL?, displayIdentity: String?, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
+        if representedSongID == nil, representedDisplayIdentity == displayIdentity, inputURL == url { return }
         sharedImages?.unregisterFailed(self)
-        representedSongID = nil; inputURL = url; requestedURL = url; selectionOriginURL = url; attempted.removeAll()
-        super.load(url)
+        representedSongID = nil; representedDisplayIdentity = displayIdentity; inputURL = url; requestedURL = url; selectionOriginURL = url; attempted.removeAll()
+        super.load(url, displayIdentity: displayIdentity)
     }
     override func didLoadImage(_ image: UIImage, data: Data?) {
         sharedImages?.unregisterFailed(self)

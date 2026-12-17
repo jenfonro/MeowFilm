@@ -30,7 +30,7 @@ final class NovelSourceSwitchViewController: PageViewController {
     override func pageDidBecomeActive() {
         content.submit(session.book.name)
     }
-    override func pageDidBecomeHidden() { content.cancel() }
+    override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(session.feature) else { return }; content.cancel() }
     override func pageDidBecomeInactive() { content.close() }
 }
 #endif

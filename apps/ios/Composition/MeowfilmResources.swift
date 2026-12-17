@@ -84,7 +84,7 @@ struct MeowfilmResources: Sendable {
         ))
         self.scriptSession = scriptSession
         let filmSettings = FilmSettingsRepository(database: database) { [scriptSession] change in
-            scriptSession.settingsChanged(change)
+            await scriptSession.notifySettingsChanged(change)
         }
         self.filmSettings = filmSettings
         let connection: @Sendable () async throws -> RuntimeHTTPClient = {

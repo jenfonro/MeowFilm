@@ -28,6 +28,8 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
     private var orderedCards: [MusicSearchChartCardView] = []
     private var onRow: ((String, String) -> Void)?
     private var onPlay: ((String) -> Void)?
+    var onScrollChanged: (() -> Void)?
+    private var isLayingOut = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -108,6 +110,9 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
     }
 
     override func layoutSubviews() {
+        guard !isLayingOut else { return }
+        isLayingOut = true
+        defer { isLayingOut = false }
         super.layoutSubviews()
         let oldOffset = scroll.contentOffset
         let oldWidth = scroll.bounds.width
@@ -131,6 +136,10 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
         if scroll.contentOffset != offset { scroll.setContentOffset(offset, animated: false) }
     }
 
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { if !isLayingOut { onScrollChanged?() } }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { onScrollChanged?() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { onScrollChanged?() } }
+
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
@@ -149,6 +158,7 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
         super.prepareForReuse()
         onRow = nil
         onPlay = nil
+        onScrollChanged = nil
     }
 
     private func cardWidth(for width: CGFloat) -> CGFloat {

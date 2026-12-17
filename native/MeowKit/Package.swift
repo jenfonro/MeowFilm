@@ -43,7 +43,7 @@ let package = Package(
             .product(name: "KSPlayer", package: "ksplayer"),
             .product(name: "MeowAetherKernel", package: "aetherkernel")]),
         .target(name: "MeowUI", dependencies: ["MeowContracts", "MeowDebug"]),
-        .target(name: "MeowRuntime", dependencies: ["MeowDebug", "MeowJSON", "MeowStorage"]),
+        .target(name: "MeowRuntime", dependencies: ["MeowContracts", "MeowDebug", "MeowJSON", "MeowStorage"]),
         .target(name: "MeowMusicPlatform", dependencies: ["MeowContracts", "MeowDebug", "MeowJSON", "MeowStorage", "MeowRuntime"]),
         .target(name: "MeowMusicNativeService", dependencies: ["MeowContracts", "MeowDebug", "MeowJSON", "MeowMusicPlatform", "MeowRuntime", "MeowStorage"]),
         .target(name: "MeowMusicFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowStorage", "MeowPlayback", "MeowUI", "MeowMusicPlatform", "MeowMusicNativeService", "MeowJSON"]),

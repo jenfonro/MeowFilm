@@ -27,6 +27,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var clock = NovelReaderClock(), lastTick: CFTimeInterval = 0, elapsed: CFTimeInterval = 0
     private var closing: Task<Void, Never>?
+    private var lastAnchorCommit: CFTimeInterval = 0
     private var pageTap: UITapGestureRecognizer?
     private var pagePan: UIPanGestureRecognizer?
     public init(session: NovelReadingSession, themeProvider: any PageThemeProviding) {
@@ -102,9 +103,9 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             let ratio = Double(progress.value)
             if settings.mode == .scroll {
                 scroll.setContentOffset(CGPoint(x: 0, y: CGFloat(ratio) * max(0, scroll.contentSize.height - scroll.bounds.height)), animated: false)
-                publishAnchor()
             } else { showPage(Int((ratio * Double(max(0, pages.count - 1))).rounded()), animated: false) }
         }, for: .valueChanged)
+        for event in [UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel] { progress.addAction(UIAction { [weak self] _ in self?.commitScrollAnchor() }, for: event) }
         position.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); position.textAlignment = .center
         position.accessibilityIdentifier = "novel.reader.position"
         let stack = UIStackView(arrangedSubviews: [top, progress, bottom, purchase, retryImages]); stack.axis = .vertical; stack.spacing = 8
@@ -131,7 +132,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var settings: NovelReadingSettings { session.feature.local.settings }
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if renderedSize != scroll.bounds.size { layoutContent(preserving: session.anchor) }
+        if renderedSize != scroll.bounds.size { layoutContent(preserving: settings.mode == .scroll ? currentAnchor() : session.anchor) }
         updateViewport(requestImages: false)
     }
     public override func pageDidBecomeVisible() { session.resume(); reconcileClock(); scheduleRender() }
@@ -139,11 +140,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public override func pageDidBecomeHidden() {
         // A Web sheet is part of the current source invocation. Hiding under
         // that owned interaction must not cancel the request that presented it.
+        guard !isCoveredByOwnedNovelWeb(session.feature) else { return }
+        commitScrollAnchor()
         session.pauseAutomatic()
         if navigationController?.topViewController !== self || UIApplication.shared.applicationState != .active { session.suspend() }
         stopClock(); cancelImages(clearLoaded: false)
     }
     public override func pageDidBecomeInactive() {
+        commitScrollAnchor()
         session.suspend(); stopClock(); cancelImages(clearLoaded: true)
         cancelPageTask(key: "backdropDecode")
         closing = Task { [session, tasks = Array(runningImages.values)] in
@@ -192,7 +196,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let chapterKey = session.book.installationId + "\n" + (session.anchor?.chapterUrl ?? "")
         let changed = renderedContent != content || renderedChapter != chapterKey
         let relayout = changed || renderedSettings != settings || renderedSize != scroll.bounds.size || override != nil
-        let anchor = override ?? session.anchor ?? currentAnchor()
+        let anchor = override ?? (changed ? session.anchor : (settings.mode == .scroll ? currentAnchor() ?? session.anchor : session.anchor ?? currentAnchor()))
         if changed { cancelImages(); images.removeAll(); imageSizes.removeAll(); imageFailures.removeAll() }
         renderedContent = content; renderedChapter = chapterKey; renderedSettings = settings
         if relayout { layoutContent(preserving: anchor) }
@@ -280,7 +284,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
         guard !session.loading else { return }
-        session.automatic = false; reconcileClock(); let x = tap.location(in: scroll).x / max(1, scroll.bounds.width)
+        if session.automatic { commitScrollAnchor() }; session.automatic = false; reconcileClock(); let x = tap.location(in: scroll).x / max(1, scroll.bounds.width)
         if x > 0.33 && x < 0.67 { menuShown.toggle(); updateMenu() }
         else if settings.mode == .scroll {
             let delta = scroll.bounds.height * 0.85 * (x < 0.33 ? -1 : 1)
@@ -288,7 +292,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         } else { showPage(currentPage + (x < 0.33 ? -1 : 1), animated: true) }
     }
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        session.automatic = false; reconcileClock()
+        if session.automatic { commitScrollAnchor() }; session.automatic = false; reconcileClock()
         guard settings.mode != .scroll, pan.state == .ended else { return }
         let delta = pan.translation(in: scroll).x, speed = pan.velocity(in: scroll).x
         guard abs(delta) > scroll.bounds.width * 0.18 || abs(speed) > 400 else { return }
@@ -302,10 +306,13 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         return true
     }
-    public func scrollViewDidScroll(_ scrollView: UIScrollView) { guard !positioning else { return }; updateViewport(); publishAnchor() }
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { guard !positioning else { return }; updateViewport() }
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { session.automatic = false; menuShown = false; updateMenu() }
-    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { crossScrollChapter() } }
-    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { crossScrollChapter() }
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { commitScrollAnchor(); crossScrollChapter() } }
+    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { commitScrollAnchor(); crossScrollChapter() }
+    public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { commitScrollAnchor() }
+    public func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { commitScrollAnchor() }
+    private func commitScrollAnchor() { guard settings.mode == .scroll else { return }; publishAnchor() }
     private func crossScrollChapter() {
         guard settings.mode == .scroll else { return }
         if scroll.contentOffset.y > scroll.contentSize.height - scroll.bounds.height + 32 { session.jump(session.chapterIndex + 1) }
@@ -339,7 +346,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 do {
                     let decoded = try await imageStore.read(source: source, book: book, url: url, kind: "content")
                     guard let self, !Task.isCancelled, session.content == content && session.book == book, session.feature.accepts(source) else { return }
-                    let anchor = session.anchor ?? currentAnchor(); images[index] = decoded; imageTasks[index] = nil
+                    let anchor = settings.mode == .scroll ? currentAnchor() ?? session.anchor : session.anchor ?? currentAnchor(); images[index] = decoded; imageTasks[index] = nil
                     if imageSizes[index] != decoded.size {
                         imageSizes[index] = decoded.size; renderedSize = .zero; render(preserving: anchor)
                     } else { canvas.images = images }
@@ -356,7 +363,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         canvas.images = images
         if needsRelayout {
-            let anchor = session.anchor ?? currentAnchor()
+            let anchor = settings.mode == .scroll ? currentAnchor() ?? session.anchor : session.anchor ?? currentAnchor()
             renderedSize = .zero
             scheduleRender(preserving: anchor)
         }
@@ -373,22 +380,25 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         reconcileClock()
     }
     private func showCatalog() {
+        commitScrollAnchor()
         session.suspend()
         let page = NovelChapterPicker(chapters: session.chapters, selected: session.chapterIndex, title: "目录", themeProvider: themeProvider,
             refresh: { [weak session] in session?.refreshCatalog() }) { [weak session] in session?.jump($0) }
         navigationController?.pushViewController(page, animated: true)
     }
     private func showAppearance() {
+        commitScrollAnchor()
         session.suspend(); navigationController?.pushViewController(NovelAppearanceViewController(feature: session.feature, themeProvider: themeProvider), animated: true)
     }
     private func showSources() {
+        commitScrollAnchor()
         session.suspend()
         let page = NovelSourceSwitchViewController(session: session, themeProvider: themeProvider)
         navigationController?.pushViewController(page, animated: true)
     }
     private func confirmPurchase() {
         guard canPresentPageAlert, let chapter = session.purchasableChapter, let source = try? session.feature.source(for: session.book) else { return }
-        session.suspend()
+        commitScrollAnchor(); session.suspend()
         let book = session.book
         let confirmation = NovelPurchaseConfirmationViewController(book: book.name, source: source.name,
             chapter: chapter.name, themeProvider: themeProvider) { [weak session] in session?.confirmPurchase(chapter: chapter, bookID: book.id) }
@@ -417,9 +427,11 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if settings.mode == .scroll {
             let maxY = max(0, scroll.contentSize.height - scroll.bounds.height)
             if scroll.contentOffset.y >= maxY {
+                commitScrollAnchor()
                 if session.chapterIndex + 1 < session.chapters.count { session.jump(session.chapterIndex + 1, continuingAutomatic: true) } else { session.automatic = false; stopClock() }
             } else {
                 scroll.setContentOffset(CGPoint(x: 0, y: min(maxY, scroll.contentOffset.y + CGFloat(delta * (12 + settings.automaticSpeed * 12)))), animated: false)
+                if link.timestamp - lastAnchorCommit >= 2 { commitScrollAnchor(); lastAnchorCommit = link.timestamp }
             }
         } else {
             elapsed += delta
