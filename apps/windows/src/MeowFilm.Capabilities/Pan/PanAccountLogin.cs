@@ -151,7 +151,9 @@ public sealed partial class PanAccounts
                         var account = await settings.ReadAsync(session.Row.Provider, session.Cancellation.Token);
                         if (!Current(session)) return;
                         ValidateOnlineAccount(session.Row.Provider, reported, account);
-                        session.Row.Publish(account with { Status = reported.Status });
+                        var signedIn = account with { Status = reported.Status };
+                        session.Row.Publish(signedIn);
+                        await settings.SetVerifiedAsync(signedIn, session.Cancellation.Token);
                         session.Confirmed = true;
                         Notify("网盘登录成功");
                         _ = CloseLoginAsync();

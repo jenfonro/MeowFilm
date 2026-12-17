@@ -33,6 +33,7 @@ internal static class Program
         }
         var effectivePaths = AppDataPaths.Resolve(debugOptions);
         NativeAudioPlayback? musicPlayback = null;
+        MusicCapability? musicCapability = null;
         FilmPlayback? filmPlayback = null;
         FilmCapability? filmCapability = null;
         PanAccounts? panAccounts = null;
@@ -50,7 +51,7 @@ internal static class Program
                 ownerDispatcher = dispatcher;
                 panAccounts = new PanAccounts(runtime, dataStorage, dispatcher);
                 playbackCoordinator = new(
-                    stopMusic: () => musicPlayback?.StopAsync() ?? Task.CompletedTask,
+                    stopMusic: () => musicCapability?.Playback.StopAsync() ?? musicPlayback?.StopAsync() ?? Task.CompletedTask,
                     stopFilm: () => filmCapability?.PlaybackSession.PreemptAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask,
                     hasOutput: owner => owner == "film"
                         ? filmPlayback?.HasOutput == true
@@ -68,8 +69,9 @@ internal static class Program
                         playbackCoordinator?.ReleaseOwner("film");
                 };
                 var cacheRoot = effectivePaths.Caches;
-                capabilities.Add(new MusicCapability(runtime, dataStorage, cacheStorage, musicPlayback, artwork,
-                    Path.Combine(cacheRoot, "music-audio"), dispatcher));
+                musicCapability = new MusicCapability(runtime, dataStorage, cacheStorage, musicPlayback, artwork,
+                    Path.Combine(cacheRoot, "music-audio"), dispatcher);
+                capabilities.Add(musicCapability);
                 pendingRules = new FilmRuleService(runtime, dataStorage);
                 pendingSources = new FilmSourceService(runtime, dataStorage);
                 pendingMetadata = new FilmMetadataService(runtime, dataStorage, dispatcher);
@@ -175,6 +177,7 @@ internal static class Program
                      new("film", _ => film.PlaybackSession.StepAsync(true), _ => film.PlaybackSession.StepAsync(false), Kind: SystemPlaybackKind.Video,
                         Play: _ => film.PlaybackSession.ResumePlaybackAsync())],
                     enabled: settings.IsAvailable && settings.Preferences.SystemMediaEnabled,
+                    stopMusic: music.Playback.StopAsync,
                     dispatcher: window.Dispatcher);
                 attachment.OwnSystemMedia(systemMedia, systemMedia.SetEnabled);
                 attachment.OwnShortcuts(new MediaShortcutWindowAttachment(window, settings, action =>

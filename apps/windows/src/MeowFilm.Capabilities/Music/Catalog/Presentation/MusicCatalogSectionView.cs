@@ -106,7 +106,7 @@ public sealed class MusicCatalogSectionView : UserControl
     }
     private void Shelf_OffsetCommitted(object? sender, double offset) { if (section is not null) section.HorizontalOffset = offset; }
     private void ApplySectionTabVisual(Button button, MusicCatalogTab tab)
-    { button.Background = (Brush)DesktopVisual.Resource(this, tab.Selected ? "MeowFilm.Brush.AccentSoft" : "MeowFilm.Brush.Surface"); button.Foreground = (Brush)DesktopVisual.Resource(this, tab.Selected ? "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text"); }
+    { button.Background = (Brush)DesktopVisual.Resource(this, tab.Selected ? "MeowFilm.Brush.AccentSoft" : "MeowFilm.Brush.Surface"); button.Foreground = (Brush)DesktopVisual.Resource(this, tab.Selected ? SystemAppearance.IsHighContrast ? "MeowFilm.Brush.OnAccent" : "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text"); }
     private async void Run(Func<Task> action)
     { try { await action(); } catch (Exception error) { display?.Context?.ReportError(error); } }
     private void More_Click(object sender, RoutedEventArgs args) { if (display?.Context?.More is { } more && section is { } current) Run(() => more(current)); }

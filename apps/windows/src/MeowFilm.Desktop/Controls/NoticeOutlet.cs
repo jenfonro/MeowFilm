@@ -17,12 +17,12 @@ public static class NoticeOutlet
     public static void SetClearReceiver(FrameworkElement root, Action<object>? clearReceiver) =>
         root.SetValue(ClearReceiverProperty, clearReceiver);
 
-    public static void Post(FrameworkElement owner, string message, object? identity = null)
+    public static void Post(FrameworkElement owner, string message, object? identity = null, string level = "info")
     {
         if (string.IsNullOrWhiteSpace(message) || !owner.IsLoaded || !DesktopVisual.IsVisible(owner)) return;
         if (owner.XamlRoot?.Content is FrameworkElement root &&
             root.GetValue(ReceiverProperty) is Action<DesktopNoticeEventArgs> receive)
-            receive(new(identity ?? new object(), message));
+            receive(new(identity ?? new object(), message, level: level));
     }
 
     public static void PostPersistent(

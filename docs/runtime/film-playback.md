@@ -75,7 +75,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
 | `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/current` |
-| `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider/siteLabel/lineLabel/path/fileName`；无活跃播放时为 null |
+| `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |
 
 snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`play.resolve` 响应才携带播放包和 sourceInfo，会话 service 附当前 snapshot。原生媒体首帧、缓冲、暂停与关闭由客户端 owner 管理，不上报媒体 lease 或 decoder attempt ID。
 

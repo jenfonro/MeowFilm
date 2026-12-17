@@ -49,6 +49,7 @@ public sealed class MusicExploreController : MusicContentController
     private readonly ChannelPage empty = new();
     public ObservableCollection<MusicCatalogCard> ChannelTabs { get; } = [];
     public ObservableCollection<MusicCatalogSection> ChannelSections => active is { } key ? pages[key].Sections : empty.Sections;
+    internal bool OwnsChannelSections(ObservableCollection<MusicCatalogSection> sections) => ReferenceEquals(sections, empty.Sections) || pages.Values.Any(page => ReferenceEquals(page.Sections, sections));
     public ObservableCollection<MusicCatalogTag> CatalogTags => active is { } key ? pages[key].Tags : empty.Tags;
     public string CurrentChannelKey => active?.Id ?? "";
     public string Platform => active?.Platform ?? "";
@@ -139,9 +140,11 @@ public sealed class MusicExploreController : MusicContentController
     private void SourceChanged(MusicCatalogSourceRecord source) => _ = Dispatcher.EnqueueAsync(async () =>
     { active = null; lastChannel = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(); });
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
-    { if (active is not { } key || key.Platform != platform) return;
+    {
         foreach (var cached in pages.Keys.Where(cached => cached.Platform == platform).ToArray()) pages.Remove(cached);
-        active = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(key.Id, key.PageCode, key.Tag); });
+        if (active is not { } key || key.Platform != platform) { NotifyAll(); return; }
+        active = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(key.Id, key.PageCode, key.Tag);
+    });
     public Task RefreshVipAsync()
     {
         if (!IsActive || !IsVipChannel) return Task.CompletedTask;

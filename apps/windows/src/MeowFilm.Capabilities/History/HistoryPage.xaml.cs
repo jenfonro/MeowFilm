@@ -19,7 +19,11 @@ public sealed partial class HistoryPageView : UserControl
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is RadioButton { Tag: string tabId })
-            await Page.SelectTabAsync(tabId);
+        try
+        {
+            if (sender is RadioButton { Tag: string tabId }) await Page.SelectTabAsync(tabId);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { PostNotice("历史加载失败"); }
     }
 }

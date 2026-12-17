@@ -29,7 +29,7 @@ internal sealed class MusicDesktopLyricsUnlockWindow : Window
         button.Resources["ButtonForegroundPressed"] = DesktopVisual.Brush("#F5F5F5");
         button.Resources["ButtonBorderBrushPointerOver"] = DesktopVisual.TransparentBrush;
         button.Resources["ButtonBorderBrushPressed"] = DesktopVisual.TransparentBrush;
-        AutomationProperties.SetName(button, Title); button.Click += (_, _) => lyrics.UnlockLyrics(); Content = button;
+        AutomationProperties.SetName(button, Title); button.Click += (_, _) => lyrics.UnlockLyrics(); button.PointerExited += (_, _) => lyrics.ObserveLockedPointer(); Content = button;
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         childHost = new NativeBorderlessChildHost(Handle);
         hook = (hwnd, message, wParam, lParam, _, _) =>
@@ -85,6 +85,13 @@ internal sealed class MusicDesktopLyricsUnlockWindow : Window
 
 internal static class MusicDesktopLyricsNative
 {
+    [StructLayout(LayoutKind.Sequential)] private struct RawInputDevice { internal ushort UsagePage, Usage; internal uint Flags; internal nint Target; }
+    [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool RegisterRawInputDevices([In] RawInputDevice[] devices, uint count, uint size);
+    internal static void SetLockedMouseInputSink(nint handle, bool enabled)
+    {
+        var device = new RawInputDevice { UsagePage = 0x01, Usage = 0x02, Flags = enabled ? 0x00000100u : 0x00000001u, Target = enabled ? handle : 0 };
+        if (!RegisterRawInputDevices([device], 1, (uint)Marshal.SizeOf<RawInputDevice>())) throw new Win32Exception();
+    }
     internal readonly record struct Monitor(string Device, int Left, int Top, int Right, int Bottom,
         int WorkLeft, int WorkTop, int WorkRight, int WorkBottom, bool Primary, nint Handle);
 

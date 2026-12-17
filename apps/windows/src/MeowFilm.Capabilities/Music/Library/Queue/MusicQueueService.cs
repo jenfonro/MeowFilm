@@ -74,7 +74,7 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             var entries = adopted.Select(song => new MusicQueueEntryRecord("entry-" + checked(++serial), song.SongId,
                 context ?? MusicPlayContextRecord.Empty)).ToArray();
             return new(entries[index].EntryId, serial, current.Revision, queueSource, entries, []);
-        }, expectedVersion, cancellationToken);
+        }, expectedVersion, cancellationToken, clearRecommendation: true);
 
     public Task<MusicQueueStateRecord> AppendQueueAsync(IReadOnlyList<MusicSongRecord> songs,
         MusicPlayContextRecord? context = null, bool next = false, long? expectedVersion = null,
@@ -109,13 +109,13 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         }, null, cancellationToken);
 
     public Task<MusicQueueStateRecord> ClearQueueAsync(CancellationToken cancellationToken = default) =>
-        MutateAsync((_, current) => Empty with { Serial = current.Serial }, null, cancellationToken);
+        MutateAsync((_, current) => Empty with { Serial = current.Serial }, null, cancellationToken, clearRecommendation: true);
 
     public Task<MusicQueueStateRecord> SaveQueueAsync(MusicQueueStateRecord next, long ifRevision, CancellationToken token = default) =>
         MutateAsync((_, _) => next, ifRevision, token);
 
     private async Task<MusicQueueStateRecord> MutateAsync(Func<DatabaseSession, MusicQueueStateRecord, MusicQueueStateRecord> mutate,
-        long? expectedVersion, CancellationToken token)
+        long? expectedVersion, CancellationToken token, bool clearRecommendation = false)
     {
         var saved = await database.WriteAsync(db =>
         {
@@ -128,14 +128,14 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
                 var candidate = mutate(db, current);
                 var next = candidate with { Revision = checked(current.Revision + 1), Serial = Math.Max(current.Serial, candidate.Serial) };
                 Validate(next);
-                Persist(db, next, recommendationSession, checkpoints);
+                Persist(db, next, clearRecommendation ? null : recommendationSession, checkpoints);
                 pendingQueue = next;
                 return next;
             }
             catch { RollbackAdoptions(); throw; }
         }, token, commit: commit =>
         {
-            try { commit(); queue = pendingQueue; pendingQueue = null; transactionRollbacks.Clear(); history.CommitArchive(); }
+            try { commit(); if (clearRecommendation) recommendationSession = null; queue = pendingQueue; pendingQueue = null; transactionRollbacks.Clear(); history.CommitArchive(); }
             catch { RollbackAdoptions(); throw; }
         }).ConfigureAwait(false);
         QueueChanged?.Invoke(saved);

@@ -26,7 +26,7 @@ public partial class MusicQueueView : UserControl
         loadingMore = true;
         try { await RunAsync(Queue.LoadMoreQueueSurfaceAsync); } finally { loadingMore = false; }
     }
-    private async Task RunAsync(Func<Task> action) { try { await action(); } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), Queue); } }
+    private async Task RunAsync(Func<Task> action) { try { await action(); } catch (OperationCanceledException) { } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), Queue); } }
     private async void Play_Click(object sender, RoutedEventArgs e) { if (sender is Button { Tag: MusicQueueSurfaceRow row }) await RunAsync(() => Queue.PlayQueueSurfaceItemAsync(row)); }
     private async void Remove_Click(object sender, RoutedEventArgs e) { if (sender is Button { Tag: MusicQueueSurfaceRow row }) await RunAsync(() => Queue.RemoveQueueSurfaceItemAsync(row)); }
     private async void Clear_Click(object sender, RoutedEventArgs e) => await RunAsync(Queue.ClearQueueSurfaceAsync);

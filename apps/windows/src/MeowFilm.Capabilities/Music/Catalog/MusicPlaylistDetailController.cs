@@ -114,7 +114,8 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     public void SetSelection(IEnumerable<SongRow> rows)
     { Reconcile(SelectedSongs, rows.Where(CatalogSongsSource.Contains).ToArray(), row => row.SelectionKey); Changed(nameof(HasBatchSelection)); }
     private MusicPlayContextRecord Context => MusicPlayContextRecord.Empty with { SourceId = Current?.Target.Params.Id,
-        SourceType = Current?.Target.Operation, SourcePlatform = Current?.Target.Platform, SourceTitle = CatalogHeading };
+        SourceType = Current?.Target.Operation, SourcePlatform = Current?.Target.Platform, SourceTitle = CatalogHeading,
+        HeartbeatPlaylistId = Current?.Target.Platform == "wy" && Current.Target.Operation == "playlist" ? Current.Target.Params.Id : null };
     public Task PlayAsync(SongRow? row = null) => TrackAsync(async () =>
     {
         if (Current is not { } detail) return;
@@ -123,6 +124,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         var source = new MusicQueueSourceRecord(detail.Target.Params.Id, detail.Name, detail.Target.Operation, detail.Target.Platform);
         if (detail.Target.Operation == "playlist")
         {
+            if (detail.Target.Platform == "wy") context = context with { HeartbeatPlaylistId = detail.Target.Params.Id };
             var target = detail.Target;
             var reply = await catalog.QueryAsync(target.Platform, MusicPlatformSongShape.Page,
                 (port, token) => port.CompletePlaylistAsync(new(target.Platform, target.Params.Id!, Personal: target.Params.Personal), token));

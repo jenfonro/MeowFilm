@@ -194,7 +194,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         if (publishedCanConfirmPreview != canConfirm) { publishedCanConfirmPreview = canConfirm; RaisePropertyChanged(nameof(CanConfirmLyricPreview)); }
     }
     private void Publish() { publishedLyricPosition = LyricPositionSeconds; publishedActiveIndex = ActiveLyricIndex; publishedDisplayIndex = LyricDisplayIndex; publishedTopRow = DesktopLyricTopRow; publishedBottomRow = DesktopLyricBottomRow; publishedDesktopText = DesktopLyricText; publishedDesktopTranslation = DesktopLyricTranslation; publishedCanAdjustOffset = CanAdjustLyricOffset; publishedCanConfirmPreview = CanConfirmLyricPreview; RaisePropertyChanged(""); }
-    private async void Observe(Task task) { try { await task; } catch (Exception error) { Failed?.Invoke(error); } }
+    private async void Observe(Task task) { try { await task; } catch (OperationCanceledException) { } catch (Exception error) { Failed?.Invoke(error); } }
     public async ValueTask DisposeAsync()
     {
         closed = true; playback.CurrentChanged -= CurrentChanged; playback.Clock.PropertyChanged -= ClockChanged; playback.PropertyChanged -= PlaybackChanged;

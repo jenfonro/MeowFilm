@@ -539,13 +539,12 @@ public sealed class MusicScriptOwner : IAsyncDisposable
     public async Task ImportNetworkTransferJsonAsync(JsonElement scriptsEl, CancellationToken ct = default)
     {
         var current = await ListSourcesAsync(ct);
-        foreach (var existing in current.Items)
-        {
-            ct.ThrowIfCancellationRequested();
-            await RemoveAsync(existing.InstallationId, ct);
-        }
+        var oldNetworkIds = current.Items.Where(item => item.Origin.Kind == "network").Select(item => item.InstallationId).ToArray();
+        var addedIds = new List<string>();
 
         var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
         foreach (var item in scriptsEl.EnumerateArray())
         {
             ct.ThrowIfCancellationRequested();
@@ -558,6 +557,7 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             bool enabled = !TryGetBool(item, "enabled", out bool en) || en;
             var downloaded = await DownloadAsync(url, ct);
             string id = downloaded.Item.InstallationId;
+            addedIds.Add(id);
             if (desiredName is not null && desiredName != downloaded.Item.Name)
             {
                 await EditAsync(id, name: desiredName, includeUrl: false, cancellationToken: ct);
@@ -566,6 +566,13 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             {
                 await SetEnabledAsync(id, enabled: enabled, cancellationToken: ct);
             }
+        }
+        foreach (string id in oldNetworkIds) { ct.ThrowIfCancellationRequested(); await RemoveAsync(id, ct); }
+        }
+        catch
+        {
+            foreach (string id in addedIds) { try { await RemoveAsync(id, CancellationToken.None); } catch { } }
+            throw;
         }
     }
 }

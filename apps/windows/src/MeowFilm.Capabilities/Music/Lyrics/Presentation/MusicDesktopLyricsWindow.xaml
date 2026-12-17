@@ -3,7 +3,7 @@
  <Border x:Name="LyricsFrame" RequestedTheme="Dark" Background="Transparent" PointerEntered="Lyrics_PointerEntered" PointerPressed="Lyrics_PointerPressed" PointerExited="Lyrics_PointerExited" AutomationProperties.Name="桌面歌词">
   <Border.Resources><Style x:Key="DesktopLyrics.Tool" TargetType="Button">
    <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="MinWidth" Value="32"/><Setter Property="MinHeight" Value="32"/><Setter Property="Margin" Value="2"/><Setter Property="Padding" Value="0"/><Setter Property="IsTabStop" Value="False"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="CornerRadius" Value="5"/><Setter Property="Foreground" Value="#F5F5F5"/><Setter Property="FontFamily" Value="{StaticResource MeowFilm.Font.Icons}"/><Setter Property="FontSize" Value="15"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Grid><VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates"><VisualState x:Name="Normal"/><VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Root.Background" Value="#33FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Root.Background" Value="#55FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Presenter.Foreground" Value="#9A9A9A"/></VisualState.Setters></VisualState></VisualStateGroup></VisualStateManager.VisualStateGroups><Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="5"/><ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></ControlTemplate></Setter.Value></Setter>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Grid><VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates"><VisualState x:Name="Normal"/><VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Root.Background" Value="#33FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Root.Background" Value="#55FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Presenter.Foreground" Value="#9A9A9A"/><Setter Target="Presenter.Opacity" Value="0.42"/></VisualState.Setters></VisualState></VisualStateGroup></VisualStateManager.VisualStateGroups><Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="5"/><ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></ControlTemplate></Setter.Value></Setter>
   </Style><Style TargetType="Button" BasedOn="{StaticResource DesktopLyrics.Tool}"/></Border.Resources>
   <Grid>
    <Border x:Name="HoverSurface" Visibility="Collapsed" CornerRadius="8" Background="#B3212121"/>
@@ -11,15 +11,15 @@
     <StackPanel x:Name="Toolbar" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="8,4">
      <Button x:Name="ActivateButton" Content="&#xE8D6;" Click="Activate_Click" AutomationProperties.Name="打开 meowfilm"/>
      <Button x:Name="DelayButton" Click="Delay_Click" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词延后 0.5 秒">
-      <Grid Width="26" Height="26" IsHitTestVisible="False">
-       <Path Data="M4,9 A9.85,9.85 0 1 1 4,17 M4,4.5 L4,9 8.5,9" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind DelayButton.Foreground,Mode=OneWay}"/>
-       <TextBlock Text="5" FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="10" Margin="0,1,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Bind DelayButton.Foreground,Mode=OneWay}"/>
+      <Grid Width="16" Height="16" IsHitTestVisible="False">
+       <Path Data="M2.5,6.6 A6.6,6.6 0 1 1 2.5,9.4 M2.5,2.5 L2.5,6.6 6.6,6.6" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind DelayButton.Foreground,Mode=OneWay}"/>
+       <TextBlock Text="5" FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="9" LineHeight="9" LineStackingStrategy="BlockLineHeight" Margin="0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Bind DelayButton.Foreground,Mode=OneWay}"/>
       </Grid>
      </Button>
      <Button x:Name="AdvanceButton" Click="Advance_Click" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词提前 0.5 秒">
-      <Grid Width="26" Height="26" IsHitTestVisible="False">
-       <Path Data="M22,9 A9.85,9.85 0 1 0 22,17 M22,4.5 L22,9 17.5,9" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind AdvanceButton.Foreground,Mode=OneWay}"/>
-       <TextBlock Text="5" FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="10" Margin="0,1,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Bind AdvanceButton.Foreground,Mode=OneWay}"/>
+      <Grid Width="16" Height="16" IsHitTestVisible="False">
+       <Path Data="M13.5,6.6 A6.6,6.6 0 1 0 13.5,9.4 M13.5,2.5 L13.5,6.6 9.4,6.6" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind AdvanceButton.Foreground,Mode=OneWay}"/>
+       <TextBlock Text="5" FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="9" LineHeight="9" LineStackingStrategy="BlockLineHeight" Margin="0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Bind AdvanceButton.Foreground,Mode=OneWay}"/>
       </Grid>
      </Button>
      <Button x:Name="PreviousButton" Content="&#xE892;" Click="Previous_Click" IsEnabled="{x:Bind Playback.CanStep,Mode=OneWay}" AutomationProperties.Name="上一首"/>
@@ -31,8 +31,8 @@
     </StackPanel>
     <Grid x:Name="LineSurface" Grid.Row="1" Margin="22,0,22,12" IsHitTestVisible="False">
      <Grid><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="BottomTrack" Height="0"/></Grid.RowDefinitions>
-      <local:MusicDesktopLyricLineView x:Name="TopLine" Row="{x:Bind Lyrics.DesktopLyricTopRow,Mode=OneWay}" ShowTranslation="{x:Bind Lyrics.ShowLyricTranslation,Mode=OneWay}" Position="{x:Bind Lyrics.LyricPositionSeconds,Mode=OneWay}" IsPlaying="{x:Bind Playback.IsPlaying,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}"/>
-      <local:MusicDesktopLyricLineView x:Name="BottomLine" Grid.Row="1" Row="{x:Bind Lyrics.DesktopLyricBottomRow,Mode=OneWay}" Margin="0,8,0,0" HorizontalContentAlignment="Right" ShowTranslation="{x:Bind Lyrics.ShowLyricTranslation,Mode=OneWay}" Position="{x:Bind Lyrics.LyricPositionSeconds,Mode=OneWay}" IsPlaying="{x:Bind Playback.IsPlaying,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}"/>
+      <local:MusicDesktopLyricLineView x:Name="TopLine" Row="{x:Bind Lyrics.DesktopLyricTopRow,Mode=OneWay}" ShowTranslation="{x:Bind Lyrics.ShowLyricTranslation,Mode=OneWay}" Position="{x:Bind Lyrics.LyricPositionSeconds,Mode=OneWay}" IsPlaying="{x:Bind Playback.IsClockAdvancing,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}"/>
+      <local:MusicDesktopLyricLineView x:Name="BottomLine" Grid.Row="1" Row="{x:Bind Lyrics.DesktopLyricBottomRow,Mode=OneWay}" Margin="0,8,0,0" HorizontalContentAlignment="Right" ShowTranslation="{x:Bind Lyrics.ShowLyricTranslation,Mode=OneWay}" Position="{x:Bind Lyrics.LyricPositionSeconds,Mode=OneWay}" IsPlaying="{x:Bind Playback.IsClockAdvancing,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}"/>
      </Grid>
      <local:MusicDesktopLyricTextView x:Name="StatusText" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="2" Text="{x:Bind Lyrics.DesktopLyricText,Mode=OneWay}" FontSize="30"/>
     </Grid>

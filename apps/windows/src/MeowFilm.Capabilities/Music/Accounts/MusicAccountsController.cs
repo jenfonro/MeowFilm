@@ -56,7 +56,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     {
         this.accounts = accounts; this.preferences = preferences;
         this.dispatcher = dispatcher; this.modalOwner = modalOwner;
-        LibrarySync = new(sync, ConfirmResetSyncAccountAsync, () => disposed);
+        LibrarySync = new(sync, ConfirmResetSyncAccountAsync, () => disposed, dispatcher);
         foreach (string platform in AccountRules.Platforms)
         {
             Accounts.Add(new(platform, MusicPlatformInfo.DisplayName(platform), "unknown"));
@@ -110,6 +110,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     private async Task ObserveAsync(Task work)
     {
         try { await work; }
+        catch (OperationCanceledException) { }
         catch (Exception error) { Notice?.Invoke(MusicErrors.ErrorText(error)); }
     }
     public async Task ReadAccountsAsync()
@@ -276,9 +277,12 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         cancellation.Cancel();
         var active = qrWork;
         var cancel = qrPlatform is { } platform ? accounts.CancelAccountAsync(platform) : Task.CompletedTask;
-        await Task.WhenAll(active, cancel);
-        if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; qrChallenge = null; accountQrImage = null; }
-        cancellation.Dispose(); AccountBindings();
+        try { await Task.WhenAll(active, cancel); }
+        finally
+        {
+            if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; qrChallenge = null; accountQrImage = null; }
+            cancellation.Dispose(); AccountBindings();
+        }
     }
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());
     private async Task DisposeCoreAsync()

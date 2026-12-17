@@ -43,7 +43,7 @@ public sealed partial class MusicLibraryController : MusicContentController
     public bool ShowSongPager => IsSongList && !IsCollectionPage;
     public string? HistoryDate => location.Date;
     public string CountText => IsArchives ? $"{Archives.Count} 个歌单" : $"{total} 首歌曲";
-    public string PageText => $"{location.Offset + 1}–{location.Offset + LibrarySongsSource.Count} / {total}";
+    public string PageText => total == 0 ? "0 / 0" : $"{location.Offset + 1}–{location.Offset + LibrarySongsSource.Count} / {total}";
     public string CollectionArtwork => LibrarySongsSource.FirstOrDefault(song => song.Cover.Length > 0)?.Cover ?? "";
     internal PlaylistRow? CurrentCollection => collection;
     internal MusicLocation Location => location;

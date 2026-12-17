@@ -68,7 +68,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         business = new FilmPlaybackSettings(runtime, storage);
         filmPlayback = new FilmPlaybackSession(playback, sources, capture, dispatcher, library, business);
         Catalog = new FilmCatalogController(runtime, OpenPlaybackAsync, () => RequestNavigationAsync(DataRoute));
-        Catalog.OperationFailed += PlaybackFailed;
+        Catalog.OperationFailed += CatalogFailed;
         CacheSettingsView = new FilmMetadataCacheSettingsView(metadata);
         metadata.Saved += MetadataSaved;
         filmPlayback.OperationFailed += PlaybackFailed;
@@ -223,7 +223,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     {
         if (disposed) return;
         filmPlayback.OperationFailed -= PlaybackFailed;
-        Catalog.OperationFailed -= PlaybackFailed;
+        Catalog.OperationFailed -= CatalogFailed;
         disposed = true;
         lifetime.Dispose();
     }
@@ -254,7 +254,10 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         await RefreshSettingsAfterImportAsync();
     }
 
-    public Task RefreshSettingsAfterImportAsync() => settings.RefreshAfterExternalImportAsync();
+    public Task RefreshSettingsAfterImportAsync()
+    {
+        return settings.RefreshAfterExternalImportAsync();
+    }
     public Task NavigateAsync(string route, CancellationToken cancellationToken) =>
         NavigateCoreAsync(route, cancellationToken, restoreOnly: false);
 
@@ -411,6 +414,10 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     {
         if (NavigationRequested is { } requested) { requested(this, new(target)); return Task.CompletedTask; }
         return NavigateAsync(target, lifetime.Token);
+    }
+    private void CatalogFailed(object? sender, string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message)) OperationFailed?.Invoke(this, message);
     }
     private void PlaybackFailed(object? sender, string error) => OperationFailed?.Invoke(this, FilmPlaybackError.Message(error, "播放操作失败"));
 }

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -13,27 +14,31 @@ public sealed partial class MusicAccountsView : UserControl
     private readonly MusicAccountTableRow[] publicCatalogs = [new("kw", "酷我音乐"), new("mg", "咪咕音乐")];
     private readonly HashSet<Grid> mountedRows = [];
     private bool isCompact;
-    private void Notice(string message) => NoticeOutlet.Post(this, message);
     public MusicAccountsView()
     {
         InitializeComponent();
-        Unloaded += async (_, _) => { if (!IsLoaded && Accounts is not null) await Accounts.DeactivateAsync(); };
+        Loaded += (_, _) => AttachStatusSubscriptions();
+        Unloaded += async (_, _) => { if (IsLoaded) return; DetachStatusSubscriptions(); if (Accounts is not null) { try { await Accounts.DeactivateAsync(); } catch (Exception) { } } };
     }
     public void Bind(MusicAccountsController accounts)
     {
         if (Accounts is not null)
         {
-            Accounts.Notice -= Notice;
             Accounts.PlatformSettings.CollectionChanged -= PlatformSettingsChanged;
+            DetachStatusSubscriptions();
         }
         Accounts = accounts;
-        Accounts.Notice += Notice;
         Accounts.PlatformSettings.CollectionChanged += PlatformSettingsChanged;
         UpdateTableRows();
+        AttachStatusSubscriptions();
         Bindings.Update();
         UpdateColumns(AccountTableHeader);
     }
-    private void PlatformSettingsChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateTableRows();
+    private void PlatformSettingsChanged(object? sender, NotifyCollectionChangedEventArgs e) { UpdateTableRows(); AttachStatusSubscriptions(); }
+    private void AttachStatusSubscriptions() { if (!IsLoaded || Accounts is null) return; Accounts.LibrarySync.PropertyChanged -= LibrarySyncChanged; Accounts.LibrarySync.PropertyChanged += LibrarySyncChanged; foreach (var row in Accounts.PlatformSettings) { row.PropertyChanged -= AccountRowChanged; row.PropertyChanged += AccountRowChanged; } }
+    private void DetachStatusSubscriptions() { if (Accounts is null) return; Accounts.LibrarySync.PropertyChanged -= LibrarySyncChanged; foreach (var row in Accounts.PlatformSettings) row.PropertyChanged -= AccountRowChanged; }
+    private void LibrarySyncChanged(object? sender, PropertyChangedEventArgs e) { if (e.PropertyName != nameof(MusicLibrarySyncViewModel.Status)) return; string status = Accounts.LibrarySync.Status; var root = XamlRoot?.Content as UIElement; if (status.Length == 0) NoticeOutlet.Clear(root, "accounts.sync.status"); else NoticeOutlet.Post(this, status, "accounts.sync.status"); }
+    private void AccountRowChanged(object? sender, PropertyChangedEventArgs e) { if (sender is not MusicPlatformSettingsRow row || e.PropertyName != nameof(MusicPlatformSettingsRow.DetailsStatus)) return; string key = "accounts.details." + row.Platform; var root = XamlRoot?.Content as UIElement; if (row.DetailsStatus.Length == 0) NoticeOutlet.Clear(root, key); else NoticeOutlet.Post(this, row.DetailsStatus, key); }
     private void UpdateTableRows()
     {
         var rows = Accounts.PlatformSettings.Select(source =>
@@ -67,6 +72,7 @@ public sealed partial class MusicAccountsView : UserControl
     {
         var windowRoot = XamlRoot?.Content as UIElement;
         try { await work(); NoticeOutlet.Clear(windowRoot, key); }
+        catch (OperationCanceledException) { }
         catch (Exception error)
         {
             if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key);

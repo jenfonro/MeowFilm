@@ -166,10 +166,10 @@
     <Button Content="删除所选" Style="{StaticResource MeowFilm.ManagementDeleteSelected}" IsEnabled="{x:Bind CanDeleteCats, Mode=OneWay}" Click="DeleteSelectedCats_Click" AutomationProperties.Name="删除选中猫源" />
     <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="8,0,0,0" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重试猫源读取" />
    </StackPanel>
-   <desktop:ManagementList x:Name="CatsList" Grid.Row="1" AutomationProperties.Name="猫源列表">
+   <desktop:ManagementList x:Name="CatsList" Grid.Row="1" AutomationProperties.Name="猫源列表" SizeChanged="SourceList_SizeChanged">
     <desktop:ManagementList.RowTemplate>
      <DataTemplate x:DataType="local:FilmSettingsCatRow">
-      <Grid>
+      <Grid Loaded="CatRow_Loaded">
        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
        <TextBlock Grid.Column="0" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="6,0" />
        <TextBlock Grid.Column="1" Text="{x:Bind TypeText, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" />
@@ -199,10 +199,10 @@
     <Button Content="删除所选" Style="{StaticResource MeowFilm.ManagementDeleteSelected}" IsEnabled="{x:Bind CanDeleteVideos, Mode=OneWay}" Click="DeleteSelectedVideos_Click" AutomationProperties.Name="删除选中视频源" />
     <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="8,0,0,0" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重试视频源读取" />
    </StackPanel>
-   <desktop:ManagementList x:Name="VideosList" Grid.Row="1" AutomationProperties.Name="视频源列表">
+   <desktop:ManagementList x:Name="VideosList" Grid.Row="1" AutomationProperties.Name="视频源列表" SizeChanged="SourceList_SizeChanged">
     <desktop:ManagementList.RowTemplate>
      <DataTemplate x:DataType="local:FilmSettingsVideoRow">
-      <Grid>
+      <Grid Loaded="VideoRow_Loaded">
        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
         <Border Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">

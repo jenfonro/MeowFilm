@@ -62,3 +62,5 @@
 系统媒体会话 `Suspend`／`DisposeAsync` 立即解绑播放器与 backend 事件、取消当前命令和会话 lifetime、释放 backend 后完成，不另设超时排空门禁。业务和播放器资源的实际排空归各自所有者，系统媒体释放不将取消信号等同于底层业务完成。backend 释放错误保留错误码并记录诊断。
 
 音乐 Play／Next／Previous 通过 `MusicPlaybackCoordinator` 的强类型播放意图与 `MusicQueueService` 协作，真实位置由后台采样发布到 `MusicPlaybackClock`；`MusicQueueProjection` 只投影状态。底栏与全屏共用单一 `MusicPlayerView`，系统媒体不依赖视图实例或 Catalog。切歌只停止后续取链、歌词等短请求，已在途请求自然完成且旧回执不能覆盖新曲；未完成 `.part` 音频媒体流在切歌或换源时立即关闭释放。
+
+音乐 SMTC Stop 与影视输出抢占均经 `MusicPlaybackCoordinator.StopAsync()` 完成业务层停止及资源收尾；系统媒体附件不直接绕过协调器停止原生音乐内核。

@@ -10,6 +10,7 @@ public sealed partial class MusicCacheSettingsView : UserControl
     {
         var windowRoot = XamlRoot?.Content as UIElement;
         try { await Settings.ClearPlaybackCacheAsync(); NoticeOutlet.Clear(windowRoot, "music.cache"); NoticeOutlet.Post(this, "播放缓存已清空"); }
-        catch (Exception error) { NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), "music.cache"); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), "music.cache"); else NoticeOutlet.Post(this, MusicErrors.ErrorText(error), "music.cache", level: "error"); }
     }
 }

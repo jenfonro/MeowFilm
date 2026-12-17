@@ -149,6 +149,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
     {
         if (args.Key != VirtualKey.Enter || busy) return;
         if (args.OriginalSource is TextBox { AcceptsReturn: true }) return;
+        if (args.OriginalSource is TextBox && request.DefaultButton == DesktopDialogDefaultButton.Close) return;
         if (args.OriginalSource is Button) return;
         switch (request.DefaultButton)
         {

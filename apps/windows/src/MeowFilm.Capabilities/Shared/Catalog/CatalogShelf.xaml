@@ -10,7 +10,7 @@
   </local:Shelf>
   <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Section.ShowStatus, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
    <TextBlock Text="{x:Bind Section.StatusText, Mode=OneWay}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="15" TextAlignment="Center" />
-   <Button Content="重试" Margin="0,12,0,0" Padding="14,6" Visibility="{x:Bind Section.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Click="Retry_Click" AutomationProperties.Name="重试加载栏目" />
+   <Button Content="重试" HorizontalAlignment="Center" Margin="0,12,0,0" Padding="14,6" Visibility="{x:Bind Section.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Click="Retry_Click" AutomationProperties.Name="重试加载栏目" />
   </StackPanel>
  </Grid>
 </UserControl>

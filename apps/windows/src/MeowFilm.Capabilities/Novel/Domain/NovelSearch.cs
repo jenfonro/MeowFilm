@@ -30,7 +30,12 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     public Task StartAsync(string query, CancellationToken token = default, bool restart = false)
     {
         query = query.Trim();
-        if (!restart && Query == query && States.Count > 0) return Loading ? CurrentTask : LoadMoreAsync(token);
+        if (!restart && Query == query && States.Count > 0 &&
+            States.Count == sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) &&
+            States.All(s => sources.IsCurrent(s.Source))) return CurrentTask;
+        if (!restart && Query == query && States.Count > 0 &&
+            (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
+             States.Any(s => !sources.IsCurrent(s.Source)))) restart = true;
         Cancel();
         request?.Dispose();
         request = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -41,7 +46,7 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     public void SourcesChanged()
     {
         if (!closed && !(Loading && States.Count == 0) && request is { IsCancellationRequested: false } && Query.Length > 0 &&
-            (States.Count != sources.Sources.Count(s => s.Enabled) ||
+            (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
              States.Any(s => !sources.IsCurrent(s.Source))))
             _ = StartAsync(Query, restart: true);
     }
@@ -56,13 +61,14 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     private Task RunBatchAsync(CancellationTokenSource owner, bool initialize) => operations.Run(async ct =>
     {
         string query = Query;
+        using var concurrency = new SemaphoreSlim(6, 6);
         Loading = true; Error = null; Changed?.Invoke(this, EventArgs.Empty);
         try
         {
             await sources.EnsureExecutionReadyAsync(ct);
             ct.ThrowIfCancellationRequested();
             if (initialize)
-                foreach (var source in sources.Sources.Where(s => s.Enabled))
+                foreach (var source in sources.Sources.Where(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)))
                     States.Add(new(source, "等待", 0, false));
             await Task.WhenAll(States.Where(s => !s.Ended).ToArray().Select(SearchSourceAsync));
         }
@@ -79,6 +85,9 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
 
         async Task SearchSourceAsync(NovelSearchSourceState state)
         {
+            await concurrency.WaitAsync(ct);
+            try
+            {
             if (ct.IsCancellationRequested) return;
             Update(state with { Status = "搜索中" });
             try
@@ -115,6 +124,8 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception error) { Update(state with { Status = "失败", Ended = true, ErrorCode = error is BridgeException bridge ? bridge.Code : error.Message }); }
+            }
+            finally { concurrency.Release(); }
         }
         void Update(NovelSearchSourceState next)
         {

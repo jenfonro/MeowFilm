@@ -143,6 +143,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
         var bindingsByAction = current.Bindings.ToDictionary(b => b.Action);
         if (TryGetArray(mediaEl, "bindings", out var bindingsEl))
         {
+            var imported = new Dictionary<MediaShortcutAction, MediaShortcutBinding>();
             foreach (var item in bindingsEl.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object ||
@@ -156,15 +157,9 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
                     local = TryParseGesture(localEl, local);
                 if (item.TryGetProperty("global", out var globalEl))
                     global = TryParseGesture(globalEl, global);
-                var candidateBinding = new MediaShortcutBinding(action, local, global);
-                var trialMap = new Dictionary<MediaShortcutAction, MediaShortcutBinding>(bindingsByAction)
-                {
-                    [action] = candidateBinding
-                };
-                var trial = new MediaControlPreferences(globalEnabled, systemEnabled, trialMap.Values.OrderBy(b => b.Action).ToArray());
-                if (MediaShortcutGestures.ValidationError(trial) is null)
-                    bindingsByAction[action] = candidateBinding;
+                imported[action] = new MediaShortcutBinding(action, local, global);
             }
+            foreach (var pair in imported) bindingsByAction[pair.Key] = pair.Value;
         }
         var finalCandidate = new MediaControlPreferences(globalEnabled, systemEnabled, bindingsByAction.Values.OrderBy(b => b.Action).ToArray());
         if (MediaShortcutGestures.ValidationError(finalCandidate) is null)

@@ -19,16 +19,18 @@ public sealed partial class NovelCatalogDialogView : UserControl
     private readonly NovelCatalogChapterItem[] descending;
     private NovelCatalogChapterItem? selectedItem;
     private bool accepted;
+    private readonly NovelCatalogChapterItem? currentItem;
 
     private NovelCatalogDialogView(IReadOnlyList<NovelChapter> chapters, int currentIndex)
     {
         InitializeComponent();
         ascending = chapters.Select(c => new NovelCatalogChapterItem(c)).ToArray();
+        currentItem = ascending.Length == 0 ? null : ascending[Math.Clamp(currentIndex, 0, ascending.Length - 1)];
         descending = ascending.Reverse().ToArray();
         ChapterList.ItemsSource = ascending;
         if (ascending.Length > 0)
         {
-            int idx = Math.Clamp(currentIndex, 0, ascending.Length - 1);
+            int idx = Array.IndexOf(ascending, currentItem);
             ChapterList.SelectedIndex = idx;
             selectedItem = ascending[idx];
             Loaded += (_, _) =>
@@ -83,7 +85,7 @@ public sealed partial class NovelCatalogDialogView : UserControl
 
     private void ScrollCurrent_Click(object sender, RoutedEventArgs e)
     {
-        if (ChapterList.SelectedItem is not null) ChapterList.ScrollIntoView(ChapterList.SelectedItem);
+        if (currentItem is not null) ChapterList.ScrollIntoView(currentItem);
     }
 
     private void ChapterList_SelectionChanged(object sender, SelectionChangedEventArgs e)

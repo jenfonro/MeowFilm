@@ -101,9 +101,11 @@
      <Border Background="{StaticResource Card.CoverHover}" IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=MotionRoot}" local:CardMotion.HoverOpacity="True" Visibility="{x:Bind CanPlay,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
      <Button Style="{StaticResource Card.PlayButton}" Opacity="0" IsHitTestVisible="False" local:CardMotion.Host="{Binding ElementName=MotionRoot}" local:CardMotion.HoverOpacity="True" local:CardMotion.HoverHitTest="True" AutomationProperties.Name="播放" IsEnabled="{x:Bind CanPlay,Mode=OneWay}" Visibility="{x:Bind CanPlay,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" Click="Play_Click"><local:CardPlayGlyph Foreground="White" IsBusy="{x:Bind IsPreparing,Mode=OneWay}"/></Button>
     </Grid></local:AspectRatioDecorator>
-    <TextBlock Text="{x:Bind Title,Mode=OneWay}" FontSize="13" LineHeight="19" LineStackingStrategy="BlockLineHeight" MaxLines="2" Height="40" VerticalAlignment="Top" Margin="0,8,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+    <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <TextBlock Text="{x:Bind Title,Mode=OneWay}" FontSize="13" LineHeight="19" LineStackingStrategy="BlockLineHeight" MaxLines="2" Height="40" VerticalAlignment="Top" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+     <Button Grid.Column="1" Style="{StaticResource Card.ActionButton}" Content="心动" VerticalAlignment="Bottom" AutomationProperties.Name="心动" IsEnabled="{x:Bind CanHeartbeatFavorites,Mode=OneWay}" Visibility="{x:Bind CanHeartbeatFavorites,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" Click="Heartbeat_Click"/>
+    </Grid>
    </StackPanel></Button>
-   <Button Grid.Column="1" Style="{StaticResource Card.ActionButton}" Content="心动" HorizontalAlignment="Right" VerticalAlignment="Bottom" AutomationProperties.Name="心动" IsEnabled="{x:Bind CanHeartbeatFavorites,Mode=OneWay}" Visibility="{x:Bind CanHeartbeatFavorites,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" Click="Heartbeat_Click"/>
   </Grid>
  </DataTemplate>
 

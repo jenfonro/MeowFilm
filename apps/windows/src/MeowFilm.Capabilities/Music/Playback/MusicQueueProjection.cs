@@ -42,6 +42,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     private readonly MusicRecommendationCoordinator recommendations;
     private readonly OwnerDispatcher dispatcher;
     private MusicQueueStateRecord? state;
+    internal async Task InitializeAsync() { state = await queue.ReadQueueAsync(); RaisePropertyChanged(""); }
     private MusicRecommendationSnapshot? recommendation;
     private bool open;
     public MusicQueueProjection(MusicQueueService queue, MusicSongService songs, MusicCollectionService collections,
@@ -71,9 +72,9 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     public bool HasPlaybackFm => HasActiveRecommendation && recommendation?.Kind == "fm";
     public bool HasPlaybackHeartbeat => HasActiveRecommendation && recommendation?.Kind == "heartbeat";
     public string PlaybackFmMode => recommendation?.Mode ?? "default";
-    public string PlaybackFmTitle => PlaybackFmMode == "scene"
-        ? PlaybackFmScenes.First(item => item.Key == PlaybackFmScene).Name
-        : PlaybackFmModes.First(item => item.Key == PlaybackFmMode).Name;
+    public string PlaybackFmTitle => recommendation?.RuleId is { Length: > 0 } || recommendation?.TabTagId is { Length: > 0 } ? "频道漫游" :
+        PlaybackFmMode == "scene" ? PlaybackFmScenes.FirstOrDefault(item => item.Key == PlaybackFmScene)?.Name ?? "私人漫游" :
+        PlaybackFmModes.FirstOrDefault(item => item.Key == PlaybackFmMode)?.Name ?? "私人漫游";
     public string PlaybackFmScene => recommendation?.Submode ?? "";
     public string PlaybackFmRuleId => recommendation?.RuleId ?? "";
     public string PlaybackFmTabTagId => recommendation?.TabTagId ?? "";
@@ -84,8 +85,8 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     public string PlaybackFmActionKey => PlaybackModeActionKey;
     public string PlaybackSpecialModeText => RecommendationTitle;
     public string PlaybackSpecialModeIcon => HasPlaybackFm ? "fm" : HasPlaybackHeartbeat ? "heartbeat" : "sparkles";
-    public string PlaybackModeText => HasActiveRecommendation ? PlaybackSpecialModeText : playback.ModeText;
-    public string PlaybackModeIcon => HasActiveRecommendation ? PlaybackSpecialModeIcon : playback.Mode switch { 2 => "shuffle", 3 => "single", _ => "repeat" };
+    public string PlaybackModeText => HasActiveRecommendation && RecommendationContinue ? PlaybackSpecialModeText : playback.ModeText;
+    public string PlaybackModeIcon => HasActiveRecommendation && RecommendationContinue ? PlaybackSpecialModeIcon : playback.Mode switch { 2 => "shuffle", 3 => "single", _ => "repeat" };
     public bool CanChangePlaybackMode => playback.CanPlay;
     public bool HasCurrentRecommendationIdentity => playback.CurrentSong?.Record.Sources.Any(item => item.Platform == "wy") == true;
     public bool CanRecommendCurrent => HasCurrentRecommendationIdentity && !RecommendationLoading;
@@ -153,6 +154,6 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         RaisePropertyChanged("");
     }));
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => RaisePropertyChanged("");
-    private async void Observe(Task task) { try { await task; } catch (Exception error) { Failed?.Invoke(error); } }
+    private async void Observe(Task task) { try { await task; } catch (OperationCanceledException) { } catch (Exception error) { Failed?.Invoke(error); } }
     public void Dispose() { queue.QueueChanged -= QueueChanged; recommendations.Changed -= RecommendationChanged; playback.PropertyChanged -= PlaybackChanged; }
 }

@@ -13,10 +13,10 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
     private readonly SystemMediaWindowAttachment session;
 
     internal AppSystemMediaAttachment(DesktopWindow window, NativeAudioPlayback music, FilmPlayback video, FilmCapability film,
-        AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, OwnerDispatcher dispatcher, bool enabled = true)
+        AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, OwnerDispatcher dispatcher, Func<Task> stopMusic, bool enabled = true)
     {
         var backend = new WindowsSystemMediaBackend(window);
-        source = new(new AudioSource(music), video, film, coordinator);
+        source = new(new AudioSource(music, stopMusic), video, film, coordinator);
         try { source.Attach(); }
         catch { source.Dispose(); backend.Dispose(); throw; }
         try { session = new(window, source, backend, owners, dispatcher, enabled); }
@@ -83,10 +83,12 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
     private sealed class AudioSource : ISystemPlayback, IDisposable
     {
         private readonly NativeAudioPlayback native;
+        private readonly Func<Task> stopMusic;
 
-        internal AudioSource(NativeAudioPlayback native)
+        internal AudioSource(NativeAudioPlayback native, Func<Task> stopMusic)
         {
             this.native = native;
+            this.stopMusic = stopMusic;
             native.StateChanged += OnNativeStateChanged;
         }
 
@@ -101,7 +103,7 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
 
         public Task PlayAsync() => native.ResumeAsync();
         public Task PauseAsync() => native.PauseAsync();
-        public Task StopAsync() => native.StopAsync();
+        public Task StopAsync() => stopMusic();
         public Task SeekAsync(double seconds) => native.SeekAsync(seconds);
         public void Dispose() => native.StateChanged -= OnNativeStateChanged;
     }

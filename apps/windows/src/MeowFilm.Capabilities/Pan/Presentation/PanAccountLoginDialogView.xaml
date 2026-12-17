@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities">
  <local:AccountLoginSurface Title="{x:Bind Accounts.LoginTitle, Mode=OneWay}" Style="{StaticResource Account.LoginSurface}" CloseRequested="CloseLogin_Click">
   <StackPanel Spacing="12">
-   <Border Background="{ThemeResource Settings.Brush.Active}" CornerRadius="6" Padding="2" Margin="0,0,0,4" Visibility="{x:Bind Accounts.LoginRow.SupportsQr, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+   <Border Background="{ThemeResource Settings.Brush.Active}" CornerRadius="20" Padding="3" Margin="0,0,0,4" Visibility="{x:Bind Accounts.LoginRow.SupportsQr, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
      <RadioButton Content="扫码登录" IsChecked="{x:Bind Accounts.QrMode, Mode=OneWay}" GroupName="PanLoginMode" Style="{StaticResource Login.Segment}" Click="Qr_Click" IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay}"/>
      <RadioButton Grid.Column="1" Content="手动填写 Cookie" IsChecked="{x:Bind ManualMode(Accounts.QrMode), Mode=OneWay}" GroupName="PanLoginMode" Style="{StaticResource Login.Segment}" Click="Manual_Click" IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay}"/>

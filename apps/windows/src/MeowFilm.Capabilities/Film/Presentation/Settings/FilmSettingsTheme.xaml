@@ -13,9 +13,10 @@
   <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
  </Style>
  <Style x:Key="FilmSettings.AggregateBadge" TargetType="Border">
-  <Setter Property="BorderBrush" Value="{ThemeResource SystemControlHighlightAccentBrush}" />
+  <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" />
+  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" />
  </Style>
  <Style x:Key="FilmSettings.AggregateText" TargetType="TextBlock" BasedOn="{StaticResource FilmSettings.CellText}">
-  <Setter Property="Foreground" Value="{ThemeResource SystemControlHighlightAccentBrush}" />
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" />
  </Style>
 </ResourceDictionary>

@@ -1,3 +1,4 @@
+using System.IO;
 using MeowFilm.Core.Debug;
 using System.Globalization;
 using System.Text.Json;
@@ -258,6 +259,7 @@ public partial class GeneralSettingsView : UserControl
     }
     private void View_Loaded(object sender, RoutedEventArgs e)
     {
+        SetDataTransferEnabled(dataManagement is null || !dataManagement.IsBusy);
         if (!appearance.CanEdit)
             _ = RunPersistentAsync(appearance.LoadAsync, appearance, "主题设置读取失败");
         if (closePreferences is not null && !closePreferences.CanEdit)
@@ -270,8 +272,8 @@ public partial class GeneralSettingsView : UserControl
     private void Theme_Committed(object? sender, ColorSelectionEventArgs e) =>
         _ = RunPersistentAsync(async () =>
         {
-            await appearance.SaveAsync(e.Value);
-            if (IsLoaded) ThemeSelection.RestoreSelection();
+            try { await appearance.SaveAsync(e.Value); }
+            finally { ThemeSelection.RestoreSelection(); }
         }, appearance, "主题设置保存失败");
     private void CloseReload_Click(object sender, RoutedEventArgs e)
     {
@@ -292,8 +294,8 @@ public partial class GeneralSettingsView : UserControl
             return;
         _ = RunPersistentAsync(async () =>
         {
-            await cachePreferences.SaveImageCacheLimitAsync(limitMb);
-            if (IsLoaded) RestoreImageCacheLimit();
+            try { await cachePreferences.SaveImageCacheLimitAsync(limitMb); }
+            finally { RestoreImageCacheLimit(); }
         }, cachePreferences, "图片缓存设置保存失败");
     }
     private async void ClearImageCache_Click(object sender, RoutedEventArgs e)
@@ -360,13 +362,17 @@ public partial class GeneralSettingsView : UserControl
     {
         try { await action(); }
         catch (OperationCanceledException) { }
-        catch
+        catch (Exception error) when (errorMessage.StartsWith("导入失败", StringComparison.Ordinal) && error is (JsonException or InvalidDataException))
         {
             if (IsLoaded) NoticeOutlet.Post(this, errorMessage);
         }
+        catch
+        {
+            if (IsLoaded) NoticeOutlet.Post(this, errorMessage.StartsWith("导入失败", StringComparison.Ordinal) ? "导入失败，请重试" : errorMessage);
+        }
         finally
         {
-            if (IsLoaded) SetDataTransferEnabled(true);
+            SetDataTransferEnabled(true);
         }
     }
     private void ClearUserData_Click(object sender, RoutedEventArgs e) => resetUserData?.Invoke();
@@ -376,8 +382,8 @@ public partial class GeneralSettingsView : UserControl
             behavior == closePreferences.Behavior) return;
         _ = RunPersistentAsync(async () =>
         {
-            await closePreferences.SaveAsync(behavior);
-            if (IsLoaded) RestoreCloseBehavior();
+            try { await closePreferences.SaveAsync(behavior); }
+            finally { RestoreCloseBehavior(); }
         }, closePreferences, "窗口行为保存失败");
     }
     private async Task RunPersistentAsync(Func<Task> action, object identity, string failureMessage)
@@ -391,7 +397,10 @@ public partial class GeneralSettingsView : UserControl
         catch (OperationCanceledException) { }
         catch
         {
-            NoticeOutlet.PostPersistent(windowRoot, failureMessage, identity);
+            if (IsLoaded && DesktopVisual.IsVisible(this))
+                NoticeOutlet.Post(this, failureMessage, identity, level: "error");
+            else
+                NoticeOutlet.PostPersistent(windowRoot, failureMessage, identity);
         }
     }
 }

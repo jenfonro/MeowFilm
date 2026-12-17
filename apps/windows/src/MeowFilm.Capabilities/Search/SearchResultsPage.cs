@@ -124,6 +124,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public bool HasMore => hasMore;
     public string MetadataStatus => metadataStatus;
     public string Status => status;
+    internal void ReportNavigationError() { error = "搜索暂时不可用"; Changed(nameof(Error)); }
     public Func<FilmCardItem, CancellationToken, Task>? NavigateToPlaybackAsync { get; set; }
     public Func<CancellationToken>? NavigationToken { get; set; }
     public Func<NovelBook, CancellationToken, Task>? NavigateToNovelAsync { get; set; }
@@ -201,7 +202,6 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (!active || next == tab || !Tabs.Any(item => item.Id == next) || query.Length == 0) return;
         string word = query;
-        var token = next == "novel" ? NovelNavigationToken?.Invoke() ?? default : NavigationToken?.Invoke() ?? default;
         RememberScroll();
         bool leavingFilm = tab == "film" && next != "film";
         RetireNovel();
@@ -209,10 +209,13 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         var operation = presentation = new SearchPresentation(word, next);
         RefreshTabs();
         error = ""; Changed(nameof(Error));
+        view.Present();
         if (leavingFilm) _ = film.Search.StopAsync();
-        if (!IsCurrent(operation, token)) return;
+        CancellationToken token = default;
         try
         {
+            token = next == "novel" ? NovelNavigationToken?.Invoke() ?? default : NavigationToken?.Invoke() ?? default;
+            if (!IsCurrent(operation, token)) return;
             if (next == "film") { session = film.Search.Start(word, token); PublishFilm(); }
             else if (next == "novel") await PresentNovelAsync(operation, word, BeginNovel(token));
             else await PresentMusicAsync(operation, word, next, submit: false, token);
@@ -280,15 +283,20 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (!active || tab != "novel" || novel is null || !novel.Search.Books.Contains(book) || NavigateToNovelAsync is null) return;
         var operation = presentation; string word = query;
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(NovelNavigationToken?.Invoke() ?? default,
-            novelPresentation?.Token ?? default);
-        try { await NavigateToNovelAsync(book, lifetime.Token); }
+        CancellationToken token = default;
+        try
+        {
+            token = NovelNavigationToken?.Invoke() ?? default;
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token,
+                novelPresentation?.Token ?? default);
+            await NavigateToNovelAsync(book, lifetime.Token);
+        }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             DebugLog.Warn(DebugCategories.Search, "search.results", "novel.open.failed",
                 new { query = word, name = book.Name }, error: ex);
-            if (IsCurrentNovel(operation, word, lifetime.Token)) { error = "无法打开书籍"; Changed(nameof(Error)); }
+            if (IsCurrentNovel(operation, word, token)) { error = "无法打开书籍"; Changed(nameof(Error)); }
         }
     }
     private bool IsCurrent(SearchPresentation? operation, CancellationToken token) =>
@@ -306,8 +314,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (!active || tab != "film" || item.SearchContext is null ||
             !Cards.Any(card => ReferenceEquals(card.SearchContext, item.SearchContext)) || NavigateToPlaybackAsync is null) return;
         var operation = presentation;
-        var token = NavigationToken?.Invoke() ?? default;
-        try { await NavigateToPlaybackAsync(item, token); }
+        CancellationToken token = default;
+        try { token = NavigationToken?.Invoke() ?? default; await NavigateToPlaybackAsync(item, token); }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {

@@ -69,7 +69,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         this.page = page;
         InitializeComponent();
-        var musicResults = new MusicSearchResultsView(page.Music.Search, page.Music.Library);
+        var musicResults = new MusicSearchResultsView(page.Music.Search, page.Music.Library, page.Music.Playback);
         MusicHost.Content = musicResults;
         ArtworkItemsScope.SetItemKeySelector(NovelBooks, item => ((NovelSearchCardItem)item).Identity);
         ArtworkItemsScope.SetItemResourcesSelector(NovelBooks, item => ((NovelSearchCardItem)item).ArtworkResources);
@@ -234,7 +234,9 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { Tag: string tab }) await page.OpenTabAsync(tab);
+        try { if (sender is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { Tag: string tab }) await page.OpenTabAsync(tab); }
+        catch (OperationCanceledException) { }
+        catch (Exception) { page.ReportNavigationError(); }
     }
 
     private void RawList_Click(object sender, RoutedEventArgs e) => page.RawListMode = RawListToggle.IsChecked == true;

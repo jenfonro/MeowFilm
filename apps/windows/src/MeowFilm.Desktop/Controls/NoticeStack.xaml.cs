@@ -75,7 +75,7 @@ internal sealed class NoticeEntry(
         card.BorderBrush = (Brush)DesktopVisual.Resource(card, Level == "error" ? "MeowFilm.Brush.Error" : "MeowFilm.Brush.Border");
     }
     public Action? Action => action;
-    public Visibility DismissVisibility => Persistent ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility DismissVisibility => Visibility.Visible;
     public Visibility ActionVisibility => action is not null && !string.IsNullOrWhiteSpace(actionText) ? Visibility.Visible : Visibility.Collapsed;
 
     public void UpdateAction(string? nextActionText, Action? nextAction)
@@ -121,7 +121,7 @@ public sealed partial class NoticeStack : UserControl
         if (string.IsNullOrWhiteSpace(message)) return;
         string resolvedLevel = string.IsNullOrWhiteSpace(level) ? (persistent ? "error" : "info") : level;
 
-        if (items.FirstOrDefault(item => ReferenceEquals(item.Source, source)) is { } existing)
+        if (items.FirstOrDefault(item => ReferenceEquals(item.Source, source) || Equals(item.Source, source)) is { } existing)
         {
             existing.Message = message;
             existing.Level = resolvedLevel;

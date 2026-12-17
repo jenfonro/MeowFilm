@@ -37,6 +37,10 @@ public partial class MusicDesktopLyricLineView : UserControl
         typeof(string), typeof(MusicDesktopLyricLineView), new PropertyMetadata("", (o, _) => ((MusicDesktopLyricLineView)o).RebaseSweep(force: true)));
 
     public MusicLyricRow? Row { get => (MusicLyricRow?)GetValue(RowProperty); set => SetValue(RowProperty, value); }
+    internal FrameworkElement MainSurface => MainLineSurface;
+    internal FrameworkElement TranslationSurface => TranslationText;
+    internal bool HasMainText => Row is not null && MainLineSurface.ActualWidth > 0 && MainLineSurface.ActualHeight > 0;
+    internal bool HasTranslationText => TranslationText.Visibility == Visibility.Visible && TranslationText.HasRenderedText;
     public Brush Normal { get => (Brush)GetValue(NormalProperty); set => SetValue(NormalProperty, value); }
     public Brush Highlight { get => (Brush)GetValue(HighlightProperty); set => SetValue(HighlightProperty, value); }
     public bool ShowTranslation { get => (bool)GetValue(ShowTranslationProperty); set => SetValue(ShowTranslationProperty, value); }

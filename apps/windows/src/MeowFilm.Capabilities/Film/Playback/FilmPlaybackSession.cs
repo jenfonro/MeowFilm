@@ -119,6 +119,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     }
 
     internal event EventHandler<string>? OperationFailed;
+    internal bool IsTransitioning => pending is not null || pendingPublication is not null;
     public FrameworkElement? MediaView => videoSurface;
     public bool IsPlaying => HasOutput && !MediaPaused;
     internal bool IsBuffering => HasOutput && media.IsBuffering;
@@ -624,7 +625,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         await StopNativeAsync(owner);
     }
 
-    internal Task PauseAsync() => SetPausedAsync(!MediaPaused);
+    internal Task PauseAsync() => HasOutput ? SetPausedAsync(!MediaPaused) : Task.CompletedTask;
 
     internal Task SetPausedAsync(bool paused) => Track(ControlMediaAsync(async input =>
     {
@@ -834,8 +835,6 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                     await priorNative;
                     if (!IsActive()) return;
                     pending = input;
-                    snapshot = resolution.Snapshot;
-                    page?.Apply(resolution.Snapshot);
                     await media.PlayAsync(input.OccurrenceId, resolution.Candidates,
                         resolution.ResumePosition, resolution.Paused, publication.Token);
                     if (!media.HasOutput || media.Identity != input.OccurrenceId)
@@ -888,8 +887,9 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         catch (Exception error)
         {
             if (!IsActive()) return;
-            SetExecutionError(Code(error));
-            OperationFailed?.Invoke(this, Code(error));
+            string code = Code(error);
+            if (!HasOutput || code is "STALE_SESSION" or "CLOSED") SetExecutionError(code);
+            OperationFailed?.Invoke(this, code);
         }
         finally
         {

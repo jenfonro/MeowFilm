@@ -11,6 +11,7 @@ public sealed partial class ManagementRowView : Grid
     private ManagementRowState? state;
     private ManagementRow? renderedRow;
     private bool? detailFailed;
+    private bool? roundCheck;
     private bool observing;
 
     public ManagementRowView()
@@ -24,6 +25,7 @@ public sealed partial class ManagementRowView : Grid
     private void SyncColumns()
     {
         owner?.ApplyColumns(this);
+        UpdateRowCheckStyle();
         if (templatePresenter is not null)
             SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
     }
@@ -79,13 +81,21 @@ public sealed partial class ManagementRowView : Grid
         if (state is not null) RowCheck.IsChecked = state.Selected;
     }
 
+    private void UpdateRowCheckStyle()
+    {
+        if (state is null || roundCheck == state.Owner.UsesRoundCheck) return;
+        roundCheck = state.Owner.UsesRoundCheck;
+        RowCheck.Style = DesktopVisual.TryAppStyle(roundCheck.Value ? "MeowFilm.ManagementCheck.Round" : "MeowFilm.ManagementCheck");
+    }
+
     private void UpdateRow()
     {
         if (state is null) return;
         var row = state.Row;
         var before = renderedRow; renderedRow = row;
+        UpdateRowCheckStyle();
         if (before is null || before.Title != row.Title) AutomationProperties.SetName(RowCheck, "选择 " + row.Title);
-        bool useTemplate = owner?.RowTemplate is not null && row.Item is not null;
+        bool useTemplate = state.Owner.RowTemplate is not null && row.Item is not null;
         if (useTemplate)
         {
             SetDefaultVisible(false);
@@ -100,7 +110,7 @@ public sealed partial class ManagementRowView : Grid
                 Children.Add(templatePresenter);
             }
             SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
-            templatePresenter.ContentTemplate = owner!.RowTemplate;
+            templatePresenter.ContentTemplate = state.Owner.RowTemplate;
             templatePresenter.Content = row.Item;
             return;
         }
@@ -133,7 +143,13 @@ public sealed partial class ManagementRowView : Grid
     }
 
     private void RowCheck_Click(object sender, RoutedEventArgs e) => state?.Select(RowCheck.IsChecked == true);
-    private void EnabledSwitch_Click(object sender, RoutedEventArgs e) => state?.Row.Toggle?.Invoke(EnabledSwitch.IsChecked == true);
+    private void EnabledSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (state is null) return;
+        bool next = EnabledSwitch.IsChecked == true;
+        EnabledSwitch.IsChecked = state.Row.Enabled;
+        state.Row.Toggle?.Invoke(next);
+    }
     private void EditButton_Click(object sender, RoutedEventArgs e) => state?.Row.Edit?.Invoke();
     private void MoreButton_Click(object sender, RoutedEventArgs e) => ManagementList.OpenMenu(MoreButton);
 }

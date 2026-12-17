@@ -63,7 +63,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         CatalogView.Bind(home, explore, library, catalog, optionalReads); DiscoveryView.Bind(discovery);
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
-        Loaded += (_, _) => { Observe(true); Playback.PropertyChanged += PlaybackChanged; UpdateResourceVisibility(); Refresh(); this.onPageLoaded(); };
+        Loaded += (_, _) => { Observe(true); Playback.PropertyChanged -= PlaybackChanged; Playback.PropertyChanged += PlaybackChanged; UpdateResourceVisibility(); Refresh(); this.onPageLoaded(); };
         Unloaded += (_, _) => { if (!IsLoaded) { Playback.PropertyChanged -= PlaybackChanged; Observe(false); optionalReads.IsActive = false; menu?.Hide(); } };
         Refresh();
     }
@@ -79,7 +79,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         UpdateResourceVisibility(); Refresh(); HeaderChanged?.Invoke(this, EventArgs.Empty);
     }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
-    { if (string.IsNullOrEmpty(args.PropertyName)) RefreshSongRows(); }
+    { if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) RefreshSongRows(); }
     private FrameworkElement? hoveredSongRow;
     private void RefreshSongRows()
     {
@@ -148,11 +148,14 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         DailyStyleButton.Visibility = detailPage && Detail.IsDailyStyle ? Visibility.Visible : Visibility.Collapsed;
         BatchButton.Visibility = detailPage && Detail.IsSongDetail ? Visibility.Visible : Visibility.Collapsed;
         BatchToolbar.Visibility = detailPage && BatchButton.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        AppendSelectedButton.IsEnabled = Detail.SelectedSongs.Count > 0;
+        AddSelectedButton.IsEnabled = Detail.SelectedSongs.Count > 0 && Library.Playlists.Count > 0;
         Pager.Visibility = !detailPage && Library.ShowSongPager && SongsPage.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         SongsList.CanDragItems = !detailPage && Library.CanReorderPlaylist;
         ChartFilters.Visibility = detailPage && Detail.IsSalesChart ? Visibility.Visible : Visibility.Collapsed;
         ChartKindPicker.SelectedValue = Detail.ChartKind; ChartPeriodPicker.SelectedValue = Detail.ChartPeriod;
-        if (ChartYearPicker.Text != Detail.ChartYear.ToString()) ChartYearPicker.Text = Detail.ChartYear.ToString();
+        HistoryPicker.SelectedItem = Library.HistoryDate;
+        if (ChartYearPicker.FocusState == FocusState.Unfocused && ChartYearPicker.Text != Detail.ChartYear.ToString()) ChartYearPicker.Text = Detail.ChartYear.ToString();
         ChartPeriodPicker.Visibility = Detail.ChartKind == "song-sales" ? Visibility.Collapsed : Visibility.Visible;
         ChartYearPicker.Visibility = Detail.ChartPeriod == "yearly" && Detail.ChartKind != "song-sales" ? Visibility.Visible : Visibility.Collapsed;
         DetailLoadingRing.Visibility = Detail.IsLoading ? Visibility.Visible : Visibility.Collapsed;
@@ -243,11 +246,12 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         if (refreshing || !detailPage || !Detail.IsSalesChart || ChartKindPicker.SelectedValue is not string kind || ChartPeriodPicker.SelectedValue is not string period) return;
         RunUiAction(() => Detail.ChangeChartAsync(kind, kind == "song-sales" ? "daily" : period, period == "yearly" ? Detail.ChartYear : null));
     }
-    private void ChartYear_Changed(object sender, TextChangedEventArgs args)
-    {
-        if (!refreshing && detailPage && Detail.IsSalesChart && int.TryParse(ChartYearPicker.Text, out var year))
-            RunUiAction(() => Detail.ChangeChartAsync(Detail.ChartKind, Detail.ChartPeriod, year));
-    }
+    private void ChartYear_Changed(object sender, TextChangedEventArgs args) { }
+    private void ChartYearPicker_KeyDown(object sender, KeyRoutedEventArgs args)
+    { if (args.Key == VirtualKey.Enter) { args.Handled = true; CommitChartYear(); } }
+    private void ChartYearPicker_LostFocus(object sender, RoutedEventArgs args) => CommitChartYear();
+    private void CommitChartYear()
+    { if (!refreshing && detailPage && Detail.IsSalesChart && ChartYearPicker.Text.Length == 4 && ChartYearPicker.Text.All(char.IsAsciiDigit) && int.TryParse(ChartYearPicker.Text, out int year)) RunUiAction(() => Detail.ChangeChartAsync(Detail.ChartKind, Detail.ChartPeriod, year)); }
     private void DailyBranch_Click(object sender, RoutedEventArgs args) => RunUiAction(Detail.ChangeDailyBranchAsync);
     private MusicDailyStyleEditor? dailyStyleEditor;
     private readonly HashSet<string> dailyStyleSelection = new(StringComparer.Ordinal);
@@ -295,10 +299,11 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         MusicContentMenus.ApplyStyles((FrameworkElement)sender, flyout); flyout.ShowAt((FrameworkElement)sender);
     }
     private void Batch_Click(object sender, RoutedEventArgs args)
-    { SongsList.SelectionMode = BatchButton.IsChecked == true ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single; Refresh(); }
+    { SongsList.SelectionMode = BatchButton.IsChecked == true ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single; if (BatchButton.IsChecked != true) SongsList.SelectedItems.Clear(); Refresh(); }
     private void AppendSelected_Click(object sender, RoutedEventArgs args) => RunUiAction(Detail.AppendSelectedAsync);
     private void AddSelected_Click(object sender, RoutedEventArgs args)
     {
+        if (Detail.SelectedSongs.Count == 0 || Library.Playlists.Count == 0) return;
         var flyout = new MenuFlyout();
         foreach (var playlist in Library.Playlists)
         {

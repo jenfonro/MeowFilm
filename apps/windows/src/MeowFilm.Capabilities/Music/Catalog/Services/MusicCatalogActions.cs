@@ -15,7 +15,7 @@ internal static class MusicCatalogActions
             TabTagId: card.Action is { } tag ? MusicCatalogDto.Text(tag, "tabTagId") : null,
             SourceIds: card.Action is { } similar ? MusicCatalogDto.Rows(MusicCatalogDto.Field(similar, "sourceIds")).Select(id => id.GetString()!).ToArray() : null,
             SourceType: card.Action is { } source ? MusicCatalogDto.Text(source, "sourceType") : null,
-            Entry: card.Action is { } entry ? MusicCatalogDto.Text(entry, "entry") : null))
+            Entry: card.Action is { } entry ? MusicCatalogDto.Text(entry, "entry") : card.IsCloudFavorites ? "favorites" : null))
         with { Artwork = card.Cover, Subtitle = card.Subtitle, Count = card.Count, ManagedPlaylist = card.IsManagedPlaylist };
 
     internal static Task OpenAsync(IMusicContentActions actions, MusicCatalogCard card) => !card.CanOpen
@@ -38,6 +38,10 @@ internal static class MusicCatalogActions
         var records = MusicCatalogDto.Rows(MusicCatalogDto.Field(reply, "items")).Select(item => MusicNodeSongCodec.ReadSong(item)).ToArray();
         var context = MusicPlayContextRecord.Empty with { SourceType = card.Kind, SourceId = card.ActionId,
             SourcePlatform = card.Platform, SourceTitle = card.Title };
+        if (card.Platform == "wy" && card.Kind == "playlist")
+        {
+            context = context with { HeartbeatPlaylistId = card.ActionId };
+        }
         if (append) await actions.AppendAsync(records, context);
         else await actions.PlayAsync(records, 0, context, new(card.ActionId, card.Title, card.Kind, card.Platform));
     }

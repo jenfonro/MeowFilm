@@ -13,6 +13,8 @@
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#6658565D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#10000000"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="#CBD5E1"/>
@@ -95,7 +97,34 @@
    <SolidColorBrush x:Key="AccentButtonBorderBrushPointerOver" Color="#16A34A"/>
    <SolidColorBrush x:Key="AccentButtonBorderBrushPressed" Color="#15803D"/>
    <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="Transparent"/>
-  </ResourceDictionary>
+
+   <SolidColorBrush x:Key="ComboBoxItemPillFillBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderTrackValueFill" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="SliderThumbBackground" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrushPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrushPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ListViewItemCheckBoxBrush" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="GridViewItemSelectionIndicatorBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminate" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Light">
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemHoverForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelectedForeground" Color="#374151"/>
@@ -104,6 +133,8 @@
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#6658565D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#10000000"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="#CBD5E1"/>
@@ -186,7 +217,34 @@
    <SolidColorBrush x:Key="AccentButtonBorderBrushPointerOver" Color="#16A34A"/>
    <SolidColorBrush x:Key="AccentButtonBorderBrushPressed" Color="#15803D"/>
    <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="Transparent"/>
-  </ResourceDictionary>
+
+   <SolidColorBrush x:Key="ComboBoxItemPillFillBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderTrackValueFill" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="SliderThumbBackground" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrushPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrushPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ListViewItemCheckBoxBrush" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="GridViewItemSelectionIndicatorBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminate" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Dark">
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemHoverForeground" Color="#F4F4F5"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelectedForeground" Color="#F4F4F5"/>
@@ -195,6 +253,8 @@
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#88E1DFE5"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#1AFFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#29FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="#66FFFFFF"/>
@@ -238,7 +298,34 @@
    <SolidColorBrush x:Key="AccentButtonBorderBrushPointerOver" Color="#16A34A"/>
    <SolidColorBrush x:Key="AccentButtonBorderBrushPressed" Color="#15803D"/>
    <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="Transparent"/>
-  </ResourceDictionary>
+
+   <SolidColorBrush x:Key="ComboBoxItemPillFillBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderTrackValueFill" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="SliderThumbBackground" Color="#22C55E"/>
+   <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrushPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrushPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ListViewItemCheckBoxBrush" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="GridViewItemSelectionIndicatorBrush" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminate" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" Color="#22C55E"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#22C55E"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#16A34A"/>
+   <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#15803D"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
    <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSelectedBorder" Color="{ThemeResource SystemColorHighlightTextColor}"/>
    <SolidColorBrush x:Key="ButtonBackground" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -281,11 +368,13 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSuccess" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.AppBackground" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FloatingSurface" Color="{ThemeResource SystemColorWindowColor}"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.ItemHover" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ItemHover" Color="{ThemeResource SystemColorHighlightColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelected" Color="{ThemeResource SystemColorHighlightColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.InputSurface" Color="{ThemeResource SystemColorWindowColor}"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="{ThemeResource SystemColorHighlightColor}"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="{ThemeResource SystemColorHighlightColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="{ThemeResource SystemColorHighlightColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
@@ -552,6 +641,23 @@
  <Style x:Key="MeowFilm.ImportStatusBadge.Existing" TargetType="Border"><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.InputSurface}"/></Style>
  <Style x:Key="MeowFilm.ManagementSearch" TargetType="TextBox" BasedOn="{StaticResource MeowFilm.TextBox}"><Setter Property="Height" Value="38"/><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.InputSurface}"/><Setter Property="BorderThickness" Value="0"/><Setter Property="CornerRadius" Value="19"/></Style>
  <Style x:Key="MeowFilm.ManagementCheck" TargetType="CheckBox" BasedOn="{StaticResource DefaultCheckBoxStyle}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/><Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="32"/></Style>
+ <Style x:Key="MeowFilm.ManagementCheck.Round" TargetType="CheckBox">
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/><Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="32"/><Setter Property="Padding" Value="8,0,0,0"/><Setter Property="UseSystemFocusVisuals" Value="True"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox"><Grid x:Name="Root">
+   <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CombinedStates">
+    <VisualState x:Name="UncheckedNormal"/><VisualState x:Name="UncheckedPointerOver"/><VisualState x:Name="UncheckedPressed"/><VisualState x:Name="UncheckedDisabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.45"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="CheckedNormal"><VisualState.Setters><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="CheckedPointerOver"><VisualState.Setters><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.AccentHover}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.AccentHover}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="CheckedPressed"><VisualState.Setters><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="CheckedDisabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.45"/><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="IndeterminateNormal"><VisualState.Setters><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="IndeterminatePointerOver"><VisualState.Setters><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.AccentHover}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.AccentHover}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="IndeterminatePressed"><VisualState.Setters><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="IndeterminateDisabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.45"/><Setter Target="Box.Background" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Box.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}"/><Setter Target="Mark.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+   </VisualStateGroup></VisualStateManager.VisualStateGroups>
+   <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Grid Width="20" Height="20"><Border x:Name="Box" Width="20" Height="20" CornerRadius="10" BorderThickness="1.5" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" Background="{ThemeResource MeowFilm.Brush.Surface}"/><Path x:Name="Mark" Data="M 5,10 L 8.5,13.5 L 15,6.5" Stroke="{ThemeResource MeowFilm.Brush.OnAccent}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Collapsed"/></Grid><ContentPresenter x:Name="ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" FontWeight="Normal"/></StackPanel>
+  </Grid></ControlTemplate></Setter.Value></Setter>
+ </Style>
  <Style x:Key="MeowFilm.WindowCaptionButton" TargetType="Button">
   <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/>
   <Setter Property="MinWidth" Value="32"/><Setter Property="MinHeight" Value="32"/>

@@ -38,6 +38,7 @@ public sealed partial class MusicCapability
     {
         await Application.InitializeAsync(cancellationToken);
         await Playback.InitializeAsync(); await recommendations.InitializeAsync(cancellationToken);
+        await Queue.InitializeAsync();
         await Library.RefreshPlaylists(cancellationToken);
     }
     public async Task NavigateAsync(string route, CancellationToken cancellationToken)

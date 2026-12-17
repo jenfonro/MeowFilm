@@ -157,8 +157,10 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
 
     private async Task ReloadFilmAsync(CancellationToken cancellationToken)
     {
+        FavoritesDataSection.Begin();
         FavoritesSection.Begin();
         HistorySection.Begin();
+        HistoryDataSection.Begin();
         var favoritesTask = film.Library.ReadAsync(cancellationToken);
         var historyTask = film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
 
@@ -173,7 +175,6 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         {
             FavoritesSection.Cancel();
             FavoritesDataSection.Cancel();
-            throw;
         }
         catch (Exception ex)
         {
@@ -194,7 +195,6 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         {
             HistorySection.Cancel();
             HistoryDataSection.Cancel();
-            throw;
         }
         catch (Exception ex)
         {
@@ -206,6 +206,10 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
 
     private async Task ReloadNovelAsync(CancellationToken cancellationToken)
     {
+        FavoritesSection.Begin(); FavoritesDataSection.Begin();
+        HistorySection.Begin(); HistoryDataSection.Begin();
+        try
+        {
         await novel.Library.InitializeAsync(cancellationToken);
         await novel.Sources.EnsureReadyAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -240,6 +244,18 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         FavoritesDataSection.PresentItems(shelfCards, more: false);
         HistorySection.PresentItems(historyCards);
         HistoryDataSection.PresentItems(historyCards, more: false);
+        }
+        catch (OperationCanceledException)
+        {
+            FavoritesSection.Cancel(); FavoritesDataSection.Cancel();
+            HistorySection.Cancel(); HistoryDataSection.Cancel();
+        }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.Novel, "history.reload", "load.failed", error: error);
+            FavoritesSection.Fail("收藏读取失败"); FavoritesDataSection.Fail("收藏读取失败");
+            HistorySection.Fail("历史记录读取失败"); HistoryDataSection.Fail("历史记录读取失败");
+        }
     }
 
     public Task OpenSectionAsync(CatalogHomeSection section)
