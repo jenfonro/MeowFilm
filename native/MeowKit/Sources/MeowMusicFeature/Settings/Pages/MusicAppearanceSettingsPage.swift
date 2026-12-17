@@ -134,7 +134,7 @@ final class MusicCustomColorPickerController: UIColorPickerViewController, UICol
             defer { committing = false }
             guard await store.selectFixedPalette(.custom(selected)) else {
                 store.endColorPreview()
-                presentPageAlert(title: "音乐偏好保存失败", message: store.persistenceError ?? "音乐偏好保存失败")
+                _ = presentPageAlert(title: "音乐偏好保存失败", message: store.persistenceError ?? "音乐偏好保存失败", actions: [PageAlertAction(title: "知道了", style: .cancel)])
                 return
             }
             cancel()
