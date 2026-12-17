@@ -33,14 +33,14 @@ public actor MusicSourceSession {
         self.target = target
         self.settings = settings
     }
-    func matches(occurrenceID: String, settingsRevision: Int) -> Bool {
+    func matches(occurrenceID: String, settings: MusicPlaybackPreferences) -> Bool {
         guard case .playback(let currentID) = target else { return false }
-        return !closed && currentID == occurrenceID && settings.revision == settingsRevision
+        return !closed && currentID == occurrenceID && self.settings.sourcePolicyMatches(settings)
     }
     private func check() async throws {
         try Task.checkCancellation()
         guard !closed else { throw MusicServiceError.closed }
-        try await owner.check(target: target, songID: song.songID, settingsRevision: settings.revision)
+        try await owner.check(target: target, songID: song.songID, settings: settings)
     }
     private func snapshot() -> MusicResolvedSourcesSnapshot {
         .init(sources: files.map(\.display) + results.filter { !rejected.contains($0.selection.sourceKey) && !invalidMedia.contains($0.audio.url) }.map(\.display),
@@ -99,6 +99,7 @@ public actor MusicSourceSession {
         if firstOnly, let hit = validHit(quality: quality) { return hit }
         while true {
             try await check()
+            localProbes.formIntersection(probes.keys)
             while localProbes.count < 3, jobIndex < jobs.count {
                 let job = jobs[jobIndex]
                 jobIndex += 1

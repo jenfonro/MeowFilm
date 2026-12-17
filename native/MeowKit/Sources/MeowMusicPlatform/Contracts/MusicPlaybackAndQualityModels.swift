@@ -15,6 +15,11 @@ public struct MusicPlaybackPreferences: Equatable, Sendable {
     public var showTranslation = true
     public var officialSources: [MusicAccountPlatform] = MusicAccountPlatform.allCases
     public init() {}
+    public func sourcePolicyMatches(_ other: MusicPlaybackPreferences) -> Bool {
+        requestQuality == other.requestQuality && qualityOrder == other.qualityOrder &&
+            qualityEnabled == other.qualityEnabled && spatialOrder == other.spatialOrder &&
+            spatialEnabled == other.spatialEnabled && officialSources == other.officialSources
+    }
 }
 public struct MusicSourceExclusion: Equatable, Sendable, Identifiable {
     public var exclusionID: String

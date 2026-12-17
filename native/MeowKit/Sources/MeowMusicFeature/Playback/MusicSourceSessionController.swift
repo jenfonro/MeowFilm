@@ -206,6 +206,7 @@ public final class MusicSourceSessionController: ObservableObject {
             }
         } catch {
             if let candidate { await services.playbackSession.discardSource(attemptID: candidate.attemptId) }
+            if !permission.isActive { throw MusicServiceError.cancelled }
             if selection === permission {
                 lastError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
                 if oldNative == nil || pendingFailure != nil { playback.sourceFailed(error) }

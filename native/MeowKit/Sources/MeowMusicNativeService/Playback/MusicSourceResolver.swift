@@ -60,7 +60,7 @@ public actor MusicSourceResolver {
         guard state.currentID == occurrenceID, state.revision == expectedQueueRevision,
               let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.staleRevision }
         let settings = try preferences.playbackPreferencesSync()
-        if let current, await current.matches(occurrenceID: occurrenceID, settingsRevision: settings.revision) { return current }
+        if let current, await current.matches(occurrenceID: occurrenceID, settings: settings) { return current }
         await current?.close()
         let session = MusicSourceSession(owner: self, song: try songs.readSongSync(entry.songID),
             target: .playback(occurrenceID: occurrenceID), settings: settings)
@@ -87,9 +87,9 @@ public actor MusicSourceResolver {
         return result
     }
 
-    func check(target: MusicSourceSession.Target, songID: String, settingsRevision: Int) async throws {
+    func check(target: MusicSourceSession.Target, songID: String, settings: MusicPlaybackPreferences) async throws {
         guard !closed else { throw MusicServiceError.closed }
-        guard try preferences.playbackPreferencesSync().revision == settingsRevision else {
+        guard try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else {
             throw MusicServiceError.targetChanged
         }
         switch target {

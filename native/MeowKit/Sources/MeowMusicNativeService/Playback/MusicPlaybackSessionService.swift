@@ -35,7 +35,7 @@ public actor MusicPlaybackSessionService {
         let source: MusicPlaybackCandidate
         let song: MusicSong
         let queueRevision: Int
-        let settingsRevision: Int
+        let settings: MusicPlaybackPreferences
         let authorization: MusicQueueAuthorization
         let captureAuthorization: MusicQueueAuthorization?
         let sink: NativeMusicAudioCacheSink?
@@ -142,7 +142,7 @@ public actor MusicPlaybackSessionService {
                     playbackAuthorization: authorization))
             }
             let latest = try await current(occurrenceID).0
-            guard latest.revision == state.revision, try preferences.playbackPreferencesSync().revision == settings.revision else { throw MusicServiceError.staleRevision }
+            guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
             try authorization.check()
             let position = try preferences.durablePositionSync()
             let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
@@ -151,7 +151,7 @@ public actor MusicPlaybackSessionService {
                 resolvedSelection: selection, expiresAt: audio.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
                 delivery: audio.delivery, playbackAuthorization: authorization, byteSource: sink)
             let value = candidate
-            prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settingsRevision: settings.revision,
+            prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settings: settings,
                 authorization: authorization, captureAuthorization: captureAuthorization, sink: sink, file: nil, identity: identity)
             observeCapture(sink, attemptID: id, authorization: captureAuthorization)
             return value
@@ -185,7 +185,7 @@ public actor MusicPlaybackSessionService {
             guard let hit else { continue }
             do {
                 let latest = try await current(occurrenceID).0
-                guard latest.revision == state.revision, try preferences.playbackPreferencesSync().revision == settings.revision else { throw MusicServiceError.staleRevision }
+                guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
                 let id = UUID().uuidString.lowercased()
                 let position = try preferences.durablePositionSync()
                 let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
@@ -194,7 +194,7 @@ public actor MusicPlaybackSessionService {
                     expiresAt: hit.expiresAt.timeIntervalSince1970 * 1000, fileAuthorization: authorization,
                     delivery: .init(quality: hit.measuredQuality, evidence: .decodedFile, duration: hit.duration))
                 let value = candidate
-                prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settingsRevision: settings.revision,
+                prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settings: settings,
                     authorization: authorization, captureAuthorization: nil, sink: nil, file: hit, identity: hit.identity)
                 return value
             } catch {
@@ -208,7 +208,7 @@ public actor MusicPlaybackSessionService {
     public func activateSource(attemptID: String) async throws {
         guard let value = prepared[attemptID] else { throw MusicServiceError.staleResult }
         let state = try await current(value.source.occurrenceId).0
-        guard state.revision == value.queueRevision, try preferences.playbackPreferencesSync().revision == value.settingsRevision else { throw MusicServiceError.staleRevision }
+        guard state.revision == value.queueRevision, try preferences.playbackPreferencesSync().sourcePolicyMatches(value.settings) else { throw MusicServiceError.staleRevision }
         try value.authorization.check()
         try admit(value.song, selection: value.source.resolvedSelection)
         prepared[attemptID]?.armed = true
