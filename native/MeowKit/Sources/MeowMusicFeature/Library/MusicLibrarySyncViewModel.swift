@@ -103,7 +103,7 @@ import Combine
     }
     public func activate() {
         guard !isActive else { return }
-        cancel(); loadTask = nil
+        loadTask = nil
         accounts = []; state = .init(); selections = []; error = nil; automaticRevision = nil
         isActive = true
         eventTask = Task { [weak self, service] in
@@ -117,17 +117,13 @@ import Combine
     public func deactivate() {
         isActive = false; loadTask = nil
         eventTask?.cancel(); eventTask = nil
-        cancel(); accounts = []; state = .init(); selections = []; error = nil; automaticRevision = nil
+        loadTask = nil; accounts = []; state = .init(); selections = []; error = nil; automaticRevision = nil
     }
     public func cancel() {
         loadTask = nil; resetTask = nil
         writeAuthorization?.revoke(); writeAuthorization = nil
         completionTask?.cancel(); completionTask = nil
         syncTask?.cancel(); syncTask = nil; busy = false
-        if let id = syncID {
-            let service = service
-            Task { await service.cancelLibrarySync() }
-        }
         syncID = nil
     }
     private func current() -> Bool { isActive && !Task.isCancelled }
@@ -201,7 +197,7 @@ import Combine
         let task = Task { try await service.synchronizeLibrary(request) }; syncTask = task
         defer { if syncID == id { syncID = nil; syncTask = nil; busy = false } }
         do {
-            let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            let result = try await task.value
             guard current(), syncID == id else { return }
             state = result
             await onLibraryChanged()
@@ -221,9 +217,7 @@ import Combine
         }
         var failure: String?
         do {
-            let result = try await withTaskCancellationHandler { try await task.value } onCancel: {
-                permission.revoke(); task.cancel()
-            }
+            let result = try await task.value
             guard current(), syncID == id else { return }
             state = result
         } catch {
@@ -246,6 +240,6 @@ import Combine
             if !Task.isCancelled, current(), let refreshed = try? await service.librarySyncState(), current() { state = refreshed }
         }
     }
-    deinit { writeAuthorization?.revoke(); syncTask?.cancel(); completionTask?.cancel(); eventTask?.cancel() }
+    deinit { writeAuthorization?.revoke(); completionTask?.cancel(); eventTask?.cancel() }
 }
 #endif

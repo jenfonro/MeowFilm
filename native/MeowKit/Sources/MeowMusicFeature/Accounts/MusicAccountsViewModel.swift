@@ -51,7 +51,6 @@ import MeowUI
     public func deactivate() {
         guard active else { return }
         active = false
-        operation?.task?.cancel()
         polling?.cancel()
         let operation = operation, polling = polling, qr = challenge?.id, sms = smsAttempt, service = service, prior = retiring
         self.operation = nil
@@ -73,7 +72,7 @@ import MeowUI
             await polling?.value
             do {
                 if let qr { try await service.cancelQR(challengeID: qr) }
-                if let sms { await service.cancelSMS(attemptID: sms) }
+                _ = sms
             } catch { DebugRuntime.logError(.musicAccount, sub: "login", event: "cancel.error", error: error) }
         }
     }

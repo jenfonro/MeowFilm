@@ -123,7 +123,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             accounts.$rows.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$isBusy.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$error.map { _ -> Void in }.eraseToAnyPublisher(),
-            access.$snapshots.map { _ -> Void in }.eraseToAnyPublisher(),
+            access.$displaySnapshots.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$state.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$selections.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$busy.map { _ -> Void in }.eraseToAnyPublisher(),
@@ -176,7 +176,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         subscriptions.removeAll()
     }
     var summary: MusicAccountSettingsSummary? {
-        access.snapshots[platform].map { MusicAccountSettingsSummary(account: $0.status) }
+        access.displaySnapshots[platform].map { MusicAccountSettingsSummary(account: $0.status) }
     }
     var canResetSync: Bool {
         sync.state.phase == .blocked && (sync.state.hasUnresolvedFences || sync.state.issues.contains {
@@ -242,10 +242,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     func updateFeedback(_ enabled: Bool) {
         guard let feedback else { return }
-        let account = access.snapshots[platform]
+        let account = access.displaySnapshots[platform]
         let save: () -> Void = { [weak self] in
             Task { [weak self] in
-                guard let self, self.access.snapshots[self.platform] == account else { return }
+                guard let self, self.access.displaySnapshots[self.platform] == account else { return }
                 do {
                     self.feedback = try await self.feedbackService.setPlaybackFeedback(platform: self.platform,
                         enabled: enabled, expectedRevision: feedback.revision)

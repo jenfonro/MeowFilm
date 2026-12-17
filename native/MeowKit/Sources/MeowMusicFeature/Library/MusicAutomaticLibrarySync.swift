@@ -22,8 +22,8 @@ import MeowMusicPlatform
     }
     public func setActive(_ shouldRun: Bool) {
         guard shouldRun != active else { return }
-        stop()
-        guard shouldRun else { return }
+        events?.cancel(); events = nil
+        if !shouldRun { active = false; return }
         active = true
         let service = service, previous = draining
         events = Task { [weak self] in
@@ -45,13 +45,7 @@ import MeowMusicPlatform
             }
         }
     }
-    public func stop() {
-        active = false; pendingMutation = false
-        authorization?.revoke(); authorization = nil
-        events?.cancel(); events = nil
-        if let run { run.cancel(); draining = run }
-        run = nil
-    }
+    public func close() async { active = false; events?.cancel(); events = nil; pendingMutation = false; await run?.value; run = nil; authorization?.revoke(); authorization = nil }
     private func start(_ reason: MusicAutomaticLibrarySyncRequest.Reason) {
         guard active, run == nil else { return }
         let permission = MusicQueueAuthorization(), service = service
@@ -70,6 +64,5 @@ import MeowMusicPlatform
             if self.pendingMutation { self.pendingMutation = false; self.start(.localMutation) }
         }
     }
-    isolated deinit { authorization?.revoke(); events?.cancel(); run?.cancel(); draining?.cancel() }
 }
 #endif
