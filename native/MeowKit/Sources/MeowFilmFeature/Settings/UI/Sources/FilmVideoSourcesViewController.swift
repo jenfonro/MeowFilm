@@ -7,6 +7,7 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
     private var query = ""
     private(set) var detecting = false
     private var detectingKeys = Set<FilmSourceKey>()
+    private var detectionStopRequested = false
 
     override func viewDidLoad() {
         pageTitle = "视频源"
@@ -99,18 +100,20 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
 
     private func detect(_ keys: [FilmSourceKey]) {
         guard isPageActive, isPageVisible, !detecting else { return }
-        detecting = true; detectingKeys = Set(keys); render()
+        detecting = true; detectionStopRequested = false; detectingKeys = Set(keys); render()
         var completedCount = 0
         runPageTask(
             key: "detect",
             onFinally: { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.detecting = false
+                self.detectionStopRequested = false
                 self.detectingKeys = []
                 self.render()
             }
         ) { [weak self, service] in
             for key in keys {
+                if detectionStopRequested { return }
                 try Task.checkCancellation()
                 _ = try await service.detect(key)
                 completedCount += 1
@@ -123,6 +126,7 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
 
     private func cancelDetection() {
         let wasDetecting = detecting || !detectingKeys.isEmpty
+        detectionStopRequested = true
         cancelObservationTask(key: "detect")
         detecting = false
         detectingKeys = []

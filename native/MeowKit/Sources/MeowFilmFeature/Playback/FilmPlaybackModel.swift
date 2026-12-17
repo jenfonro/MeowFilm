@@ -844,6 +844,7 @@ extension FilmPlaybackModel {
             let blockedSnapshot = try FilmPlaybackSnapshot(value: rawSnapshot)
             guard blockedSnapshot.sessionID == sessionID else { throw FilmPlaybackError.invalidResponse }
             accept(blockedSnapshot, reconcileMedia: false)
+            playbackPreferences?.notifyLibraryMutated()
             return try await resolveAndPlay(action: "switch", parameters: [
                 "failedCandidateId": .string(resolution.candidateID),
                 "paused": .bool(paused),
@@ -937,7 +938,8 @@ extension FilmPlaybackModel {
             if resolveAction == "direct" { request["mode"] = .string("direct") }
             else if request["mode"] == nil { request["mode"] = .string("smart") }
             do {
-                let value = try await transport.call("play.resolve", parameters: .object(request))
+                let resolveTask = Task { try await transport.call("play.resolve", parameters: .object(request)) }
+                let value = try await resolveTask.value
                 try Task.checkCancellation()
                 guard self.allocatedSessionID == sessionID,
                       !Task.isCancelled else { throw CancellationError() }
