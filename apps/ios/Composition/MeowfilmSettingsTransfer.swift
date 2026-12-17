@@ -33,6 +33,7 @@ enum MeowfilmSettingsTransferError: LocalizedError {
 final class MeowfilmSettingsTransfer: ObservableObject {
     weak var assembly: MeowfilmAssembly?
     @Published private(set) var isBusy = false
+    private var activeImportTask: Task<Void, Error>?
 
     init(assembly: MeowfilmAssembly) {
         self.assembly = assembly
@@ -55,14 +56,37 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         guard let assembly, !assembly.closed, let resources = assembly.resources else {
             throw MeowfilmSettingsTransferError.unavailable
         }
-        guard let root = try JSONObject.decodeValue(rawData) as? JSONObject.Fields else {
-            throw MeowfilmSettingsTransferError.invalidFile
-        }
+        let root: JSONObject.Fields
+        do {
+            guard let decoded = try JSONObject.decodeValue(rawData) as? JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFile }
+            root = decoded
+        } catch is MeowfilmSettingsTransferError { throw MeowfilmSettingsTransferError.invalidFile
+        } catch { throw MeowfilmSettingsTransferError.invalidFile }
 
         isBusy = true
         defer { isBusy = false }
 
         try await applyImportRoot(root, assembly: assembly, resources: resources)
+    }
+
+    func runManagedImport(_ url: URL) -> Task<Void, Error> {
+        if activeImportTask != nil || isBusy {
+            return Task { throw MeowfilmSettingsTransferError.busy }
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.activeImportTask = nil }
+            let bytes = try await ImportedFileReader.read(url)
+            try await self.importData(bytes)
+        }
+        activeImportTask = task
+        return task
+    }
+
+    func waitForIdle() async {
+        guard let task = activeImportTask else { return }
+        _ = try? await task.value
+        if activeImportTask != nil { activeImportTask = nil }
     }
 
     func exportToFile(path: String) async throws -> URL {
@@ -117,6 +141,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
     }
 
     private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+        do { try await applyImportRootImpl(root, assembly: assembly, resources: resources) } catch { throw error }
+    }
+
+    private func applyImportRootImpl(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
         let general = root.fields("general"), ios = root.fields("ios")
         try await assembly.appearance.importTransferFields(general?.fields("musicAppearance"), extras: ios?.fields("musicAppearanceExtras"))
         if let general {
@@ -154,7 +182,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             let fields = music?.fields("playback") ?? JSONObject.Fields()
             let modeChanged = try await resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))
             try await resources.music.preferences.importMetadataTransferFields(fields)
-            try await assembly.music?.reloadAfterSettingsImport(modeChanged: modeChanged)
         }
         if let exclusions = music?["sourceExclusions"] as? [Any] {
             try await resources.music.exclusions.importSourceExclusionsTransferFields(exclusions)

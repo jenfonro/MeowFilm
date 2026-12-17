@@ -59,7 +59,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 | `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
-| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Debug、JSON、Storage |
+| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
 | `MeowMusicPlatform` | 唯一歌曲与领域值契约、平台客户端与目录解码、账号会话／交换、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
 | `MeowMusicNativeService` | `MusicNativeApplication` 装配按表直写的 Songs、Preferences、Library、Sync、Queue、History、Search 与 Catalog 服务／Store，以及 Recommendations、Playback、Feedback、Lyrics、Scripting | Contracts、Debug、JSON、Platform、Runtime、Storage |
 | `MeowMusicFeature` | `MusicFeature` 生命周期、曲库／队列／来源会话／播放／元数据窄控制器、UIKit 界面、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
@@ -120,7 +120,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 三域图片存储均随 `MeowfilmAssembly` 的稳定业务 owner 生命周期显式持有并注入（统一共享 `SQLiteArtworkByteCache`，读写 `meowfilm-cache.sqlite3` 的 `cached_images` 表与 `<dataRoot>/resources-v1/artwork/`，由 `AppCachePreferencesStore` 持久化 `app_cache_settings.image_cache_limit_mb` 并在「设置 → 通用 → 缓存管理」统一提供图片缓存上限、清空图片缓存、清空播放缓存与影视数据缓存管理），无全局 `.shared` 单例，共享泛型单飞引擎 `SingleFlightImageStore`；`NovelFeature` 的 `NovelImageStore` 将 `cover`／`content` 分为独立池。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。目录海报单元首次可见时启动封面读取，已在途图片自然完成并写入缓存，不因离页、滚出或换图取消；同一卡片稳定身份更换封面地址时保留当前已显示图像直至新图解码就绪后替换，复用重置只清空容器身份与旧图，不调用视图级取消接口。
 - 全部业务列表启用 `UITableViewCell` / `UICollectionViewCell` 复用与 `prepareForReuse()`，统一使用 `MeowUI/List/`（`DiffableSnapshotBuilder`／`IndexedDiffableProjection`／`applyIfNeeded`）完成保序去重、增量 `reconfigureItems` 与无变化跳过，内容列表默认关闭差异过渡动画，禁止在外部手写原始 `NSDiffableDataSourceSnapshot`、禁止业务整表 `table.reloadData()` 与非虚拟化 `UIStackView` 承载长选集／列表（影视详情选集／演职／相似列表由 `UICollectionView` 虚拟化承载）。
 - 高频播放状态与低频浏览／详情状态物理隔离：`FilmMediaStateStore` 与 `FilmPlaybackModel` 分离高频媒体态及低频目录态。宽 `ObservableObject`（>5 `@Published`）在 UI 层全部按消费字段切片观察；`PageViewController` 在页面隐藏期间自动暂挂主题刷新与 `whenVisible: true` 观察回调并于回前台时合并生效，避免后台页面被播放进度或无关状态唤醒重绘或触发 `applyTheme()`；逐字歌词由连续单调时钟驱动，仅在播放态／倍速／seek／活跃行／尺寸变化或漂移超阈值时重新校准动画。
-- 音频实时解码与 PCM 喂流由脱离 `@MainActor` 的 `AudioPlaybackSession` actor 管理，以 131,072 帧（48 kHz 下约 2.73s）的无锁 SPSC `PlanarAudioRingBuffer` 连接解码与 CoreAudio 渲染；`AVAudioSourceNode` 从预分配缓冲取帧，经 `AVAudioUnitVarispeed` 调整速率并交给 `AVAudioEngine` 输出，实时渲染线程不加锁、不做 ARC 操作或堆分配；`PlaybackSystemSession` 对 `MPNowPlayingInfoCenter` 做状态差分与时间推算防抖（杜绝高频 XPC 洪泛）；全屏播放器将 `AVRoutePickerView` 延后至转场落稳后挂载，并按尺寸缓存唱片径向遮罩、玻璃底盘与默认封面位图。
+- 音频实时解码与 PCM 喂流由脱离 `@MainActor` 的 `AudioPlaybackSession` actor 管理，以 131,072 帧（48 kHz 下约 2.73s）的无锁 SPSC `PlanarAudioRingBuffer` 连接解码与 CoreAudio 渲染；`AVAudioSourceNode` 从预分配缓冲取帧，经 `AVAudioUnitTimePitch` 调整速率并交给 `AVAudioEngine` 输出，实时渲染线程不加锁、不做 ARC 操作或堆分配；`PlaybackSystemSession` 对 `MPNowPlayingInfoCenter` 做状态差分与时间推算防抖（杜绝高频 XPC 洪泛）；全屏播放器将 `AVRoutePickerView` 延后至转场落稳后挂载，并按尺寸缓存唱片径向遮罩、玻璃底盘与默认封面位图。
 
 ## UI 所有权
 
