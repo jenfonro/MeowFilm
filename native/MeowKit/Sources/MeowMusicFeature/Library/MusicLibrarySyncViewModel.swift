@@ -25,6 +25,7 @@ import Combine
     private var settingsTask: Task<MusicAutomaticLibrarySyncSaveResult, Error>?
     private var loadTask: Task<Void, Never>?
     private var resetTask: Task<Void, Error>?
+    private var eventTask: Task<Void, Never>?
 
     public init(service: MusicLibrarySyncService, accounts: MusicAccountSessionService? = nil,
                 onLibraryChanged: @escaping @MainActor () async -> Void = {}) {
@@ -45,7 +46,8 @@ import Combine
         var value = selection(platform)
         if let favorites { value.favorites = favorites }
         if let playlists { value.playlists = playlists }
-        selections.removeAll { $0.platform == platform }; selections.append(value)
+        selections.removeAll { $0.platform == platform }
+        if !value.kinds.isEmpty { selections.append(value) }
         let own = automaticRevision, id = UUID(), permission = MusicQueueAuthorization(), service = service
         let preferences = MusicAutomaticLibrarySyncPreferences(revision: revision, selections: selections)
         completionTask?.cancel(); completionTask = nil
@@ -104,9 +106,17 @@ import Combine
         cancel(); loadTask = nil
         accounts = []; state = .init(); selections = []; error = nil; automaticRevision = nil
         isActive = true
+        eventTask = Task { [weak self, service] in
+            let events = await service.automaticLibrarySyncEvents()
+            for await _ in events {
+                guard let self, current() else { return }
+                if !busy && settingsTask == nil && completionTask == nil { await load() }
+            }
+        }
     }
     public func deactivate() {
         isActive = false; loadTask = nil
+        eventTask?.cancel(); eventTask = nil
         cancel(); accounts = []; state = .init(); selections = []; error = nil; automaticRevision = nil
     }
     public func cancel() {
@@ -234,6 +244,6 @@ import Combine
             self.error = failure ?? MusicServiceError.sanitized(error).errorDescription
         }
     }
-    deinit { writeAuthorization?.revoke(); syncTask?.cancel(); completionTask?.cancel() }
+    deinit { writeAuthorization?.revoke(); syncTask?.cancel(); completionTask?.cancel(); eventTask?.cancel() }
 }
 #endif

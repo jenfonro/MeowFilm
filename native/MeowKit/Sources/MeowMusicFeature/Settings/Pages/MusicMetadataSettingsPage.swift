@@ -45,10 +45,14 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
     }
 
     func save(_ change: MusicMetadataPreferencesChange) {
-        runPageTask { [self] in
-            value = try await preferences.updateMetadataPreferences(change)
-            metadata.reloadPreferences()
-            render()
+        runPageTask(onFinally: { [weak self] in self?.render() }) { [self] in
+            do {
+                value = try await preferences.updateMetadataPreferences(change)
+                metadata.reloadPreferences()
+            } catch {
+                value = try? await preferences.metadataPreferences()
+                throw error
+            }
         }
     }
 

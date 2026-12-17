@@ -26,6 +26,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     private var subscriptions: Set<AnyCancellable> = []
     private var clock: AnyCancellable?
     private var renderedImage: Data?
+    private var renderedCountryCode: String?
     var image: UIImage? { qrImageView.image }
     var signedIn: Bool { accounts.snapshots[platform]?.status.phase == .signedIn }
     var canRetry: Bool { model.progress == .expired || model.error != nil }
@@ -206,11 +207,14 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         if !codeField.isFirstResponder { codeField.text = model.code }
         let regions = [("中国大陆", "86"), ("中国香港", "852"), ("中国澳门", "853"), ("中国台湾", "886")]
         regionButton.setTitle("+" + model.countryCode, for: .normal)
-        regionButton.menu = UIMenu(children: regions.map { name, code in
-            UIAction(title: name + " +" + code, state: model.countryCode == code ? .on : .off) { [weak self] _ in
-                self?.model.countryCode = code
-            }
-        })
+        if renderedCountryCode != model.countryCode {
+            renderedCountryCode = model.countryCode
+            regionButton.menu = UIMenu(children: regions.map { name, code in
+                UIAction(title: name + " +" + code, state: model.countryCode == code ? .on : .off) { [weak self] _ in
+                    self?.model.countryCode = code
+                }
+            })
+        }
         let seconds = model.retryAt.map { max(0, Int(ceil($0.timeIntervalSinceNow))) } ?? 0
         sendCodeButton.setTitle(seconds > 0 ? "\(seconds) 秒后重发" : model.retryAt == nil ? "获取验证码" : "重新获取", for: .normal)
         sendCodeButton.isEnabled = model.canSendSMS

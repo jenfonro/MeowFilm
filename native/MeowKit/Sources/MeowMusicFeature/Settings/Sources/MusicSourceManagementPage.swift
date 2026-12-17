@@ -51,8 +51,8 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         }
         render()
     }
-    override func pageDidBecomeActive() { state.start() }
-    override func pageDidBecomeInactive() { state.close() }
+    override func pageDidBecomeActive() {}
+    override func pageDidBecomeInactive() { state.hide(self) }
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
         state.noticeHost = noticeHost

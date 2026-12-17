@@ -82,9 +82,14 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
                      : .init(ifRevision: value.revision, qualityEnabled: values))
     }
     func save(_ change: MusicSettingsChange) {
-        runPageTask { [self] in
-            _ = try await preferences.updatePlaybackPreferences(change)
-            try await queue.refresh()
+        runPageTask(onFinally: { [weak self] in self?.render() }) { [self] in
+            do {
+                _ = try await preferences.updatePlaybackPreferences(change)
+                try await queue.refresh()
+            } catch {
+                _ = try? await queue.refresh()
+                throw error
+            }
         }
     }
 

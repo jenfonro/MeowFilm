@@ -42,6 +42,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     var renderedSongs: [MusicSearchSong] { results.songs }
     var renderedPlaylists: [MusicPublicBrowseCollection] { results.playlists }
     var submittedKeyword: String
+    private var syncingSearchTarget = false
     var songRows: [Data: (song: MusicSearchSong, index: Int)] = [:]
     var actionTask: Task<Void, Never>?
     var busy: Bool { actionTask != nil || library.isChangingLibrary || queue.isChangingQueue }
@@ -168,6 +169,12 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         _ = results.syncAccess()
         runPageTask { [preferences] in await preferences.reload() }
     }
+    public override func searchTargetDidChange(from previousTargetID: String) {
+        guard !syncingSearchTarget else { return }
+        let target = additionalCategories.first { $0.target.id == searchTargetID }
+        let next = target.map { Kind.additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs)
+        if selected != next { select(next, animated: false) }
+    }
     public override func pageDidBecomeVisible() {
         activateSelectedContent()
         render()
@@ -202,6 +209,13 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     func select(_ kind: Kind, animated: Bool) {
         guard let index = allKinds.firstIndex(of: kind) else { return }
         selected = kind
+        let targetID: String
+        if case .additional(let id) = kind { targetID = id } else { targetID = primaryTarget.id }
+        if searchTargetID != targetID {
+            syncingSearchTarget = true
+            searchTargetID = targetID
+            syncingSearchTarget = false
+        }
         pager.select(index, animated: animated)
         results.holdPagination()
         activateSelectedContent()
@@ -361,7 +375,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             do {
                 guard self.results.isCurrentQuery(request), self.accounts.snapshots == access else { throw MusicServiceError.staleAccess }
                 try await operation()
-            } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+            } catch { if (error as? MusicServiceError) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) } }
         }
         actionTask = work
         updateVisibleSongs()

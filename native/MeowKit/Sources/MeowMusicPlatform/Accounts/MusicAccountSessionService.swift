@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import MeowStorage
 import MeowRuntime
+import MeowJSON
 
 struct MusicAccountVerified: Sendable { let credential: AccountCredential; let profile: MusicAccountProfile }
 
@@ -13,6 +14,7 @@ public actor MusicAccountSessionService {
     private var smsWork: [UUID: (platform: MusicAccountPlatform, task: Task<RuntimeValue, Error>)] = [:]
     private let cacheLifecycle: (@Sendable (MusicNativeCacheLifecycleEvent) async -> Void)?
     private var closed = false
+    private var memberships: [MusicAccountPlatform: (generation: Int, membership: MusicAccountMembership)] = [:]
     private var transitions = Set<MusicAccountPlatform>()
     private var work: [UUID: (platform: MusicAccountPlatform, cancel: @Sendable () -> Void, drain: @Sendable () async -> Void)] = [:]
     private var drains: [UUID: @Sendable (MusicAccountPlatform) async throws -> Void] = [:]
@@ -32,24 +34,31 @@ public actor MusicAccountSessionService {
         }
     }
 
-    private static func read(_ db: SQLiteConnection, platform: MusicAccountPlatform) throws -> MusicAccountSnapshot {
+    private func read(_ db: SQLiteConnection, platform: MusicAccountPlatform, cached: MusicAccountSnapshot? = nil) throws -> MusicAccountSnapshot {
         try db.queryOne("SELECT generation, cookie, scope, validated_at_ms, profile_user_id, profile_display_name, profile_avatar FROM music_accounts WHERE platform=?",
                         [.text(platform.rawValue)]) { row in
             let userID = try row.optionalText(4), cookie = try row.optionalText(1)
+            let generation = try row.integer(0)
+            let membership = cached.flatMap { $0.generation == generation ? $0.profile?.membership : nil }
+                ?? memberships[platform].flatMap { $0.generation == generation ? $0.membership : nil }
             let credential = try cookie.map {
                 try AccountCredential(siteKey: platform.rawValue, userID: userID ?? "", cookie: $0)
             }
-            return MusicAccountSnapshot(platform: platform, generation: try row.integer(0), scope: try row.optionalText(2),
+            return MusicAccountSnapshot(platform: platform, generation: generation, scope: try row.optionalText(2),
                 validatedAt: try row.optionalDateFromMillis(3), userID: userID,
                 profile: cookie == nil ? nil : .init(nickname: try row.optionalText(5) ?? "",
-                    avatarURL: try row.optionalText(6).flatMap(URL.init(string:))), credential: credential)
+                    avatarURL: try row.optionalText(6).flatMap(URL.init(string:)), membership: membership ?? .init()), credential: credential)
         } ?? MusicAccountSnapshot(platform: platform, generation: 0, scope: nil, validatedAt: nil,
                                   userID: nil, profile: nil, credential: nil)
     }
 
     public func snapshot(platform: MusicAccountPlatform) throws -> MusicAccountSnapshot {
         guard !closed else { throw MusicServiceError.closed }
-        return try database.readSync { try Self.read($0, platform: platform) }
+        return try database.readSync { try Self.read($0, platform: platform, cached: cachedSnapshot(platform)) }
+    }
+    private func cachedSnapshot(_ platform: MusicAccountPlatform) -> MusicAccountSnapshot? {
+        guard let value = memberships[platform] else { return nil }
+        return MusicAccountSnapshot(platform: platform, generation: value.generation, scope: nil, validatedAt: nil, userID: nil, profile: .init(membership: value.membership), credential: nil)
     }
     public func statuses() throws -> [MusicAccountStatus] {
         try MusicAccountPlatform.allCases.map { try snapshot(platform: $0).status }
@@ -121,7 +130,7 @@ public actor MusicAccountSessionService {
         let scope = credential.map { _ in UUID().uuidString.lowercased() }
         let current = try database.transactionSync { db in
             guard try db.ownerRevision(Self.owner) == expectedRevision else { throw SQLiteStorageError.conflict }
-            guard try Self.read(db, platform: platform) == expected else { throw SQLiteStorageError.conflict }
+            guard try Self.read(db, platform: platform, cached: expected) == expected else { throw SQLiteStorageError.conflict }
             try db.upsert("music_accounts", columns: ["platform", "generation", "cookie", "scope", "validated_at_ms",
                 "profile_platform", "profile_user_id", "profile_display_name", "profile_avatar"], values: [
                     .text(platform.rawValue), .integer(expected.generation + 1), .optional(credential?.cookie),
@@ -130,8 +139,9 @@ public actor MusicAccountSessionService {
                     .optional(credential.map { _ in profile?.nickname ?? "" }), .optional(profile?.avatarURL?.absoluteString)
                 ], key: ["platform"])
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
-            return try Self.read(db, platform: platform)
+            return try Self.read(db, platform: platform, cached: expected)
         }
+        memberships[platform] = current.profile.map { (current.generation, $0.membership) }
         try await publish(current)
         for observer in observers.values { observer.yield(.init(previous: expected, current: current)) }
         return current
@@ -144,7 +154,8 @@ public actor MusicAccountSessionService {
         .init(credential: try AccountCredential(siteKey: platform.rawValue,
             userID: value[music: "userId"].musicRequiredText(), cookie: value[music: "cookie"].musicRequiredText()),
             profile: .init(nickname: value[music: "profile"][music: "displayName"].musicText,
-                avatarURL: MusicArtworkURL.normalized(value[music: "profile"][music: "avatar"].musicText)))
+                avatarURL: MusicArtworkURL.normalized(value[music: "profile"][music: "avatar"].musicText),
+                membership: (try? JSONDecoder().decode(MusicAccountMembership.self, from: RuntimeJSON.encode(value[music: "entitlements"][music: "membership"]))) ?? .init()))
     }
     func verify(_ credential: AccountCredential, platform: MusicAccountPlatform, operation: String = "account.verify") async throws -> MusicAccountVerified {
         try await perform(platform: platform) {
@@ -195,12 +206,13 @@ public actor MusicAccountSessionService {
         try check(baseline)
         let current = try database.transactionSync { db in
             let revision = try db.ownerRevision(Self.owner)
-            guard try Self.read(db, platform: platform) == baseline else { throw SQLiteStorageError.conflict }
+            guard try Self.read(db, platform: platform, cached: baseline) == baseline else { throw SQLiteStorageError.conflict }
             try db.execute("UPDATE music_accounts SET validated_at_ms=?, profile_display_name=?, profile_avatar=? WHERE platform=?",
                            [.epochMillis(Date()), .text(profile[music: "displayName"].musicText), .optional(profile[music: "avatar"].stringValue), .text(platform.rawValue)])
             try db.commitOwnerRevision(Self.owner, expectedRevision: revision)
-            return try Self.read(db, platform: platform)
+            return try Self.read(db, platform: platform, cached: baseline)
         }
+        memberships[platform] = current.profile.map { (current.generation, $0.membership) }
         for observer in observers.values { observer.yield(.init(previous: baseline, current: current)) }
         return current.status
     }
@@ -286,6 +298,7 @@ public actor MusicAccountSessionService {
     public func close() async throws {
         guard !closed else { return }
         closed = true
+        memberships.removeAll()
         for platform in MusicAccountPlatform.allCases { try await drain(platform) }
         for observer in observers.values { observer.finish() }
         observers.removeAll()

@@ -72,6 +72,7 @@ public final class MusicFeature {
         await services.resolver.sourceConfigurationChanged()
         try await library.load()
         try await queue.refresh()
+        if modeChanged && queue.preferences.mode != .loop { await services.recommendations.setContinueEnabledForModeChange() }
         metadata.reloadPreferences()
     }
 

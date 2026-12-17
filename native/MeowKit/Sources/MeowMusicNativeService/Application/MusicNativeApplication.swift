@@ -111,6 +111,8 @@ public actor MusicNativeApplication {
         }
         try await accountSessions.bindPlatformSessions()
         await scripts.start()
+        await scripts.setOnRemoved { [weak resolver] id in try await resolver?.scriptRemoved(id) }
+        preferences.setHomeSourceInvalidation { [weak catalog] in try await catalog?.clearCachedHome() }
         try await feedback.prepare()
         _ = try preferences.homeSourceSelectionSync()
         _ = try await catalog.restoredHome()

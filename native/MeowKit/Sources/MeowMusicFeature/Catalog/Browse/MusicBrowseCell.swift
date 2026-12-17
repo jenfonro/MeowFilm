@@ -218,7 +218,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         artwork.layer.cornerRadius = layout == .banner || layout == .artistUpdates ? 0 : 8
         artwork.backgroundColor = layout == .artistUpdates ? .clear : UIColor(theme.chip)
         featurePaletteRole = MusicBrowseSampledPalette.Role(item)
-        if item.kind == nil, case .track(let track) = item.content { representedTrack = track }
+        if case .track(let track) = item.content { representedTrack = track }
         else { representedTrack = nil }
         rankingShowsFallback = false
         if layout != .rankingStack { loadArtwork(artworkURL ?? item.artwork) }

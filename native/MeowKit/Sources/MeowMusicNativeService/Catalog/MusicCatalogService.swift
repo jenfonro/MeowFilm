@@ -1,6 +1,8 @@
 import Foundation
 import MeowMusicPlatform
 
+public enum MusicHomeChange: Sendable, Equatable { case updated, invalidated }
+
 public actor MusicCatalogService {
     private let songs: MusicSongService
     private let preferences: MusicPreferencesService
@@ -15,7 +17,7 @@ public actor MusicCatalogService {
         let cursor: MusicBrowseCursor?
     }
     private var pending: [BrowseRequest: Task<MusicPublicBrowsePage, Error>] = [:]
-    private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var observers: [UUID: AsyncStream<MusicHomeChange>.Continuation] = [:]
     private var observationOrder: UInt64 = 0
     private var closed = false
 
@@ -63,7 +65,7 @@ public actor MusicCatalogService {
                 selectedTab: section.selectedTab)
         })
     }
-    public func homeChanges() -> AsyncStream<Void> {
+    public func homeChanges() -> AsyncStream<MusicHomeChange> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             if closed { continuation.finish(); return }
@@ -75,7 +77,7 @@ public actor MusicCatalogService {
     public func clearCachedHome() async throws {
         try await homeSnapshot.clear()
         home = nil
-        for continuation in observers.values { continuation.yield(()) }
+        for continuation in observers.values { continuation.yield(.invalidated) }
     }
 
     public func homePage(cursor: MusicBrowseCursor? = nil, refresh: Bool = false) async throws -> MusicPublicBrowsePage {
@@ -91,7 +93,7 @@ public actor MusicCatalogService {
         if cursor == nil {
             home = (selection, account, Date().addingTimeInterval(3600), page)
             try await homeSnapshot.write(page, source: selection.selected)
-            for observer in observers.values { observer.yield(()) }
+            for observer in observers.values { observer.yield(.updated) }
         }
         return page
     }
