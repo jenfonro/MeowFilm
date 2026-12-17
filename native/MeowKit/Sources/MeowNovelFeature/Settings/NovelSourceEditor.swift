@@ -15,7 +15,7 @@ final class NovelSourceEditor: SettingsFormViewController {
     private let panel = UIView()
     private let typeLabel = UILabel(), typeButton = UIButton(type: .system)
     private var optionChecks: [UIButton] = []
-    private var tabButtons: [UIButton] = [], indicators: [UIView] = [], separators: [SettingsDividerView] = []
+    private var tabButtons: [UIButton] = [], indicators: [UIView] = []
     private let saveButton = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") {}
     private var activeTab = 0
     init(source: NovelSource?, protocol: NovelSourceProtocol, definition: String?, feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) throws {
@@ -115,7 +115,6 @@ final class NovelSourceEditor: SettingsFormViewController {
         panel.backgroundColor = UIColor(settings.surface); typeLabel.textColor = UIColor(settings.muted)
         typeButton.configuration?.baseForegroundColor = UIColor(settings.ink)
         typeButton.configuration?.background.backgroundColor = UIColor(settings.input)
-        for line in separators { line.applyTheme(theme) }
         for check in optionChecks { (check as? any PageThemeable)?.applyTheme(theme) }
         updateTabAppearance()
         form.applyTheme(theme)
@@ -159,7 +158,7 @@ final class NovelSourceEditor: SettingsFormViewController {
                     guard receipt.failures.isEmpty, let item = receipt.sources.first else { throw NovelError.importFailures(receipt.failures.map { $0.code }) }
                     source = item
                 }
-                try await feature.refreshSources(); source = feature.sources.first { $0.id == self.source?.id }
+                try await feature.refreshSources(); source = feature.sources.first { $0.id == self.source?.id }; try self.draft.markSaved(definition: definition)
                 enqueueNotice(title: "书源已保存")
             }
         } catch { enqueueError(error.localizedDescription) }

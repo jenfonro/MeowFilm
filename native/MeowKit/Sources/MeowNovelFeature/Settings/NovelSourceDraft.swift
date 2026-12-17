@@ -36,8 +36,10 @@ struct NovelSourceDraft {
     var hasChanges: Bool { !edits.isEmpty }
     mutating func markSaved(definition: String) throws {
         let value = try RuntimeJSON.decode(Data(definition.utf8))
-        guard case .object(let object) = value else { throw NovelError.invalidResponse }
-        base = object; edits.removeAll()
+        if case .object(let object) = value { base = object }
+        else if `protocol` == .qysg, let html = value.string { base = ["html": .string(html)] }
+        else { throw NovelError.invalidResponse }
+        edits.removeAll()
     }
     private func original(_ field: NovelSourceField) throws -> RuntimeValue? {
         let parts = field.parts

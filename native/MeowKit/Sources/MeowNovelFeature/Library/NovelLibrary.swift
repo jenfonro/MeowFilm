@@ -299,8 +299,13 @@ extension NovelLibrary {
             if let image = readObj["backgroundImage"] {
                 if image is NSNull {
                     next.backgroundImage = nil
-                } else if let text = JSONObject.str(image), let data = Data(base64Encoded: text), !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0, CGImageSourceCreateImageAtIndex(source, 0, nil) != nil {
-                    next.backgroundImage = data
+                } else if let text = JSONObject.str(image) {
+                    if text.isEmpty { next.backgroundImage = nil }
+                    else if let data = Data(base64Encoded: text) {
+                        if data.isEmpty { next.backgroundImage = nil }
+                        else if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0, CGImageSourceCreateImageAtIndex(source, 0, nil) != nil { next.backgroundImage = data }
+                        else { throw NovelError.invalidInput("阅读背景图无效") }
+                    } else { throw NovelError.invalidInput("阅读背景图无效") }
                 } else {
                     throw NovelError.invalidInput("阅读背景图无效")
                 }
