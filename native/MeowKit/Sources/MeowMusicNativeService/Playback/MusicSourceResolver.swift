@@ -21,6 +21,12 @@ public struct MusicResolvedSource: Sendable, Identifiable {
     public let selection: MusicPlaybackSelection
     public let title: String
     public let delivery: MusicAudioDelivery?
+    public init(id: String, selection: MusicPlaybackSelection, title: String, delivery: MusicAudioDelivery?) {
+        self.id = id
+        self.selection = selection
+        self.title = title
+        self.delivery = delivery
+    }
 }
 public struct MusicResolvedSourcesSnapshot: Sendable {
     public let song: MusicSong
