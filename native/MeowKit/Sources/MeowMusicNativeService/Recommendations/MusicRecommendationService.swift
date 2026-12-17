@@ -254,7 +254,7 @@ public actor MusicRecommendationService {
             loading: pending != nil, error: failure, errorID: failure == nil ? nil : session.id)
     }
     public func startSimilarMode(_ start: MusicSimilarModeStart) async throws -> MusicSimilarModeResult {
-        var state = try await queue.state()
+        let state = try await queue.state()
         let current = state.entries.first { $0.id == state.currentID }
         var seed = try current.map { try songs.readSongSync($0.songID) } ?? MusicSong()
         let provider: MusicSimilarModeProvider
@@ -301,7 +301,7 @@ public actor MusicRecommendationService {
         return try await enterSimilarMode()
     }
     public func previewSimilarMode() async throws -> MusicSimilarModeSnapshot? {
-        let state = try await queue.state()
+        var state = try await queue.state()
         guard let entry = state.entries.first(where: { $0.id == state.currentID }),
               entry.context.collectionId == "favorites" || entry.context.sourceId == "favorites" else { return nil }
         let seed = try songs.readSongSync(entry.songID)

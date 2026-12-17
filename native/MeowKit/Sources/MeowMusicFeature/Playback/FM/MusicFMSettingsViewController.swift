@@ -191,7 +191,6 @@ public final class MusicFMSettingsViewController: PageViewController {
             do {
                 try await self.queue.playHomeAction(choice.action, title: choice.title, forceReload: true)
                 guard self.hasAccess, !Task.isCancelled else { return }
-                guard MusicServiceError.sanitized(error) != .cancelled else { return }
                 guard choice.matches(self.queue.activeHomeFM), self.queue.isFMActive else {
                     throw MusicServiceError.staleResult
                 }
@@ -199,7 +198,8 @@ public final class MusicFMSettingsViewController: PageViewController {
                 self.onSelected()
                 self.close()
             } catch {
-                guard self.hasAccess, !Task.isCancelled else { return }
+                guard self.hasAccess, !Task.isCancelled,
+                      MusicServiceError.sanitized(error) != .cancelled else { return }
                 self.lastFailure = MusicServiceError.sanitized(error).localizedDescription
                 self.enqueueError(self.lastFailure)
             }
