@@ -10,6 +10,10 @@ final class MusicSearchPlaylistCell: UITableViewCell {
     private var columns = 1
     private var items: [MusicPublicBrowseCollection] = []
     private var open: ((MusicPublicBrowseCollection) -> Void)?
+    private var play: ((MusicPublicBrowseCollection) -> Void)?
+    private var isPlaying: ((MusicPublicBrowseCollection) -> Bool)?
+    private var loadingID: String?
+    private var displayVisible = false
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
@@ -19,18 +23,35 @@ final class MusicSearchPlaylistCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         for tile in tiles { tile.setDisplayVisible(false) }
+        for tile in tiles { tile.setPlaying(false); tile.setPlaybackLoading(nil, visible: false) }
+        loadingID = nil
+        displayVisible = false
         resetPressFeedback()
     }
     func resetPressFeedback() {
         for tile in tiles { tile.resetPressFeedback() }
     }
     func setDisplayVisible(_ visible: Bool) {
+        displayVisible = visible
         for tile in tiles where !tile.isHidden { tile.setDisplayVisible(visible) }
     }
+    func updatePlayback(isPlaying: @escaping (MusicPublicBrowseCollection) -> Bool, loadingID: String?) {
+        self.isPlaying = isPlaying
+        self.loadingID = loadingID
+        for (index, item) in items.enumerated() where tiles.indices.contains(index) {
+            tiles[index].setPlaying(isPlaying(item))
+            tiles[index].setPlaybackLoading(loadingID == item.id ? .card : nil, visible: displayVisible)
+        }
+    }
     func configure(_ items: [MusicPublicBrowseCollection], columns: Int, displayVisible: Bool, theme: PageTheme,
-                   images: MusicArtworkImages, open: @escaping (MusicPublicBrowseCollection) -> Void) {
+                   images: MusicArtworkImages, isPlaying: @escaping (MusicPublicBrowseCollection) -> Bool = { _ in false },
+                   loadingID: String? = nil, onPlay: @escaping (MusicPublicBrowseCollection) -> Void = { _ in },
+                   open: @escaping (MusicPublicBrowseCollection) -> Void) {
         self.columns = columns
         self.open = open
+        self.play = onPlay
+        self.isPlaying = isPlaying
+        self.loadingID = loadingID
         self.items = items
         while tiles.count < items.count {
             let index = tiles.count
@@ -55,7 +76,9 @@ final class MusicSearchPlaylistCell: UITableViewCell {
                 subtitle: [item.count.map { "\($0)首" }, item.creator].compactMap { $0 }.joined(separator: " · "),
                 artwork: item.artwork, content: .collection(item)),
                 layout: columns == 1 ? .list : .grid, theme: theme, images: images,
-                showsPlayButton: false, onPlay: {})
+                showsPlayButton: true, onPlay: { [weak self] in self?.play?(item) })
+            tile.setPlaying(isPlaying(item))
+            tile.setPlaybackLoading(loadingID == item.id ? .card : nil, visible: displayVisible)
             tile.setDisplayVisible(displayVisible)
         }
         setNeedsLayout()
@@ -150,12 +173,16 @@ final class MusicSearchResultsTableView: UITableView {
 final class MusicSearchSongCell: UITableViewCell, PageThemeable {
     static let reuseIdentifier = "MusicSearchSongCell"
     private let info = MusicSearchHitButton(type: .custom)
+    private let playPause = MusicSearchHitButton(type: .system)
     private let favorite = MusicSearchHitButton(type: .system)
     private let append = MusicSearchHitButton(type: .system)
     private let more = MusicSearchHitButton(type: .system)
     private let copy = UIListContentView(configuration: UIListContentConfiguration.subtitleCell())
     private var song: MusicSearchSong?
     private var active = false
+    private var isPlaying = false
+    private var playbackAction: (() -> Void)?
+    private var theme = PageTheme()
     private var liked = false
     private var onPlay: (() -> Void)?
     private var onFavorite: (() -> Void)?
@@ -169,20 +196,28 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
         copy.isUserInteractionEnabled = false
         info.addSubview(copy)
         copy.pinEdges(to: info)
-        info.addAction(UIAction { [weak self] _ in self?.onPlay?() }, for: .touchUpInside)
+        info.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.active { self.playbackAction?() } else { self.onPlay?() }
+        }, for: .touchUpInside)
+        playPause.addAction(UIAction { [weak self] _ in self?.playbackAction?() }, for: .touchUpInside)
         favorite.addAction(UIAction { [weak self] _ in self?.onFavorite?() }, for: .touchUpInside)
         append.addAction(UIAction { [weak self] _ in self?.onAppend?() }, for: .touchUpInside)
         more.showsMenuAsPrimaryAction = true
-        for view in [info, favorite, append, more] { contentView.addSubview(view) }
+        for view in [info, playPause, favorite, append, more] { contentView.addSubview(view) }
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(song: MusicSearchSong, active: Bool, favorite: Bool, enabled: Bool, theme: PageTheme,
+                   playing: Bool = false, playbackAction: @escaping () -> Void = {},
                    onPlay: @escaping () -> Void, onFavorite: @escaping () -> Void,
                    onAppend: @escaping () -> Void, menu: UIMenu) {
         self.song = song
         self.active = active
+        self.isPlaying = playing
+        self.theme = theme
+        self.playbackAction = playbackAction
         liked = favorite
         self.onPlay = onPlay
         self.onFavorite = onFavorite
@@ -194,12 +229,26 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
             button.isEnabled = enabled
             button.accessibilityIdentifier = "music.search.song.\(name).\(suffix)"
         }
+        playPause.isEnabled = enabled
+        playPause.accessibilityIdentifier = "music.search.song.play.\(suffix)"
         info.accessibilityLabel = "播放" + song.track.title
+        setPlayback(active: active, playing: playing, theme: theme)
         self.favorite.accessibilityLabel = favorite ? "取消收藏" : "收藏"
         self.favorite.accessibilityTraits = favorite ? [.button, .selected] : .button
         append.accessibilityLabel = "添加到播放队列"
         more.accessibilityLabel = "更多"
         applyTheme(theme)
+    }
+    func setPlayback(active: Bool, playing: Bool, theme: PageTheme) {
+        self.active = active
+        isPlaying = playing
+        self.theme = theme
+        playPause.isHidden = !active
+        playPause.setImage(PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
+        playPause.tintColor = UIColor(theme.accent)
+        playPause.accessibilityLabel = playing ? "暂停" : "播放"
+        applyTheme(theme)
+        setNeedsLayout()
     }
     func applyTheme(_ theme: PageTheme) {
         guard let song else { return }
@@ -222,10 +271,16 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
     override func layoutSubviews() {
         super.layoutSubviews()
         let x = max(16, bounds.width - 126)
-        info.frame = CGRect(x: 16, y: 0, width: max(0, x - 24), height: bounds.height)
+        info.frame = CGRect(x: 16, y: 0, width: max(0, x - 24 - (active ? 39 : 0)), height: bounds.height)
+        playPause.frame = active ? CGRect(x: x - 39, y: 14, width: 36, height: 44) : .zero
         for (index, button) in [favorite, append, more].enumerated() {
             button.frame = CGRect(x: x + CGFloat(index) * 39, y: 14, width: 36, height: 44)
         }
+    }
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        active = false; isPlaying = false; playPause.isHidden = true
+        playbackAction = nil
     }
 }
 
@@ -235,6 +290,7 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
     private let play = MusicSearchHitButton(type: .system)
     private var action: (() -> Void)?
     private var title = ""
+    private var isPlaying = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -250,12 +306,19 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(title: String, showsPlay: Bool, theme: PageTheme, action: @escaping () -> Void) {
+    func configure(title: String, showsPlay: Bool, isPlaying: Bool = false, theme: PageTheme, action: @escaping () -> Void) {
         self.title = title
+        setPlaying(isPlaying)
         self.action = action
         play.isHidden = !showsPlay
         applyTheme(theme)
     }
+    func setPlaying(_ playing: Bool) {
+        isPlaying = playing
+        play.setImage(PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
+        play.accessibilityLabel = playing ? "暂停" : "播放"
+    }
+    override func prepareForReuse() { super.prepareForReuse(); setPlaying(false); action = nil }
     func applyTheme(_ theme: PageTheme) {
         var content = UIListContentConfiguration.cell()
         content.text = title

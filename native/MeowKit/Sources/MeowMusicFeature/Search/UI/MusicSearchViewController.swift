@@ -119,6 +119,8 @@ public final class MusicSearchViewController: SearchPageViewController,
             table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         observeDistinct(history.$entries.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlaybackState() }
+        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlaybackState() }
         if let discoveryPage {
             observeDistinct(discoveryPage.$hot.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
             observeDistinct(discoveryPage.$charts.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -299,6 +301,8 @@ public final class MusicSearchViewController: SearchPageViewController,
                     guard let self else { return }
                     if chartID == "search.hot" {
                         if let hot = self.discoveryPage?.hot.first(where: { $0.id == rowID }) { self.submit(hot.keyword) }
+                    } else if self.queue.current?.songID == rowID {
+                        self.togglePlayback()
                     } else { self.play(chartID: chartID, nativeID: rowID) }
                 }, onPlay: { [weak self] chartID in
                     if chartID == "search.hot" { self?.playHot() }
@@ -344,8 +348,8 @@ public final class MusicSearchViewController: SearchPageViewController,
         if discoveryPage.loadedComponents.contains(.hot) {
             cards.append(.init(id: "search.hot", title: "热搜榜",
                 rows: discoveryPage.hot.map {
-                    .init(id: $0.id, rank: $0.rank, title: $0.keyword)
-                }, rowsAreMusic: false, showsPlayButton: discoveryPage.hotCanPlay, state: .loaded))
+                    .init(id: $0.id, rank: $0.rank, title: $0.keyword, isCurrent: false)
+                }, rowsAreMusic: false, showsPlayButton: discoveryPage.hotCanPlay, isPlaying: MusicPlaybackMatch.matchesHotSearch(queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), state: .loaded))
         }
         for chart in discoveryPage.charts {
             let state: MusicSearchChartCardViewData.State
@@ -357,8 +361,8 @@ public final class MusicSearchViewController: SearchPageViewController,
             }
             cards.append(.init(id: chart.id, title: chart.title,
                 rows: discoveryPage.members(of: chart.id).map {
-                    .init(id: $0.songID, rank: $0.sourcePosition.map { $0 + 1 }, title: $0.title)
-                }, rowsAreMusic: true, showsPlayButton: true, state: state))
+                    .init(id: $0.songID, rank: $0.sourcePosition.map { $0 + 1 }, title: $0.title, isCurrent: queue.current?.songID == $0.songID)
+                }, rowsAreMusic: true, showsPlayButton: true, isPlaying: MusicPlaybackMatch.matchesCollection(chart, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), state: state))
         }
         return cards
     }
@@ -378,24 +382,60 @@ public final class MusicSearchViewController: SearchPageViewController,
     }
 
     private func play(chartID: String, nativeID: String?) {
-        playDiscovery { try await $0.preparePlayback(chartID: chartID, nativeID: nativeID) }
+        guard let chart = discoveryPage?.charts.first(where: { $0.id == chartID }) else { return }
+        if MusicPlaybackMatch.matchesCollection(chart, queue: queue) {
+            togglePlayback()
+            return
+        }
+        playDiscovery(reference: .init(platform: chart.platform, remoteID: chart.nativeID), title: chart.title, sourceType: "playlist") { try await $0.preparePlayback(chartID: chartID, nativeID: nativeID) }
     }
 
     private func playHot() {
-        playDiscovery { try await $0.prepareHotPlayback() }
+        if MusicPlaybackMatch.matchesHotSearch(queue: queue) {
+            togglePlayback()
+            return
+        }
+        playDiscovery(reference: .init(platform: .netease, remoteID: "search.hot"), title: "热搜榜", sourceType: "search-hot") { try await $0.prepareHotPlayback() }
     }
 
-    private func playDiscovery(_ prepare: @escaping @MainActor (MusicSearchDiscoveryModel) async throws -> MusicSearchDiscoveryModel.Playback) {
+    private func playDiscovery(reference: MusicNetworkPlaylistReference, title: String, sourceType: String, _ prepare: @escaping @MainActor (MusicSearchDiscoveryModel) async throws -> MusicSearchDiscoveryModel.Playback) {
         guard let discoveryPage, !discoveryPage.isPreparingPlayback, isPageVisible else { return }
         runPageTask { [weak self] in
             do {
                 let value = try await prepare(discoveryPage)
                 guard let self, !Task.isCancelled, self.isPageVisible, !self.playback.isClosed else { return }
-                try await self.queue.play(value.tracks, index: value.index)
+                try await self.queue.playRemoteSongs(value.tracks, title: title, reference: reference, index: value.index, sourceType: sourceType)
             } catch {
                 let failure = MusicServiceError.sanitized(error)
                 guard let self, !Task.isCancelled, self.isPageVisible, failure != .cancelled else { return }
                 self.enqueueError(failure.localizedDescription)
+            }
+        }
+    }
+
+    private func renderPlaybackState() {
+        guard isPageVisible, isMusicTarget, dataSource != nil else { return }
+        let cards = chartCards()
+        guard cards != renderedCards else { return }
+        chartsCell.configure(cards: cards, theme: theme, onRow: { [weak self] chartID, rowID in
+            guard let self else { return }
+            if chartID == "search.hot" { if let hot = self.discoveryPage?.hot.first(where: { $0.id == rowID }) { self.submit(hot.keyword) } }
+            else if self.queue.current?.songID == rowID { self.togglePlayback() }
+            else { self.play(chartID: chartID, nativeID: rowID) }
+        }, onPlay: { [weak self] chartID in
+            if chartID == "search.hot" { self?.playHot() } else { self?.play(chartID: chartID, nativeID: nil) }
+        })
+        renderedCards = cards
+    }
+
+    private func togglePlayback() {
+        guard isPageVisible else { return }
+        runPageTask { [weak self] in
+            guard let self else { return }
+            do { try await self.playback.togglePlayback() }
+            catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure != .cancelled { self.enqueueError(failure.localizedDescription) }
             }
         }
     }

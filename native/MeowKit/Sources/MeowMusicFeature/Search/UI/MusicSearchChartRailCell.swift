@@ -7,6 +7,7 @@ struct MusicSearchChartRowViewData: Equatable {
     let id: String
     let rank: Int?
     let title: String
+    let isCurrent: Bool
 }
 
 struct MusicSearchChartCardViewData: Equatable {
@@ -16,6 +17,7 @@ struct MusicSearchChartCardViewData: Equatable {
     let rows: [MusicSearchChartRowViewData]
     let rowsAreMusic: Bool
     let showsPlayButton: Bool
+    let isPlaying: Bool
     let state: State
 }
 
@@ -274,6 +276,7 @@ private final class MusicSearchChartCardView: UIView, PageThemeable {
         playBackground.isHidden = play.isHidden
         play.isEnabled = data.showsPlayButton && data.state == .loaded && !orderedRows.isEmpty
         play.accessibilityLabel = "播放" + data.title
+        play.accessibilityLabel = (data.isPlaying ? "暂停" : "播放") + data.title
         empty.text = data.rowsAreMusic ? "暂无榜单歌曲" : "暂无热搜关键词"
         empty.isHidden = data.state != .loaded || !orderedRows.isEmpty
         if data.state == .loading {
@@ -380,8 +383,8 @@ private final class MusicSearchChartCardView: UIView, PageThemeable {
 
     private func updatePlayStyle() {
         var configuration = UIButton.Configuration.plain()
-        configuration.title = "播放"
-        configuration.image = UIImage(systemName: "play.fill", withConfiguration:
+        configuration.title = data?.isPlaying == true ? "暂停" : "播放"
+        configuration.image = UIImage(systemName: data?.isPlaying == true ? "pause.fill" : "play.fill", withConfiguration:
             UIImage.SymbolConfiguration(pointSize: 10))
         configuration.imagePadding = 4
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
@@ -443,7 +446,7 @@ private final class MusicSearchChartRowButton: UIButton, PageThemeable {
         let text = NSMutableAttributedString(string: row.rank.map { "\($0)  " } ?? "", attributes: [
             .font: rankFont, .foregroundColor: UIColor(row.rank.map { $0 <= 3 } == true ? theme.accent : theme.muted)
         ])
-        text.append(NSAttributedString(string: row.title, attributes: [.font: font, .foregroundColor: UIColor(theme.ink)]))
+        text.append(NSAttributedString(string: row.title, attributes: [.font: font, .foregroundColor: UIColor(row.isCurrent ? theme.accent : theme.ink)]))
         content.attributedText = text
         content.directionalLayoutMargins = .zero
         copy.configuration = content
