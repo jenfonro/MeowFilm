@@ -189,6 +189,18 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
 
         override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath,
                                 to destinationIndexPath: IndexPath) {
+            var snapshot = snapshot()
+            guard sourceIndexPath.section < snapshot.sectionIdentifiers.count,
+                  destinationIndexPath.section == sourceIndexPath.section,
+                  sourceIndexPath.row < snapshot.itemIdentifiers(inSection: snapshot.sectionIdentifiers[sourceIndexPath.section]).count else { return }
+            let section = snapshot.sectionIdentifiers[sourceIndexPath.section]
+            var items = snapshot.itemIdentifiers(inSection: section)
+            let item = items.remove(at: sourceIndexPath.row)
+            let target = min(destinationIndexPath.row, items.count)
+            items.insert(item, at: target)
+            snapshot.deleteItems(snapshot.itemIdentifiers(inSection: section))
+            snapshot.appendItems(items, toSection: section)
+            apply(snapshot, animatingDifferences: false)
             owner?.didMoveRow(from: sourceIndexPath, to: destinationIndexPath)
         }
     }

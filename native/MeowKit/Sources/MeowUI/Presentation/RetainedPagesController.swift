@@ -91,7 +91,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         pendingVisibleIndices = nil
         finishSwitchAppearance()
         transitioning = false
-        pendingSelection = nil
+        if let pending = pendingSelection, !indices.contains(pending.index) { pendingSelection = nil }
         visibleIndices = indices
         if !indices.contains(selectedIndex) { select(indices[0], animated: false) }
         if let scroll = pagingScrollView { layoutVisiblePages(in: scroll) }
@@ -297,7 +297,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     private func loadPage(at index: Int) -> UIViewController {
         if let page = pages[index] { return page }
         let page = pageFactories[index]()
-        (page as? PageViewController)?.noticeHost = noticeHost
+        if let host = noticeHost { (page as? PageViewController)?.noticeHost = host }
         pages[index] = page
         addChild(page)
         if allowsHorizontalPaging, let scroll = pagingScrollView {

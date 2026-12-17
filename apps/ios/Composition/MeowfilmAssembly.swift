@@ -84,7 +84,12 @@ final class MeowfilmAssembly: ObservableObject {
     let pageAppearance = PageAppearanceStore()
     let cachePreferences = AppCachePreferencesStore()
     private var appearanceBridge: AnyCancellable?
-    lazy var settingsTransfer = MeowfilmSettingsTransfer(assembly: self)
+    lazy var settingsTransfer: MeowfilmSettingsTransfer = {
+        let value = MeowfilmSettingsTransfer(assembly: self)
+        initializedSettingsTransfer = value
+        return value
+    }()
+    private var initializedSettingsTransfer: MeowfilmSettingsTransfer?
     let filmLibrary = FilmLibrary()
     lazy var filmSources: [DoubanFilmSource] = [DoubanFilmSource { [weak self] in
         guard let resources = await self?.resources else { throw FilmHomeError.network }
@@ -397,6 +402,7 @@ final class MeowfilmAssembly: ObservableObject {
             return shutdownError
         }
         closed = true
+        let initializedSettingsTransfer = initializedSettingsTransfer
         music?.prepareForClose()
         filmSettings?.close()
         filmHistory?.close()
@@ -429,6 +435,7 @@ final class MeowfilmAssembly: ObservableObject {
         let volumeStore = self.volumeStore
         let filmLibrary = self.filmLibrary
         stopping = Task { [weak self] in
+            await initializedSettingsTransfer?.waitForIdle()
             let firstError = await ShutdownResources(
                 resources: resources,
                 closeMusic: closeMusic,
