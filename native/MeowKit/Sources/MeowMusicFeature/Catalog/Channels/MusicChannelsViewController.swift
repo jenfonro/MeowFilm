@@ -157,7 +157,6 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             invalidatePages(ids: Array(ids))
         }
         if needsSelectionRefresh { needsSelectionRefresh = false; renderSelection() }
-        if needsSelectionRefresh { needsSelectionRefresh = false; renderSelection() }
         pendingChannel = nil
         catalogue?.setDisplayVisible(false)
         loadingSkeleton.setDisplayVisible(false)
@@ -222,6 +221,12 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             selection.selectChannel(channel)
         }
         if channels.isEmpty { renderSelection() }
+        if !pendingPageInvalidations.isEmpty {
+            let ids = pendingPageInvalidations
+            pendingPageInvalidations.removeAll()
+            invalidatePages(ids: Array(ids))
+        }
+        if needsSelectionRefresh { needsSelectionRefresh = false; renderSelection() }
     }
 
     private func activateCatalogue() {

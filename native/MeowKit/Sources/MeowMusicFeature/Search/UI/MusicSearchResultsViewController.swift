@@ -416,7 +416,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }) }
         if let album = song.track.neteaseAlbumCollection { items.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
         items += [
-        var items: [UIMenuElement] = [
             UIAction(title: "下一首播放") { [weak self] _ in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.perform {

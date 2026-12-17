@@ -208,6 +208,12 @@ public final class MusicSearchViewController: SearchPageViewController,
         case nil: return 0
         }
     }
+    public override func viewDidLayoutSubviews() {
+        isLayingOut = true
+        defer { isLayingOut = false }
+        super.viewDidLayoutSubviews()
+    }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) { if !isLayingOut { measureMemberDemand() } }
     public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         if !isLayingOut { measureMemberDemand() }
