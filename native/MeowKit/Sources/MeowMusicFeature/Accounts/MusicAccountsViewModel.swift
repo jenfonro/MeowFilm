@@ -4,6 +4,7 @@ import Combine
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+import MeowDebug
 import MeowUI
 
 @MainActor public final class MusicAccountsViewModel: ObservableObject {
@@ -73,7 +74,7 @@ import MeowUI
             do {
                 if let qr { try await service.cancelQR(challengeID: qr) }
                 if let sms { await service.cancelSMS(attemptID: sms) }
-            } catch { DebugRuntime.logError(.musicAccounts, sub: "login", event: "cancel.error", error: error) }
+            } catch { DebugRuntime.logError(.musicAccount, sub: "login", event: "cancel.error", error: error) }
         }
     }
     private func drainLogin() async throws {
@@ -217,7 +218,7 @@ import MeowUI
                     self.error = MusicServiceError.sanitized(error).localizedDescription
                     progress = .expired
                     do { try await service.cancelQR(challengeID: value.id) }
-                    catch { DebugRuntime.logError(.musicAccounts, sub: "login", event: "cancel.error", error: error) }
+                    catch { DebugRuntime.logError(.musicAccount, sub: "login", event: "cancel.error", error: error) }
                 }
             }
         }

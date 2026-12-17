@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import Combine
+import MeowContracts
 
 /// Page resources live until removal; appearance and foreground only control
 /// visibility. Returning to a retained page does not reactivate its content.

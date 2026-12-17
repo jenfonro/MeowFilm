@@ -590,7 +590,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                 try await session.play(rate: requestedRate)
             } catch {
                 await MainActor.run {
-                    guard let self, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
+                    guard let self, self.core.activeToken == token else { return }
                     self.handleFailure(self.audioFailure(error), token: token)
                 }
             }
@@ -604,7 +604,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             do {
                 let actual = try await session.seek(to: seek.position)
                 await MainActor.run {
-                    guard let self, self.core.activeToken == token else { return }
+                    guard let self, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
                     self.activeMedia?.updateObservedPosition(actual)
                     self.core.state.completeSeek(seek, actualPosition: actual)
                     self.progressSubject.send(PlaybackProgress(position: self.core.state.position, duration: self.core.state.snapshot.duration))

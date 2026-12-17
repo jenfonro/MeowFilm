@@ -397,8 +397,9 @@ public final class MusicSearchViewController: SearchPageViewController,
                 guard let self, !Task.isCancelled, self.isPageVisible, !self.playback.isClosed else { return }
                 try await self.queue.play(value.tracks, index: value.index)
             } catch {
-                guard let self, !Task.isCancelled, self.isPageVisible, (error as? MusicServiceError) != .cancelled else { return }
-                self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
+                let failure = MusicServiceError.sanitized(error)
+                guard let self, !Task.isCancelled, self.isPageVisible, failure != .cancelled else { return }
+                self.enqueueError(failure.localizedDescription)
             }
         }
     }

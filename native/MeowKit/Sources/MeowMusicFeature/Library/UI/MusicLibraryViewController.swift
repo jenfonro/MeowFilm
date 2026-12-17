@@ -254,7 +254,10 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
                 render()
             }
             do { try await model.library.load() }
-            catch { if (error as? MusicServiceError) != .cancelled { loadError = MusicServiceError.sanitized(error).localizedDescription } }
+            catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure != .cancelled { loadError = failure.localizedDescription }
+            }
         }
     }
 

@@ -2,6 +2,7 @@
 import MeowContracts
 import MeowMusicNativeService
 import MeowMusicPlatform
+import MeowPlayback
 import UIKit
 import MeowUI
 

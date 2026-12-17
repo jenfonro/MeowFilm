@@ -373,7 +373,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             do {
                 guard self.results.isCurrentQuery(request), self.accounts.snapshots == access else { throw MusicServiceError.staleAccess }
                 try await operation()
-            } catch { if (error as? MusicServiceError) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) } }
+            } catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure != .cancelled { self.enqueueError(failure.localizedDescription) }
+            }
         }
         actionTask = work
         updateVisibleSongs()

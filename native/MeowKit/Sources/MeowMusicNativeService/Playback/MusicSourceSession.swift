@@ -96,7 +96,7 @@ public actor MusicSourceSession {
         }
         var jobIndex = 0
         var localProbes = Set<UUID>()
-        if let hit = validHit(quality: quality) { return hit }
+        if firstOnly, let hit = validHit(quality: quality) { return hit }
         while true {
             try await check()
             while localProbes.count < 3, jobIndex < jobs.count {
@@ -118,6 +118,13 @@ public actor MusicSourceSession {
             if localProbes.isEmpty && jobIndex == jobs.count { break }
             await changed()
             localProbes.formIntersection(probes.keys)
+        }
+        if let fatal = probeErrors.first(where: {
+            let failure = MusicServiceError.sanitized($0)
+            return !MusicSourceFailureClassifier.mayTryAnother(failure) && !MusicSourceFailureClassifier.isContentFailure(failure)
+        }) {
+            probeErrors.removeAll()
+            throw fatal
         }
         return validHit(quality: quality)
     }
@@ -172,6 +179,7 @@ public actor MusicSourceSession {
         try await check()
         loading = true
         defer { loading = false; publish() }
+        probeErrors.removeAll()
         for quality in MusicQualityPolicy.inspectionQualities {
             _ = try await explore(quality, cached: false, firstOnly: false)
         }

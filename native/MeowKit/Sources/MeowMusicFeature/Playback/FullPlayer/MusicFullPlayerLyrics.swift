@@ -205,9 +205,9 @@ extension MusicFullPlayerView {
     func confirmLyric() {
         guard let target = lyricSelection.target(lines: presentation.metadata.lyricLines, current: presentation.fence,
             permitted: !presentation.playback.isClosed, duration: presentation.playback.clock.duration) else { return }
+        guard presentation.playback.seek(to: target) else { return }
         centerAfterSeekSample = true
         cancelLyricAutoReturn()
-        _ = presentation.playback.seek(to: target)
     }
 
     func resumeLyricFollowing() {
