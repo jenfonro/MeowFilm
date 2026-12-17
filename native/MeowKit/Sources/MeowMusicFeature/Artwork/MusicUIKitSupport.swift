@@ -137,7 +137,10 @@ final class MusicArtworkView: ArtworkView {
         attempted.removeAll()
         super.load(track.coverURL, displayIdentity: track.songID)
     }
-    func load(_ url: URL?, displayIdentity: String? = nil, images: MusicArtworkImages? = nil) {
+    func load(_ url: URL?, images: MusicArtworkImages? = nil) {
+        load(url, displayIdentity: nil, images: images)
+    }
+    func load(_ url: URL?, displayIdentity: String?, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
         if representedSongID == nil, representedDisplayIdentity == displayIdentity, inputURL == url { return }
         sharedImages?.unregisterFailed(self)
