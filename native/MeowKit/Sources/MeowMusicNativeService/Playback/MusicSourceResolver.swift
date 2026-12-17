@@ -11,6 +11,7 @@ struct MusicSourceResult: Sendable {
     let option: MusicPlaybackOption
     let selection: MusicPlaybackSelection
     let audio: MusicAudioDeliveryResult
+    let savedAt: Date
     var display: MusicResolvedSource {
         .init(id: option.id + ":" + selection.quality, selection: selection, title: option.title, delivery: audio.delivery)
     }
@@ -22,6 +23,7 @@ public struct MusicResolvedSource: Sendable, Identifiable {
     public let delivery: MusicAudioDelivery?
 }
 public struct MusicResolvedSourcesSnapshot: Sendable {
+    public let song: MusicSong
     public let sources: [MusicResolvedSource]
     public let hasMore: Bool
     public let isLoading: Bool
@@ -154,7 +156,7 @@ public actor MusicSourceResolver {
         } else { audio = try await officialAudio.resolve(probe.source, selection: selection) }
         if let measured = audio.duration, let baseline = song.baselineDuration ?? (song.durationSeconds > 0 ? song.durationSeconds : nil),
            abs(measured - baseline) > 10.0 { throw MusicServiceError.invalidMediaCandidate }
-        let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio)
+        let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio, savedAt: Date())
         var rows = history[song.songID, default: []]
         rows.removeAll { $0.display.id == result.display.id }
         rows.append(result)
@@ -165,8 +167,15 @@ public actor MusicSourceResolver {
         return result
     }
     func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {
-        let policy = try preferences.metadataPreferencesSync()
-        _ = try await matcher.discover(song, platforms: policy.platforms.filter(policy.enabledPlatforms.contains), force: force)
+        let settings = try preferences.playbackPreferencesSync()
+        let declarations = try await scripts.sources()
+        var platforms = settings.officialSources.map { MusicPlatformID(accountPlatform: $0) }
+        for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) {
+            for capability in declaration.capabilities where capability.actions.contains("musicUrl") {
+                if let platform = MusicPlatformID(rawValue: capability.siteID), !platforms.contains(platform) { platforms.append(platform) }
+            }
+        }
+        _ = try await matcher.discover(song, platforms: platforms, force: force)
         return try songs.readSongSync(song.songID)
     }
     func reject(songID: String, sourceKey: String) throws { try exclusions.excludeRecordingSourceSync(songID: songID, sourceKey: sourceKey) }

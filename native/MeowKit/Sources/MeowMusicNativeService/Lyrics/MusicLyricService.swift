@@ -53,12 +53,12 @@ public actor MusicLyricService {
                     DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "official.failed", error: error)
                 }
                 if lines.isEmpty {
-                    let declarations = try await scripts.sources()
-                    for declaration in declarations where declaration.capabilities.contains(where: {
+                    let declarations: [MusicScriptDeclaration]
+                    do { declarations = try await scripts.sources() } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "scripts.failed", error: error); declarations = [] }
+                    for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) && declaration.capabilities.contains(where: {
                         $0.siteID == source.platform && $0.actions.contains("lyric")
                     }) {
-                        raw = try await scripts.lyrics(source: declaration, songSource: source)
-                        lines = try MusicLyricParser.parse(raw, duration: song.durationSeconds)
+                        do { raw = try await scripts.lyrics(source: declaration, songSource: source); lines = try MusicLyricParser.parse(raw, duration: song.durationSeconds) } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "script.failed", error: error); continue }
                         if !lines.isEmpty { break }
                     }
                 }
