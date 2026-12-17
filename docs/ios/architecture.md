@@ -110,10 +110,10 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 ### 三层浮层与唯一反馈通道
 
 1. **`PageAlertPresenter`**：全仓唯一 `UIAlertController` 构造与呈现入口，封装确认、危险确认、输入与选项单，统一遵守呈现时机并 100% 自动注册 `DebugAlertActionRegistry`。
-2. **`FloatingCardDialogController`**：全仓唯一纯 UIKit 居中卡片弹窗基类（统一覆盖 `ManagementDialog`、音乐账号登录／详情、平台排序与网盘登录等），提供统一遮罩、圆角边框、键盘避让、托管异步任务（`runDialogTask(key:)`／`cancelDialogTask(key:)`，随离场与 `deinit` 自动取消并过滤 `CancellationError`）、`dialogWillClose()` 生命周期钩子与 `DebugDialogControllable` 协议。
+2. **`FloatingCardDialogController`**：全仓唯一纯 UIKit 居中卡片弹窗基类（统一覆盖 `ManagementDialog`、音乐账号登录／详情、平台排序与网盘登录等），提供统一遮罩、圆角边框、键盘避让、基于 `KeyedTaskScope` 区分的非取消短任务（`runDialogTask(key:)`，离场或 `deinit` 仅退休前台接纳而不取消已在途短请求；`ManagementDialog` 提交期间阻塞关闭直至真实回执结算）与显式可取消本地观察任务、`dialogWillClose()` 生命周期钩子与 `DebugDialogControllable` 协议。
 3. **`FixedSheetTransition` / `VerticalPageTransition` / `PageViewController.presentPageSheet`**：业务 Sheet、队列、音源、FM、频道选择、全屏播放器、阅读器与受控 Web 的呈现入口。
 
-瞬时错误与操作提示统一由 `PageViewController` 的 `PageFeedbackQueue` 排队去重，并投递至 `MeowfilmRootContainerViewController` 常驻覆盖槽位 `PageNoticeBannerView`（顶部居中非阻塞下滑提示条，跟随 `PageTheme` 并自动收起消失，支持同内容去重、仅含非阻塞文本与关闭按钮，并与持久错误源对齐 `syncErrorSource`／`clearErrorSource`），由 `MeowfilmCoordinator` 承接全局错误出口，页面异步任务统一通过 keyed／抛出式 `runPageTask(key:)` 取消并路由错误，各业务域不再自建重复错误状态机或影子去重字段。
+瞬时错误与操作提示统一由 `PageViewController` 的 `PageFeedbackQueue` 排队去重，并投递至 `MeowfilmRootContainerViewController` 常驻覆盖槽位 `PageNoticeBannerView`（顶部居中非阻塞下滑提示条，跟随 `PageTheme` 并自动收起消失，支持同内容去重、仅含非阻塞文本与关闭按钮，并与持久错误源对齐 `syncErrorSource`／`clearErrorSource`），由 `MeowfilmCoordinator` 承接全局错误出口；页面异步任务经 `KeyedTaskScope` 拆分为非取消短任务（`runPageTask(key:)`，离页或重入仅退休旧任务接纳及错误／收尾回调，不取消已在途短请求）与显式可取消的本地观察／定时任务（`runObservationTask(key:)`／`cancelObservationTask(key:)`），各业务域不再自建重复错误状态机或影子去重字段。
 
 ### 图片／取色缓存、虚拟化列表、高频渲染与音频管线解耦边界
 

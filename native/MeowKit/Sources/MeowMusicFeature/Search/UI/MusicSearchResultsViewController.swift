@@ -235,7 +235,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let previous = selected
         if !kinds.contains(selected) { selected = .songs }
         if previous != selected, let index = allKinds.firstIndex(of: selected) { pager.select(index, animated: false) }
-        for (id, content) in additionalContents where selected != .additional(id) { content.cancel() }
+        for (id, content) in additionalContents where selected != .additional(id) && id == "film" { content.cancel() }
         if case .additional(let id) = selected {
             searchTargetID = id
             results.disappear()

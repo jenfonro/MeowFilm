@@ -235,7 +235,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         catalogue.setDisplayVisible(isPageVisible)
         if !observingHome {
             observingHome = true
-            runPageTask(key: "observeHome") { await catalogue.observeHomeChanges() }
+            runObservationTask(key: "observeHome") { await catalogue.observeHomeChanges() }
         }
         if isPageVisible, !catalogue.loaded, !catalogue.isLoading, catalogue.error == nil {
             runPageTask { [weak self] in

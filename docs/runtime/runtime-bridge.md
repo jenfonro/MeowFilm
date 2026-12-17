@@ -17,7 +17,7 @@
 | `GET /v1/describe` | 无 body | `{protocol:"runtime.http.v1",product:"aggregate",modules:[{id,version,contract,methods}]}` |
 | `PUT /v1/{music\|cat\|source}/sources/{installationId}/{sourceRevision}?basename=...` | `application/octet-stream` 原始源码；Cat 无 basename | `{installationId,sourceRevision,sourceBytes,contentHash}` |
 | `POST /v1/{module}/{operation}` | `application/json`，body 即业务参数 | 业务值；`sources.list`、`library.invoke` 等是字面 operation 段 |
-| `POST /v1/close` | `{block, ...details}`（字段见下文），仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
+| `POST /v1/settings/changed` | `{block, ...details}`（字段见下文），仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
 | `POST /v1/close` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
 
 设置通知由原生客户端通过 HTTP 发送，不传设置值或凭据；对应运行器 owner 直接读取共享 SQLite，具体格式与生效边界见下文。
@@ -42,7 +42,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 ## 设置变更通知
 
-设置存储与读写所有权见[共享 SQLite 契约](../common/settings-storage.md#共享设置直读与变更通知)。App 装配提供 `POST /v1/close`，使用 `runtime.http.v1` 信封，成功值为 `{notified:true}`；独立默认入口不装配该路由，不改变业务模块的 describe 方法清单。
+设置存储与读写所有权见[共享 SQLite 契约](../common/settings-storage.md#共享设置直读与变更通知)。App 装配提供 `POST /v1/settings/changed`，使用 `runtime.http.v1` 信封，成功值为 `{notified:true}`；独立默认入口不装配该路由，不改变业务模块的 describe 方法清单。
 
 请求为扁平 JSON 对象，必填 `block`，其余仅允许下表对应块的可选字段。未知 block、额外键、错误类型或非空标识符约束不满足均返回 `400 INVALID_REQUEST`。字段只描述变化目标，绝不携带设置值或凭据。普通 UI 保存给出具体目标；导入或手动通知省略细分字段时，在该块范围内读取并按实际差异更新。
 

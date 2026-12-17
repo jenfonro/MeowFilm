@@ -212,7 +212,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         loadingSkeleton.setDisplayVisible(false)
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBrowseCell }) { cell.setDisplayVisible(false) }
         observationNeedsRestart = true
-        observation?.cancel()
         cancelObservationTask(key: "observeHome")
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) { cell.setActive(false) }
         page?.disappear()
@@ -299,7 +298,9 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                 if self?.isPageVisible == true { await page.loadIfNeeded() }
             }
         }
-        runObservationTask(key: "observeHome") { await page.observeHomeChanges() }
+        if !hasActiveObservationTask(key: "observeHome") {
+            runObservationTask(key: "observeHome") { await page.observeHomeChanges() }
+        }
         render()
         loadVisibleFMPreviews()
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) {

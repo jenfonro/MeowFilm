@@ -79,7 +79,9 @@ public final class MusicPlaybackController: ObservableObject {
             ) {
                 activeAudioDelivery = measured
                 sourceSession.updateActiveAudioDelivery(measured)
-                Task { await self.services.playbackSession.recordMeasuredDelivery(attemptID: candidate.attemptId, delivery: measured) }
+                if measured.evidence == .decodedStream {
+                    Task { await self.services.playbackSession.recordMeasuredDelivery(attemptID: candidate.attemptId, delivery: measured) }
+                }
                 return
             }
         }

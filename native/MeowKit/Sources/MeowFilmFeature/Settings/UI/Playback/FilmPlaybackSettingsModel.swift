@@ -11,6 +11,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
     @Published public private(set) var library: FilmPlaybackLibrary?
     @Published public private(set) var busy = false
     @Published public private(set) var preferencesBusy = false
+    public let libraryDidMutate = PassthroughSubject<Void, Never>()
     private var preferencesWaiters: [CheckedContinuation<Void, Never>] = []
     private var libraries: [(FilmPlaybackLibrary.Area, FilmPlaybackLibrary)] = []
     private var dirtyLibraries: [FilmPlaybackLibrary.Area] = []
@@ -59,9 +60,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
 
     public func notifyLibraryMutated() {
         dirtyLibraries = [.manual, .blocks]
-        if let area = library?.area {
-            Task { try await loadLibrary(area: area) }
-        }
+        libraryDidMutate.send()
     }
 
     public func edit(_ transform: (inout FilmPlaybackPreferences) -> Void) {

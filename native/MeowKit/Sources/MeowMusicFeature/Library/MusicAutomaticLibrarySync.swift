@@ -12,7 +12,6 @@ import MeowMusicPlatform
     private let refresh: @MainActor () async -> Void
     private var events: Task<Void, Never>?
     private var run: Task<Void, Never>?
-    private var draining: Task<Void, Never>?
     private var periodic: Task<Void, Never>?
     private var authorization: MusicQueueAuthorization?
     private var active = false
@@ -33,11 +32,9 @@ import MeowMusicPlatform
                 self.start(.interval)
             }
         }
-        let service = service, previous = draining
+        let service = service
         events = Task { [weak self] in
-            await previous?.value
             guard !Task.isCancelled, self?.active == true else { return }
-            self?.draining = nil
             let stream = await service.automaticLibrarySyncEvents()
             guard !Task.isCancelled else { return }
             self?.start(.foreground)
@@ -53,7 +50,17 @@ import MeowMusicPlatform
             }
         }
     }
-    public func close() async { active = false; periodic?.cancel(); periodic = nil; events?.cancel(); events = nil; pendingMutation = false; await run?.value; run = nil; authorization?.revoke(); authorization = nil }
+    public func close() async {
+        active = false
+        periodic?.cancel(); periodic = nil
+        events?.cancel(); events = nil
+        pendingMutation = false
+        authorization?.revoke(); authorization = nil
+        let activeRun = run
+        run = nil
+        activeRun?.cancel()
+        await activeRun?.value
+    }
     private func start(_ reason: MusicAutomaticLibrarySyncRequest.Reason) {
         guard active, run == nil else { return }
         let permission = MusicQueueAuthorization(), service = service

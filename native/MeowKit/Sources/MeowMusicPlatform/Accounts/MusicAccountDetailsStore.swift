@@ -29,7 +29,17 @@ public final class MusicAccountDetailsStore: @unchecked Sendable {
     }
     public func saveFailureCooldown(platform: MusicAccountPlatform, scope: String, userID: String, errorCode: Optional<String>, retryAt: Date) throws {
         try database.transactionSync { db in
-            try db.execute("INSERT INTO ios_music_account_details(platform,account_scope,user_id,rights_error_code,rights_retry_at_ms) VALUES(?,?,?,?,?) ON CONFLICT(platform) DO UPDATE SET account_scope=excluded.account_scope,user_id=excluded.user_id,rights_error_code=excluded.rights_error_code,rights_retry_at_ms=excluded.rights_retry_at_ms", [.text(platform.rawValue), .text(scope), .text(userID), .optional(errorCode), .epochMillis(retryAt)])
+            let existing = try db.queryOne("SELECT account_scope,user_id FROM ios_music_account_details WHERE platform=?", [.text(platform.rawValue)]) {
+                (try $0.text(0), try $0.text(1))
+            }
+            if let existing, existing.0 == scope, existing.1 == userID {
+                try db.execute("UPDATE ios_music_account_details SET rights_error_code=?,rights_retry_at_ms=? WHERE platform=?",
+                    [.optional(errorCode), .epochMillis(retryAt), .text(platform.rawValue)])
+            } else {
+                try db.execute("DELETE FROM ios_music_account_details WHERE platform=?", [.text(platform.rawValue)])
+                try db.execute("INSERT INTO ios_music_account_details(platform,account_scope,user_id,rights_error_code,rights_retry_at_ms) VALUES(?,?,?,?,?)",
+                    [.text(platform.rawValue), .text(scope), .text(userID), .optional(errorCode), .epochMillis(retryAt)])
+            }
         }
     }
     public func clear(platform: MusicAccountPlatform) throws { try database.transactionSync { try $0.execute("DELETE FROM ios_music_account_details WHERE platform=?", [.text(platform.rawValue)]) } }

@@ -173,6 +173,12 @@ final class MusicQueuePagerViewController: UIViewController, UIScrollViewDelegat
         page.endAppearanceTransition()
     }
 
+    func invalidateCachedPages() {
+        for page in pages.values { PageViewController.invalidatePages(in: page) }
+        pages.removeAll()
+        visible.removeAll()
+    }
+
     nonisolated deinit {}
 }
 struct MusicReferenceQueueIntent: Hashable, Sendable {

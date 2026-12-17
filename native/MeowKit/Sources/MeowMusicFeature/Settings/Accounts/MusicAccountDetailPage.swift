@@ -133,6 +133,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        render()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -225,7 +226,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             ([.pulling, .pushing].contains(sync.state.phase) ? sync.state.phase.title : nil)
         syncStatusLabel.text = syncStatus
         syncStatusLabel.isHidden = syncStatus == nil
-        refreshProfileButton.isEnabled = signedIn && !accounts.isBusy
+        refreshProfileButton.isEnabled = (signedIn || account.phase == .requiresValidation) && !accounts.isBusy
         logoutButton.isEnabled = !accounts.isBusy
         let canRefresh = accounts.canRefreshSession(platform)
         if displayedAccount != account || displayedSync != selection || displayedBusy != sync.busy ||
@@ -242,10 +243,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     func updateFeedback(_ enabled: Bool) {
         guard let feedback else { return }
-        let account = access.displaySnapshots[platform]
+        let account = access.snapshots[platform]
         let save: () -> Void = { [weak self] in
             Task { [weak self] in
-                guard let self, self.access.displaySnapshots[self.platform] == account else { return }
+                guard let self, self.access.snapshots[self.platform] == account else { return }
                 do {
                     self.feedback = try await self.feedbackService.setPlaybackFeedback(platform: self.platform,
                         enabled: enabled, expectedRevision: feedback.revision)

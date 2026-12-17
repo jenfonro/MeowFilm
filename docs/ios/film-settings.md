@@ -56,7 +56,7 @@
 
 默认规则唯一来自共享 `packages/film-rules/defaults.json`，构建时复制到 App 根资源 `defaults.json`，原生从 `Bundle.main` 读取并解码为 `FilmRuleSet`，支持离线初始化和恢复默认。原生保存仅过滤空 `pattern` 行，保留原始 `flags`／`replace`；正则字面量解析、文本归一化及空白行跳过统一由运行器加载原生 `film_rules` 行和预览时处理，不维护客户端归一化算法。空集数匹配组仍返回清理结果与 previews，同时报告“无匹配规则”，不自动回填规则。
 
-`FilmRuleService(settingsRepository:connection:)` 的 initialize、保存和默认值直接访问强类型 `FilmSettingsRepository`；分组保存通过 `FilmSettingsRepository` 事务更新对应规则组，保留其他组字段。`FilmRulesDraft` 仅替换保存成功的那组草稿，其他未保存组原样保留。只有 `rules.group.preview`／`rules.preview` 等实际执行借用 App runtime 活动请求身份，关联组读取 Node 当前已保存快照；iOS 不通过 HTTP 修改规则。正常空／非法正则的业务结果与运行器不可用明确区分；离线仍可保存，测试执行真实失败，不启用旧引擎。
+`FilmRuleService(settingsRepository:connection:)` 的 initialize、保存和默认值直接访问强类型 `FilmSettingsRepository`；分组保存通过 `FilmSettingsRepository` 事务更新对应规则组，保留其他组字段。`FilmRulesDraft` 仅替换保存成功的那组草稿，其他未保存组原样保留。只有 `rules.group.preview`／`rules.preview` 等实际执行借用当前 App runtime 会话连接，关联组读取 Node 当前已保存快照；iOS 不通过 HTTP 修改规则。正常空／非法正则的业务结果与运行器不可用明确区分；离线仍可保存，测试执行真实失败，不启用旧引擎。
 
 原生读取、保存与恢复默认通过本地 repository 完成，与在线预览分别管理；规则以强类型关系持久化，JSON 仅用于共享默认资源和运行器交换。本地保存不等待在线预览，关闭与清除仍等待已接纳操作实际结算，不提前释放借用资源。
 
@@ -74,7 +74,7 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 `initialize()` 同步读取原生意图与本地目录，随后只调度独立观察，不等待连接或 status；`run` 登记可取消的业务任务，并非把所有操作排在同一在线 tail 后。显式运行器管理及状态合并通过 `managed` 串行，本地配置 CAS 不等待该队列或观察回执。
 
-来源 owner 在 initialize／start／refresh／保存／resume 后可观察已有运行器，只借用已启动或正在启动的当前 RuntimeSession，没有已开始会话时不为观察启动、不重放管理命令。实际 status 以连接、安装身份、输入 revision 和当前来源意图归属，不通过页面轮询或客户端配置 活动请求身份 掩盖状态；已在途短请求自然完成，不覆盖新来源。prepareShutdown／close 停止新调度并等待观察和已接纳任务结算，不关闭借用 client。
+来源 owner 在 initialize／start／refresh／保存／resume 后可观察已有运行器，只借用已启动或正在启动的当前 RuntimeSession，没有已开始会话时不为观察启动、不重放管理命令。实际 status 以连接、安装身份、输入 revision 和当前来源意图归属，不通过页面轮询或本地假状态掩盖真实运行态；已在途短请求自然完成，不覆盖新来源。prepareShutdown／close 停止新调度并等待观察和已接纳任务结算，不关闭借用 client。
 
 ## 客户端视频清单
 
@@ -116,7 +116,7 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 普通字号保留平台、状态、操作三列，适配窄屏；辅助字号改为三个全宽纵向内容区，避免平台名与操作逐字竖排，不压缩字体。平台主文字及操作仍为 Body Regular，表头为 Subheadline Regular，平台图标保持 24pt。操作表头及按钮在同一内容区居中，离散状态采用公共小胶囊、浅色底及同色深文字／图标。未登录／不可用为中性，已登录为成功，未验证为警告，失效／配置损坏为错误；busy 继续显示真实操作进度。登录浮窗（`PanLoginViewController`）继承纯 UIKit `FloatingCardDialogController`，沿用 `MeowUI/Settings` 的共享输入、`SettingsBadgeView` 与 `SettingsActionButton`，不依赖音乐账号组件、服务或存储。刷新、整份替换、退出与二维码取消以[网盘公共契约](../runtime/pan-runtime.md#设置页)为唯一来源。
 
-行内动作统一为 `signedOut: [登录]`、`unverified: [编辑, 刷新, 退出登录]`、`signedIn: [编辑, 刷新, 退出登录]`、`expired: [重新登录, 退出登录]`；编辑打开登录浮层并默认显示手动凭据输入，不自动发起二维码请求，登录状态只随当前账号身份的真实观察变化。
+行内动作统一为 `signedOut: [登录]`、`unverified: [编辑, 刷新, 退出登录]`、`signedIn: [编辑, 刷新, 退出登录]`、`expired: [重新登录, 退出登录]`；非密码凭据字段按去空白校验（纯空白视作未配置，导入拒绝 CR/LF 污染凭据），编辑打开登录浮层并默认显示手动凭据输入，不自动发起二维码请求，登录状态只随当前账号身份的真实观察变化。各影视设置页（偏好、Manual／屏蔽库、内置网盘接管、网盘账号）首载后驻留内存缓存，重访不无条件重读 SQLite／IPC 或闪烁忙碌置灰，仅在未初始化、实际写入、外部变更或导入后刷新。
 
 原生 `PanProviderID` 只声明百度、普通夸克、普通 UC、天翼、移动五个平台；登录表单直接按各平台现行凭证字段生成。`PanAccountService` 只消费所选平台的真实 revision 和已知凭据，手动输入先投影本平台凭据，再整份替换所选已知凭据。其他已知平台账号保持不变；设置只接受当前声明的类型字段，不保存未知平台或扩展字段。
 

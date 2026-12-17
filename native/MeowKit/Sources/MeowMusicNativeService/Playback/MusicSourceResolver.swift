@@ -144,8 +144,11 @@ public actor MusicSourceResolver {
         let selection = probe.option.selection(quality: quality)
         if cached {
             if probe.script != nil {
-                guard let hit = history[song.songID]?.first(where: {
-                    $0.selection == selection && ($0.audio.expiresAt.map { $0 > Date() } ?? true)
+                let cutoff = Date().addingTimeInterval(10)
+                guard let hit = history[song.songID]?.first(where: { entry in
+                    guard entry.selection == selection, entry.audio.headers.isEmpty else { return false }
+                    let effectiveExpiry = entry.audio.expiresAt ?? entry.savedAt.addingTimeInterval(30 * 86_400)
+                    return effectiveExpiry > cutoff
                 }) else { return nil }
                 return hit
             }
@@ -157,13 +160,15 @@ public actor MusicSourceResolver {
         if let measured = audio.duration, let baseline = song.baselineDuration ?? (song.durationSeconds > 0 ? song.durationSeconds : nil),
            abs(measured - baseline) > 10.0 { throw MusicServiceError.invalidMediaCandidate }
         let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio, savedAt: Date())
-        var rows = history[song.songID, default: []]
-        rows.removeAll { $0.display.id == result.display.id }
-        rows.append(result)
-        history[song.songID] = rows
-        historyOrder.removeAll { $0 == song.songID }
-        historyOrder.append(song.songID)
-        while historyOrder.count > 128 { history.removeValue(forKey: historyOrder.removeFirst()) }
+        if probe.script == nil || audio.headers.isEmpty {
+            var rows = history[song.songID, default: []]
+            rows.removeAll { $0.display.id == result.display.id }
+            rows.append(result)
+            history[song.songID] = rows
+            historyOrder.removeAll { $0 == song.songID }
+            historyOrder.append(song.songID)
+            while historyOrder.count > 128 { history.removeValue(forKey: historyOrder.removeFirst()) }
+        }
         return result
     }
     func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {

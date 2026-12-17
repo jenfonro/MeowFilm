@@ -63,6 +63,20 @@ public final class MusicPreferencesService: Sendable {
     private let songs: MusicSongService
     private let scope: String
     private let homeSourceInvalidation = Mutex<(@Sendable () async throws -> Void)?>(nil)
+    private let changeObservers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
+    public func changes() -> AsyncStream<Void> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            changeObservers.withLock { $0[id] = continuation }
+            continuation.onTermination = { [weak self] _ in
+                self?.changeObservers.withLock { $0.removeValue(forKey: id) }
+            }
+        }
+    }
+    private func notifyChanged() {
+        let active = changeObservers.withLock { Array($0.values) }
+        for continuation in active { continuation.yield(()) }
+    }
     func setHomeSourceInvalidation(_ handler: (@Sendable () async throws -> Void)?) {
         homeSourceInvalidation.withLock { $0 = handler }
     }
@@ -230,6 +244,7 @@ public final class MusicPreferencesService: Sendable {
         if changed {
             let invalidate = homeSourceInvalidation.withLock { $0 }
             try await invalidate?()
+            notifyChanged()
         }
         return value
     }
@@ -267,6 +282,7 @@ public final class MusicPreferencesService: Sendable {
     public func updateMetadataPreferences(_ change: MusicMetadataPreferencesChange) async throws -> MusicMetadataPreferences {
         let result = try await dataDatabase.transaction { [self] db in try applyMetadataChange(db, change: change) }
         try await songs.reprojectArtwork(metadataPolicy: result)
+        notifyChanged()
         return result
     }
 

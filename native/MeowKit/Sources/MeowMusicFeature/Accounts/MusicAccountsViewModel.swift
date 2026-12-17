@@ -78,18 +78,16 @@ import MeowUI
     }
     private func drainLogin() async throws {
         polling?.cancel()
-        let old = polling, qr = challenge?.id, sms = smsAttempt
+        let old = polling, qr = challenge?.id
         polling = nil
         challenge = nil
         smsAttempt = nil
         await old?.value
         if let qr { try await service.cancelQR(challengeID: qr) }
-        if let sms { await service.cancelSMS(attemptID: sms) }
     }
     private func perform(transition: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
         guard active, transition || !isBusy else { return }
         if transition {
-            operation?.task?.cancel()
             polling?.cancel()
         }
         let previous = operation, drain = retiring

@@ -210,11 +210,12 @@ public actor MusicRecommendationService {
     }
     private func fetchBeforeInstall(kind: Kind, seed: MusicSong, ids: [String], fromHome: Bool,
                                     account: MusicAccountSnapshot, state: MusicQueueState) async throws -> (page: MusicSongPage, songs: [MusicSong]) {
+        let catalog = platformCatalog
         let page: MusicSongPage
         switch kind {
         case .fm(let action):
             page = try await accountSessions.perform(account: account) {
-                try await platformCatalog.fm(action, unplaySongIDs: [])
+                try await catalog.fm(action, unplaySongIDs: [])
             }
         case .similar(let provider):
             let request: MusicSimilarModeRequest
@@ -228,7 +229,7 @@ public actor MusicRecommendationService {
                 request = .songRecommendations(seedID: id, offset: 0)
             }
             page = try await accountSessions.perform(account: account) {
-                try await platformCatalog.similarMode(request)
+                try await catalog.similarMode(request)
             }
         }
         let adopted = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())

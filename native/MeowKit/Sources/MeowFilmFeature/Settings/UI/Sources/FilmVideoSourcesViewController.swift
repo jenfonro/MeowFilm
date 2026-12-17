@@ -232,7 +232,6 @@ final class FilmVideoDetailController: FilmSourcePageController {
 
     func cancelDetection() {
         let wasDetecting = detecting
-        cancelObservationTask(key: "detect")
         detecting = false
         if wasDetecting, isViewLoaded { render() }
     }

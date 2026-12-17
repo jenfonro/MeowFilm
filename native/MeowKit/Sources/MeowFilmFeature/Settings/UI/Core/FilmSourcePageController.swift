@@ -9,6 +9,7 @@ final class FilmSourcePageState {
     private let onRender: @MainActor () -> Void
     private(set) var snapshot: FilmSourceSnapshot?
     private(set) var busy = false
+    private(set) var stopBatchRequested = false
     private var snapshotNeedsRender = false
 
     init(service: FilmSourceService, host: PageViewController, onRender: @escaping @MainActor () -> Void) {
@@ -18,8 +19,14 @@ final class FilmSourcePageState {
     }
 
     func observeSnapshots() {
-        host?.runPageTask(key: "snapshots") { [weak self, service] in
-            try await service.initialize()
+        host?.runObservationTask(key: "snapshots") { [weak self, service] in
+            do {
+                try await service.initialize()
+            } catch {
+                guard !Task.isCancelled, let self, let host = self.host, host.isPageActive else { return }
+                host.enqueueError(error.localizedDescription)
+                return
+            }
             for await snapshot in await service.snapshots() {
                 guard !Task.isCancelled, let self, let host = self.host else { return }
                 self.snapshot = snapshot
@@ -45,7 +52,7 @@ final class FilmSourcePageState {
     }
 
     func cancelBatch() {
-        host?.cancelObservationTask(key: "batch")
+        stopBatchRequested = true
     }
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void,
@@ -70,26 +77,29 @@ final class FilmSourcePageState {
         _ operation: @escaping @MainActor () async throws -> Void
     ) {
         guard !busy, let host, host.isPageActive, host.isPageVisible else { return }
-        busy = true; onRender()
+        busy = true; stopBatchRequested = false; onRender()
         host.runPageTask(key: "batch") { [weak self, service] in
             guard let self else { return }
             do {
                 try await operation()
                 self.snapshot = await service.snapshot
                 self.busy = false
+                self.stopBatchRequested = false
                 self.onRender()
-                if !Task.isCancelled, self.host?.isPageActive == true, self.host?.isPageVisible == true {
+                if !self.stopBatchRequested, self.host?.isPageActive == true, self.host?.isPageVisible == true {
                     completed?()
                 }
             } catch is CancellationError {
                 self.snapshot = await service.snapshot
                 self.busy = false
+                self.stopBatchRequested = false
                 self.onRender()
             } catch {
                 self.snapshot = await service.snapshot
                 self.busy = false
+                self.stopBatchRequested = false
                 self.onRender()
-                if !Task.isCancelled, self.host?.isPageActive == true {
+                if self.host?.isPageActive == true {
                     self.host?.enqueueError(error.localizedDescription)
                 }
             }
@@ -102,11 +112,10 @@ final class FilmSourcePageState {
         var index = 0
         runBatch { [weak self, service] in
             while index < items.count {
-                try Task.checkCancellation()
-                guard self?.host?.isPageActive == true, self?.host?.isPageVisible == true else { return }
+                guard self?.stopBatchRequested != true, self?.host?.isPageActive == true, self?.host?.isPageVisible == true else { return }
                 let item = items[index]
                 let current = await service.snapshot
-                try Task.checkCancellation()
+                guard self?.stopBatchRequested != true else { return }
                 if isPresent(item, current) {
                     try await Task { @MainActor in try await operation(item) }.value
                 }

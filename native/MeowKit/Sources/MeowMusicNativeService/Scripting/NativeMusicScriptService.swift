@@ -409,13 +409,15 @@ extension NativeMusicScriptService {
     public func importTransferFields(_ scriptsArr: [Any]) async throws {
         let existing = try await scriptSources().filter { if case .network = $0.origin { return true }; return false }
         func normalizedURL(_ url: URL) -> String {
-            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                return url.absoluteString
+            }
             components.scheme = components.scheme?.lowercased()
             components.host = components.host?.lowercased()
             if (components.scheme == "http" && components.port == 80) || (components.scheme == "https" && components.port == 443) {
                 components.port = nil
             }
-            return components.url!.absoluteString
+            return components.url?.absoluteString ?? url.absoluteString
         }
         var existingByKey: [String: MusicScriptSourceItem] = [:]
         for item in existing {

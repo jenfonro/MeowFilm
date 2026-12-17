@@ -79,7 +79,6 @@ public final class NovelDetailViewController: PageViewController {
         guard !isCoveredByOwnedNovelWeb(feature) else { return }
         if navigationController?.topViewController !== self || UIApplication.shared.applicationState != .active {
             feature.web.suspend()
-            cancelObservationTask(key: "detail")
         }
     }
     public override func applyTheme() {

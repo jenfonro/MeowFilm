@@ -20,6 +20,7 @@ public actor MusicAccountSessionService {
     private var drains: [UUID: @Sendable (MusicAccountPlatform) async throws -> Void] = [:]
     private var observers: [UUID: AsyncStream<MusicAccountChange>.Continuation] = [:]
     private var logins: [UUID: MusicAccountPlatform] = [:]
+    private var backgroundRefreshes: [UUID: Task<Void, Never>] = [:]
     private static let owner = "music.accounts.v1"
 
     public init(database: SQLiteDatabase, cacheDatabase: SQLiteDatabase? = nil, platformClient: MusicPlatformClient,
@@ -247,18 +248,24 @@ public actor MusicAccountSessionService {
         return updated.status
     }
     public func scheduleBackgroundDetailsRefresh(platforms: [MusicAccountPlatform]) {
+        guard !closed else { return }
         for platform in platforms {
-            Task.detached { [weak self] in await self?.refreshDetailsInBackground(platform: platform) }
+            let id = UUID()
+            let task = Task { [weak self] in
+                await self?.refreshDetailsInBackground(platform: platform, id: id)
+            }
+            backgroundRefreshes[id] = task
         }
     }
-    private func refreshDetailsInBackground(platform: MusicAccountPlatform) async {
+    private func refreshDetailsInBackground(platform: MusicAccountPlatform, id: UUID) async {
+        defer { backgroundRefreshes.removeValue(forKey: id) }
         guard !closed else { return }
         var baseline: MusicAccountSnapshot?
         do {
             let acquired = try await acquireSession(platform: platform, authenticated: true)
             baseline = acquired
             let baseline = acquired
-            guard let credential = baseline.credential, let scope = baseline.scope, let userID = baseline.userID else { return }
+            guard let _ = baseline.credential, let scope = baseline.scope, let userID = baseline.userID else { return }
             if let cached = try detailsStore.load(platform: platform, scope: scope, userID: userID) {
                 let now = Date()
                 let membership = cached.profile.membership
@@ -269,6 +276,7 @@ public actor MusicAccountSessionService {
                 if membership.retryAt.map({ $0 > now }) == true || (profileValid && rightsValid) { return }
             }
             let response = try await perform(account: baseline) { try await self.call(platform, "account.profile") }
+            guard !closed else { return }
             let raw = response[music: "profile"]
             let membership = Self.membership(from: response)
             let profile = MusicAccountProfile(nickname: raw[music: "displayName"].musicText, avatarURL: MusicArtworkURL.normalized(raw[music: "avatar"].musicText), membership: membership)
@@ -276,12 +284,13 @@ public actor MusicAccountSessionService {
             _ = try database.transactionSync { db in
                 let persisted = try Self.read(db, platform: platform)
                 guard persisted.generation == baseline.generation, persisted.scope == baseline.scope else { throw SQLiteStorageError.conflict }
-                try db.execute("UPDATE music_accounts SET profile_display_name=?,profile_avatar=? WHERE platform=?", [.text(profile.nickname), .optional(profile.avatarURL?.absoluteString), .text(platform.rawValue)])
+                try db.execute("UPDATE music_accounts SET validated_at_ms=?,profile_display_name=?,profile_avatar=? WHERE platform=?", [.epochMillis(Date()), .text(profile.nickname), .optional(profile.avatarURL?.absoluteString), .text(platform.rawValue)])
             }
             try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: membership)
             let updated = try snapshot(platform: platform)
             for observer in observersDetails.values { observer.yield(updated) }
         } catch {
+            guard !closed else { return }
             if let expected = baseline, let current = try? snapshot(platform: platform), current.scope == expected.scope, let scope = current.scope, let userID = current.userID {
                 try? detailsStore.saveFailureCooldown(platform: platform, scope: scope, userID: userID, errorCode: String(describing: error), retryAt: Date().addingTimeInterval(6 * 3600))
             }
@@ -367,7 +376,11 @@ public actor MusicAccountSessionService {
     public func close() async throws {
         guard !closed else { return }
         closed = true
+        let pendingRefreshes = Array(backgroundRefreshes.values)
+        for task in pendingRefreshes { task.cancel() }
         for platform in MusicAccountPlatform.allCases { try await drain(platform) }
+        for task in pendingRefreshes { await task.value }
+        backgroundRefreshes.removeAll()
         for observer in observers.values { observer.finish() }
         for observer in observersDetails.values { observer.finish() }
         observersDetails.removeAll()

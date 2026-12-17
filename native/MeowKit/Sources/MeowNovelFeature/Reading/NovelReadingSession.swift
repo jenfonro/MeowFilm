@@ -553,6 +553,7 @@ public final class NovelReadingSession: ObservableObject {
     public func leave() async {
         closed = true; initialLoad = nil; operationTarget = nil; feature.web.suspend()
         await saving?.value
+        content = nil; original = nil; paidContext = nil; feature.releaseReader(self)
     }
     public func close() async {
         if let closeTask { await closeTask.value; return }

@@ -938,7 +938,8 @@ extension FilmPlaybackModel {
             if resolveAction == "direct" { request["mode"] = .string("direct") }
             else if request["mode"] == nil { request["mode"] = .string("smart") }
             do {
-                let resolveTask = Task { try await transport.call("play.resolve", parameters: .object(request)) }
+                let parameters = RuntimeValue.object(request)
+                let resolveTask = Task { [transport] in try await transport.call("play.resolve", parameters: parameters) }
                 let value = try await resolveTask.value
                 try Task.checkCancellation()
                 guard self.allocatedSessionID == sessionID,

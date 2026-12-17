@@ -235,7 +235,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         guard isPageActive else { return }
         renderedBackdropData = data
-        runPageTask(key: "backdropDecode") { [weak self] in
+        runObservationTask(key: "backdropDecode") { [weak self] in
             let decoded = await Task.detached(priority: .userInitiated) {
                 ArtworkImageDecoder.decode(data, maxPixelSize: 2_048, requireCompleteContainer: false)
             }.value

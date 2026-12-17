@@ -707,18 +707,24 @@ public final class FilmSettingsRepository: @unchecked Sendable {
             let allowed = Set(PanProvider.all.first { $0.id == provider }!.credentialFields)
             let entry = accounts[provider.rawValue] ?? nil
             for (field, value) in [(PanCredentialField.cookie, entry?.cookie), (.username, entry?.username), (.authorization, entry?.authorization)] {
-                if allowed.contains(field), let value, value.contains("\r") || value.contains("\n") {
+                if allowed.contains(field), let value, value.utf8.contains(10) || value.utf8.contains(13) {
                     throw FilmSettingsStorageError.invalidPanCredentials
                 }
             }
-            let cookie: String? = if allowed.contains(.cookie), let c = entry?.cookie, !FilmInputWhitespace.trim(c).isEmpty,
-                !c.utf8.contains(0), !c.utf8.contains(10), !c.utf8.contains(13) { c } else { nil }
-            let username: String? = if allowed.contains(.username), let u = entry?.username, !FilmInputWhitespace.trim(u).isEmpty,
-                !u.utf8.contains(0), !u.utf8.contains(10), !u.utf8.contains(13) { u } else { nil }
+            let cookie: String? = if allowed.contains(.cookie), let c = entry?.cookie, !c.utf8.contains(0) {
+                let trimmed = FilmInputWhitespace.trim(c)
+                trimmed.isEmpty ? nil : trimmed
+            } else { nil }
+            let username: String? = if allowed.contains(.username), let u = entry?.username, !u.utf8.contains(0) {
+                let trimmed = FilmInputWhitespace.trim(u)
+                trimmed.isEmpty ? nil : trimmed
+            } else { nil }
             let password: String? = if allowed.contains(.password), let p = entry?.password, !p.isEmpty,
                 !p.utf8.contains(0) { p } else { nil }
-            let authorization: String? = if allowed.contains(.authorization), let a = entry?.authorization, !FilmInputWhitespace.trim(a).isEmpty,
-                !a.utf8.contains(0), !a.utf8.contains(10), !a.utf8.contains(13) { a } else { nil }
+            let authorization: String? = if allowed.contains(.authorization), let a = entry?.authorization, !a.utf8.contains(0) {
+                let trimmed = FilmInputWhitespace.trim(a)
+                trimmed.isEmpty ? nil : trimmed
+            } else { nil }
             let refreshedAtMs: Int64? = if allowed.contains(.refreshedAt), let r = entry?.refreshedAtMs,
                 (0...9_007_199_254_740_991).contains(r) { r } else { nil }
             let expected = try await readPanRevisions(provider: provider.rawValue)

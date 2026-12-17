@@ -121,9 +121,9 @@ import Combine
     }
     public func cancel() {
         loadTask = nil; resetTask = nil
-        writeAuthorization?.revoke(); writeAuthorization = nil
-        completionTask?.cancel(); completionTask = nil
-        syncTask?.cancel(); syncTask = nil; busy = false
+        writeAuthorization = nil
+        completionTask = nil
+        syncTask = nil; busy = false
         syncID = nil
     }
     private func current() -> Bool { isActive && !Task.isCancelled }
@@ -240,6 +240,6 @@ import Combine
             if !Task.isCancelled, current(), let refreshed = try? await service.librarySyncState(), current() { state = refreshed }
         }
     }
-    deinit { writeAuthorization?.revoke(); completionTask?.cancel(); eventTask?.cancel() }
+    deinit { eventTask?.cancel() }
 }
 #endif

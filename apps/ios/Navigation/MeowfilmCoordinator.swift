@@ -519,11 +519,9 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func activateFilmPage(_ page: UIViewController) {
-        let previous = filmNavigation
         let model = (page as? any FilmPlaybackPage)?.filmPlaybackModel
         filmNavigation = Task { [weak self, weak page] in
             guard let self else { return }
-            await previous?.value
             guard !Task.isCancelled, self.navigation.topViewController === page else { return }
             do {
                 if let model {
