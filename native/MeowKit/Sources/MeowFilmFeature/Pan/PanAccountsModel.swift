@@ -30,6 +30,7 @@ public final class PanAccountsModel: ObservableObject {
     private var loadID: UUID?
     private var active = false
     private var loading: Task<Void, Never>?
+    private var loaded = false
 
     public init(service: PanAccountService) { self.service = service }
 
@@ -37,11 +38,9 @@ public final class PanAccountsModel: ObservableObject {
     /// wait for retired online operations nor validate credentials upstream.
     public func start() {
         active = true
-        loading?.cancel()
-        loading = nil
         notice = nil
         providers = service.providers()
-        guard loading == nil else { return }
+        guard !loaded, loading == nil else { publish(); return }
         let id = UUID()
         loadID = id
         loading = Task { [weak self, service] in
@@ -50,26 +49,31 @@ public final class PanAccountsModel: ObservableObject {
                 guard let self else { return }
                 guard active && !Task.isCancelled else { return }
                 accounts = Dictionary(uniqueKeysWithValues: current.map { ($0.provider, $0) })
+                loaded = true
             } catch {
                 guard let self else { return }
                 guard active && !Task.isCancelled else { return }
                 accounts.removeAll()
+                loaded = true
                 if !panCancelled(error) { notice = PanAccountNotice(error) }
             }
             guard let self, active && !Task.isCancelled else { return }
             if self.loadID == id { self.loading = nil; self.loadID = nil }
             self.publish()
         }
-        publish()
     }
 
-    public func close() {
+    public func close() async {
         active = false
         loading?.cancel()
-        loading = nil
         for (provider, operation) in pending where operation == .refresh { operations[provider]?.cancel() }
         closeLogin()
-        closing = accountOperations.drainAll()
+        let load = loading
+        loading = nil
+        let drain = accountOperations.drainAll()
+        await load?.value
+        await drain?.value
+        await closing?.value
         publish()
     }
 

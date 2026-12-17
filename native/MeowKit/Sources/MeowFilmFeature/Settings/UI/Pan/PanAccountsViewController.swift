@@ -69,9 +69,9 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
 
     public override func pageDidBecomeVisible() { model.start(); showNotice() }
     public override func pageDidBecomeHidden() {
-        if loginCard == nil { model.close() }
+        closeLogin()
     }
-    public override func pageDidBecomeInactive() { closeLogin(); model.close() }
+    public override func pageDidBecomeInactive() { closeLogin() }
     public override func applyTheme() {
         super.applyTheme()
         reconfigureVisibleCells()

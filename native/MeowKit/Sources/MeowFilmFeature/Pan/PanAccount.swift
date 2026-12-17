@@ -55,7 +55,8 @@ public struct PanProvider: Equatable, Sendable, Identifiable {
         }
         var fields = RuntimeObject()
         for field in credentialFields {
-            let text = draft[field.rawValue] ?? ""
+            let raw = draft[field.rawValue] ?? ""
+            let text = field == .password ? raw : raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }
             if field.isNumber {
                 guard let number = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),

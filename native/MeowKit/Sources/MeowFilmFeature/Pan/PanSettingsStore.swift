@@ -149,7 +149,7 @@ actor PanSettingsStore {
         let allowed = PanProvider.all.first { $0.id == provider }!.credentialFields
         let fields = allowed.compactMap { field -> String? in
             guard let val = fieldValue(record, field) else { return nil }
-            if let text = val.stringValue { return text.isEmpty ? nil : field.rawValue }
+            if let text = val.stringValue { return (field == .password ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)).isEmpty ? nil : field.rawValue }
             return (val.panInteger ?? 0) > 0 ? field.rawValue : nil
         }.sorted()
         return PanAccount(provider: provider, revision: record?.accountRevision ?? 0,
