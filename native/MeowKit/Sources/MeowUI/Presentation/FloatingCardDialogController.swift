@@ -291,7 +291,8 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         PageViewController.reconcileWindowModalCoverage(from: presentingViewController)
         if !didNotifyClose, (isBeingDismissed || presentingViewController == nil) {
             didNotifyClose = true
-            cancelDialogTasks()
+            taskScope.retireAll()
+            taskScope.cancelAllCancellable()
             dialogWillClose()
         }
     }
@@ -337,21 +338,14 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         }
     }
 
-    public func cancelDialogTask(key: String) {
-        taskScope.cancel(key: key)
-    }
-
-    public func cancelDialogTasks() {
-        taskScope.cancelAll()
-    }
-
     public func hasActiveDialogTask(key: String) -> Bool {
         taskScope.hasActiveTask(key: key)
     }
 
     nonisolated deinit {
         MainActor.assumeIsolated {
-            taskScope.cancelAll()
+            taskScope.retireAll()
+            taskScope.cancelAllCancellable()
         }
     }
 

@@ -185,7 +185,7 @@ open class ManagementDialog: FloatingCardDialogController {
         if hasActiveDialogTask(key: "submit") {
             cancelling = true
             cancelButton.isEnabled = false
-            cancelDialogTask(key: "submit")
+
             return
         }
         didResolve = true
