@@ -76,6 +76,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       options.push({
         id: result.id,
         kind: isManual ? 'manual' : 'site',
+        ...(isManual ? {} : { sourceKey: result.source.key, detailId: result.source.detailId }),
         label,
         subtitle: text(result.remark),
         state: result.state,
@@ -199,6 +200,16 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         sourceLabel: formatSourceLabel(active.candidate),
         quality: formatQualityBadge(active.candidate.quality),
         provider: providerFamily(active.candidate.panProvider) ?? null,
+        siteLabel: (() => {
+          const source = active.candidate.source || {};
+          const siteName = text(source.name) || text(source.key);
+          const result = session.candidates.results.find(r => r.source?.key === source.key && r.source?.detailId === active.candidate.detailId);
+          const title = text(result?.rawTitle || result?.title);
+          return siteName && title ? `${siteName}-${title}` : siteName || title;
+        })(),
+        lineLabel: text(active.candidate.lineLabel) || text(active.candidate.flag),
+        path: (() => { const parts = String(active.candidate.path || '').split(/[\\/]+/).filter(Boolean); parts.pop(); return parts.length ? `/${parts.join('/')}` : ''; })(),
+        fileName: (() => { const value = text(active.candidate.rawName) || text(active.candidate.fileName) || text(active.candidate.name) || ''; const parts = value.split(/[\\/]+/).filter(Boolean); return parts.at(-1) || ''; })(),
       } : null,
     };
   }

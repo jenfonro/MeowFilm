@@ -144,9 +144,16 @@ public struct FilmSourceSnapshot: Equatable, Sendable {
     }
 }
 
-public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError {
+public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError, MeowContracts.CancellationErrorRepresentable {
     public let code: String
     public let message: String
     public init(code: String, message: String? = nil) { self.code = code; self.message = message ?? code }
     public var errorDescription: String? { message }
+    public var isCancellationError: Bool { code == "CANCELLED" }
+    public static func localizedMessage(for error: Error) -> String {
+        if let e = error as? FilmSourceError, e.message != e.code { return e.message }
+        let code = (error as? FilmSourceError)?.code ?? ""
+        let map = ["CANCELLED": "操作已取消", "TIMEOUT": "请求超时", "HOST_UNAVAILABLE": "本地运行器不可用", "NETWORK_ERROR": "网络连接失败", "AUTH_FAILED": "认证失败", "STORAGE_CONFLICT": "本地数据已被其他操作修改"]
+        return map[code] ?? (error as NSError).localizedDescription
+    }
 }

@@ -72,10 +72,10 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `targetId/keyword/stage/error/errorStage/reportError/noSources` | 作品归属、业务阶段、播放错误及其反馈阶段、观看上报错误与来源可用性 |
 | `entryResolution/initializationError/metadataError` | 入口解析状态、业务初始化错误与元数据读取错误 |
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
-| `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择 |
+| `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
 | `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/current` |
-| `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`；无活跃播放时为 null |
+| `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider/siteLabel/lineLabel/path/fileName`；无活跃播放时为 null |
 
 snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`play.resolve` 响应才携带播放包和 sourceInfo，会话 service 附当前 snapshot。原生媒体首帧、缓冲、暂停与关闭由客户端 owner 管理，不上报媒体 lease 或 decoder attempt ID。
 

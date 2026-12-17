@@ -392,7 +392,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.identity.requestedEpisode = requestedEpisode;
       existing.browsing.userBrowsedSource = false;
       if (existing.playback.current) {
-        existing.playback.position = existing.playback.current.position;
         existing.playback.resumePosition = existing.playback.position;
         if (existing.playback.current.candidate?.fileIdentity) existing.playback.resumeCandidateId = existing.playback.current.candidate.id;
       }
