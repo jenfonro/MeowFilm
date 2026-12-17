@@ -29,28 +29,38 @@ public actor MusicLibrarySyncEngine {
         try checkpoint(selections: selections, phase: .pulling, issues: [])
         for selection in selections {
             try authorization.check()
-            let account = try await adapter.accountSessions.acquireSession(platform: selection.platform)
-            guard let accountID = account.userID, let accountScope = account.scope else { throw MusicServiceError.authRequired }
-            try bindAccount(account, accountID: accountID, accountScope: accountScope)
-            var snapshot = try await adapter.read(account, kinds: selection.kinds, authorization: authorization)
-            try authorization.check()
-            guard snapshot.accountID == accountID else { throw MusicServiceError.targetChanged }
-            snapshot = try adopt(snapshot)
-            accounts[selection.platform] = account
-            snapshots[selection.platform] = snapshot
-            let fences = try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).fences.filter { $0.platform == selection.platform } }
-            for fence in fences {
-                guard fence.accountID == accountID, fence.scope == accountScope else { throw MusicServiceError.targetChanged }
-                if try confirm(fence, snapshot: snapshot) { continue }
-                issues.append(.init(platform: selection.platform, collectionID: fence.localID, code: "unconfirmed"))
+            do {
+                let account = try await adapter.accountSessions.acquireSession(platform: selection.platform)
+                guard let accountID = account.userID, let accountScope = account.scope else { throw MusicServiceError.authRequired }
+                try bindAccount(account, accountID: accountID, accountScope: accountScope)
+                var snapshot = try await adapter.read(account, kinds: selection.kinds, authorization: authorization)
+                try authorization.check()
+                guard snapshot.accountID == accountID else { throw MusicServiceError.targetChanged }
+                snapshot = try adopt(snapshot)
+                accounts[selection.platform] = account
+                snapshots[selection.platform] = snapshot
+                let fences = try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).fences.filter { $0.platform == selection.platform } }
+                for fence in fences {
+                    guard fence.accountID == accountID, fence.scope == accountScope else { throw MusicServiceError.targetChanged }
+                    if try confirm(fence, snapshot: snapshot) { continue }
+                    issues.append(.init(platform: selection.platform, collectionID: fence.localID, code: "unconfirmed"))
+                }
+            } catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure == .cancelled || failure == .closed { throw error }
+                let code = failure.isAuthenticationFailure ? "authRequired"
+                    : failure == .targetChanged ? "accountChanged"
+                    : failure == .verificationRequired ? "verificationRequired" : "failed"
+                issues.append(.init(platform: selection.platform, code: code))
             }
         }
+        let readySelections = selections.filter { accounts[$0.platform] != nil && snapshots[$0.platform] != nil }
         guard !issues.contains(where: { $0.code == "unconfirmed" }) else {
             try checkpoint(selections: selections, phase: .blocked, issues: issues)
             return .init(selections: selections, phase: .blocked, pending: try pendingCount(),
                 unresolvedFences: try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).fences.count }, issues: issues)
         }
-        for selection in selections {
+        for selection in readySelections {
             try authorization.check()
             let account = accounts[selection.platform]!
             let snapshot = snapshots[selection.platform]!
@@ -59,42 +69,51 @@ public actor MusicLibrarySyncEngine {
                 return .init(selections: selections, phase: .blocked, pending: try pendingCount(), issues: issues)
             }
         }
-        for selection in selections {
+        for selection in readySelections {
             try authorization.check()
             let account = accounts[selection.platform]!
             var snapshot = snapshots[selection.platform]!
             try checkpoint(selections: selections, phase: .pushing, issues: issues)
-            let ids = try dataDatabase.readSync { db in
-                try db.query("SELECT collection_id FROM music_collections WHERE scope=? ORDER BY position", [.text(scope)]) { try $0.text(0) }
-            }
-            for id in ids {
-                let candidates = try dataDatabase.readSync { db in try MusicCollectionsStore.collection(db, scope: scope, id: id)?.order ?? [] }
-                for songID in candidates {
-                    try authorization.check()
-                    let song = try songs.readSongSync(songID)
-                    if !song.sources.contains(where: { $0.platform == account.platform.rawValue }) {
-                        _ = try await matcher.discover(song, platforms: [.init(accountPlatform: account.platform)])
-                    }
+            do {
+                let ids = try dataDatabase.readSync { db in
+                    try db.query("SELECT collection_id FROM music_collections WHERE scope=? ORDER BY position", [.text(scope)]) { try $0.text(0) }
                 }
-                var actions = Set<String>()
-                while let next = try mutation(id: id, account: account, selection: selection, snapshot: snapshot, issues: &issues) {
-                    try authorization.check()
-                    let actionKey = MusicWireCodec.canonicalStrings([next.action.rawValue, next.collectionID ?? "", next.name ?? ""] + next.members.map(\.nativeID))
-                    guard actions.insert(actionKey).inserted else { throw MusicServiceError.upstreamFailed }
-                    let revision = try dataDatabase.readSync { try MusicCollectionsStore.collection($0, scope: scope, id: id)?.revision } ?? 0
-                    let fence = try makeFence(next, localID: id, localRevision: revision, account: account, snapshot: snapshot)
-                    let settled = try await dispatch(fence, account: account, snapshot: &snapshot, kinds: selection.kinds, authorization: authorization)
-                    if !settled {
-                        issues.append(.init(platform: selection.platform, collectionID: id, code: "unconfirmed"))
-                        break
+                for id in ids {
+                    let candidates = try dataDatabase.readSync { db in try MusicCollectionsStore.collection(db, scope: scope, id: id)?.order ?? [] }
+                    for songID in candidates {
+                        try authorization.check()
+                        let song = try songs.readSongSync(songID)
+                        if !song.sources.contains(where: { $0.platform == account.platform.rawValue }) {
+                            _ = try await matcher.discover(song, platforms: [.init(accountPlatform: account.platform)])
+                        }
                     }
+                    var actions = Set<String>()
+                    while let next = try mutation(id: id, account: account, selection: selection, snapshot: snapshot, issues: &issues) {
+                        try authorization.check()
+                        let actionKey = MusicWireCodec.canonicalStrings([next.action.rawValue, next.collectionID ?? "", next.name ?? ""] + next.members.map(\.nativeID))
+                        guard actions.insert(actionKey).inserted else { throw MusicServiceError.upstreamFailed }
+                        let revision = try dataDatabase.readSync { try MusicCollectionsStore.collection($0, scope: scope, id: id)?.revision } ?? 0
+                        let fence = try makeFence(next, localID: id, localRevision: revision, account: account, snapshot: snapshot)
+                        let settled = try await dispatch(fence, account: account, snapshot: &snapshot, kinds: selection.kinds, authorization: authorization)
+                        if !settled {
+                            issues.append(.init(platform: selection.platform, collectionID: id, code: "unconfirmed"))
+                            break
+                        }
+                    }
+                    if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { break }
                 }
-                if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { break }
+                if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { continue }
+                if selection.playlists { try await syncSubscriptions(account, snapshot: &snapshot, authorization: authorization, issues: &issues) }
+                try acknowledge(selection, snapshot: snapshot)
+                snapshots[selection.platform] = snapshot
+            } catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure == .cancelled || failure == .closed { throw error }
+                let code = failure.isAuthenticationFailure ? "authRequired"
+                    : failure == .targetChanged ? "accountChanged"
+                    : failure == .verificationRequired ? "verificationRequired" : "failed"
+                issues.append(.init(platform: selection.platform, code: code))
             }
-            if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { continue }
-            if selection.playlists { try await syncSubscriptions(account, snapshot: &snapshot, authorization: authorization, issues: &issues) }
-            try acknowledge(selection, snapshot: snapshot)
-            snapshots[selection.platform] = snapshot
         }
         let unresolved = try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).fences.count }
         let phase: MusicLibrarySyncState.Phase = unresolved > 0 ? .blocked : issues.isEmpty ? .synced : .partial
