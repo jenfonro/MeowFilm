@@ -30,7 +30,6 @@ public final class FilmSettingsModel: ObservableObject {
     public func start(loadError: String? = nil) {
         if observation != nil, self.loadError == nil, rulesError == nil, sourcesError == nil { return }
         if self.loadError != nil || rulesError != nil || sourcesError != nil {
-            loading?.cancel(); loading = nil
             observation?.cancel(); observation = nil
         }
         self.loadError = loadError
@@ -66,10 +65,15 @@ public final class FilmSettingsModel: ObservableObject {
             }
         }
     }
-    public func close() {
+    public func close() async {
+        let load = loading
+        let observe = observation
+        loading = nil; observation = nil
+        observe?.cancel()
         pan.close()
-        loading?.cancel(); loading = nil
-        observation?.cancel(); observation = nil
+        await load?.value
+        await observe?.value
+        await pan.closing?.value
     }
     public func reloadAfterImport() async throws {
         try await rules.service.initialize()
