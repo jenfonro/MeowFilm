@@ -468,12 +468,17 @@ open class PageViewController: UIViewController {
                 try await operation()
             } catch is CancellationError {
             } catch {
-                if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
+                if Task.isCancelled || Self.isCancellationError(error) { return }
                 guard let self else { return }
                 let message = mapError?(error) ?? error.localizedDescription
                 self.enqueueError(message, retry: retry)
             }
         }
+    }
+
+    public static func isCancellationError(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled ||
+            (error as? any CancellationErrorRepresentable)?.isCancellationError == true
     }
 
     public func cancelPageTask(key: String) {
@@ -538,7 +543,9 @@ open class PageViewController: UIViewController {
     static func reconcileWindowModalCoverage(from source: UIViewController?) {
         guard let source else { return }
         var targets: [PageViewController] = []
+        var visited = Set<ObjectIdentifier>()
         func collect(_ vc: UIViewController) {
+            guard visited.insert(ObjectIdentifier(vc)).inserted else { return }
             if let page = vc as? PageViewController {
                 targets.append(page)
             }
@@ -546,11 +553,13 @@ open class PageViewController: UIViewController {
                 if let top = nav.topViewController {
                     collect(top)
                 }
+                if let presented = nav.presentedViewController, !presented.isBeingDismissed { collect(presented) }
                 return
             }
             for child in vc.children {
                 collect(child)
             }
+            if let presented = vc.presentedViewController, !presented.isBeingDismissed { collect(presented) }
         }
         collect(source)
         guard !targets.isEmpty else { return }
