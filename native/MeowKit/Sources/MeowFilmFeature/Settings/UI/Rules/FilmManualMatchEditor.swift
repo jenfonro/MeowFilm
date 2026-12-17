@@ -177,7 +177,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
         do {
             let value = try item()
             let owner = self.owner
-            performMutation(retry: { [weak self] in self?.save() }) {
+            performMutation {
                 try await owner.saveManual(value)
             }
         } catch { enqueueError(error.localizedDescription) }
@@ -188,14 +188,13 @@ final class FilmManualMatchEditor: SettingsListViewController {
         presentPageConfirmation(title: "删除人工匹配", message: original?.name, confirmTitle: "确认", destructive: true) { [weak self] in
             guard let self, task == nil else { return }
             let owner = self.owner, id = self.id
-            self.performMutation(retry: { [weak self] in self?.remove() }) {
+            self.performMutation {
                 try await owner.removeManual(id: id)
             }
         }
     }
 
-    private func performMutation(retry: @escaping @MainActor () -> Void,
-                                 operation: @escaping @MainActor () async throws -> Void) {
+    private func performMutation(operation: @escaping @MainActor () async throws -> Void) {
         task = Task { [weak self] in
             defer { self?.task = nil; self?.update() }
             do {
@@ -204,7 +203,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
                     self.navigationController?.popViewController(animated: true)
                 }
             } catch {
-                self?.enqueueError(error.localizedDescription, retry: retry)
+                self?.enqueueError(error.localizedDescription)
             }
         }
         update()

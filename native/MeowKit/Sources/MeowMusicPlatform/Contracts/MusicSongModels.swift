@@ -32,6 +32,7 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
     case scriptDownloadFailed = "SCRIPT_DOWNLOAD_FAILED"
     case scriptFailed = "SCRIPT_FAILED", scriptRuntimeUnavailable = "SCRIPT_RUNTIME_UNAVAILABLE"
     case scriptCleanupFailed = "SCRIPT_CLEANUP_FAILED"
+    case runtimeConnectionFailed = "RUNTIME_CONNECTION_FAILED", runtimeLaunchFailed = "RUNTIME_LAUNCH_FAILED"
 
     public var errorDescription: String? {
         switch self {
@@ -74,6 +75,8 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
         case .scriptFailed: return "音源脚本运行失败"
         case .scriptRuntimeUnavailable: return "音源运行环境不可用"
         case .scriptCleanupFailed: return "音源运行资源未能完全释放"
+        case .runtimeConnectionFailed: return "本地运行器连接中断"
+        case .runtimeLaunchFailed: return "本地运行器启动失败"
         default: return "请求未完成（\(rawValue)）"
         }
     }
@@ -91,11 +94,13 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
             case .cancelled: return .cancelled
             case .timeout: return .timeout
             case .closed: return .closed
+            case .connectionFailed: return .runtimeConnectionFailed
             case .invalidRequest: return .invalidRequest
             case .invalidResponse: return .invalidResponse
             case .remote(let code): return MusicServiceError(rawValue: code) ?? .unavailable
             }
         }
+        if error is RuntimeLaunchError { return .runtimeLaunchFailed }
         if let error = error as? SQLiteStorageError {
             switch error {
             case .conflict: return .staleRevision

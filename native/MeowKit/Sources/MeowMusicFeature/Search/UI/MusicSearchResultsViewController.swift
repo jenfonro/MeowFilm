@@ -537,10 +537,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 platform: $0.platform.title, diagnosticID: $0.diagnosticID) }.joined(separator: "；")
             let request = results.query
             if force { clearErrorSource(sourceKey) }
-            syncErrorSource(sourceKey, message: message, token: "\(request)|\(message)", retry: { [weak self] in
-                guard let self, self.results.isCurrentQuery(request) else { return }
-                self.results.retry(section == 0 ? .songs : .playlists)
-            })
+            syncErrorSource(sourceKey, message: message, token: "\(request)|\(message)")
             return
         }
     }

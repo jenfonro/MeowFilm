@@ -121,6 +121,9 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     func installNoticeBanner(in window: UIWindow) {
         guard noticeBanner.window !== window else { return }
         noticeBanner.translatesAutoresizingMaskIntoConstraints = false
+        noticeBanner.onPreparePresentationLayout = { [weak window] in
+            window?.layoutIfNeeded()
+        }
         window.addSubview(noticeBanner)
         NSLayoutConstraint.activate([
             noticeBanner.topAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: 8),
@@ -129,6 +132,8 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
             noticeBanner.trailingAnchor.constraint(lessThanOrEqualTo: window.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             noticeBanner.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
         ])
+        let availableWidth = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
+        noticeBanner.updatePreferredMaxLayoutWidth(availableContainerWidth: availableWidth)
         noticeBanner.applyTheme(theme)
     }
 
@@ -164,6 +169,10 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         ]
         CATransaction.commit()
         if let sidebar { view.bringSubviewToFront(sidebar) }
+        if let window = view.window {
+            let availableWidth = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
+            noticeBanner.updatePreferredMaxLayoutWidth(availableContainerWidth: availableWidth)
+        }
     }
 
     private func handleKeyboardFrameChange(_ screenEndFrame: CGRect) {

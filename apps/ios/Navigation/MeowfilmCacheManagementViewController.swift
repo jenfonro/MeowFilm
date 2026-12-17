@@ -113,7 +113,6 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         let assembly = self.assembly
         runPageTask(
             key: "cache",
-            retry: { [weak self] in self?.saveImageCacheLimitMb(mb) },
             onFinally: { [weak self] in self?.render() }
         ) { [weak self] in
             try await assembly.cachePreferences.saveImageCacheLimitMb(mb)
@@ -132,7 +131,6 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         let assembly = self.assembly
         runPageTask(
             key: "cache",
-            retry: { [weak self] in self?.clearImageCaches() },
             onFinally: { [weak self] in self?.render() }
         ) { [weak self] in
             try await assembly.clearAllImageCaches()
@@ -151,7 +149,6 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         let assembly = self.assembly
         runPageTask(
             key: "cache",
-            retry: { [weak self] in self?.clearMusicCaches() },
             onFinally: { [weak self] in self?.render() }
         ) { [weak self] in
             try await assembly.clearAllMusicCaches()
@@ -164,7 +161,6 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         guard !owner.busy, !hasActivePageTask(key: "cache") else { return }
         runPageTask(
             key: "cache",
-            retry: { [weak self] in self?.clearFilmMetadataCache(scope, owner: owner) },
             onFinally: { [weak self] in self?.render() }
         ) { [weak self] in
             try await owner.clearMetadataCache(scope)

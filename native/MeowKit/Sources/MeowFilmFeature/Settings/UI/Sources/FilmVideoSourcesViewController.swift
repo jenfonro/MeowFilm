@@ -103,10 +103,6 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
         var completedCount = 0
         runPageTask(
             key: "detect",
-            retry: { [weak self] in
-                guard let self, self.isPageActive, self.isPageVisible else { return }
-                self.detect(Array(keys.dropFirst(completedCount)))
-            },
             onFinally: { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.detecting = false
@@ -220,7 +216,6 @@ final class FilmVideoDetailController: FilmSourcePageController {
         detecting = true; render()
         runPageTask(
             key: "detect",
-            retry: { [weak self] in self?.detect() },
             onFinally: { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.detecting = false

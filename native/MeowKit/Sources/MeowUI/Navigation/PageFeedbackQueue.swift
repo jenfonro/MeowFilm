@@ -5,20 +5,17 @@ public struct PageNoticeItem {
     public let key: String
     public let text: String
     public let persistent: Bool
-    public let retry: (@MainActor () -> Void)?
     public let acknowledged: (@MainActor () -> Void)?
 
     public init(
         key: String,
         text: String,
         persistent: Bool = false,
-        retry: (@MainActor () -> Void)? = nil,
         acknowledged: (@MainActor () -> Void)? = nil
     ) {
         self.key = key
         self.text = text
         self.persistent = persistent
-        self.retry = retry
         self.acknowledged = acknowledged
     }
 }
@@ -37,20 +34,12 @@ final class PageFeedbackQueue {
     func enqueueError(
         _ message: String?,
         key: String? = nil,
-        sourceKey: String? = nil,
-        retry: (@MainActor () -> Void)? = nil,
         acknowledged: (@MainActor () -> Void)? = nil,
         presenter: PageViewController
     ) {
         guard let text = message?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
               let host = presenter.noticeHost else { return }
-        let wrappedRetry: (@MainActor () -> Void)? = retry.map { action in
-            { [weak self] in
-                if let sourceKey { self?.presentedErrorSources.removeValue(forKey: sourceKey) }
-                action()
-            }
-        }
-        host.enqueueNotice(PageNoticeItem(key: key ?? "e:\(text)", text: text, retry: wrappedRetry, acknowledged: acknowledged))
+        host.enqueueNotice(PageNoticeItem(key: key ?? "e:\(text)", text: text, acknowledged: acknowledged))
     }
 
     func enqueueNotice(
@@ -76,7 +65,6 @@ final class PageFeedbackQueue {
         _ sourceKey: String,
         message: String?,
         token: AnyHashable?,
-        retry: (@MainActor () -> Void)?,
         acknowledged: (@MainActor () -> Void)?,
         presenter: PageViewController
     ) {
@@ -88,7 +76,7 @@ final class PageFeedbackQueue {
         let resolvedToken = token ?? AnyHashable(message)
         guard presentedErrorSources[sourceKey] != resolvedToken else { return }
         presentedErrorSources[sourceKey] = resolvedToken
-        enqueueError(message, key: "source:\(sourceKey)", sourceKey: sourceKey, retry: retry, acknowledged: acknowledged, presenter: presenter)
+        enqueueError(message, key: "source:\(sourceKey)", acknowledged: acknowledged, presenter: presenter)
     }
 
     func clearErrorSource(_ sourceKey: String) { presentedErrorSources.removeValue(forKey: sourceKey) }
@@ -98,13 +86,21 @@ final class PageFeedbackQueue {
 /// Permanent top-center non-blocking slide-down notice overlay slot owned by the root container.
 @MainActor
 public final class PageNoticeBannerView: UIView, PageThemeable {
+    private static let maxBannerWidth: CGFloat = 420
+    private static let outerHorizontalInset: CGFloat = 16
+    private static let innerHorizontalInset: CGFloat = 14
+    private static let rowSpacing: CGFloat = 10
+    private static let closeButtonSize: CGFloat = 20
+
+    public var onPreparePresentationLayout: (() -> Void)?
+
     private let label = UILabel()
-    private let retryButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
     private var queue: [PageNoticeItem] = []
     private var current: PageNoticeItem?
     private var dismissTask: Task<Void, Never>?
     private var currentTheme: PageTheme?
+    private var availableContainerWidth: CGFloat = 0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -123,35 +119,33 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         label.font = .systemFont(ofSize: 14)
         label.numberOfLines = 2
         label.lineBreakMode = .byTruncatingTail
+        label.lineBreakStrategy = []
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.setContentHuggingPriority(.required, for: .horizontal)
 
-        var cfg = UIButton.Configuration.plain()
-        cfg.title = "重试"
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 4)
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-            var a = $0; a.font = .systemFont(ofSize: 14); return a
-        }
-        retryButton.configuration = cfg
-        retryButton.accessibilityIdentifier = "page.notice.retry"
-        retryButton.setContentHuggingPriority(.required, for: .horizontal)
-        retryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        retryButton.addAction(UIAction { [weak self] _ in self?.settle(runRetry: true) }, for: .touchUpInside)
-        closeButton.setImage(UIImage(systemName: "xmark")?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)), for: .normal)
+        closeButton.setImage(
+            UIImage(systemName: "xmark")?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)),
+            for: .normal
+        )
         closeButton.accessibilityLabel = "关闭"
         closeButton.accessibilityIdentifier = "page.notice.close"
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.setContentHuggingPriority(.required, for: .horizontal)
         closeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        closeButton.addAction(UIAction { [weak self] _ in self?.settle(runRetry: false) }, for: .touchUpInside)
+        closeButton.addAction(UIAction { [weak self] _ in self?.settle() }, for: .touchUpInside)
 
-        let row = UIStackView(arrangedSubviews: [label, retryButton, closeButton])
+        let row = UIStackView(arrangedSubviews: [label, closeButton])
         row.alignment = .center
-        row.spacing = 10
+        row.spacing = Self.rowSpacing
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
+            closeButton.widthAnchor.constraint(equalToConstant: Self.closeButtonSize),
+            closeButton.heightAnchor.constraint(equalToConstant: Self.closeButtonSize),
             row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.innerHorizontalInset),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.innerHorizontalInset),
         ])
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissTapped)))
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (banner: PageNoticeBannerView, _) in
@@ -166,11 +160,48 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        updatePreferredMaxLayoutWidth()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updatePreferredMaxLayoutWidth()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updatePreferredMaxLayoutWidth()
+    }
+
+    public func updatePreferredMaxLayoutWidth(availableContainerWidth width: CGFloat? = nil) {
+        if let width, width > 0 {
+            availableContainerWidth = width
+        }
+        let hostWidth: CGFloat
+        if availableContainerWidth > 0 {
+            hostWidth = availableContainerWidth
+        } else if let host = superview {
+            hostWidth = host.bounds.width - host.safeAreaInsets.left - host.safeAreaInsets.right
+        } else if let window {
+            hostWidth = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
+        } else {
+            return
+        }
+        guard hostWidth > 0 else { return }
+        let bannerMaxWidth = min(Self.maxBannerWidth, max(0, hostWidth - Self.outerHorizontalInset * 2))
+        let chromeWidth = Self.innerHorizontalInset * 2 + Self.rowSpacing + Self.closeButtonSize
+        let nextMaxLabelWidth = max(0, bannerMaxWidth - chromeWidth)
+        if abs(label.preferredMaxLayoutWidth - nextMaxLabelWidth) > 0.5 {
+            label.preferredMaxLayoutWidth = nextMaxLabelWidth
+            label.invalidateIntrinsicContentSize()
+            invalidateIntrinsicContentSize()
+        }
+    }
+
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, bounds.contains(point) else { return nil }
-        if !retryButton.isHidden, retryButton.bounds.insetBy(dx: -6, dy: -8).contains(convert(point, to: retryButton)) {
-            return retryButton
-        }
         if closeButton.bounds.insetBy(dx: -8, dy: -8).contains(convert(point, to: closeButton)) { return closeButton }
         return self
     }
@@ -181,7 +212,6 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         backgroundColor = UIColor(s.surface)
         layer.borderColor = UIColor(s.border).cgColor
         label.textColor = UIColor(s.ink)
-        retryButton.configuration?.baseForegroundColor = UIColor(s.accent)
         closeButton.tintColor = UIColor(s.muted)
     }
 
@@ -206,11 +236,11 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     public func clearNotice(key: String) {
         queue.removeAll { $0.key == key }
         if current?.key == key {
-            settle(runRetry: false)
+            settle()
         }
     }
 
-    @objc private func dismissTapped() { settle(runRetry: false) }
+    @objc private func dismissTapped() { settle() }
 
     private func presentNext() {
         guard current == nil, !queue.isEmpty, superview != nil else {
@@ -224,12 +254,22 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     private func present(_ item: PageNoticeItem) {
         dismissTask?.cancel()
         dismissTask = nil
+        let wasHidden = isHidden || alpha < 0.01
         current = item
-        label.text = item.text
-        accessibilityLabel = item.text
-        retryButton.isHidden = item.retry == nil
-        isHidden = false
-        superview?.bringSubviewToFront(self)
+        UIView.performWithoutAnimation {
+            updatePreferredMaxLayoutWidth()
+            label.text = item.text
+            label.invalidateIntrinsicContentSize()
+            invalidateIntrinsicContentSize()
+            accessibilityLabel = item.text
+            isHidden = false
+            superview?.bringSubviewToFront(self)
+            if wasHidden {
+                alpha = 0
+                transform = CGAffineTransform(translationX: 0, y: -20)
+            }
+            onPreparePresentationLayout?()
+        }
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22,
                        delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.alpha = 1
@@ -237,19 +277,19 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         }
         if !item.persistent {
             dismissTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(item.retry == nil ? 2.4 : 3.6))
+                try? await Task.sleep(for: .seconds(2.4))
                 guard !Task.isCancelled else { return }
-                self?.settle(runRetry: false)
+                self?.settle()
             }
         }
     }
 
-    private func settle(runRetry: Bool) {
+    private func settle() {
         guard let item = current else { return }
         dismissTask?.cancel()
         dismissTask = nil
         current = nil
-        let callback = runRetry ? item.retry : item.acknowledged
+        let callback = item.acknowledged
         if !queue.isEmpty {
             callback?()
             presentNext()

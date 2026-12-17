@@ -127,7 +127,7 @@ final class FilmPlaybackLibraryController: SettingsListViewController {
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !hasActivePageTask(key: "run") else { return }
-        runPageTask(key: "run", retry: { [weak self] in self?.run(action) }) { [weak self] in
+        runPageTask(key: "run") { [weak self] in
             try await action()
             self?.update()
         }

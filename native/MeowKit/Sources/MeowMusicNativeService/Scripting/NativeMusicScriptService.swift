@@ -37,7 +37,9 @@ private extension RuntimeValue {
 public actor NativeMusicScriptService {
     private let connect: @Sendable () async throws -> RuntimeHTTPClient
     private var connection: RuntimeHTTPClient?
+    private var connecting: Task<RuntimeHTTPClient, Error>?
     private var starting: Task<Void, Error>?
+    private var started = false
     private var closing: Task<Void, Error>?
     private var closed = false
     private var onRemoved: (@Sendable (String) async throws -> Void)?
@@ -51,14 +53,23 @@ public actor NativeMusicScriptService {
         connect = connection
     }
 
-    /// App assembly starts the borrower explicitly. A failed start is final;
-    /// management and playback never launch or retry the shared runtime.
+    /// App assembly starts the borrower explicitly; subsequent calls automatically
+    /// re-borrow a live connection after runtime loopback rebind or recovery.
     public func start() {
-        guard starting == nil, !closed else { return }
+        guard !started, !closed else { return }
+        started = true
         starting = Task {
+            _ = try await ensureConnection()
+        }
+    }
+
+    private func ensureConnection() async throws -> RuntimeHTTPClient {
+        guard !closed else { throw MusicServiceError.closed }
+        if let connection, !connection.isClosed { return connection }
+        connection = nil
+        if let connecting { return try await connecting.value }
+        let task = Task {
             let value = try await connect()
-            // Retain the borrowed connection; its executor belongs to RuntimeSession.
-            connection = value
             try Task.checkCancellation()
             let description = try await value.describe()
             guard description.scriptField("protocol") == .string("runtime.http.v1"),
@@ -70,7 +81,14 @@ public actor NativeMusicScriptService {
                   }) else {
                 throw MusicServiceError.scriptRuntimeUnavailable
             }
+            return value
         }
+        connecting = task
+        defer { connecting = nil }
+        let value = try await task.value
+        guard !closed else { throw MusicServiceError.closed }
+        connection = value
+        return value
     }
 
     /// Retires this borrower and drains its local work. RuntimeSession owns
@@ -115,15 +133,13 @@ public actor NativeMusicScriptService {
 
     private func transport() async throws -> MusicScriptTransport {
         try Task.checkCancellation()
-        guard let starting else { throw MusicServiceError.scriptRuntimeUnavailable }
-        do { try await starting.value }
-        catch {
-            try Task.checkCancellation()
-            throw MusicServiceError.scriptRuntimeUnavailable
-        }
+        guard started, !closed else { throw MusicServiceError.scriptRuntimeUnavailable }
+        if let starting { _ = await starting.result }
         try Task.checkCancellation()
-        guard let connection, !connection.isClosed else { throw MusicServiceError.scriptRuntimeUnavailable }
-        return MusicScriptTransport(connection: connection)
+        let live = try await ensureConnection()
+        try Task.checkCancellation()
+        guard !live.isClosed else { throw MusicServiceError.closed }
+        return MusicScriptTransport(connection: live)
     }
 
     private func call(_ operation: String, _ parameters: RuntimeObject = [:]) async throws -> RuntimeValue {
@@ -338,7 +354,8 @@ public actor NativeMusicScriptService {
             switch error {
             case .cancelled: return .cancelled
             case .timeout: return .timeout
-            case .closed: return .scriptRuntimeUnavailable
+            case .closed: return .closed
+            case .connectionFailed: return .runtimeConnectionFailed
             case .invalidRequest: return .invalidRequest
             case .invalidResponse: return .invalidResponse
             case .remote(let code):
@@ -348,7 +365,7 @@ public actor NativeMusicScriptService {
                 case "TIMEOUT": return .timeout
                 case "CANCELLED": return .cancelled
                 case "STALE_SOURCE", "SOURCE_NOT_FOUND", "SOURCE_DISABLED", "CAPABILITY_UNAVAILABLE": return .sourceUnavailable
-                case "CLOSED": return .scriptRuntimeUnavailable
+                case "CLOSED": return .closed
                 case "SCRIPT_CLEANUP": return .scriptCleanupFailed
                 case "CORRUPT_STORAGE": return .corruptStorage
                 case "STORAGE_ERROR": return .storageFailed
@@ -366,6 +383,7 @@ public actor NativeMusicScriptService {
                 }
             }
         }
+        if error is RuntimeLaunchError { return .runtimeLaunchFailed }
         return .scriptFailed
     }
 }

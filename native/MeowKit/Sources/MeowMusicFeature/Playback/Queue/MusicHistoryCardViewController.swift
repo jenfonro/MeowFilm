@@ -273,11 +273,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         table.backgroundView = emptyLabel.text == nil ? nil : emptyLabel
         view.setNeedsLayout()
         guard isSelectedPage?() == true else { return }
-        let expected = identity
-        syncErrorSource("read", message: error, token: identity.id, retry: { [weak self] in
-            guard let self, self.identity == expected else { return }
-            self.read(force: true)
-        })
+        syncErrorSource("read", message: error, token: identity.id)
     }
 
 }

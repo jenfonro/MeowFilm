@@ -6,7 +6,18 @@ public enum FilmSearchChannelState: String, Equatable, Sendable {
     case idle, loading, completed, unavailable, failed, cancelled
 }
 
-public enum FilmSearchError: Error, Sendable { case unavailable, closed, invalidResponse }
+public enum FilmSearchError: Error, LocalizedError, Equatable, Sendable {
+    case unavailable, closed, observationClosed, invalidResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .unavailable: return "本地运行器不可用"
+        case .closed: return "本地运行器已关闭"
+        case .observationClosed: return "搜索状态连接已断开"
+        case .invalidResponse: return "搜索结果格式无效"
+        }
+    }
+}
 
 /// Normalized clean search card projected by Node `film.search`.
 public struct FilmSearchCard: Equatable, Sendable {

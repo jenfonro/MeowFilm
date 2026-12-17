@@ -458,7 +458,6 @@ open class PageViewController: UIViewController {
     /// cancelled `URLError`, routing real failures to the injected notice host.
     public func runPageTask(
         key: String? = nil,
-        retry: (@MainActor () -> Void)? = nil,
         mapError: (@MainActor (Error) -> String)? = nil,
         onFinally: (@MainActor () -> Void)? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
@@ -472,10 +471,14 @@ open class PageViewController: UIViewController {
                 if Task.isCancelled || Self.isCancellationError(error) { return }
                 guard let self else { return }
                 let message = mapError?(error) ?? error.localizedDescription
-                self.enqueueError(message, retry: retry)
+                self.enqueueError(message)
             }
         }
     }
+
+    /// Invoked when physical-device wireless-data authorization transitions to allowed
+    /// after cold start; pages may retry initial empty network-failed loads.
+    open func retryIfInitialNetworkFailed() {}
 
     public static func isCancellationError(_ error: Error) -> Bool {
         error is CancellationError || (error as? URLError)?.code == .cancelled ||
@@ -504,9 +507,9 @@ open class PageViewController: UIViewController {
 
     open weak var noticeHost: (any PageNoticeHost)?
 
-    public func enqueueError(_ message: String?, key: String? = nil, retry: (@MainActor () -> Void)? = nil,
+    public func enqueueError(_ message: String?, key: String? = nil,
                              acknowledged: (@MainActor () -> Void)? = nil) {
-        feedbackQueue.enqueueError(message, key: key, retry: retry, acknowledged: acknowledged, presenter: self)
+        feedbackQueue.enqueueError(message, key: key, acknowledged: acknowledged, presenter: self)
     }
 
     public func enqueueNotice(title: String, message: String? = nil, key: String? = nil,
@@ -519,19 +522,17 @@ open class PageViewController: UIViewController {
     }
 
     /// Reconciles a persistent state-backed error source without per-VC shadow dedup fields.
-    /// Passing `message == nil` resets the source; tapping `retry` automatically resets it too.
+    /// Passing `message == nil` resets the source.
     public func syncErrorSource(
         _ sourceKey: String,
         message: String?,
         token: AnyHashable? = nil,
-        retry: (@MainActor () -> Void)? = nil,
         acknowledged: (@MainActor () -> Void)? = nil
     ) {
         feedbackQueue.syncErrorSource(
             sourceKey,
             message: message,
             token: token,
-            retry: retry,
             acknowledged: acknowledged,
             presenter: self
         )

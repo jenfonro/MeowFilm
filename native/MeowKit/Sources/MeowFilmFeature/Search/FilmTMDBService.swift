@@ -2,6 +2,18 @@ import Foundation
 import MeowJSON
 import MeowRuntime
 
+public enum FilmMetadataSettingsError: Error, LocalizedError, Equatable, Sendable {
+    case invalidEndpoint
+    case invalidValue
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidEndpoint: return "地址格式无效，须为有效的 http/https 地址"
+        case .invalidValue: return "数据源配置项格式无效"
+        }
+    }
+}
+
 /// Native settings are independent of the borrowed runtime. Metadata image
 /// reads still use the runtime's upstream owner.
 public struct FilmTMDBService: Sendable {
@@ -47,7 +59,7 @@ public struct FilmTMDBService: Sendable {
                 record.region = FilmMetadataSettingsNormalizer.trim(try FilmMetadataSettingsNormalizer.text(v))
             }
             if let v = patch["includeAdult"] {
-                guard case .bool(let flag) = v else { throw RuntimeHTTPError.remote("INVALID_REQUEST") }
+                guard case .bool(let flag) = v else { throw FilmMetadataSettingsError.invalidValue }
                 record.includeAdult = flag
             }
             return record
@@ -66,7 +78,7 @@ enum FilmMetadataSettingsNormalizer {
     static func text(_ value: RuntimeValue) throws -> String {
         guard let text = value.filmText,
               !text.unicodeScalars.contains(where: { $0.value <= 0x1f || $0.value == 0x7f }) else {
-            throw RuntimeHTTPError.remote("INVALID_REQUEST")
+            throw FilmMetadataSettingsError.invalidValue
         }
         return text
     }
@@ -77,7 +89,7 @@ enum FilmMetadataSettingsNormalizer {
 
     static func endpoint(_ text: String, proxy: Bool) throws -> String {
         if proxy && text.isEmpty { return "" }
-        let invalid = RuntimeHTTPError.remote("INVALID_REQUEST")
+        let invalid = FilmMetadataSettingsError.invalidEndpoint
         guard text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://"),
               !text.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.value == 0xfeff }),
               !text.contains("\\"), !text.contains("#"), proxy || !text.contains("?") else { throw invalid }

@@ -8,8 +8,18 @@ public enum FilmSettingsBlock: String, CaseIterable, Sendable {
     case rules = "film.rules", preferences = "film.preferences", videoSources = "film.video-sources"
 }
 
-public enum FilmSettingsStorageError: Error, Equatable, Sendable {
+public enum FilmSettingsStorageError: Error, LocalizedError, Equatable, Sendable {
     case invalidData, conflict, corruptStorage, closed, storageFailure
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidData: return "配置数据格式无效"
+        case .conflict: return "本地配置已被其他操作修改"
+        case .corruptStorage: return "本地配置数据已损坏"
+        case .closed: return "本地配置存储已关闭"
+        case .storageFailure: return "本地配置读写失败"
+        }
+    }
 }
 
 /// Shared ECMAScript whitespace (25 code points) used by film settings normalizers.

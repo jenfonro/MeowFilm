@@ -257,15 +257,11 @@ public final class MusicSearchViewController: SearchPageViewController,
             clearErrorSource("discovery")
             return
         }
-        let targets = Set(failures.map(\.target))
         let message = failures.map { failure -> String in
             let operation = failure.target == .hot ? "热搜榜读取" : "音乐榜单读取"
             return failure.error.message(operation: operation, platform: MusicPlatformID.netease.title)
         }.joined(separator: "；")
-        syncErrorSource("discovery", message: message, retry: { [weak self] in
-            guard let self, self.isPageActive, self.isMusicTarget, !self.playback.isClosed else { return }
-            self.discoveryPage?.retry(targets)
-        })
+        syncErrorSource("discovery", message: message)
     }
 
     private func render() {

@@ -243,31 +243,17 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             ancestorPage?.syncErrorSource(
                 "film.search.session",
                 message: message,
-                token: AnyHashable(state.sessionID),
-                retry: { [weak self] in
-                    guard let self else { return }
-                    if self.session?.snapshot.hasMore == true {
-                        self.session?.loadMore()
-                    } else if let query = self.session?.snapshot.query, !query.isEmpty {
-                        self.submit(query)
-                    }
-                }
+                token: AnyHashable(state.sessionID)
             )
             return
         }
         ancestorPage?.clearErrorSource("film.search.session")
         switch state.metadataState {
         case .failed:
-            let retry: (@MainActor () -> Void)? = if state.hasMore {
-                { [weak self] in self?.session?.loadMore() }
-            } else {
-                nil
-            }
             ancestorPage?.syncErrorSource(
                 "film.search.metadata",
                 message: "TMDB 请求失败",
-                token: AnyHashable("\(state.sessionID.uuidString):failed"),
-                retry: retry
+                token: AnyHashable("\(state.sessionID.uuidString):failed")
             )
         default:
             ancestorPage?.clearErrorSource("film.search.metadata")
@@ -283,8 +269,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         return nil
     }
 
-    private func presentError(_ message: String, retry: (@MainActor () -> Void)? = nil) {
-        ancestorPage?.enqueueError(message, retry: retry)
+    private func presentError(_ message: String) {
+        ancestorPage?.enqueueError(message)
     }
 
     private func makeLayout() -> UICollectionViewLayout {

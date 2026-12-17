@@ -29,12 +29,16 @@ public struct CatScriptTransport: Sendable {
             case .cancelled: throw CancellationError()
             case .timeout: throw FilmSourceError(code: "TIMEOUT")
             case .closed: throw FilmSourceError(code: "HOST_CLOSED")
+            case .connectionFailed(let code):
+                throw FilmSourceError(code: "RUNTIME_CONNECTION_FAILED", message: "本地运行器连接中断（错误码 \(code)）")
             case .invalidRequest: throw FilmSourceError(code: "INVALID_ARGUMENT")
             case .invalidResponse: throw FilmSourceError(code: "INVALID_RESPONSE")
             case .remote(let code):
                 if code == "CANCELLED" { throw CancellationError() }
                 throw FilmSourceError(code: code)
             }
+        } catch let error as RuntimeLaunchError {
+            throw FilmSourceError(code: "RUNTIME_LAUNCH_FAILED", message: error.localizedDescription)
         }
     }
 }

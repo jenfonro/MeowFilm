@@ -100,7 +100,6 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
         busy = true; render()
         runPageTask(
             key: "readFile",
-            retry: { [weak self] in self?.chooseFile() },
             onFinally: { [weak self] in
                 guard let self else { return }
                 self.busy = false
@@ -129,8 +128,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
     func save() {
         guard !busy else { return }
         if importing || isUpdatingLocal, file == nil {
-            enqueueError(FilmScriptFileSnapshot.FileError.scriptRequired.localizedDescription,
-                         retry: { [weak self] in self?.chooseFile() })
+            enqueueError(FilmScriptFileSnapshot.FileError.scriptRequired.localizedDescription)
             return
         }
         commit()
@@ -156,7 +154,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
             } catch {
                 busy = false; render()
                 if error is CancellationError || (error as? CancellationErrorRepresentable)?.isCancellationError == true || (error as? FilmSourceError)?.code == "CANCELLED" { return }
-                enqueueError(error.localizedDescription, retry: { [weak self] in self?.save() })
+                enqueueError(error.localizedDescription)
             }
         }
     }

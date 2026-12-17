@@ -228,6 +228,7 @@ export async function startRuntimeOnChannel(stream, {
     return Object.freeze({
       get baseUrl() { return runtime.baseUrl; },
       get state() { return runtime.state; },
+      rebind: () => runtime.rebind(),
       close,
     });
   } catch (error) {

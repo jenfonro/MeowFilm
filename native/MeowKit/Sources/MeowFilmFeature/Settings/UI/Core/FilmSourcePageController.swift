@@ -60,15 +60,12 @@ final class FilmSourcePageState {
                 if let success { host?.enqueueNotice(title: success) }
             } catch {
                 snapshot = await service.snapshot; busy = false; onRender()
-                host?.enqueueError(error.localizedDescription, retry: { [weak self] in
-                    self?.perform(operation, success: success)
-                })
+                host?.enqueueError(error.localizedDescription)
             }
         }
     }
 
     func runBatch(
-        retry: (@MainActor () -> Void)? = nil,
         completed: (@MainActor () -> Void)? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
     ) {
@@ -93,7 +90,7 @@ final class FilmSourcePageState {
                 self.busy = false
                 self.onRender()
                 if !Task.isCancelled, self.host?.isPageActive == true {
-                    self.host?.enqueueError(error.localizedDescription, retry: retry)
+                    self.host?.enqueueError(error.localizedDescription)
                 }
             }
         }
@@ -103,9 +100,7 @@ final class FilmSourcePageState {
                            isPresent: @escaping @MainActor (Item, FilmSourceSnapshot) -> Bool,
                            operation: @escaping @MainActor (Item) async throws -> Void) {
         var index = 0
-        runBatch(retry: { [weak self] in
-            self?.deleteBatch(Array(items.dropFirst(index)), isPresent: isPresent, operation: operation)
-        }) { [weak self, service] in
+        runBatch { [weak self, service] in
             while index < items.count {
                 try Task.checkCancellation()
                 guard self?.host?.isPageActive == true, self?.host?.isPageVisible == true else { return }
@@ -190,11 +185,10 @@ class FilmSourceManagementController: ManagementPageViewController {
     }
 
     func runBatch(
-        retry: (@MainActor () -> Void)? = nil,
         completed: (@MainActor () -> Void)? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
     ) {
-        state.runBatch(retry: retry, completed: completed, operation)
+        state.runBatch(completed: completed, operation)
     }
 
     func deleteBatch<Item>(_ items: [Item],

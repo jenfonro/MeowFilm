@@ -272,6 +272,29 @@ export class CatRuntime {
     try { await this.gatewayPending; }
     finally { this.gatewayPending = null; }
   }
+  async rebindGateway() {
+    if (this.closed || !this.server) return;
+    if (this.gatewayPending) await this.gatewayPending;
+    if (this.closed || !this.server) return;
+    this.gatewayPending = (async () => {
+      const previous = this.server;
+      const configuredPort = this.settings?.value?.port ?? 0;
+      if (previous) {
+        this.server = null;
+        try { await this.closeOwnedServer(previous); } catch { /* Previous listener may already be defunct. */ }
+      }
+      if (this.closed) return;
+      const candidate = await this.listen(configuredPort);
+      if (this.closed) {
+        await this.closeOwnedServer(candidate).catch(() => {});
+        return;
+      }
+      this.server = candidate;
+      this.aggregatePort = candidate.address().port;
+    })();
+    try { await this.gatewayPending; }
+    finally { this.gatewayPending = null; }
+  }
   workerSession(input) {
     const candidate = new WorkerSession({
       ...input,

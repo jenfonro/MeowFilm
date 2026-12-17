@@ -226,6 +226,13 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         renderState()
     }
 
+    public override func retryIfInitialNetworkFailed() {
+        guard isPageVisible, let page, !page.loaded, !page.isLoading else { return }
+        guard page.error == .connectionFailed || page.error == .networkOffline || page.error == .timeout else { return }
+        clearErrorSource("read")
+        runPageTask { await page.retry() }
+    }
+
     public override func pageDidBecomeHidden() {
         collection.layer.removeAnimation(forKey: "music.home.refresh")
         collection.refreshControl?.endRefreshing()
@@ -561,11 +568,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         }
         let message = error.message(operation: page.errorContext,
             diagnosticID: page.errorDiagnosticID ?? section.flatMap { page.sectionDiagnosticIDs[$0.id] })
-        let request = page.actionPageID
-        syncErrorSource("read", message: message, retry: { [weak self] in
-            guard let self, page.actionPageID == request else { return }
-            self.runPageTask { await page.retry() }
-        })
+        syncErrorSource("read", message: message)
     }
 
     func configureActions() {

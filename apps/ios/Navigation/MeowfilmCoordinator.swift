@@ -105,6 +105,9 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             (self.navigation.viewControllers.first as? MeowfilmLaunchViewController)?.isLoading = false
             self.showPendingError()
         }.store(in: &observations)
+        assembly.networkAccess.accessRestored.receive(on: RunLoop.main).sink { [weak self] in
+            (self?.main?.activeContentViewController as? PageViewController)?.retryIfInitialNetworkFailed()
+        }.store(in: &observations)
         if let model = assembly.music { install(model) }
         assembly.restoreFilmPlaybackUI = { [weak self] sessionID in
             guard let self, let model = assembly.filmMediaPlayback, model.sessionID == sessionID,

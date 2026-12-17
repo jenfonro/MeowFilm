@@ -18,7 +18,8 @@ public actor MusicPlatformClient {
     public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) { connect = connection }
     private func runtime() async throws -> RuntimeHTTPClient {
         guard !closed else { throw MusicServiceError.closed }
-        if let connection { return connection }
+        if let connection, !connection.isClosed { return connection }
+        connection = nil
         if let connecting { return try await connecting.value }
         let task = Task { try await connect() }
         connecting = task
@@ -125,6 +126,7 @@ public actor MusicPlatformClient {
             switch value {
             case .cancelled: return .cancelled
             case .closed: return .closed
+            case .connectionFailed: return .runtimeConnectionFailed
             case .timeout: return .timeout
             case .invalidRequest: return .invalidRequest
             case .invalidResponse: return .invalidResponse
@@ -156,6 +158,7 @@ public actor MusicPlatformClient {
                 }
             }
         }
-        return .upstreamFailed
+        if error is RuntimeLaunchError { return .runtimeLaunchFailed }
+        return MusicServiceError.sanitized(error)
     }
 }

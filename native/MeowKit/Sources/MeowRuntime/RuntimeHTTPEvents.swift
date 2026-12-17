@@ -180,7 +180,9 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
         lock.lock()
         if failure == nil {
             if let error {
-                failure = (error as NSError).code == NSURLErrorTimedOut ? .timeout : .closed
+                let code = (error as NSError).code
+                failure = code == NSURLErrorTimedOut ? .timeout
+                    : code == NSURLErrorCancelled ? .cancelled : .connectionFailed(code)
             } else {
                 failure = !responseAccepted || (!received && after == nil) || parser.incomplete ? .invalidResponse : .closed
             }

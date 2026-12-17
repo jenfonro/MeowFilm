@@ -145,8 +145,8 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
   validateSession({ sessionId });
   if (typeof resolveRoute !== 'function' || onClose !== undefined && typeof onClose !== 'function') invalid();
   const active = new Map(), sockets = new Set();
-  let baseUrl, starting, closing, closed = false, sequence = 0, streamCleanupFailed = false;
-  const server = http.createServer({ requestTimeout: 0, keepAliveTimeout: 0 }, (request, response) => {
+  let baseUrl, starting, rebinding, closing, closed = false, sequence = 0, streamCleanupFailed = false;
+  const handleRequest = (request, response) => {
     const rawRequestId = request.headers['x-meow-request-id'];
     const requestId = typeof rawRequestId === 'string' && rawRequestId && !active.has(rawRequestId)
       ? rawRequestId : randomUUID();
@@ -227,34 +227,80 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
       } catch { send(400, failed('INVALID_REQUEST')); request.resume(); }
     };
     void handle();
+  };
+  const createListener = () => {
+    const instance = http.createServer({ requestTimeout: 0, keepAliveTimeout: 0 }, handleRequest);
+    const ownedSockets = new Set();
+    instance.on('connection', socket => {
+      sockets.add(socket);
+      ownedSockets.add(socket);
+      socket.on('error', () => socket.destroy());
+      socket.once('close', () => {
+        sockets.delete(socket);
+        ownedSockets.delete(socket);
+      });
+    });
+    instance.on('clientError', (_error, socket) => {
+      if (socket && !socket.destroyed) socket.destroy();
+    });
+    return { instance, ownedSockets };
+  };
+  const listenOnLoopback = ({ instance }) => new Promise((resolve, reject) => {
+    const failure = () => { instance.off('listening', listening); reject(new BridgeError('CLOSED')); };
+    const listening = () => {
+      instance.off('error', failure);
+      // Keep a post-listen error handler so OS socket reclamation during iOS background
+      // suspension cannot escalate into an uncaughtException and tear down the session.
+      instance.on('error', () => {});
+      resolve(`http://127.0.0.1:${instance.address().port}`);
+    };
+    instance.once('error', failure);
+    instance.once('listening', listening);
+    instance.listen(0, '127.0.0.1');
   });
-  server.on('connection', socket => {
-    sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
-  });
+  let current = createListener();
   return Object.freeze({
     get baseUrl() { return baseUrl; },
     get state() { return { closed, active: active.size }; },
     start() {
       if (closed) return Promise.reject(new BridgeError('CLOSED'));
-      return starting ??= new Promise((resolve, reject) => {
-        const failure = () => { server.off('listening', listening); reject(new BridgeError('CLOSED')); };
-        const listening = () => {
-          server.off('error', failure);
-          baseUrl = `http://127.0.0.1:${server.address().port}`;
-          resolve(baseUrl);
-        };
-        server.once('error', failure); server.once('listening', listening);
-        server.listen(0, '127.0.0.1');
+      return starting ??= listenOnLoopback(current).then(address => {
+        baseUrl = address;
+        return address;
       });
+    },
+    rebind() {
+      if (closed) return Promise.reject(new BridgeError('CLOSED'));
+      return rebinding ??= (async () => {
+        try {
+          if (starting) await starting.catch(() => {});
+          if (closed) throw new BridgeError('CLOSED');
+          const next = createListener();
+          const nextBaseUrl = await listenOnLoopback(next);
+          if (closed) {
+            for (const socket of next.ownedSockets) socket.destroy();
+            await new Promise(resolve => next.instance.close(() => resolve()));
+            throw new BridgeError('CLOSED');
+          }
+          const previous = current;
+          current = next;
+          baseUrl = nextBaseUrl;
+          for (const socket of previous.ownedSockets) socket.destroy();
+          previous.instance.close(() => {});
+          return nextBaseUrl;
+        } finally {
+          rebinding = undefined;
+        }
+      })();
     },
     close() {
       return closing ??= (async () => {
         closed = true;
         if (starting) await starting.catch(() => {});
+        if (rebinding) await rebinding.catch(() => {});
         for (const owner of active.values()) { owner.controller.abort(); owner.response.destroy(); }
         const drained = [...active.values()].map(owner => owner.promise);
-        const stopped = new Promise(resolve => server.close(() => resolve()));
+        const stopped = new Promise(resolve => current.instance.close(() => resolve()));
         for (const socket of sockets) socket.destroy();
         const results = await Promise.allSettled([stopped, ...drained]);
         try { await onClose?.(); }

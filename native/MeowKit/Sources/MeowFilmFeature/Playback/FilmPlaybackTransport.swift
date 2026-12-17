@@ -15,8 +15,9 @@ public struct FilmPlaybackTransport: Sendable {
     let borrowedProducer: @Sendable () async -> RuntimeHTTPClient?
     private let renewConnection: @Sendable () async -> Void
 
-    public init(connectionProvider: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
-        let connection = FilmPlaybackConnection(provider: connectionProvider)
+    public init(connectionProvider: @escaping @Sendable () async throws -> RuntimeHTTPClient,
+                pinConnection: Bool = true) {
+        let connection = FilmPlaybackConnection(provider: connectionProvider, pinned: pinConnection)
         renewConnection = { await connection.renew() }
         producer = { try await connection.client() }
         borrowedProducer = { await connection.currentBorrowed() }
@@ -65,18 +66,25 @@ public struct FilmPlaybackTransport: Sendable {
     }
 }
 
-/// Pins the borrowed client, including after revocation. A release or lifetime
-/// wait must never obtain a replacement epoch from the connection provider.
+/// Pins the borrowed client when `pinned == true` so stateful playback release/feedback
+/// never crosses runtime epochs; stateless callers (`pinned == false`) re-borrow after revocation.
 private actor FilmPlaybackConnection {
     private let provider: @Sendable () async throws -> RuntimeHTTPClient
+    private let pinned: Bool
     private var borrowed: RuntimeHTTPClient?
 
-    init(provider: @escaping @Sendable () async throws -> RuntimeHTTPClient) { self.provider = provider }
+    init(provider: @escaping @Sendable () async throws -> RuntimeHTTPClient, pinned: Bool) {
+        self.provider = provider
+        self.pinned = pinned
+    }
 
     func client() async throws -> RuntimeHTTPClient {
-        if let borrowed { return borrowed }
+        if let borrowed {
+            if pinned || !borrowed.isClosed { return borrowed }
+            self.borrowed = nil
+        }
         let client = try await provider()
-        if let borrowed { return borrowed }
+        if let borrowed, pinned || !borrowed.isClosed { return borrowed }
         borrowed = client
         return client
     }
@@ -95,11 +103,24 @@ extension FilmPlaybackError {
         if let error = error as? RuntimeHTTPError {
             switch error {
             case .closed: return .closed
+            case .connectionFailed: return .init(code: "RUNTIME_CONNECTION_FAILED", detail: error.localizedDescription)
             case .cancelled: return .init(code: "CANCELLED")
             case .timeout: return .init(code: "TIMEOUT")
             case .invalidRequest: return .init(code: "INVALID_REQUEST")
             case .invalidResponse: return .invalidResponse
             case .remote(let code): return .init(code: code)
+            }
+        }
+        if let error = error as? RuntimeLaunchError {
+            return .init(code: "RUNTIME_LAUNCH_FAILED", detail: error.localizedDescription)
+        }
+        if let error = error as? FilmSettingsStorageError {
+            switch error {
+            case .invalidData: return .init(code: "INVALID_DATA", detail: error.localizedDescription)
+            case .conflict: return .init(code: "STORAGE_CONFLICT", detail: error.localizedDescription)
+            case .corruptStorage: return .init(code: "CORRUPT_STORAGE", detail: error.localizedDescription)
+            case .closed: return .init(code: "STORAGE_CLOSED", detail: error.localizedDescription)
+            case .storageFailure: return .init(code: "STORAGE_ERROR", detail: error.localizedDescription)
             }
         }
         if let error = error as? PlaybackVideoError {
@@ -121,11 +142,15 @@ extension FilmPlaybackError {
         if let error = error as? FilmSearchError {
             switch error {
             case .closed: return .closed
+            case .observationClosed: return .init(code: "SEARCH_OBSERVATION_CLOSED")
             case .invalidResponse: return .invalidResponse
             case .unavailable: return .init(code: "HOST_UNAVAILABLE")
             }
         }
-        if let error = error as? FilmSourceError { return .init(code: error.code) }
+        if let error = error as? FilmHomeError {
+            return .init(code: "HOME_LOAD_FAILED", detail: error.localizedDescription)
+        }
+        if let error = error as? FilmSourceError { return .init(code: error.code, detail: error.errorDescription) }
         if error is CancellationError { return .init(code: "CANCELLED") }
         return .init(code: defaultCode)
     }

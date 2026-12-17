@@ -245,7 +245,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
         table.backgroundView = emptyLabel.text == nil ? nil : emptyLabel
         applyTheme()
         if admitted {
-            syncErrorSource("read", message: readError, token: occurrence, retry: { [weak self] in self?.loadMore() })
+            syncErrorSource("read", message: readError, token: occurrence)
         }
     }
 

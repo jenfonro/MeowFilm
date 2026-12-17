@@ -305,10 +305,7 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
             loadingIndicator.stopAnimating()
             collection.backgroundView = nil
         }
-        syncErrorSource("library", message: loadError, retry: { [weak self] in
-            guard let self else { return }
-            self.loadLibrary()
-        })
+        syncErrorSource("library", message: loadError)
     }
 }
 

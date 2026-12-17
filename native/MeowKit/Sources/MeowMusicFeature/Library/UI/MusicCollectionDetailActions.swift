@@ -173,12 +173,7 @@ extension MusicCollectionViewController {
             operation: page.errorContext,
             diagnosticID: page.errorDiagnosticID
         )
-        let request = page.actionPageID
-        syncErrorSource("read", message: message, retry: { [weak self, weak page] in
-            guard let self, let page, page === self.remotePage,
-                  page.actionPageID == request else { return }
-            self.runPageTask { await page.retry() }
-        })
+        syncErrorSource("read", message: message)
     }
 
     func showRemoteActionError() {

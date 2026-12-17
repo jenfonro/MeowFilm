@@ -297,11 +297,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             return
         }
         let message = error.message(operation: catalogue.errorContext, diagnosticID: catalogue.errorDiagnosticID)
-        let request = catalogue.actionPageID
-        syncErrorSource("catalogue", message: message, retry: { [weak self] in
-            guard let self, catalogue.actionPageID == request else { return }
-            self.runPageTask { await catalogue.retry() }
-        })
+        syncErrorSource("catalogue", message: message)
     }
 
     private func renderSelection() {

@@ -154,7 +154,8 @@ public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError, Cance
     public static func localizedMessage(for code: String) -> String {
         let messages = [
             "CANCELLED": "操作已取消", "TIMEOUT": "请求超时", "HOST_CLOSED": "本地运行器已关闭",
-            "HOST_UNAVAILABLE": "本地运行器不可用", "CLOSED": "操作已关闭", "SHUTTING_DOWN": "正在关闭",
+            "HOST_UNAVAILABLE": "本地运行器不可用", "RUNTIME_CONNECTION_FAILED": "本地运行器连接中断",
+            "RUNTIME_LAUNCH_FAILED": "本地运行器启动失败", "CLOSED": "操作已关闭", "SHUTTING_DOWN": "正在关闭",
             "BUSY": "操作尚未完成", "DISABLED": "功能已禁用", "NOT_FOUND": "未找到请求的内容",
             "NOT_READY": "尚未准备就绪", "INVALID_ARGUMENT": "参数无效", "INVALID_REQUEST": "请求无效",
             "INVALID_RESPONSE": "返回数据格式错误", "INVALID_SOURCE": "数据源无效",

@@ -178,20 +178,38 @@ public struct FilmCastMember: Equatable, Sendable {
 public enum FilmHomeError: Error, Equatable, Sendable, LocalizedError {
     case network
     case timeout
+    case invalidRequest
     case invalidResponse
+    case runtimeUnavailable
+    case runtimeClosed
+    case runtimeConnectionFailed(Int)
+    case runtimeLaunchFailed(String)
     case upstream(statusCode: Int)
     case runtime(code: String)
 
     public var errorDescription: String? {
         switch self {
-        case .network: return "影视数据加载失败"
+        case .network: return "影视数据网络连接失败"
         case .timeout: return "影视数据请求超时"
+        case .invalidRequest: return "影视数据请求参数无效"
         case .invalidResponse: return "影视数据格式无效"
-        case .upstream: return "影视数据源暂时不可用"
+        case .runtimeUnavailable: return "本地运行器尚未就绪"
+        case .runtimeClosed: return "本地运行器已关闭"
+        case .runtimeConnectionFailed(let code): return "本地运行器连接中断（错误码 \(code)）"
+        case .runtimeLaunchFailed(let message): return message.isEmpty ? "本地运行器启动失败" : message
+        case .upstream(let statusCode): return "影视数据源返回错误（HTTP \(statusCode)）"
         case .runtime(let code):
-            let message = FilmPlaybackError(code: code).errorDescription
-            if let message, message != code { return message }
-            return "影视数据加载失败"
+            switch code {
+            case "TIMEOUT": return "影视数据请求超时"
+            case "CLOSED", "HOST_CLOSED": return "本地运行器已关闭"
+            case "NETWORK_ERROR": return "影视数据网络连接失败"
+            case "UPSTREAM_HTTP", "UPSTREAM_ERROR": return "影视上游服务请求失败"
+            case "UPSTREAM_FORMAT", "INVALID_RESPONSE": return "影视数据格式无效"
+            case "NOT_CONFIGURED": return "尚未完成数据源配置"
+            case "AUTH_FAILED": return "数据源认证失败，请检查凭据"
+            case "WEB_INTERACTION_REQUIRED": return "需要完成网页验证，请在数据源设置中检查 Cookie 或代理后重试"
+            default: return "影视数据加载失败（\(code)）"
+            }
         }
     }
 
@@ -200,10 +218,16 @@ public enum FilmHomeError: Error, Equatable, Sendable, LocalizedError {
         if let error = error as? RuntimeHTTPError {
             switch error {
             case .timeout: return .timeout
+            case .closed: return .runtimeClosed
+            case .connectionFailed(let code): return .runtimeConnectionFailed(code)
+            case .invalidRequest: return .invalidRequest
             case .invalidResponse: return .invalidResponse
             case .remote(let code): return .runtime(code: code)
-            default: return .network
+            case .cancelled: return .runtime(code: "CANCELLED")
             }
+        }
+        if let error = error as? RuntimeLaunchError {
+            return .runtimeLaunchFailed(error.localizedDescription)
         }
         if (error as? URLError)?.code == .timedOut { return .timeout }
         return .network

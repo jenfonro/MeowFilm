@@ -27,6 +27,11 @@ public final class FilmHistoryModel: ObservableObject {
         reload()
     }
 
+    public func runtimeDidBecomeAvailable() {
+        guard !closed, (error != nil || loadedOnce), !isLoading else { return }
+        reload()
+    }
+
     public func reload() {
         guard !closed, !isLoading else { return }
         isLoading = true
@@ -48,7 +53,7 @@ public final class FilmHistoryModel: ObservableObject {
             } catch {
                 guard !Task.isCancelled, let self, !self.closed else { return }
                 self.isLoading = false
-                self.error = (error as? FilmPlaybackError) ?? FilmPlaybackError(code: "LIBRARY_UPDATE_FAILED")
+                self.error = FilmPlaybackError.from(error, defaultCode: "HISTORY_LOAD_FAILED")
                 DebugRuntime.logError(.filmPlayback, sub: "history.model", event: "reload.failed", error: error)
             }
         }
@@ -84,7 +89,7 @@ public final class FilmHistoryModel: ObservableObject {
             } catch {
                 guard !Task.isCancelled, let self, !self.closed else { return }
                 self.isLoading = false
-                self.error = (error as? FilmPlaybackError) ?? FilmPlaybackError(code: "LIBRARY_UPDATE_FAILED")
+                self.error = FilmPlaybackError.from(error, defaultCode: "HISTORY_LOAD_FAILED")
                 DebugRuntime.logError(.filmPlayback, sub: "history.model", event: "loadMore.failed", error: error)
             }
         }
