@@ -23,7 +23,8 @@ extension MusicPublicBrowseViewModel {
             return .init(page: page, consumed: page.consumed, homeSource: source)
         case .discovery(let destination):
             let page = try await catalog.publicDiscovery(destination, cursor: cursor)
-            return .init(page: page, consumed: page.consumed)
+            let source = destination == .channels ? try await preferences.homeSourceSelection() : nil
+            return .init(page: page, consumed: page.consumed, homeSource: source)
         }
     }
 

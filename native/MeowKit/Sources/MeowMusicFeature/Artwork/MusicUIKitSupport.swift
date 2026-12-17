@@ -125,11 +125,11 @@ final class MusicArtworkView: ArtworkView {
 
     func load(_ track: MusicSong, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
-        sharedImages?.unregisterFailed(self)
         if representedSongID == track.songID, inputURL == track.coverURL {
             loadSelected(requestedURL, songID: track.songID)
             return
         }
+        sharedImages?.unregisterFailed(self)
         representedSongID = track.songID; inputURL = track.coverURL; requestedURL = track.coverURL
         selectionOriginURL = track.coverURL
         attempted.removeAll()
@@ -137,6 +137,7 @@ final class MusicArtworkView: ArtworkView {
     }
     func load(_ url: URL?, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
+        if representedSongID == nil, inputURL == url { return }
         sharedImages?.unregisterFailed(self)
         representedSongID = nil; inputURL = url; requestedURL = url; selectionOriginURL = url; attempted.removeAll()
         super.load(url)

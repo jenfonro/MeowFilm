@@ -36,6 +36,8 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     private var isPaging = false
     private var observingHome = false
     private var pendingChannel: MusicPublicBrowseChannel?
+    private var needsSelectionRefresh = false
+    private var observedAccounts: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
     private weak var channelPicker: MusicChannelsPickerViewController?
     private lazy var pickerSheet = FixedSheetTransition(edge: .top) { [weak self] viewport in
         let safeTop = self?.view.window?.safeAreaInsets.top ?? 0
@@ -72,6 +74,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         catalogue = .init(catalog: catalog, songs: songs, accounts: accounts,
             preferences: preferences, request: .discovery(.channels))
         super.init(appearance: appearance, themeProvider: themeProvider)
+        observedAccounts = accounts.snapshots
     }
 
     public override func viewDidLoad() {
@@ -113,6 +116,9 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             observeDistinct(catalogue.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
         }
         observeDistinct(selection.$channel.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderSelection() }
+        observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] values in
+            guard let self else { return }; for platform in MusicAccountPlatform.allCases where observedAccounts[platform] != values[platform] { invalidatePages { $0.platform == platform }; catalogue?.invalidateAccount(platform) }; observedAccounts = values; renderCatalogue()
+        }
     }
 
     public func configurePrimaryHeader(
@@ -144,6 +150,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     public override func pageDidBecomeVisible() { activateCatalogue(); renderCatalogueState() }
     public override func pageDidBecomeHidden() {
         isPaging = false
+        if needsSelectionRefresh { needsSelectionRefresh = false; renderSelection() }
         pendingChannel = nil
         catalogue?.setDisplayVisible(false)
         loadingSkeleton.setDisplayVisible(false)
@@ -240,6 +247,12 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             channels.insert(selected, at: 0)
         }
         if isViewLoaded { renderSelection(); renderCatalogueState() }
+    }
+
+    private func invalidatePages(where predicate: (MusicPublicBrowseChannel) -> Bool) {
+        let ids = channels.filter(predicate).map(\.identity)
+        if isPaging { needsSelectionRefresh = true; return }
+        for id in ids { if let page = pages.removeValue(forKey: id) { PageViewController.invalidatePages(in: page) } }
     }
 
     private var pickerEmptyTitle: String {

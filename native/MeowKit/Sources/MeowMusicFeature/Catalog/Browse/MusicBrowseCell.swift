@@ -39,6 +39,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private var playbackLoading: PlaybackLoading?
     private var displayVisible = true
     private(set) var itemID = ""
+    deinit { paletteTask?.cancel() }
     var bannerTrailingInset: CGFloat = 14 {
         didSet {
             guard oldValue != bannerTrailingInset else { return }
@@ -113,6 +114,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        paletteTask?.cancel()
         paletteTask = nil
 
         resetPressFeedback()
@@ -319,7 +321,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private func loadArtwork(_ url: URL?) {
         if representedArtworkURL != url {
             representedArtworkURL = url
-                paletteTask = nil
+                paletteTask?.cancel(); paletteTask = nil
             if let key = url?.absoluteString, let cached = artworkImages?.effects.cachedBrowsePalette(for: key) {
                 featurePalette = cached
             } else {
@@ -332,11 +334,12 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
             var song = track
             song.coverURL = url
             artwork.load(song, images: artworkImages)
-        } else { artwork.load(url, images: artworkImages) }
+        } else { artwork.load(url, displayIdentity: itemID.isEmpty ? nil : itemID, images: artworkImages) }
         if let image = artwork.image { applyFeatureColor(from: image) }
     }
 
     private func applyFeatureColor(from image: UIImage) {
+        paletteTask?.cancel(); paletteTask = nil
         guard style == .featureRail || style == .artistUpdates else { return }
         guard let artworkImages else { return }
         let key = representedArtworkURL?.absoluteString ?? String(ObjectIdentifier(image).hashValue)

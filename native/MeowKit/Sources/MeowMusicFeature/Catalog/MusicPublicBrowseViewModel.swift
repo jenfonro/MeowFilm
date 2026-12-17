@@ -151,6 +151,8 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         let dependency: MusicAccountPlatform?
         switch request {
         case .accountRecommendation(let value, _, _), .discovery(.daily(let value)): dependency = value
+        case .discovery(.home), .discovery(.channels): dependency = displayedHomeSource
+        case .discovery(.channel(let channel, _)): dependency = MusicAccountPlatform(rawValue: channel.platform.rawValue)
         case .homeAction(.songCollection, _): dependency = nil
         case .homeAction: dependency = .netease
         default: dependency = nil

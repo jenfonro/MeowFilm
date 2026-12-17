@@ -208,6 +208,7 @@ import Combine
         } catch {
             guard current(), syncID == id else { return }
             self.error = MusicServiceError.sanitized(error).errorDescription
+            if !Task.isCancelled, current(), let refreshed = try? await service.librarySyncState(), current() { state = refreshed }
         }
     }
     private func finishAutomatic(_ task: Task<MusicLibrarySyncState, Error>, own: Int?, id: UUID,
@@ -242,6 +243,7 @@ import Combine
         } catch {
             guard current(), syncID == id else { return }
             self.error = failure ?? MusicServiceError.sanitized(error).errorDescription
+            if !Task.isCancelled, current(), let refreshed = try? await service.librarySyncState(), current() { state = refreshed }
         }
     }
     deinit { writeAuthorization?.revoke(); syncTask?.cancel(); completionTask?.cancel(); eventTask?.cancel() }
