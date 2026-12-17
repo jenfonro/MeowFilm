@@ -69,7 +69,8 @@ public final class MusicPreferencesService: Sendable {
         return AsyncStream { continuation in
             changeObservers.withLock { $0[id] = continuation }
             continuation.onTermination = { [weak self] _ in
-                self?.changeObservers.withLock { $0.removeValue(forKey: id) }
+                guard let self else { return }
+                self.changeObservers.withLock { $0.removeValue(forKey: id) }
             }
         }
     }

@@ -19,12 +19,16 @@ public final class MusicExclusionService: Sendable {
         let id = UUID()
         return AsyncStream { continuation in
             changeObservers.withLock { $0[id] = continuation }
-            continuation.onTermination = { [changeObservers] _ in changeObservers.withLock { $0[id] = nil } }
+            continuation.onTermination = { [weak self] _ in
+                guard let self else { return }
+                self.changeObservers.withLock { $0.removeValue(forKey: id) }
+            }
         }
     }
 
     private func publishChange() {
-        changeObservers.withLock { observers in for observer in observers.values { observer.yield(()) } }
+        let active = changeObservers.withLock { Array($0.values) }
+        for observer in active { observer.yield(()) }
     }
 
     public func sourceExclusions() async throws -> [MusicSourceExclusion] {
