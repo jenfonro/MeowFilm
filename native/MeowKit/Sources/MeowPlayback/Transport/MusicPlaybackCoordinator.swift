@@ -47,6 +47,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     @Published public private(set) var lastError: Error?
     @Published public private(set) var preferredRate: Double = 1
     @Published public private(set) var volume: Double = 1
+    @Published public private(set) var activeAudioStreamInfo: AudioMeasuredStreamInfo?
 
     public let progressSubject = CurrentValueSubject<PlaybackProgress, Never>(PlaybackProgress())
     public var currentPosition: Double { progressSubject.value.position }
@@ -317,6 +318,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         guard core.state.accepts(token) else { throw NativePlaybackError.preparationFailed }
         prepared.committed = true
         activeMedia = prepared.media
+        activeAudioStreamInfo = prepared.measuredStreamInfo
         let needsAudioAdmission = prepared.replacing == nil
         prepared.media.onFailure = { [weak self, weak media = prepared.media] error in
             guard let self, let media, self.activeMedia === media, self.core.activeToken == token else { return }
@@ -388,6 +390,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         core.owners.updateContext(core.state.commandContext)
         discardAllPreparedReplacements()
         tearDownActiveMedia(deactivateAudio: true)
+        activeAudioStreamInfo = nil
         if let stoppedAttempt {
             Task { [ownership = core.ownership] in
                 await ownership.releaseOwnership(attempt: stoppedAttempt, deactivateAudio: true)
@@ -467,6 +470,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
 
     public func close() async throws {
         isClosed = true
+        activeAudioStreamInfo = nil
         let attempt = core.state.attempt
         core.activeToken = nil
         preparationTask?.cancel(); preparationTask = nil
@@ -495,6 +499,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         guard activeMedia === media, core.activeToken == token else { return }
         await session.setVolume(Float(controlsVolume))
         let info = media.information
+        activeAudioStreamInfo = info?.measured
         let pos: Double
         if let initialPosition {
             pos = initialPosition
@@ -537,8 +542,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
 
     private func handleAudioEvent(_ event: AudioPlaybackSession.StateEvent, media: PlaybackAudioMedia, token: UUID) {
         switch event {
-        case .prepared:
-            break
+        case .prepared(let info):
+            if activeMedia === media, core.activeToken == token { activeAudioStreamInfo = info.measured }
         case .playing(let rate):
             isOutputPlaying = true
             actualRate = rate
@@ -555,6 +560,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             }
             publish()
         case .ended(let position):
+            activeAudioStreamInfo = nil
             isOutputPlaying = false; actualRate = 0
             media.updateObservedPosition(position)
             guard core.state.outstandingSeek == nil, core.state.end(generation: token) else { return }
@@ -626,6 +632,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private func handleFailure(_ error: Error, token: UUID) {
         guard core.activeToken == token else { return }
         isOutputPlaying = false; actualRate = 0
+        activeAudioStreamInfo = nil
         failedReplacementAutoplay = core.state.wantsPlayback
         core.state.fail(error, generation: token)
         if let attempt = core.state.attempt {
@@ -646,6 +653,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         preparationTask?.cancel(); preparationTask = nil
         seekTask?.cancel(); seekTask = nil
         isOutputPlaying = false; actualRate = 0
+        activeAudioStreamInfo = nil
         await driver.detach()
         if let media = activeMedia {
             activeMedia = nil
@@ -658,6 +666,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         preparationTask?.cancel(); preparationTask = nil
         seekTask?.cancel(); seekTask = nil
         isOutputPlaying = false; actualRate = 0
+        activeAudioStreamInfo = nil
         let media = activeMedia
         activeMedia = nil
         Task { [driver] in
