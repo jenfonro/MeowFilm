@@ -209,36 +209,42 @@ public actor MusicRecommendationService {
         }
     }
     private func fetchBeforeInstall(kind: Kind, seed: MusicSong, ids: [String], fromHome: Bool,
-                                    account: MusicAccountSnapshot, state: MusicQueueState) async throws -> [MusicSong] {
+                                    account: MusicAccountSnapshot, state: MusicQueueState) async throws -> (page: MusicSongPage, songs: [MusicSong]) {
         let page: MusicSongPage
         switch kind {
         case .fm(let action):
-            let unplayIDs = active ? try state.entries.compactMap { try nativeID(songs.readSongSync($0.songID)) } : []
             page = try await accountSessions.perform(account: account) {
-                try await platformCatalog.fm(action, unplaySongIDs: unplayIDs)
+                try await platformCatalog.fm(action, unplaySongIDs: [])
             }
         case .similar(let provider):
             let request: MusicSimilarModeRequest
             switch provider {
             case .heartbeat:
-                let last = active ? try state.entries.last.map { try songs.readSongSync($0.songID) }.flatMap(nativeID) : nil
-                request = .heartbeat(lastID: last ?? nativeID(seed), fromHome: fromHome, context: heartbeatContext)
+                request = .heartbeat(lastID: nativeID(seed), fromHome: fromHome, context: nil)
             case .songRoaming: request = .songRoaming(sourceIDs: ids)
             case .artistRoaming: request = .artistRoaming(sourceIDs: ids)
             case .queueRecommendations:
                 guard let id = nativeID(seed) else { throw MusicServiceError.sourceUnavailable }
-                request = .songRecommendations(seedID: id, offset: offset)
+                request = .songRecommendations(seedID: id, offset: 0)
             }
             page = try await accountSessions.perform(account: account) {
                 try await platformCatalog.similarMode(request)
             }
         }
-        try await accountSessions.check(account)
         let adopted = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
         let known = try state.entries.map { try songs.readSongSync($0.songID) }
         let result = unique(adopted, excluding: known)
         guard !result.isEmpty else { throw MusicServiceError.contentUnavailable }
-        return result
+        return (page, result)
+    }
+    private func apply(_ page: MusicSongPage, songs rows: [MusicSong]) {
+        offset = page.offset ?? 0
+        metadata = Dictionary(page.recommendations.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        heartbeatContext = page.heartbeatContext
+        exhausted = page.hasMore == false
+        candidates = rows
+        status = .ready
+        publish()
     }
     private func unique(_ incoming: [MusicSong], excluding existing: [MusicSong]) -> [MusicSong] {
         var known = existing
@@ -270,13 +276,13 @@ public actor MusicRecommendationService {
         let before = try await queue.state()
         let account = try await accountSessions.acquireSession(platform: .netease, authenticated: false)
         let kind = Kind.fm(action)
-        let rows = try await fetchBeforeInstall(kind: kind, seed: .init(), ids: [], fromHome: true,
+        let fetched = try await fetchBeforeInstall(kind: kind, seed: .init(), ids: [], fromHome: true,
             account: account, state: before)
         try ensureLoopMode()
         let value = try await install(kind: kind, seed: .init(), entry: nil, ids: [], fromHome: true, account: account)
-        candidates = rows
+        apply(fetched.page, songs: fetched.songs)
         try await check(value)
-        let result = try await queue.replace(songs: rows, context: .init(sourceTitle: "私人 FM", sourceType: "fm",
+        let result = try await queue.replace(songs: fetched.songs, context: .init(sourceTitle: "私人 FM", sourceType: "fm",
             platform: "wy", remoteSession: value.id.uuidString.lowercased()), expectedRevision: before.revision, intent: intent)
         try preferences.saveFMSelectionSync(action, scope: fmScope(value.account))
         try retainProofs(result, session: value, addedIDs: Set(result.entries.map(\.id)))
@@ -335,13 +341,13 @@ public actor MusicRecommendationService {
         let kind = Kind.similar(provider)
         let authenticated = provider == .heartbeat || provider == .queueRecommendations
         let account = try await accountSessions.acquireSession(platform: .netease, authenticated: authenticated)
-        let rows = try await fetchBeforeInstall(kind: kind, seed: seed, ids: ids, fromHome: fromHome,
+        let fetched = try await fetchBeforeInstall(kind: kind, seed: seed, ids: ids, fromHome: fromHome,
             account: account, state: state)
         try ensureLoopMode()
         let value = try await install(kind: kind, seed: seed,
             entry: start == .heartbeat ? nil : current?.id, ids: ids, fromHome: fromHome, account: account)
         returnQueue = provider == .heartbeat || provider == .queueRecommendations ? checkpoint : nil
-        candidates = rows
+        apply(fetched.page, songs: fetched.songs)
         return try await enterSimilarMode()
     }
     public func previewSimilarMode() async throws -> MusicSimilarModeSnapshot? {
