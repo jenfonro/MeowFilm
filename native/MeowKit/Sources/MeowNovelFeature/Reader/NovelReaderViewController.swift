@@ -103,7 +103,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             let ratio = Double(progress.value)
             if settings.mode == .scroll {
                 scroll.setContentOffset(CGPoint(x: 0, y: CGFloat(ratio) * max(0, scroll.contentSize.height - scroll.bounds.height)), animated: false)
-                commitScrollAnchor()
             } else { showPage(Int((ratio * Double(max(0, pages.count - 1))).rounded()), animated: false) }
         }, for: .valueChanged)
         for event in [UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel] { progress.addAction(UIAction { [weak self] _ in self?.commitScrollAnchor() }, for: event) }
@@ -197,7 +196,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let chapterKey = session.book.installationId + "\n" + (session.anchor?.chapterUrl ?? "")
         let changed = renderedContent != content || renderedChapter != chapterKey
         let relayout = changed || renderedSettings != settings || renderedSize != scroll.bounds.size || override != nil
-        let anchor = override ?? (settings.mode == .scroll ? currentAnchor() ?? session.anchor : session.anchor ?? currentAnchor())
+        let anchor = override ?? (changed ? session.anchor : (settings.mode == .scroll ? currentAnchor() ?? session.anchor : session.anchor ?? currentAnchor()))
         if changed { cancelImages(); images.removeAll(); imageSizes.removeAll(); imageFailures.removeAll() }
         renderedContent = content; renderedChapter = chapterKey; renderedSettings = settings
         if relayout { layoutContent(preserving: anchor) }

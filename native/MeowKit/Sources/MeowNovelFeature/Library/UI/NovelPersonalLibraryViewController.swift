@@ -69,9 +69,8 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
 
     public override func didRequestRefresh() {
         let feature = self.feature
-        runPageTask(key: "novel.library.reload", onFinally: { [weak self] in self?.collectionRefreshEnd() }) {
+        runPageTask(key: "novel.library.reload", onFinally: { [weak self] in self?.render() }) {
             try await feature.reloadLocal()
-            self.render()
         }
     }
 
@@ -106,12 +105,8 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
             onConfirm: { [weak self] in
                 guard let self else { return }
                 let feature = self.feature
-                self.runPageTask { [weak self] in
-                    do {
-                        try await feature.clearHistory()
-                    } catch {
-                        self?.enqueueError(error.localizedDescription)
-                    }
+                self.runPageTask {
+                    try await feature.clearHistory()
                 }
             }
         )
