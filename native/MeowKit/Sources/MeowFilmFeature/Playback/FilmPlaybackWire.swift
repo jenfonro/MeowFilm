@@ -700,7 +700,7 @@ public struct FilmPlayResolution: Sendable {
 }
 
 /// Sensitive input: consumed by the native media owner, never ordinary presentation.
-public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError {
+public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, CancellationErrorRepresentable {
     public let code: String
     public init(code: String) { self.code = code }
     public var isCancellationError: Bool { code == "CANCELLED" || code == "MEDIA_CANCELLED" }

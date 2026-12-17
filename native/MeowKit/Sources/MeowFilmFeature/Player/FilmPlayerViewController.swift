@@ -20,18 +20,21 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     public func debugSetPanel(_ panel: String, open: Bool?) -> Bool {
         guard isViewLoaded else { return false }
         if open == false {
-            settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; showControls(); return true
+            settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; infoButton.isSelected = false; showControls(); return true
         }
         switch panel {
-        case "none": settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; showControls(); return true
+        case "none": settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; infoButton.isSelected = false; showControls(); return true
         case "settings":
             let wantOpen = open ?? settingsPanel.isHidden
-            settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen; infoPanel.isHidden = wantOpen
+            settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen
+            if wantOpen { infoPanel.isHidden = true; infoButton.isSelected = false }
             if wantOpen { view.layoutIfNeeded() }
             showControls(); return true
         case "info":
             let wantOpen = open ?? infoPanel.isHidden
-            infoPanel.isHidden = !wantOpen; settingsPanel.isHidden = wantOpen; settings.isSelected = false
+            infoPanel.isHidden = !wantOpen
+            if wantOpen { settingsPanel.isHidden = true; settings.isSelected = false }
+            infoButton.isSelected = wantOpen
             updateInfoPanel(); showControls(); return true
         case "pan", "quality":
             let button = panel == "pan" ? pan : quality
@@ -71,7 +74,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let change = FilmPlayerButton(type: .system), block = FilmPlayerButton(type: .system)
     private let retryMedia = FilmPlayerButton(type: .system)
     let settingsPanel = UIScrollView()
-    private let infoPanel = UIView()
+    let infoPanel = UIView()
     private let infoRows = UIStackView()
     private var displayedInfo: [(String, String)] = []
     private var videoView: UIView?
@@ -143,6 +146,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         settingsPanel.isHidden = true
         infoPanel.isHidden = true
         settings.isSelected = false
+        infoButton.isSelected = false
         openMenus.removeAll()
     }
 
@@ -254,8 +258,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(nextButton, title: "下一集", id: "next", symbol: "forward.end.fill") { [weak model] in model?.send("next") }
         configure(sound, title: "音量", id: "volume-menu", symbol: "speaker.wave.2.fill") { [weak self] in
             guard let self else { return }
-            view.layoutIfNeeded()
+            infoPanel.isHidden = true; infoButton.isSelected = false
             settingsPanel.isHidden = false; settings.isSelected = true
+            view.layoutIfNeeded()
             settingsPanel.scrollRectToVisible(volume.convert(volume.bounds, to: settingsPanel), animated: false)
         }
         let separator = UILabel()
@@ -367,7 +372,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(settings, title: "设置", id: "settings", symbol: "gearshape.fill") { [weak self] in
             guard let self else { return }
             settingsPanel.isHidden.toggle()
-            infoPanel.isHidden = !settingsPanel.isHidden
+            if !settingsPanel.isHidden { infoPanel.isHidden = true; infoButton.isSelected = false }
             settings.isSelected = !settingsPanel.isHidden
             if !settingsPanel.isHidden { view.layoutIfNeeded() }
         }
@@ -498,7 +503,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let close = UIButton(type: .system)
         close.setTitle("×", for: .normal); close.titleLabel?.font = .systemFont(ofSize: 24, weight: .regular)
         close.accessibilityLabel = "关闭"
-        close.addAction(UIAction { [weak self] _ in self?.infoPanel.isHidden = true; self?.showControls() }, for: .touchUpInside)
+        close.addAction(UIAction { [weak self] _ in
+            self?.infoPanel.isHidden = true; self?.infoButton.isSelected = false; self?.showControls()
+        }, for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [heading, UIView(), close]); header.axis = .horizontal
         infoRows.axis = .vertical; infoRows.spacing = 10
         let content = UIStackView(arrangedSubviews: [header, infoRows]); content.axis = .vertical; content.spacing = 12
@@ -611,8 +618,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         pip.isEnabled = state.pictureInPicture || playing && state.pictureInPictureAvailable
         pip.isSelected = state.pictureInPicture
         pip.accessibilityLabel = state.pictureInPicture ? "退出画中画" : "画中画"
-        previous.isEnabled = (snapshot?.player.canPrevious == true) && playing
-        nextButton.isEnabled = (snapshot?.player.canNext == true) && playing
+        previous.isEnabled = model.executionStage != nil && snapshot?.player.canPrevious == true
+        nextButton.isEnabled = model.executionStage != nil && snapshot?.player.canNext == true
         shortVideo.isSelected = snapshot?.player.shortVideo == true
         setTitle(shortVideo.isSelected ? "短视频：开" : "短视频", on: shortVideo)
         shortVideo.isEnabled = model.executionStage != nil && kind != .movie && model.playbackStatus != .unavailable
@@ -688,7 +695,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private var keepsControlsVisible: Bool {
         model.mediaState.paused || activity.isAnimating || model.mediaState.occurrenceID == nil ||
             scrubbing || panInteraction != nil || holdToken != nil ||
-            !settingsPanel.isHidden || !openMenus.isEmpty || presentedViewController != nil ||
+            hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
             model.actionError != nil || model.observationError != nil || model.snapshot?.error != nil ||
             UIAccessibility.isVoiceOverRunning
     }
@@ -702,7 +709,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func updateControls() {
         let visible = !controlsHiddenByTap && (controlsRequested || keepsControlsVisible)
-        skipChapter.isHidden = model.skipSegment == nil || !settingsPanel.isHidden
+        skipChapter.isHidden = model.skipSegment == nil || hasOpenOverlayPanel
         for overlay in [top, bottom, skipChapter] {
             overlay.alpha = visible ? 1 : 0
             overlay.isUserInteractionEnabled = visible
@@ -727,8 +734,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private func cancelAutoHide() { cancelPageTask(key: "hideControls") }
 
     @objc func toggleControls() {
-        if !settingsPanel.isHidden {
-            settingsPanel.isHidden = true; settings.isSelected = false
+        if hasOpenOverlayPanel {
+            settingsPanel.isHidden = true; infoPanel.isHidden = true
+            settings.isSelected = false; infoButton.isSelected = false
             showControls()
         } else {
             controlsHiddenByTap = top.alpha != 0

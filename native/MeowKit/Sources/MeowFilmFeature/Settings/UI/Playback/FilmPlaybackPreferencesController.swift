@@ -197,7 +197,9 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
             do {
                 try await owner.savePreferences()
                 self?.enqueueNotice(title: "已保存")
+            } catch is CancellationError {
             } catch {
+                guard !FilmPlaybackError.isCancelled(error) else { return }
                 self?.enqueueError(error.localizedDescription, retry: { [weak self] in self?.save() })
             }
         }

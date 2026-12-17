@@ -145,7 +145,7 @@ public struct FilmSourceSnapshot: Equatable, Sendable {
     }
 }
 
-public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError {
+public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError, CancellationErrorRepresentable {
     public let code: String
     public let message: String
     public init(code: String, message: String? = nil) { self.code = code; self.message = message ?? code }

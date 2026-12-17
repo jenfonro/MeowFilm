@@ -146,8 +146,9 @@ final class FilmPanInterceptionViewController: SettingsListViewController {
             do {
                 let value = try await service.savePanInterception(provider, enabled: enabled)
                 self?.saved = value
+            } catch is CancellationError {
             } catch {
-                if let self, self.isPageActive {
+                if let self, self.isPageActive, !FilmPlaybackError.isCancelled(error) {
                     self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.load() })
                 }
             }
