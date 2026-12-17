@@ -561,10 +561,8 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         self.task = task; self.continuation = continuation
         let timer = DispatchWorkItem { [weak self] in self?.expire() }
         self.timer = timer
-        let cancelled = cancelled
         lock.unlock()
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        if cancelled { task.cancel() }
     }
     private func expire() {
         lock.lock()
