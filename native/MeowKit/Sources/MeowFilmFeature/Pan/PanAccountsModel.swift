@@ -54,7 +54,6 @@ public final class PanAccountsModel: ObservableObject {
                 guard let self else { return }
                 guard active && !Task.isCancelled else { return }
                 accounts.removeAll()
-                loaded = true
                 if !panCancelled(error) { notice = PanAccountNotice(error) }
             }
             guard let self, active && !Task.isCancelled else { return }
@@ -63,8 +62,14 @@ public final class PanAccountsModel: ObservableObject {
         }
     }
 
+    public func reload() {
+        loaded = false
+        start()
+    }
+
     public func close() async {
         active = false
+        loaded = false
         loading?.cancel()
         for (provider, operation) in pending where operation == .refresh { operations[provider]?.cancel() }
         closeLogin()
