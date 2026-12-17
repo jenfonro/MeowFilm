@@ -22,7 +22,7 @@ public sealed record MusicSourceChoice(string Key, string Provider, string Platf
     public string ProviderId { get; } = ProviderId;
     public bool CanExclude { get; } = CanExclude;
     public string Title { get; } = string.IsNullOrEmpty(Title) ? Provider : Title;
-    public string Detail { get; } = string.IsNullOrEmpty(Detail) ? SourceDescription : Detail;
+    public string Detail { get; } = string.IsNullOrEmpty(Detail) ? (string.IsNullOrEmpty(Platform) ? Provider : $"{Platform} · {Provider}") : Detail;
     public string SourceDescription => string.IsNullOrEmpty(Platform) ? Provider : $"{Platform} · {Provider}";
 }
 public sealed record MusicQualityChoice(string Key, string Label, bool Current)
