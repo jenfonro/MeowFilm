@@ -255,8 +255,9 @@ public actor MusicAccountSessionService {
         guard !closed else { return }
         for platform in platforms {
             let id = UUID()
-            let task = Task { [weak self] in
-                await self?.refreshDetailsInBackground(platform: platform, id: id)
+            let task = Task<Void, Never> { [weak self] in
+                guard let self else { return }
+                await self.refreshDetailsInBackground(platform: platform, id: id)
             }
             backgroundRefreshes[id] = task
         }

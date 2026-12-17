@@ -113,6 +113,7 @@ actor PanSettingsStore {
         switch error {
         case .conflict: return PanAccountError.storageConflict
         case .invalidData, .corruptStorage: return PanAccountError.corruptStorage
+        case .invalidPanCredentials: return PanAccountError.invalidCredentials
         case .closed: return PanAccountError.storageClosed
         case .storageFailure: return PanAccountError.storageFailed
         }
