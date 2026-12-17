@@ -154,6 +154,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
                 else { enqueueNotice(title: "已保存") }
             } catch {
                 busy = false; render()
+                if error is CancellationError || (error as? CancellationErrorRepresentable)?.isCancellationError == true || (error as? FilmSourceError)?.code == "CANCELLED" { return }
                 enqueueError(error.localizedDescription, retry: { [weak self] in self?.save() })
             }
         }

@@ -11,6 +11,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
     @Published public private(set) var library: FilmPlaybackLibrary?
     @Published public private(set) var busy = false
     @Published public private(set) var preferencesBusy = false
+    private var preferencesWaiters: [CheckedContinuation<Void, Never>] = []
     private let transport: FilmPlaybackTransport
     private let settingsRepository: FilmSettingsRepository
     public var playbackSnapshot: (@MainActor () -> FilmPlaybackSnapshot?)?
@@ -20,12 +21,12 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
     }
 
     public func loadPreferences() async throws {
-        try beginPreferences(); defer { preferencesBusy = false }
+        try beginPreferences(); defer { finishPreferences() }
         try await reloadPreferences()
     }
 
     public func reloadAfterImport() async throws {
-        guard !preferencesBusy else { return }
+        if preferencesBusy { await withCheckedContinuation { preferencesWaiters.append($0) } }
         draft = nil
         try await loadPreferences()
     }
@@ -66,7 +67,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
 
     public func savePreferences() async throws {
         guard let draft else { throw FilmPlaybackError(code: "INVALID_REQUEST") }
-        try beginPreferences(); defer { preferencesBusy = false }
+        try beginPreferences(); defer { finishPreferences() }
         let normalized = try Self.normalize(draft)
         let savedRecord = try await settingsRepository.updatePreferences { current in
             let currentPrefs = current ?? .defaults
@@ -150,7 +151,10 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
             for await result in group { results.append(result) }
             return results
         }
-        for result in results { try result.get() }
+        for result in results {
+            do { try result.get() }
+            catch { if FilmPlaybackError.isCancelled(error) { throw CancellationError() }; throw error }
+        }
     }
 
     private func remove(_ fields: RuntimeObject) async throws {
@@ -168,6 +172,13 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         guard !preferencesBusy else { throw FilmPlaybackError(code: "BUSY") }
         try Task.checkCancellation()
         preferencesBusy = true
+    }
+
+    private func finishPreferences() {
+        preferencesBusy = false
+        let waiters = preferencesWaiters
+        preferencesWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 }
 
