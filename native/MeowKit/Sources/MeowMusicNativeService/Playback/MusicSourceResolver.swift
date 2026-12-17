@@ -175,10 +175,6 @@ public actor MusicSourceResolver {
         await playbackSession.discardUnarmedSources()
         current = nil
     }
-    public func scriptRemoved(_ installationID: String) async throws {
-        try playbackSession.revoke(scriptInstallationID: installationID)
-        clear()
-    }
     public func clear() {
         history.removeAll()
         historyOrder.removeAll()
