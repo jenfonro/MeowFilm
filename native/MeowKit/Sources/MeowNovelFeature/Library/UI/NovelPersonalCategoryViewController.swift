@@ -66,11 +66,8 @@ public final class NovelPersonalCategoryViewController: PosterCategoryViewContro
 
     public override func didRequestRefresh() {
         let feature = self.feature
-        runPageTask(key: "novel.category.reload") { [weak self] in
-            do {
-                try await feature.reloadLocal()
-                self?.render()
-            } catch { self?.enqueueError(error.localizedDescription) }
+        runPageTask(key: "novel.category.reload", onFinally: { [weak self] in self?.render() }) {
+            try await feature.reloadLocal()
         }
     }
 
@@ -83,12 +80,8 @@ public final class NovelPersonalCategoryViewController: PosterCategoryViewContro
             onConfirm: { [weak self] in
                 guard let self else { return }
                 let feature = self.feature
-                self.runPageTask { [weak self] in
-                    do {
-                        try await feature.clearHistory()
-                    } catch {
-                        self?.enqueueError(error.localizedDescription)
-                    }
+                self.runPageTask {
+                    try await feature.clearHistory()
                 }
             }
         )

@@ -15,7 +15,7 @@ final class NovelSourceEditor: SettingsFormViewController {
     private let panel = UIView()
     private let typeLabel = UILabel(), typeButton = UIButton(type: .system)
     private var optionChecks: [UIButton] = []
-    private var tabButtons: [UIButton] = [], indicators: [UIView] = [], separators: [SettingsDividerView] = []
+    private var tabButtons: [UIButton] = [], indicators: [UIView] = []
     private let saveButton = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") {}
     private var activeTab = 0
     init(source: NovelSource?, protocol: NovelSourceProtocol, definition: String?, feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) throws {
@@ -23,6 +23,10 @@ final class NovelSourceEditor: SettingsFormViewController {
         super.init(themeProvider: themeProvider); pageTitle = "编辑\(`protocol`.title)"
     }
     override var formHeader: UIView? { panel }
+    override func requestsBackConfirmationForNavigationPop() -> Bool { draft.hasChanges }
+    override func requestBackConfirmationForNavigationPop() {
+        presentPageConfirmation(title: "放弃未保存的修改？", confirmTitle: "放弃", cancelTitle: "继续编辑", destructive: true) { [weak self] in self?.navigationController?.popViewController(animated: true) }
+    }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.source.editor"
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside); saveButton.accessibilityIdentifier = "novel.source.save"
@@ -115,7 +119,6 @@ final class NovelSourceEditor: SettingsFormViewController {
         panel.backgroundColor = UIColor(settings.surface); typeLabel.textColor = UIColor(settings.muted)
         typeButton.configuration?.baseForegroundColor = UIColor(settings.ink)
         typeButton.configuration?.background.backgroundColor = UIColor(settings.input)
-        for line in separators { line.applyTheme(theme) }
         for check in optionChecks { (check as? any PageThemeable)?.applyTheme(theme) }
         updateTabAppearance()
         form.applyTheme(theme)
@@ -159,7 +162,7 @@ final class NovelSourceEditor: SettingsFormViewController {
                     guard receipt.failures.isEmpty, let item = receipt.sources.first else { throw NovelError.importFailures(receipt.failures.map { $0.code }) }
                     source = item
                 }
-                try await feature.refreshSources(); source = feature.sources.first { $0.id == self.source?.id }
+                try await feature.refreshSources(); source = feature.sources.first { $0.id == self.source?.id }; try self.draft.markSaved(definition: definition)
                 enqueueNotice(title: "书源已保存")
             }
         } catch { enqueueError(error.localizedDescription) }

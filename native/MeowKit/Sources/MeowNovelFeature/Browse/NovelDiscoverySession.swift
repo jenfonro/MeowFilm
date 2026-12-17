@@ -74,6 +74,7 @@ public struct NovelHomeSection: Identifiable, Equatable, Sendable {
 
 @MainActor
 public final class NovelDiscoverySession: ObservableObject {
+    private static let maxConcurrentSectionLoads = 3
     public private(set) unowned var feature: NovelFeature!
     @Published public private(set) var selectedSource: NovelSource?
     @Published public private(set) var sections: [NovelHomeSection] = []
@@ -293,18 +294,23 @@ public final class NovelDiscoverySession: ObservableObject {
             return
         }
         let sourceTarget = SourceTarget(id: source.id, revision: source.revision)
+        let inFlight = sectionTasks.keys.filter { $0.source == sourceTarget }.count
+        var slots = max(0, Self.maxConcurrentSectionLoads - inFlight)
         for index in sections.indices {
+            guard slots > 0 else { break }
             let section = sections[index]
             guard section.state == .pending else { continue }
             guard let option = section.options.first else { sections[index].state = .ready; continue }
             let target = SectionTarget(source: sourceTarget, id: section.id, url: option.url)
             sections[index].state = .loading
             guard sectionTasks[target] == nil else { continue }
+            slots -= 1
             sectionTasks[target] = Task { [weak self] in
                 guard let self else { return }
                 defer {
                     self.sectionTasks[target] = nil
                     self.syncLoadingFlag()
+                    self.scheduleSections()
                 }
                 do {
                     let incoming = try await self.feature.sourcesClient.explore(source, url: target.url, page: 1)
