@@ -513,7 +513,7 @@ public final class MusicQueueViewController: MusicPageViewController,
                 }
             }
             do { try await queue.reorder(order, expectedRevision: intent.revision) }
-            catch { self?.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+            catch { if MusicServiceError.sanitized(error) != .cancelled { self?.enqueueError(MusicServiceError.sanitized(error).localizedDescription) } }
         }
     }
 

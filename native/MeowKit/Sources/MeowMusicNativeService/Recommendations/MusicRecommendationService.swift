@@ -254,7 +254,7 @@ public actor MusicRecommendationService {
             loading: pending != nil, error: failure, errorID: failure == nil ? nil : session.id)
     }
     public func startSimilarMode(_ start: MusicSimilarModeStart) async throws -> MusicSimilarModeResult {
-        let state = try await queue.state()
+        var state = try await queue.state()
         let current = state.entries.first { $0.id == state.currentID }
         var seed = try current.map { try songs.readSongSync($0.songID) } ?? MusicSong()
         let provider: MusicSimilarModeProvider
@@ -463,13 +463,13 @@ public actor MusicRecommendationService {
         let state = try await queue.state()
         if enabled, let current = state.entries.first(where: { $0.id == state.currentID }),
            state.entries.last(where: { !state.failed.contains($0.id) })?.id == current.id {
-            if !candidates.isEmpty { _ = try await append(session, state: state) }
+            if !candidates.isEmpty { state = try await append(session, state: state) }
             else if !exhausted, pending == nil {
                 _ = try await fetch(session)
                 let latest = try await queue.state()
                 if !candidates.isEmpty, latest.currentID == current.id,
                    latest.entries.last(where: { !latest.failed.contains($0.id) })?.id == current.id {
-                    _ = try await append(session, state: latest)
+                    state = try await append(session, state: latest)
                 }
             }
         }
@@ -540,7 +540,7 @@ public actor MusicRecommendationService {
         }
         let state = try await queue.state()
         if session == nil, fact.kind == .playing,
-           (try accountSessions.snapshot(platform: .netease)).status.phase == .signedIn,
+           (try await accountSessions.snapshot(platform: .netease)).status.phase == .signedIn,
            state.source?.sourceType == "search-song", state.source?.seedEntryId == fact.occurrenceId,
            let entry = state.entries.first(where: { $0.id == fact.occurrenceId }) {
             let seed = try songs.readSongSync(entry.songID)
