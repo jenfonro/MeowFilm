@@ -24,7 +24,7 @@
 
 - 本地文件在 decoder worker 上读取；业务提供的 `PlaybackByteSource` 保持原顺序下载／读取租约语义。seek 只改变本端读取位置，不移动业务下载位置。
 - 所有非 HLS HTTP(S) 音频（无论是否携带请求头）统一经单一流式 `PlaybackHTTPStreamInput` 读取，不再保留逐块 Range 双轨。支持开放式 Range `206`、CDN 分块子范围 `206`（段尾自动续拉）及 `200 OK` 顺序流，采用 O(1) 分块 FIFO 队列、缓冲命中快速 seek、单缓冲水位回压（256 KiB 暂停 / 128 KiB 恢复）、总长度一致性校验与惰性 `URLSession` 初始化；只有真实 `206` 响应允许 seek。请求头快照（含 `Referer` 等自定义头）与标准 Basic userinfo 透传到根、重定向与子请求，限制最大跳转次数（10 次），不增加跨源剥头、域名白名单、内网 IP 封禁或全局字节配额。HLS 使用本地环回改写路由，将清单中的分片与密钥映射到本地回环并保留请求头，嵌套打开限制在当前路由根下。
-- 准备只打开输入、解码信息及第一块 PCM；静音候选、暂停准备和缓存探测都不创建 AVAudioEngine 输出。音频准入成功并且当前播放意图仍有效，才创建并启动输出图。
+- 准备只打开输入、解码信息及第一块 PCM；FFmpeg 解码器在首帧解码与交接阶段导出实测流元信息（`codec`、`lossless`、`bit_depth`、`bitrate`、`sample_rate`、`channels`），用于运行时音质分类与 URL 缓存 `actual_quality` 回填，并以 50 ms（20 Hz）节奏上报播放位置。静音候选、暂停准备和缓存探测都不创建 AVAudioEngine 输出。音频准入成功并且当前播放意图仍有效，才创建并启动输出图。
 - 定位能力由当前 decoder 的 seekable 与实际 duration 共同确认。准备前可排队；准备后确认不支持定位时，以 `seekFailed` 单次失败并释放当前媒体，不向 decoder 派发 seek。当前生产只在准备完成时取得时长，仍未知的可定位媒体按既有预算超时，不合成时间范围或声称具备后续时长订阅。
 - `PlaybackPreparedReplacement` 保留独立无输出 decoder。定位以真实时间戳裁剪后的首帧为准；交接时长、15 秒预算和 0.25 秒差值政策见[音源管理](music-sources.md)，不是另建策略。
 - 输入与 decoder 的失败统一由当前 `PlaybackAudioMedia` 记录；准备／同步／最终提交检查同一错误事实，提交后由该媒体回调当前 controller。

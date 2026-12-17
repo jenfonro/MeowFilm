@@ -85,6 +85,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
         observeDistinct(queue.$queueState.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
         observeDistinct(sourceSession.activeAttemptPublisher) { [weak self] _ in self?.render() }
+        observeDistinct(sourceSession.$activeAudioDelivery.eraseToAnyPublisher()) { [weak self] _ in self?.render() }
         render()
     }
 
@@ -114,7 +115,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     }
 
     private func closeInspection() {
-        cancelObservationTask(key: "inspect")
+        cancelObservationTask(key: "inspect.updates")
         if ownsInspection, let session { Task { await session.close() } }
         ownsInspection = false
         session = nil
@@ -136,7 +137,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                     value = try await self.resolver.inspectSources(for: song)
                     ownsInspection = true
                 }
-                guard self.admitted, !Task.isCancelled else {
+                guard self.admitted else {
                     if ownsInspection { await value.close() }
                     return
                 }
@@ -144,13 +145,22 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                 self.ownsInspection = ownsInspection
                 let updates = await value.updates()
                 self.loadMore()
-                for try await snapshot in updates {
-                    guard self.admitted, !Task.isCancelled else { return }
-                    self.snapshot = snapshot
-                    self.render()
+                self.runObservationTask(key: "inspect.updates") { [weak self] in
+                    guard let self else { return }
+                    do {
+                        for try await snapshot in updates {
+                            guard self.admitted, !Task.isCancelled else { return }
+                            self.snapshot = snapshot
+                            self.render()
+                        }
+                    } catch {
+                        guard self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled else { return }
+                        self.readError = MusicServiceError.sanitized(error).localizedDescription
+                        self.render()
+                    }
                 }
             } catch {
-                guard self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled else { return }
+                guard self.admitted, MusicServiceError.sanitized(error) != .cancelled else { return }
                 self.readError = MusicServiceError.sanitized(error).localizedDescription
                 self.render()
             }
@@ -200,7 +210,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
         -> UISwipeActionsConfiguration? {
         guard admitted, !changing, let session,
               let id = dataSource.itemIdentifier(for: indexPath), let source = rowProjection[id]?.source,
-              let song = tracks.first,
+              let song = snapshot?.song ?? tracks.first,
               song.sources.count > 1 || song.sources.first?.sourceKey != source.selection.sourceKey else { return nil }
         let action = UIContextualAction(style: .destructive, title: "不是这首歌") { [weak self] _, _, finish in
             guard let self, self.admitted else { finish(false); return }
@@ -209,9 +219,11 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                 guard let self else { return }
                 defer { self.changing = false; self.render() }
                 do {
-                    try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
-                    if self.canSelect { try await self.sourceSession.reject(source) }
-                    else { try await session.reject(sourceKey: source.selection.sourceKey) }
+                    if self.canSelect { try await self.sourceSession.excludeRecording(source) }
+                    else {
+                        try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
+                        try await session.reject(sourceKey: source.selection.sourceKey)
+                    }
                 } catch { if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) } }
             }
             finish(true)
@@ -234,7 +246,14 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     private func render() {
         guard dataSource != nil else { return }
         let current = sourceSession.activeSelection
-        let rows = (snapshot?.sources ?? []).map { Row(source: $0, isCurrent: $0.selection == current) }
+        let activeDelivery = sourceSession.activeAudioDelivery
+        let rows = (snapshot?.sources ?? []).map { source -> Row in
+            let isCurrent = source.selection == current
+            let projected = isCurrent && activeDelivery != nil
+                ? MusicResolvedSource(id: source.id, selection: source.selection, title: source.title, delivery: activeDelivery)
+                : source
+            return Row(source: projected, isCurrent: isCurrent)
+        }
         let update = rowProjection.update(section: 0, items: rows, id: { $0.source.id },
             isChanged: { $0.source.title != $1.source.title || $0.source.selection != $1.source.selection || $0.source.delivery != $1.source.delivery || $0.isCurrent != $1.isCurrent })
         dataSource.applyIfNeeded(update, animatingDifferences: false)
@@ -297,7 +316,8 @@ private final class MusicSourceRowCell: UITableViewCell, PageThemeable {
             ?? "请求\(MusicQualityLabel.name(source.selection.quality)) · 实际音质未确认"
         titleLabel.text = source.title + (isCurrent ? "  当前" : "")
         titleLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        detailLabel.text = platform + " · " + quality
+        let showsPlatform = source.selection.installationId.hasPrefix("official:") == false && !source.title.contains(platform)
+        detailLabel.text = showsPlatform ? platform + " · " + quality : quality
         detailLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
         applyTheme(theme)
     }

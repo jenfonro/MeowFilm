@@ -192,6 +192,7 @@ final class MusicPlaybackControlsView: UIView {
             presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.playback.$activeAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.metadata.$track.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMetadata() },
             presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
             presentation.metadata.$chorus.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },

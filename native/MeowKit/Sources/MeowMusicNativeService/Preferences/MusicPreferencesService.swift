@@ -31,11 +31,15 @@ public struct MusicSearchPreferences: Codable, Equatable, Sendable {
         public var pages: Int
         public var concurrency: Int
         public var cacheMinutes: Int
-        public init(platforms: [MusicPlatformID] = MusicPlatformID.allCases, pages: Int = 1,
+        public init(platforms: [MusicPlatformID] = MusicPlatformID.allCases,
+                    order: [MusicPlatformID]? = nil,
+                    pages: Int = 1,
                     concurrency: Int = 1, cacheMinutes: Int = 60) {
-            var seen = Set<MusicPlatformID>()
-            self.platforms = platforms.filter { seen.insert($0).inserted }
-            self.order = self.platforms + MusicPlatformID.allCases.filter { !self.platforms.contains($0) }
+            var seenOrder = Set<MusicPlatformID>()
+            let rawOrder = (order ?? platforms) + platforms + MusicPlatformID.allCases
+            self.order = rawOrder.filter { seenOrder.insert($0).inserted }
+            let enabledSet = Set(platforms)
+            self.platforms = self.order.filter { enabledSet.contains($0) }
             self.pages = pages
             self.concurrency = concurrency
             self.cacheMinutes = cacheMinutes
@@ -287,15 +291,18 @@ public final class MusicPreferencesService: Sendable {
         guard let row = try db.queryOne("SELECT revision,songs_pages,songs_concurrency,songs_cache_minutes,playlists_pages,playlists_concurrency,playlists_cache_minutes FROM music_search_policy WHERE scope=?", [.text(scope)], map: { c in
             try (0..<7).map { try c.integer(Int32($0)) }
         }) else { return .init(preferences: .init(), revision: 0) }
-        var platforms: [String: [MusicPlatformID]] = [:]
-        try db.scan("SELECT target_kind,platform FROM music_search_policy_platforms WHERE scope=? AND list_kind='enabled' ORDER BY target_kind,position", [.text(scope)]) {
-            guard let platform = MusicPlatformID(rawValue: try $0.text(1)) else { throw MusicServiceError.corruptStorage }
-            platforms[try $0.text(0), default: []].append(platform)
+        var enabledPlatforms: [String: [MusicPlatformID]] = [:]
+        var orderedPlatforms: [String: [MusicPlatformID]] = [:]
+        try db.scan("SELECT target_kind,list_kind,platform FROM music_search_policy_platforms WHERE scope=? AND list_kind IN ('order','enabled') ORDER BY target_kind,list_kind,position", [.text(scope)]) {
+            guard let platform = MusicPlatformID(rawValue: try $0.text(2)) else { throw MusicServiceError.corruptStorage }
+            let target = try $0.text(0)
+            if try $0.text(1) == "order" { orderedPlatforms[target, default: []].append(platform) }
+            else { enabledPlatforms[target, default: []].append(platform) }
         }
         guard let enabled = try db.queryOne("SELECT search_playlists FROM ios_music_search_policy_extras WHERE scope=?", [.text(scope)], map: { try $0.bool(0) }) else { throw MusicServiceError.corruptStorage }
         return .init(preferences: .init(searchPlaylists: enabled,
-            songs: .init(platforms: platforms["songs"] ?? [], pages: row[1], concurrency: row[2], cacheMinutes: row[3]),
-            playlists: .init(platforms: platforms["playlists"] ?? [], pages: row[4], concurrency: row[5], cacheMinutes: row[6])), revision: row[0])
+            songs: .init(platforms: enabledPlatforms["songs"] ?? [], order: orderedPlatforms["songs"], pages: row[1], concurrency: row[2], cacheMinutes: row[3]),
+            playlists: .init(platforms: enabledPlatforms["playlists"] ?? [], order: orderedPlatforms["playlists"], pages: row[4], concurrency: row[5], cacheMinutes: row[6])), revision: row[0])
     }
 
     public func updateSearchPreferences(_ value: MusicSearchPreferences, expectedRevision: Int) async throws -> MusicSearchPreferencesSnapshot {
@@ -303,7 +310,12 @@ public final class MusicPreferencesService: Sendable {
     }
 
     private func applySearch(_ db: SQLiteConnection, value: MusicSearchPreferences, expectedRevision: Int) throws -> MusicSearchPreferencesSnapshot {
-        for kind in [value.songs, value.playlists] {
+        let normalized = MusicSearchPreferences(
+            searchPlaylists: value.searchPlaylists,
+            songs: .init(platforms: value.songs.platforms, order: value.songs.order, pages: value.songs.pages, concurrency: value.songs.concurrency, cacheMinutes: value.songs.cacheMinutes),
+            playlists: .init(platforms: value.playlists.platforms, order: value.playlists.order, pages: value.playlists.pages, concurrency: value.playlists.concurrency, cacheMinutes: value.playlists.cacheMinutes)
+        )
+        for kind in [normalized.songs, normalized.playlists] {
             guard kind.pages >= 1, kind.concurrency >= 1, (1...1440).contains(kind.cacheMinutes),
                   Set(kind.platforms).count == kind.platforms.count else { throw MusicServiceError.invalidRequest }
         }
@@ -311,17 +323,21 @@ public final class MusicPreferencesService: Sendable {
         let revision = try db.queryOne("SELECT revision FROM music_search_policy WHERE scope=?", [.text(scope)]) { try $0.integer(0) } ?? 0
         guard revision == expectedRevision else { throw MusicServiceError.staleRevision }
         try db.upsert("music_search_policy", columns: ["scope", "revision", "songs_pages", "songs_concurrency", "songs_cache_minutes", "playlists_pages", "playlists_concurrency", "playlists_cache_minutes"],
-            values: [.text(scope), .integer(revision + 1), .integer(value.songs.pages), .integer(value.songs.concurrency), .integer(value.songs.cacheMinutes),
-                .integer(value.playlists.pages), .integer(value.playlists.concurrency), .integer(value.playlists.cacheMinutes)], key: ["scope"])
-        try db.upsert("ios_music_search_policy_extras", columns: ["scope", "search_playlists"], values: [.text(scope), .bool(value.searchPlaylists)], key: ["scope"])
-        for (kind, list) in [("songs", value.songs.platforms), ("playlists", value.playlists.platforms)] {
-            try db.execute("DELETE FROM music_search_policy_platforms WHERE scope=? AND target_kind=? AND list_kind='enabled'", [.text(scope), .text(kind)])
-            for (position, platform) in list.enumerated() {
+            values: [.text(scope), .integer(revision + 1), .integer(normalized.songs.pages), .integer(normalized.songs.concurrency), .integer(normalized.songs.cacheMinutes),
+                .integer(normalized.playlists.pages), .integer(normalized.playlists.concurrency), .integer(normalized.playlists.cacheMinutes)], key: ["scope"])
+        try db.upsert("ios_music_search_policy_extras", columns: ["scope", "search_playlists"], values: [.text(scope), .bool(normalized.searchPlaylists)], key: ["scope"])
+        for (kind, item) in [("songs", normalized.songs), ("playlists", normalized.playlists)] {
+            try db.execute("DELETE FROM music_search_policy_platforms WHERE scope=? AND target_kind=? AND list_kind IN ('order','enabled')", [.text(scope), .text(kind)])
+            for (position, platform) in item.order.enumerated() {
+                try db.execute("INSERT INTO music_search_policy_platforms(scope,target_kind,list_kind,position,platform) VALUES(?,?,'order',?,?)",
+                    [.text(scope), .text(kind), .integer(position), .text(platform.rawValue)])
+            }
+            for (position, platform) in item.platforms.enumerated() {
                 try db.execute("INSERT INTO music_search_policy_platforms(scope,target_kind,list_kind,position,platform) VALUES(?,?,'enabled',?,?)",
                     [.text(scope), .text(kind), .integer(position), .text(platform.rawValue)])
             }
         }
-        return .init(preferences: value, revision: expectedRevision + 1)
+        return .init(preferences: normalized, revision: expectedRevision + 1)
     }
 
     public func playbackFeedbackSettings() async throws -> MusicPlaybackFeedbackSettings {
@@ -434,8 +450,7 @@ public final class MusicPreferencesService: Sendable {
     public func exportSearchTransferFields() async throws -> (search: [String: Any], searchPlaylists: Bool) {
         let value = try await searchPreferences().preferences
         func kind(_ value: MusicSearchPreferences.Kind) -> [String: Any] {
-            let enabled = value.platforms.map(\.rawValue)
-            return ["order": enabled + MusicPlatformID.allCases.map(\.rawValue).filter { !enabled.contains($0) }, "enabled": enabled,
+            ["order": value.order.map(\.rawValue), "enabled": value.platforms.map(\.rawValue),
                 "pages": value.pages, "concurrency": value.concurrency, "cacheMinutes": value.cacheMinutes]
         }
         return (["songs": kind(value.songs), "playlists": kind(value.playlists)], value.searchPlaylists)
@@ -445,7 +460,10 @@ public final class MusicPreferencesService: Sendable {
         let current = try await searchPreferences()
         func kind(_ name: String, current: MusicSearchPreferences.Kind) -> MusicSearchPreferences.Kind {
             guard let fields = JSONObject.dict(fields[name]) else { return current }
-            return .init(platforms: fields.stringArray("enabled").map { $0.compactMap(MusicPlatformID.init(rawValue:)) } ?? current.platforms,
+            let importedOrder = fields.stringArray("order").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
+            let importedEnabled = fields.stringArray("enabled").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
+            return .init(platforms: importedEnabled ?? current.platforms,
+                order: importedOrder ?? (importedEnabled == nil ? current.order : nil),
                 pages: fields.int("pages").flatMap { $0 >= 1 ? $0 : nil } ?? current.pages,
                 concurrency: fields.int("concurrency").flatMap { $0 >= 1 ? $0 : nil } ?? current.concurrency,
                 cacheMinutes: fields.int("cacheMinutes").flatMap { (1...1440).contains($0) ? $0 : nil } ?? current.cacheMinutes)

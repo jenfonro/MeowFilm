@@ -40,7 +40,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private let bodyTap = UITapGestureRecognizer()
     private let titlePan = UIPanGestureRecognizer()
     private var subscriptions: [AnyCancellable] = []
-    private var observers: [NSObjectProtocol] = []
     private var foreground = false
     private var outsideInteraction: MusicDockInteractionObserver?
     public var moreAnchor: UIView { controls.moreAnchor }
@@ -110,13 +109,13 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileTitleSwipe() }
         ]
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
-                [weak self] notification in
-                MainActor.assumeIsolated {
+            NotificationCenter.default.publisher(for: name)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] notification in
                     self?.foreground = notification.name == UIApplication.didBecomeActiveNotification
                     self?.updateVisibility()
                 }
-            })
+                .store(in: &subscriptions)
         }
         updateArtwork()
         updateBackground()
@@ -421,14 +420,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             dark: isDark,
             animated: foreground && window != nil && !isHidden && presentation.appearance.animatesPaletteChanges
         )
-    }
-
-    nonisolated deinit {
-        MainActor.assumeIsolated {
-            morphAnimator?.stopAnimation(true)
-            morphAnimator = nil
-            for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        }
     }
 }
 

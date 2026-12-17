@@ -41,6 +41,7 @@ public final class MusicPlaybackController: ObservableObject {
     private var terminalAttemptID: String?
     private var factTail: Task<Void, Never>?
     private var control: Task<Void, Never>?
+    private var controlIdentity: AnyObject?
     private var navigation: Task<Void, Never>?
     private var navigationIdentity: AnyObject?
     private var byteUpdates: Task<Void, Never>?
@@ -58,13 +59,32 @@ public final class MusicPlaybackController: ObservableObject {
         self.transport = transport
         feedback = MusicPlaybackFeedbackConsumer(service: services.feedback)
         streamSubscription = transport.$activeAudioStreamInfo.sink { [weak self] stream in
-            guard let self, let stream, let candidate = self.candidate, self.nativeAttempt != nil else { return }
-            let duration = self.clock.duration ?? 0
-            guard let measured = MusicAudioQualityClassifier.apply(existing: candidate.delivery, stream: stream, totalBytes: nil, fallbackDuration: duration > 0 ? duration : nil) else { return }
-            self.activeAudioDelivery = measured
-            self.sourceSession.updateActiveAudioDelivery(measured)
-            Task { await self.services.playbackSession.recordMeasuredDelivery(attemptID: candidate.attemptId, delivery: measured) }
+            self?.syncActiveAudioDelivery(stream: stream)
         }
+    }
+
+    private func syncActiveAudioDelivery(stream: AudioMeasuredStreamInfo?) {
+        guard let candidate = self.candidate, self.nativeAttempt != nil else {
+            activeAudioDelivery = nil
+            sourceSession.updateActiveAudioDelivery(nil)
+            return
+        }
+        if let stream {
+            let duration = self.clock.duration ?? 0
+            if let measured = MusicAudioQualityClassifier.apply(
+                existing: candidate.delivery,
+                stream: stream,
+                totalBytes: nil,
+                fallbackDuration: duration > 0 ? duration : nil
+            ) {
+                activeAudioDelivery = measured
+                sourceSession.updateActiveAudioDelivery(measured)
+                Task { await self.services.playbackSession.recordMeasuredDelivery(attemptID: candidate.attemptId, delivery: measured) }
+                return
+            }
+        }
+        activeAudioDelivery = candidate.delivery
+        sourceSession.updateActiveAudioDelivery(candidate.delivery)
     }
 
     func bind(metadata: MusicMetadataController) { self.metadata = metadata }
@@ -93,8 +113,6 @@ public final class MusicPlaybackController: ObservableObject {
         sourceSession.updateActiveAudioDelivery(nil)
         activeAttemptID = value.attemptId
         nativeAttempt = nil
-        activeAudioDelivery = nil
-        sourceSession.updateActiveAudioDelivery(nil)
         pendingResourceID = value.resourceId
         terminalAttemptID = nil
         phase = .preparing
@@ -104,6 +122,7 @@ public final class MusicPlaybackController: ObservableObject {
         guard candidate?.attemptId == value.attemptId else { return }
         nativeAttempt = native
         pendingResourceID = nil
+        syncActiveAudioDelivery(stream: transport.activeAudioStreamInfo)
         clock.position = value.startPosition
         queue.admittedPlayback(.init(occurrenceID: value.occurrenceId, nativeAttemptID: native.id))
         metadata?.selectCurrent()
@@ -112,11 +131,10 @@ public final class MusicPlaybackController: ObservableObject {
 
     func restoreAdmission(_ value: MusicPlaybackCandidate?, native: PlayAttempt?) {
         candidate = value
-        activeAudioDelivery = nil
-        sourceSession.updateActiveAudioDelivery(nil)
         activeAttemptID = value?.attemptId
         nativeAttempt = native
         pendingResourceID = nil
+        syncActiveAudioDelivery(stream: transport.activeAudioStreamInfo)
         if let native, transport.isCurrent(native) { phase = transport.snapshot.phase }
     }
 
@@ -170,10 +188,15 @@ public final class MusicPlaybackController: ObservableObject {
         else if !wantsPlay || terminalAttemptID != nil {
             let access = accounts.snapshots
             let occurrence = selectionIdentity
+            let identity = NSObject()
+            controlIdentity = identity
             wantsPlay = true
             control = Task { [weak self] in
                 guard let self, self.accounts.snapshots == access, self.selectionIdentity == occurrence,
-                      self.nativeAttempt == attempt, !Task.isCancelled else { return }
+                      self.nativeAttempt == attempt, !Task.isCancelled else {
+                    if self?.controlIdentity === identity { self?.control = nil; self?.controlIdentity = nil }
+                    return
+                }
                 do {
                     if self.terminalAttemptID != nil { try await self.prepareCurrent() }
                     else {
@@ -182,7 +205,7 @@ public final class MusicPlaybackController: ObservableObject {
                         self.transport.resume(attempt: attempt)
                     }
                 } catch { self.report(error) }
-                self.control = nil
+                if self.controlIdentity === identity { self.control = nil; self.controlIdentity = nil }
             }
         }
         return true

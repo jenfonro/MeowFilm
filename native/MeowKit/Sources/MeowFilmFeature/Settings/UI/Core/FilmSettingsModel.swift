@@ -80,7 +80,7 @@ public final class FilmSettingsModel: ObservableObject {
         onTMDBChanged()
         try await playback?.reloadAfterImport()
         await player.reload()
-        pan.start()
+        pan.reload()
     }
     deinit { loading?.cancel(); observation?.cancel() }
 }

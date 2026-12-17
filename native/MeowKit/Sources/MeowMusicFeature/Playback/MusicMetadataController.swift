@@ -55,7 +55,7 @@ public final class MusicMetadataController: ObservableObject {
         playback.clock.$duration.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.loadChorus()
         }.store(in: &observations)
-        accounts.$snapshots.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.selectCurrent(force: true) }.store(in: &observations)
+        accounts.$snapshots.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.selectCurrent(force: true) }.store(in: &observations)
     }
 
     public func selectCurrent(force: Bool = false, restoreOnly: Bool = false) {
@@ -118,6 +118,7 @@ public final class MusicMetadataController: ObservableObject {
                         }
                         guard self.accounts.snapshots == access, self.occurrenceID == entry.id, !self.closed else { return }
                         if !result.lines.isEmpty {
+                            self.lastError = nil
                             self.lyricLines = result.lines
                             self.lyricState = "ready"
                             return
