@@ -47,6 +47,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
     let tempRoot: URL
     weak var router: (any MusicUIRouting)?
     var selection: MusicHomeSourceSelection?
+    private var loaded = false
 
     public init(
         model: MusicFeature,
@@ -74,8 +75,10 @@ public final class MusicSettingsViewController: SettingsListViewController {
 
     public override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        guard !loaded else { return }
         runPageTask { [self] in
             selection = try await model.services.preferences.homeSourceSelection()
+            loaded = true
             render()
         }
     }
@@ -95,6 +98,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
         if selection == nil { selection = try await model.services.preferences.homeSourceSelection() }
         guard let current = selection else { return }
         selection = try await model.services.preferences.selectHomeSource(platform, ifRevision: current.revision)
+        loaded = true
         render()
     }
 

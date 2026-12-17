@@ -29,6 +29,7 @@ final class MusicSourceManagementState: ObservableObject {
     private var detailReads: [String: Task<Void, Never>] = [:]
     private var sourceWork: [String: Task<Void, Never>] = [:]
     private var importWork: Task<Void, Never>?
+    private var loaded = false
 
     init(services: MusicNativeApplication, queue: MusicQueueController, accounts: MusicAccountAccessStore) {
         self.services = services
@@ -179,7 +180,7 @@ final class MusicSourceManagementState: ObservableObject {
     }
 
     func reload() {
-        guard visible, read == nil else { return }
+        guard visible, read == nil, !loaded else { return }
         let access = accounts.snapshots
         let expected = scripts
         var task: Task<Void, Never>?
@@ -191,6 +192,7 @@ final class MusicSourceManagementState: ObservableObject {
                 let observed = Set(details.keys)
                 for id in observed where values.first(where: { $0.id == id }) != item(id) { details[id] = nil }
                 scripts = values
+                loaded = true
                 for id in observed where details[id] == nil { readDetail(id) }
             } catch {
                 if current(access), read == task { fail(error) }

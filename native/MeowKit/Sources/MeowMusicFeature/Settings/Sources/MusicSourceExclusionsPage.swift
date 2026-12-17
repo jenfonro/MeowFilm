@@ -18,6 +18,7 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
     var provider = "official:"
     var platform = MusicPlatformID.netease
     var busy = false
+    private var loaded = false
 
     init(exclusions: MusicExclusionService, queue: MusicQueueController, scripts: NativeMusicScriptService,
          appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
@@ -30,13 +31,25 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        perform { try await self.reload() }
+        runObservationTask(key: "music.exclusions.changes") { [weak self] in
+                guard let self else { return }
+                for await _ in exclusions.changes() {
+                    guard isPageVisible else { continue }
+                    perform { try await self.reload() }
+                }
+            }
+        if !loaded { perform { try await self.reload() } }
+    }
+
+    override func pageDidBecomeInactive() {
+        super.pageDidBecomeInactive()
     }
 
     func reload() async throws {
         rows = try await exclusions.sourceExclusions()
         scripts = try await scriptService.scriptSources()
         songs = queue.entries.map { queue.song(for: $0) }
+        loaded = true
         if !queue.entries.contains(where: { $0.songID == song }) { song = queue.current?.songID ?? queue.entries.first?.songID ?? "" }
         render()
     }
@@ -55,14 +68,12 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
         let id = song, provider = provider, platform = platform.rawValue
         perform {
             try await self.exclusions.excludeSource(songID: id, provider: provider, platform: platform)
-            try await self.reload()
         }
     }
 
     func restore(_ id: String) {
         perform {
             try await self.exclusions.restoreSourceExclusion(id: id)
-            try await self.reload()
         }
     }
 

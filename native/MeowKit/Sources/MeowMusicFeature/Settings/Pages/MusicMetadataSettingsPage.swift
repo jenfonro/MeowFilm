@@ -9,6 +9,7 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
     let preferences: MusicPreferencesService
     let metadata: MusicMetadataController
     var value: MusicMetadataPreferences?
+    private var loaded = false
     override var allowsRowReordering: Bool { true }
 
     init(preferences: MusicPreferencesService, metadata: MusicMetadataController,
@@ -21,12 +22,13 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        reload()
+        if !loaded { reload() }
     }
 
     func reload() {
         runPageTask { [self] in
             value = try await preferences.metadataPreferences()
+            loaded = true
             render()
         }
     }
@@ -48,6 +50,7 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
         runPageTask(onFinally: { [weak self] in self?.render() }) { [self] in
             do {
                 value = try await preferences.updateMetadataPreferences(change)
+                loaded = true
                 metadata.reloadPreferences()
             } catch {
                 value = try? await preferences.metadataPreferences()
