@@ -590,7 +590,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                 try await session.play(rate: requestedRate)
             } catch {
                 await MainActor.run {
-                    guard let self, self.core.activeToken == token else { return }
+                    guard let self, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
                     self.handleFailure(self.audioFailure(error), token: token)
                 }
             }

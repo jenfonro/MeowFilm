@@ -206,10 +206,10 @@ public actor AudioPlaybackSession {
         activeSeekTask = task
         do {
             let result = try await task.value
-            if activeSeekTask === task { activeSeekTask = nil }
+            if activeSeekTask == task { activeSeekTask = nil }
             return result
         } catch {
-            if activeSeekTask === task { activeSeekTask = nil }
+            if activeSeekTask == task { activeSeekTask = nil }
             throw error
         }
     }

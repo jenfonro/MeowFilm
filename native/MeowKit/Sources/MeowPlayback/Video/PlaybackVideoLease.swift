@@ -36,8 +36,7 @@ public final class PlaybackVideoLease {
     private var binding: PlaybackOwnerLease?
     private var pending: PlaybackVideoLease.OutputSession?
     private var active: PlaybackVideoLease.OutputSession?
-    private var departingAttemptID: UUID?
-    private var departingSystemOwnerEnded = false
+    private var departing: (transport: OutputSession, attempt: PlayAttempt, systemOwnerEnded: Bool)?
     private var retiringTask: Task<Void, Error>?
     private var closed = false
 
@@ -358,8 +357,7 @@ public final class PlaybackVideoLease {
         if active === transport {
             let ended = transport.hasPictureInPictureOwner
             if binding?.isCancelled == false, let attempt = transport.attempt {
-                departingAttemptID = attempt.id
-                departingSystemOwnerEnded = ended
+                departing = (transport, attempt, ended)
             }
             active = nil
             pictureInPictureState = .unavailable

@@ -35,6 +35,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     private weak var activeLease: PlaybackVideoLease?
     private weak var candidateTransport: PlaybackVideoLease.OutputSession?
     private var seekTask: Task<Void, Never>?
+    private var retiringTransports: [Task<Void, Error>] = []
     private var isClosed = false
 
     public init(
@@ -190,10 +191,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             throw PlaybackVideoError.staleAttempt
         }
 
-        if let previousTransport {
-            previousLease?.detach(previousTransport)
-            try? await previousTransport.close()
-        }
+        if let previousTransport { previousLease?.detach(previousTransport) }
 
         installVideoCallbacks(transport, lease: lease, token: token)
         core.state.ready(generation: token, duration: transport.kernel.duration, seekable: transport.kernel.seekable)
@@ -202,9 +200,10 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             position: core.state.position, bufferedPosition: transport.kernel.bufferedPosition,
             duration: transport.kernel.duration
         ))
+        transport.installPictureInPicture(lease: lease, coordinator: self, attempt: attempt)
         transport.commit(attempt: attempt, rate: 0, volume: Float(controlsVolume))
         lease.commitOutput(transport.output)
-        transport.installPictureInPicture(lease: lease, coordinator: self, attempt: attempt)
+        if let previousTransport { retiringTransports.append(Task { try await previousTransport.close() }) }
         drivePlayback(token: token)
         publish(forceTimeSync: true)
         finishHandoff?()
@@ -306,9 +305,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             activeTransport = nil
             activeLease?.detach(transport)
             activeLease = nil
-            Task {
-                try? await transport.close()
-            }
+            retiringTransports.append(Task { try await transport.close() })
         }
         if let stoppedAttempt {
             Task { [ownership = core.ownership] in
@@ -326,6 +323,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             activeLease = nil
             try await transport.close()
         }
+        for task in retiringTransports { _ = try? await task.value }; retiringTransports.removeAll()
     }
 
     public func close() async throws {
