@@ -41,30 +41,36 @@ public final class PanAccountsModel: ObservableObject {
         notice = nil
         providers = service.providers()
         guard !loaded, loading == nil else { publish(); return }
+        beginLoad()
+    }
+
+    public func reload() {
+        active = true
+        notice = nil
+        providers = service.providers()
+        loaded = false
+        beginLoad()
+    }
+
+    private func beginLoad() {
         let id = UUID()
         loadID = id
         loading = Task { [weak self, service] in
             do {
                 let current = try await service.accounts()
-                guard let self else { return }
-                guard active && !Task.isCancelled else { return }
+                guard let self, self.loadID == id, active && !Task.isCancelled else { return }
                 accounts = Dictionary(uniqueKeysWithValues: current.map { ($0.provider, $0) })
                 loaded = true
             } catch {
-                guard let self else { return }
-                guard active && !Task.isCancelled else { return }
+                guard let self, self.loadID == id, active && !Task.isCancelled else { return }
                 accounts.removeAll()
                 if !panCancelled(error) { notice = PanAccountNotice(error) }
             }
-            guard let self, active && !Task.isCancelled else { return }
-            if self.loadID == id { self.loading = nil; self.loadID = nil }
+            guard let self, self.loadID == id, active && !Task.isCancelled else { return }
+            self.loading = nil
+            self.loadID = nil
             self.publish()
         }
-    }
-
-    public func reload() {
-        loaded = false
-        start()
     }
 
     public func close() async {
