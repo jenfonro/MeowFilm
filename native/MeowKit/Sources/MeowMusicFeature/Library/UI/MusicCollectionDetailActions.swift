@@ -43,6 +43,13 @@ extension MusicCollectionViewController {
     }
     func trackMenu(_ row: Row) -> UIMenu {
         let song = row.track
+        elements.append(UIAction(title: model.library.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] _ in
+            self?.performTrack(row) { [weak self] in try await self?.model.library.toggleFavorite(song) }
+        })
+        if let wyID = song.neteaseSongID { elements.append(UIAction(title: "相似歌曲") { [weak self] _ in
+            self?.performTrack(row) { [weak self] in try await self?.model.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: song.title)) }
+        }) }
+        if let album = song.neteaseAlbumCollection { elements.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
         var elements: [UIMenuElement] = [
             UIAction(title: "下一首播放", image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { [weak self] _ in
                 self?.performTrack(row) { [weak self] in try await self?.model.queue.insertNext([song]) }

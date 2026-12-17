@@ -4,6 +4,20 @@ import MeowContracts
 import UIKit
 import MeowUI
 
+extension MusicSong {
+    var neteaseSongID: String? {
+        sources.first(where: { $0.platform == MusicPlatformID.netease.rawValue && !$0.nativeID.isEmpty })?.nativeID
+    }
+    var neteaseAlbumCollection: MusicPublicBrowseCollection? {
+        guard let source = sources.first(where: { $0.platform == MusicPlatformID.netease.rawValue }) else { return nil }
+        let albumID = MusicWireCodec.exactID(MusicWireCodec.field("albumId", in: source.musicInfo))
+        guard !albumID.isEmpty, albumID != "0" else { return nil }
+        let albumTitle = album.isEmpty ? source.text("albumName") : album
+        return MusicPublicBrowseCollection(platform: .netease, nativeID: albumID, kind: .album,
+            title: albumTitle.isEmpty ? title : albumTitle, creator: artistText, artwork: coverURL)
+    }
+}
+
 @MainActor
 extension MusicBrowseViewController {
     func makeCell(in collectionView: UICollectionView, at indexPath: IndexPath, id: ItemID)
@@ -166,6 +180,13 @@ extension MusicBrowseViewController {
                     }
                 }
             }
+            actions.append(UIAction(title: self.library.isFavorite(track) ? "取消收藏" : "收藏") { [weak self] _ in
+                self?.perform(operation: "歌曲操作", kind: .library) { try await self?.library.toggleFavorite(track) }
+            })
+            if let wyID = track.neteaseSongID { actions.append(UIAction(title: "相似歌曲") { [weak self] _ in
+                self?.perform(operation: "相似歌曲", kind: .queue) { try await self?.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: track.title)) }
+            }) }
+            if let album = track.neteaseAlbumCollection { actions.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
             if !collections.isEmpty {
                 actions.append(UIMenu(title: "添加到歌单", children: collections))
             }

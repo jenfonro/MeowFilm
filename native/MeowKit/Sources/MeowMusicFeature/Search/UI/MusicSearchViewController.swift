@@ -38,6 +38,7 @@ public final class MusicSearchViewController: SearchPageViewController,
     let discoveryPage: MusicSearchDiscoveryModel?
     private var historyExpanded = false
     private var applyingSnapshot = false, needsRender = false
+    private var isLayingOut = false
     private var renderedTheme: PageTheme?
     var renderedHistory: [String] = [], renderedSuggestions: [String] = []
     private var renderedExpanded = false
@@ -206,6 +207,11 @@ public final class MusicSearchViewController: SearchPageViewController,
         case .charts: return chartsCell.height(for: tableView.bounds.width)
         case nil: return 0
         }
+    }
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { if !isLayingOut { measureMemberDemand() } }
+    public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if !isLayingOut { measureMemberDemand() }
+        if cell === chartsCell { chartsCell.onScrollChanged = { [weak self] in self?.measureMemberDemand() } }
     }
 
 

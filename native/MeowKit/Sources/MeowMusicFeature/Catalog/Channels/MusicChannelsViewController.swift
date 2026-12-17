@@ -37,6 +37,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     private var observingHome = false
     private var pendingChannel: MusicPublicBrowseChannel?
     private var needsSelectionRefresh = false
+    private var pendingPageInvalidations = Set<String>()
     private var observedAccounts: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
     private weak var channelPicker: MusicChannelsPickerViewController?
     private lazy var pickerSheet = FixedSheetTransition(edge: .top) { [weak self] viewport in
@@ -117,7 +118,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         }
         observeDistinct(selection.$channel.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderSelection() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] values in
-            guard let self else { return }; for platform in MusicAccountPlatform.allCases where observedAccounts[platform] != values[platform] { invalidatePages { $0.platform == platform }; catalogue?.invalidateAccount(platform) }; observedAccounts = values; renderCatalogue()
+            guard let self else { return }; for platform in MusicAccountPlatform.allCases where observedAccounts[platform] != values[platform] { invalidatePages { $0.platform.rawValue == platform.rawValue }; catalogue?.invalidateAccount(platform) }; observedAccounts = values; renderCatalogue()
         }
     }
 
@@ -150,6 +151,12 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     public override func pageDidBecomeVisible() { activateCatalogue(); renderCatalogueState() }
     public override func pageDidBecomeHidden() {
         isPaging = false
+        if !pendingPageInvalidations.isEmpty {
+            let ids = pendingPageInvalidations
+            pendingPageInvalidations.removeAll()
+            invalidatePages(ids: Array(ids))
+        }
+        if needsSelectionRefresh { needsSelectionRefresh = false; renderSelection() }
         if needsSelectionRefresh { needsSelectionRefresh = false; renderSelection() }
         pendingChannel = nil
         catalogue?.setDisplayVisible(false)
@@ -241,6 +248,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             return nil
         } ?? []
         channels = items
+        invalidatePages(ids: pages.keys.filter { !Set(channels.map(\.identity)).contains($0) })
         selection.restoreChannel(from: channels, catalogueLoaded: catalogue?.loaded == true)
         if catalogue?.loaded == true, !channels.isEmpty, let selected = selection.channel,
            !channels.contains(where: { $0.identity == selected.identity }) {
@@ -250,8 +258,12 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     }
 
     private func invalidatePages(where predicate: (MusicPublicBrowseChannel) -> Bool) {
-        let ids = channels.filter(predicate).map(\.identity)
-        if isPaging { needsSelectionRefresh = true; return }
+        invalidatePages(ids: channels.filter(predicate).map(\.identity))
+    }
+
+    private func invalidatePages(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        if isPaging { pendingPageInvalidations.formUnion(ids); needsSelectionRefresh = true; return }
         for id in ids { if let page = pages.removeValue(forKey: id) { PageViewController.invalidatePages(in: page) } }
     }
 

@@ -139,10 +139,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }
         pager.didSelect = { [weak self] index in
             guard let self else { return }
-            self.selected = self.allKinds[index]
-            self.results.holdPagination()
-            self.activateSelectedContent()
-            self.render()
+            let target = self.allKinds[index]
+            if self.selected != target { self.select(target, animated: false) }
         }
         observeDistinct(results.$songs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(results.$playlists.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -407,6 +405,17 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     private func songMenu(_ song: MusicSearchSong) -> UIMenu {
         let request = results.query
+        var items: [UIMenuElement] = [
+            UIAction(title: library.isFavorite(song.track) ? "取消收藏" : "收藏") { [weak self] _ in
+                guard let self, self.results.isCurrentQuery(request) else { return }; self.toggleFavorite(song)
+            }
+        ]
+        if let wyID = song.track.neteaseSongID { items.append(UIAction(title: "相似歌曲") { [weak self] _ in
+            guard let self, self.results.isCurrentQuery(request) else { return }
+            self.perform { let track = try await self.results.refreshTrack(song); let id = track.neteaseSongID ?? wyID; try await self.queue.startSimilarMode(.songRoaming(sourceIDs: [id], sourceName: track.title)) }
+        }) }
+        if let album = song.track.neteaseAlbumCollection { items.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
+        items += [
         var items: [UIMenuElement] = [
             UIAction(title: "下一首播放") { [weak self] _ in
                 guard let self, self.results.isCurrentQuery(request) else { return }
