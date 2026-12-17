@@ -155,21 +155,21 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
         finally { _suppressSelection = false; }
     }
 
-    public void OnModuleSelectionChanged(object sender)
+    public void OnModuleItemClick(object sender, ItemClickEventArgs args)
     {
-        if (_suppressSelection || shell.IsClosing || !ReferenceEquals(sender, shell.ModuleNavigationList) ||
-            shell.ModuleNavigationList.SelectedItem is not ModuleSession session) return;
+        if (shell.IsClosing || !ReferenceEquals(sender, shell.ModuleNavigationList) ||
+            args.ClickedItem is not ModuleSession session) return;
         shell.RunUiAction(() => session.Module.Navigation.FirstOrDefault() is { } home
             ? shell.Modules.NavigateFromUiAsync(session, home.Route)
             : shell.Modules.ActivateAsync(session));
     }
 
-    public void OnNavigationSelectionChanged(object sender)
+    public void OnNavigationItemClick(object sender, ItemClickEventArgs args)
     {
-        if (_suppressSelection || shell.IsClosing ||
+        if (shell.IsClosing ||
             (!ReferenceEquals(sender, shell.NavigationList) && !ReferenceEquals(sender, shell.CollectionNavigationList)) ||
             shell.Modules.CurrentSession is null) return;
-        if (sender is not ListView { SelectedItem: ShellNavigationEntry item }) return;
+        if (args.ClickedItem is not ShellNavigationEntry item) return;
         shell.RunUiAction(() => shell.Modules.NavigateFromUiAsync(item.Owner, item.Route));
     }
 

@@ -93,16 +93,15 @@ sealed partial class MusicDesktopLyricsWindow : Window
         hook = WindowMessage;
         try
         {
-            SystemBackdrop = new LyricsTransparentBackdrop();
             if (AppWindow.Presenter is OverlappedPresenter presenter)
-            { presenter.SetBorderAndTitleBar(false, false); presenter.IsAlwaysOnTop = true; presenter.IsMaximizable = false; presenter.IsMinimizable = false; }
+            { presenter.SetBorderAndTitleBar(false, false); presenter.IsResizable = false; presenter.IsAlwaysOnTop = true; presenter.IsMaximizable = false; presenter.IsMinimizable = false; }
             AppWindow.IsShownInSwitchers = false;
             NativeBorderlessChildHost.DisableDwmNonClientFrame(handle);
+            SystemBackdrop = new LyricsTransparentBackdrop();
             NativeBorderlessChildHost.EnableTransparentClientGlass(handle);
             MusicDesktopLyricsNative.SetInputStyle(handle, false);
             if (!NativeWin32.SetWindowSubclass(handle, hook, 1, 0)) throw new Win32Exception();
             subclassInstalled = true;
-            MusicDesktopLyricsNative.SetResizableStyle(handle);
             childHost.RefreshChildren();
             double dpi = Dpi;
             AppWindow.Resize(new((int)Math.Round((geometry?.Width ?? 760) * dpi), (int)Math.Round((geometry?.Height ?? (Settings.DesktopLyricLayout == "double" ? 240 : 144)) * dpi)));
@@ -134,6 +133,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
             SystemAppearance.Changed += HighContrastChanged;
             Closed += (_, _) => Cleanup();
             Toolbar.SizeChanged += (_, _) => UpdateToolbarHitBounds();
+            LyricsFrame.SizeChanged += (_, _) => UpdateToolbarHitBounds();
             LineSurface.SizeChanged += (_, args) => StatusText.MaxLineWidth = Math.Max(0, args.NewSize.Width - 4);
             foreach (var line in new[] { TopLine, BottomLine })
             {
@@ -263,21 +263,22 @@ sealed partial class MusicDesktopLyricsWindow : Window
         if (message == 0x0084 && !locked) // WM_NCHITTEST
         {
             var hit = MusicDesktopLyricsNative.ResizeHitTest(hwnd, lParam);
+            if (NativeWin32.GetWindowRect(hwnd, out var rect)) { long packed = lParam.ToInt64(); int clientX = unchecked((short)(packed & 0xFFFF)) - rect.Left; int clientY = unchecked((short)((packed >> 16) & 0xFFFF)) - rect.Top; if (IsInToolbar(clientX, clientY)) return 1; }
             if (hit != 0) return hit;
-            if (NativeWin32.GetWindowRect(hwnd, out var rect))
-            {
-                long packed = lParam.ToInt64();
-                int clientX = unchecked((short)(packed & 0xFFFF)) - rect.Left;
-                int clientY = unchecked((short)((packed >> 16) & 0xFFFF)) - rect.Top;
-                if (!IsInToolbar(clientX, clientY))
-                    return 2; // HTCAPTION -> native smooth OS dragging
-            }
+            return 2;
+        }
+        if (message == 0x00A1 && !locked && wParam is >= 10 and <= 17) // WM_NCLBUTTONDOWN on resize border
+        {
+            MusicDesktopLyricsNative.SetResizableStyle(hwnd, true);
+            try { return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam); }
+            finally { if (!closed) MusicDesktopLyricsNative.SetResizableStyle(hwnd, false); }
         }
         if (message == 0x0200 && !locked) { ShowHover(true); TrackClientMouse(); }
         if (message == 0x00A0 && !locked) { ShowHover(true); TrackNonClientMouse(); }
         if (message == 0x02A3) { trackingClientMouse = false; ObservePointer(); }
         if (message == 0x02A2) { trackingNonClientMouse = false; ObservePointer(); }
-        if (message == 0x0014) return 1;
+        if (message == 0x0014) return NativeBorderlessChildHost.EraseBackgroundBlack(hwnd, (nint)wParam);
+        if (message == 0x031E) NativeBorderlessChildHost.EnableTransparentClientGlass(hwnd);
         if (message == 0x0231) { sizing = true; geometryAtMove = TryCaptureGeometry(out var start) ? start : null; }
         else if (message == 0x0232 && sizing)
         {
@@ -377,10 +378,11 @@ sealed partial class MusicDesktopLyricsWindow : Window
     }
     private void ShowHover(bool value)
     {
+        if (locked) value = false;
         var visibility = value ? Visibility.Visible : Visibility.Collapsed;
         if (HoverSurface.Visibility == visibility) return;
         HoverSurface.Visibility = Toolbar.Visibility = visibility;
-        if (value) { Toolbar.UpdateLayout(); UpdateToolbarHitBounds(); }
+        if (value) { LyricsFrame.UpdateLayout(); UpdateToolbarHitBounds(); }
         else { toolbarClientRect = null; UpdateNonClientRegions(); }
     }
     private void Lyrics_PointerEntered(object sender, PointerRoutedEventArgs e) { if (!locked) ShowHover(true); }
@@ -397,7 +399,17 @@ sealed partial class MusicDesktopLyricsWindow : Window
     {
         if (closed || locked || AppWindow.ClientSize.Width <= 0 || AppWindow.ClientSize.Height <= 0) { nonClientInput.ClearAllRegionRects(); return; }
         int w = AppWindow.ClientSize.Width, h = AppWindow.ClientSize.Height, edge = Math.Min(Math.Min(w / 3, h / 3), Math.Max(4, (int)Math.Ceiling(8 * Dpi)));
-        nonClientInput.SetRegionRects(NonClientRegionKind.TopBorder, [new(0, 0, w, edge)]);
+        if (Toolbar.Visibility == Visibility.Visible && toolbarClientRect is { Width: > 0, Height: > 0 } topToolbar && topToolbar.Y < edge)
+        {
+            int leftWidth = Math.Max(0, topToolbar.X);
+            int rightX = topToolbar.X + topToolbar.Width;
+            var regions = new List<RectInt32>(2);
+            if (leftWidth > 0) regions.Add(new(0, 0, leftWidth, edge));
+            int rightWidth = Math.Max(0, w - rightX);
+            if (rightWidth > 0) regions.Add(new(rightX, 0, rightWidth, edge));
+            if (regions.Count > 0) nonClientInput.SetRegionRects(NonClientRegionKind.TopBorder, [.. regions]); else nonClientInput.ClearRegionRects(NonClientRegionKind.TopBorder);
+        }
+        else nonClientInput.SetRegionRects(NonClientRegionKind.TopBorder, [new(0, 0, w, edge)]);
         nonClientInput.SetRegionRects(NonClientRegionKind.BottomBorder, [new(0, h - edge, w, edge)]);
         nonClientInput.SetRegionRects(NonClientRegionKind.LeftBorder, [new(0, edge, edge, Math.Max(0, h - 2 * edge))]);
         nonClientInput.SetRegionRects(NonClientRegionKind.RightBorder, [new(w - edge, edge, edge, Math.Max(0, h - 2 * edge))]);
@@ -462,11 +474,11 @@ sealed partial class MusicDesktopLyricsWindow : Window
         if (closed || locked == value) return;
         if (value)
         {
-            ClosePopups(); LyricsFrame.ReleasePointerCaptures(); ShowHover(true);
-            var unlock = new MusicDesktopLyricsUnlockWindow(this);
-            try { unlock.ApplyHighContrast(highContrast); unlock.Show(); unlockWindow = unlock; PlaceUnlock(); MusicDesktopLyricsNative.SetInputStyle(handle, true); }
-            catch { unlockWindow = null; unlock.Close(); throw; }
-            locked = true; trackingClientMouse = trackingNonClientMouse = false; ShowHover(false); UpdateNonClientRegions();
+            ClosePopups(); LyricsFrame.ReleasePointerCaptures(); ShowHover(false); locked = true;
+            trackingClientMouse = trackingNonClientMouse = false; UpdateNonClientRegions();
+            bool clickThroughApplied = false;
+            try { MusicDesktopLyricsNative.SetInputStyle(handle, true); clickThroughApplied = true; var unlock = new MusicDesktopLyricsUnlockWindow(this); unlockWindow = unlock; unlock.ApplyHighContrast(highContrast); unlock.Show(); PlaceUnlock(); }
+            catch { unlockWindow?.Close(); unlockWindow = null; locked = false; if (clickThroughApplied) MusicDesktopLyricsNative.SetInputStyle(handle, false); UpdateNonClientRegions(); throw; }
         }
         else
         {
@@ -493,27 +505,47 @@ sealed partial class MusicDesktopLyricsWindow : Window
     private void PlaceUnlock()
     {
         if (unlockWindow is null || !AppWindow.IsVisible) return;
-        double dpi = Dpi; var origin = LockButton.TransformToVisual(LyricsFrame).TransformPoint(new Point());
-        var start = new Point(AppWindow.Position.X + origin.X * dpi, AppWindow.Position.Y + origin.Y * dpi);
-        MusicDesktopLyricsNative.Place(unlockWindow.Handle, start, new(start.X + 32 * dpi, start.Y + 32 * dpi));
+        double dpi = Dpi; if (!NativeWin32.GetWindowRect(handle, out var rect)) throw new Win32Exception(); int unlockPx = (int)Math.Round(32 * dpi); int x = rect.Left + Math.Max(0, (rect.Right - rect.Left - unlockPx) / 2); int y = rect.Top + (int)Math.Round(6 * dpi); MusicDesktopLyricsNative.Place(unlockWindow.Handle, new(x, y), new(x + unlockPx, y + unlockPx));
     }
     private void ClosePopups() { settingsMenu?.Hide(); settingsMenu = null; }
     private void Close_Click(object sender, RoutedEventArgs e) => RunUiAction(CloseAsync);
-    internal Task CloseAsync() { Close(); return closeWork; }
+    internal Task CloseAsync() => RequestCloseAsync();
     internal void CloseForShutdown() { if (closed) return; closeReady = true; Close(); }
     private void Closing(AppWindow sender, AppWindowClosingEventArgs e)
     {
         if (closeReady || closed || !Settings.DesktopLyricSettingsLoaded) return;
-        e.Cancel = true; if (closePending) return;
-        closePending = true; LyricsFrame.IsHitTestVisible = false;
-        NativeWin32.EnableWindow(handle, false); trackingClientMouse = trackingNonClientMouse = false; Lyrics.DesktopLyricsClosing();
-        closeWork = FinishCloseAsync();
+        e.Cancel = true; _ = RequestCloseAsync();
     }
-    private async Task FinishCloseAsync()
+    private Task RequestCloseAsync()
     {
-        Task save = TryCaptureGeometry(out var geometry) ? Settings.SaveDesktopLyricGeometryAsync(geometry) : Lyrics.Notify("桌面歌词位置和大小保存失败");
-        await Task.Yield();
-        try { await save; } finally { closeReady = true; if (!closed) Close(); }
+        if (closed) return Task.CompletedTask;
+        if (closePending) return closeWork;
+        closePending = true; LyricsFrame.IsHitTestVisible = false;
+        trackingClientMouse = trackingNonClientMouse = false; Lyrics.DesktopLyricsClosing();
+        closeWork = CloseWorkAsync(); return closeWork;
+    }
+    private async Task CloseWorkAsync()
+    {
+        try
+        {
+            if (Settings.DesktopLyricSettingsLoaded)
+            {
+                if (TryCaptureGeometry(out var geometry)) await Settings.SaveDesktopLyricGeometryAsync(geometry);
+                else await Lyrics.Notify("桌面歌词位置和大小保存失败");
+            }
+        }
+        catch (Exception error) { await Lyrics.Notify(MusicErrors.ErrorText(error)); }
+        finally
+        {
+            void Finish() { closeReady = true; if (!closed) Close(); }
+            if (DispatcherQueue.HasThreadAccess) Finish();
+            else
+            {
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (DispatcherQueue.TryEnqueue(() => { Finish(); completion.SetResult(); })) await completion.Task;
+                else throw new InvalidOperationException("Unable to close the desktop lyrics window on its UI thread.");
+            }
+        }
     }
 }
 
@@ -530,7 +562,7 @@ internal sealed class LyricsTransparentBackdrop : SystemBackdrop
         base.OnTargetConnected(target, root);
         EnsureSystemDispatcher();
         compositor = new Windows.UI.Composition.Compositor();
-        brush = compositor.CreateColorBrush(Microsoft.UI.Colors.Transparent);
+        brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
         target.SystemBackdrop = brush;
     }
     protected override void OnTargetDisconnected(Microsoft.UI.Composition.ICompositionSupportsSystemBackdrop target)

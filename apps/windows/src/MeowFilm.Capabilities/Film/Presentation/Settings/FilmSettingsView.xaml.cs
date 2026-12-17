@@ -21,7 +21,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private readonly FilmPlaybackSettingsView? playbackSettings;
     private string section = "rules";
     internal string CurrentDebugSection => section;
-    private bool initialized, observingSources;
+    private bool initialized;
+    private IDisposable? visibility;
     private readonly OwnerDispatcher dispatcher;
     private CancellationTokenSource? popupLifetime;
 
@@ -36,12 +37,16 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         dispatcher = panAccounts.Dispatcher;
         InitializeComponent();
         PanPage.DataContext = panAccounts;
+        CatNameBox.Style = CatUrlBox.Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox");
+        CatTypeBox.Style = (Style)DesktopVisual.Resource(this, "MeowFilm.SettingsComboBox");
+        CatTypeBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+        CatFileButton.Style = (Style)DesktopVisual.Resource(this, "Settings.Button");
         if (business is not null)
         {
             siteCleanSettings = new(business, targetId, dispatcher, "clean");
             SiteCleanHost.Content = siteCleanSettings;
             playbackSettings = new(business, targetId, dispatcher, "preferences");
-            BusinessPage.Children.Add(playbackSettings);
+            BusinessPage.Content = playbackSettings;
             BusinessNavigation.Visibility = Visibility.Visible;
         }
         foreach (var editor in RuleEditors)
@@ -80,17 +85,23 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         }
     }
 
-    private async void View_Loaded(object sender, RoutedEventArgs e)
+    private void View_Loaded(object sender, RoutedEventArgs e)
     {
-        if (!observingSources) { sources.Changed += Sources_Changed; observingSources = true; }
-        await ActivateCurrentGuardedAsync();
+        if (visibility is not null) return;
+        sources.Changed += Sources_Changed;
+        visibility = DesktopVisual.ObserveVisibility(this, visible =>
+        {
+            if (visible) _ = ActivateCurrentGuardedAsync();
+        });
+        _ = ActivateCurrentGuardedAsync();
     }
 
     private void View_Unloaded(object sender, RoutedEventArgs e)
     {
         if (IsLoaded) return;
+        visibility?.Dispose(); visibility = null;
+        sources.Changed -= Sources_Changed;
         Deactivate();
-        if (observingSources) { sources.Changed -= Sources_Changed; observingSources = false; }
     }
 
     private void Deactivate()
@@ -112,8 +123,9 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         else if (section == "pan-routing") await LoadPanInterceptionAsync();
         else if (section == "rules")
         {
-            if ((!RulesLoaded || rulesReloadPending) && !RulesBusy && !RulesFailed) await LoadRulesAsync();
-            if (Active && section == "rules") await PresentPlaybackSettingsAsync("clean");
+            var rulesLoad = (!RulesLoaded || rulesReloadPending) && !RulesBusy && !RulesFailed
+                ? LoadRulesAsync() : Task.CompletedTask;
+            await Task.WhenAll(rulesLoad, PresentPlaybackSettingsAsync("clean"));
         }
         else if (section == "metadata")
         {
@@ -174,7 +186,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         };
         if (normalized.Length == 0) return false;
         var radio = SettingsNavigation.Children.OfType<RadioButton>()
-            .Concat(BusinessNavigation.Children.OfType<RadioButton>())
             .FirstOrDefault(r => string.Equals(r.Tag as string, normalized, StringComparison.OrdinalIgnoreCase));
         if (radio is null) return false;
         Deactivate();
@@ -227,9 +238,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     }
 
     private RadioButton[] VisibleSectionAnchors() => SettingsNavigation.Children.OfType<RadioButton>()
-        .Concat(BusinessNavigation.Visibility == Visibility.Visible
-            ? BusinessNavigation.Children.OfType<RadioButton>()
-            : Array.Empty<RadioButton>())
         .Where(r => r.Visibility == Visibility.Visible)
         .ToArray();
 
@@ -295,7 +303,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (key is not (VirtualKey.Home or VirtualKey.End or VirtualKey.Left or VirtualKey.Right)) return false;
         var anchors = SettingsNavigation.Children.OfType<RadioButton>()
-            .Concat(BusinessNavigation.Children.OfType<RadioButton>())
             .Where(anchor => DesktopVisual.IsVisible(anchor)).ToArray();
         int index = Array.IndexOf(anchors, current);
         if (index < 0) return false;
@@ -314,8 +321,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private string? catFilePath, originalCatType;
     private string CatInputType => CatTypeBox.SelectedValue as string ?? "network";
 
-    private async void OpenPopup(FrameworkElement anchor, string title, string message, string accept,
-        Func<Task> execute, bool edit = false, FilmCatSource? cat = null, string? importType = null)
+    private async void OpenPopup(FrameworkElement anchor, string title, string message, string? accept = null,
+        Func<Task>? execute = null, bool edit = false, FilmCatSource? cat = null, string? importType = null)
     {
         if (!Active || popupLifetime is not null) return;
         using var lifetime = new CancellationTokenSource();
@@ -336,6 +343,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             CatTypeBox.SelectionChanged += CatType_Changed;
             CatFileButton.Click += CatFile_Click;
             CatUrlField.Children.Add(CatUrlBox);
+            CatFileField.Children.Add(new TextBlock { Text = "文件", Margin = new(0, 0, 0, 8) });
             CatFileField.Children.Add(CatFileButton);
             fields = new StackPanel { Spacing = 12 };
             fields.Children.Add(CatNameBox); fields.Children.Add(CatTypeBox);
@@ -345,8 +353,9 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         var request = new DesktopDialogRequest
         {
             Title = title, Message = message.Length == 0 ? null : message, Content = fields,
-            PrimaryButtonText = accept, CloseButtonText = "取消", MinWidth = 320, MaxWidth = 420,
-            OnPrimaryAsync = async () =>
+            PrimaryButtonText = accept, CloseButtonText = accept is null ? "关闭" : "取消", MinWidth = 320, MaxWidth = 420,
+            DefaultButton = DesktopDialogDefaultButton.Close,
+            OnPrimaryAsync = execute is null ? null : async () =>
             {
                 if (!Active || !ReferenceEquals(popupLifetime, lifetime)) return false;
                 if (edit && (string.IsNullOrWhiteSpace(CatNameBox.Text) ||
@@ -492,7 +501,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     { if (sender is Button { Tag: string provider }) await RunMetadataAsync(provider); }
     private async void MetadataRetry_Click(object sender, RoutedEventArgs e) => await LoadMetadataAsync();
 
-    private FilmSettingsRuleEditor EpisodeCleanEditor => EpisodeEditor.LeadingEditor!;
     private FilmSettingsRuleEditor[]? ruleEditors;
     private bool rulesLoaded, rulesBusy, rulesFailed, replacingRules, rulesReloadPending;
     public bool RulesLoaded => rulesLoaded;
@@ -860,26 +868,29 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         }
     }
 
+    private static readonly ManagementColumn[] CatColumns = [
+        new("名称", new(1, GridUnitType.Star), 88, Alignment: HorizontalAlignment.Left),
+        new("类型", new(1, GridUnitType.Star), 64),
+        new("启用", new(1, GridUnitType.Star), 52),
+        new("状态", new(1, GridUnitType.Star), 76),
+        new("修改时间", new(1, GridUnitType.Star), 128),
+        new("更新状态", new(1, GridUnitType.Star), 76),
+        new("操作", new(1, GridUnitType.Star), 196)];
+    private static readonly ManagementColumn[] VideoColumns = [
+        new("站源名称", new(1, GridUnitType.Star), 80, Alignment: HorizontalAlignment.Left),
+        new("检测状态", new(1, GridUnitType.Star), 76),
+        new("启用", new(1, GridUnitType.Star), 52),
+        new("首页显示", new(1, GridUnitType.Star), 68),
+        new("搜索启用", new(1, GridUnitType.Star), 68),
+        new("操作", new(1, GridUnitType.Star), 148)];
+
     private void ConfigureSourceLists()
     {
         CatsList.ShowToolbar = VideosList.ShowToolbar = false;
         CatsList.ShowBulkActions = VideosList.ShowBulkActions = false;
         CatsList.HorizontalAlignment = VideosList.HorizontalAlignment = HorizontalAlignment.Stretch;
-        CatsList.SetColumns([
-            new("名称", new(1, GridUnitType.Star), 88, Alignment: HorizontalAlignment.Left),
-            new("类型", new(1, GridUnitType.Star), 64),
-            new("启用", new(1, GridUnitType.Star), 52),
-            new("状态", new(1, GridUnitType.Star), 76),
-            new("修改时间", new(1, GridUnitType.Star), 128),
-            new("更新状态", new(1, GridUnitType.Star), 76),
-            new("操作", new(1, GridUnitType.Star), 196)]);
-        VideosList.SetColumns([
-            new("站源名称", new(1, GridUnitType.Star), 80, Alignment: HorizontalAlignment.Left),
-            new("检测状态", new(1, GridUnitType.Star), 76),
-            new("启用", new(1, GridUnitType.Star), 52),
-            new("首页显示", new(1, GridUnitType.Star), 68),
-            new("搜索启用", new(1, GridUnitType.Star), 68),
-            new("操作", new(1, GridUnitType.Star), 148)]);
+        CatsList.SetColumns(CatColumns);
+        VideosList.SetColumns(VideoColumns);
         CatsList.SelectionChanged += () =>
         {
             foreach (var row in CatRows) row.Selected = CatsList.Selected.Contains(row.Source.InstallationId);
@@ -1057,7 +1068,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (sender is not Button { DataContext: FilmSettingsVideoRow row } anchor ||
             !CurrentVideo(anchor, row) || !row.HasDiagnostics) return;
-        OpenPopup(anchor, row.Name + "：检测详情", row.Diagnostics, "关闭", () => Task.CompletedTask);
+        OpenPopup(anchor, row.Name + "：检测详情", row.Diagnostics);
     }
 
     private async void DetectVideo_Click(object sender, RoutedEventArgs e)

@@ -78,7 +78,11 @@ public partial class FilmSettingsRuleEditor : UserControl
     public FilmSettingsRuleEditor()
     {
         InitializeComponent();
-        Loaded += (_, _) => LeadingHost.Content = LeadingEditor;
+        Loaded += (_, _) =>
+        {
+            LeadingHost.Content = LeadingEditor;
+            LeadingHost.Visibility = LeadingEditor is null ? Visibility.Collapsed : Visibility.Visible;
+        };
         Rows.CollectionChanged += (_, e) =>
         {
             if (e.OldItems is not null)

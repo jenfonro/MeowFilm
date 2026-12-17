@@ -15,7 +15,7 @@
   <Grid x:Name="NovelBody" Grid.Row="1" Visibility="Collapsed">
    <local:FilmGridView x:Name="NovelBooks" ItemsSource="{x:Bind NovelCardItems}" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="小说搜索结果">
     <GridView.ItemContainerStyle><Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}"/></GridView.ItemContainerStyle>
-    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="172" ItemHeight="274"/></ItemsPanelTemplate></GridView.ItemsPanel>
+    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="172"/></ItemsPanelTemplate></GridView.ItemsPanel>
     <GridView.Header>
     <ItemsControl x:Name="NovelStatus" ItemsSource="{x:Bind NovelStatuses}">
      <ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -28,13 +28,22 @@
     </GridView.Header>
      <GridView.ItemTemplate>
       <DataTemplate x:DataType="local:NovelSearchCardItem">
-       <Button Tag="{x:Bind}" Style="{StaticResource MeowFilm.QuietButton}" Padding="0" HorizontalContentAlignment="Left" VerticalContentAlignment="Top" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}" Click="NovelCard_Click">
-        <StackPanel Width="148" Margin="0,0,24,24">
-         <art:ArtworkImage Address="{x:Bind CoverAddress, Mode=OneWay}" DisplayIdentity="{x:Bind Identity}" Width="148" Height="200" Margin="0,0,0,10"/>
-         <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource MeowFilm.Text}" FontSize="15" TextTrimming="CharacterEllipsis"/>
-         <TextBlock Text="{x:Bind Author, Mode=OneWay}" Style="{StaticResource MeowFilm.MutedText}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-        </StackPanel>
-       </Button>
+       <Grid Margin="0,0,24,24">
+        <Button Tag="{x:Bind}" Style="{StaticResource MeowFilm.QuietButton}" Padding="0" HorizontalContentAlignment="Left"
+                VerticalContentAlignment="Top" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}" Click="NovelCard_Click">
+         <StackPanel Width="148">
+          <Grid Height="200" Margin="0,0,0,10">
+           <Border CornerRadius="8" Background="{ThemeResource MeowFilm.Brush.InputSurface}">
+            <TextBlock Text="暂无封面" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+           </Border>
+           <art:ArtworkImage Address="{x:Bind CoverAddress, Mode=OneWay}" DisplayIdentity="{x:Bind Identity}"
+                             ShowRetry="False" local:CardClip.Radius="8"/>
+          </Grid>
+          <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource MeowFilm.Text}" FontSize="15" MinHeight="24" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{x:Bind Author, Mode=OneWay}" Style="{StaticResource MeowFilm.MutedText}" FontSize="12" MinHeight="20" TextTrimming="CharacterEllipsis"/>
+         </StackPanel>
+        </Button>
+       </Grid>
       </DataTemplate>
      </GridView.ItemTemplate>
     <GridView.Footer><StackPanel>

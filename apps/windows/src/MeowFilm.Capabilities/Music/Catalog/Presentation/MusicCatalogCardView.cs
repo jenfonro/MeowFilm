@@ -168,7 +168,7 @@ public sealed class MusicCatalogCardView : UserControl
     internal void HandleMoreClick(object sender) { if (sender is FrameworkElement anchor && Card is { } card) ShowMenu(anchor, card); }
     internal MenuFlyout? ShowMenu(FrameworkElement host, MusicCatalogCard card)
     {
-        if (context is not { } current) return null;
+        if (context is not { } current || card.Kind != "playlist" && card.Song is null) return null;
         menu?.Hide();
         var next = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         bool Current() => IsLoaded && ReferenceEquals(Card, card) && ReferenceEquals(context, current);

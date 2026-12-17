@@ -38,7 +38,7 @@
     <Border x:Name="PreviewBlock" Padding="0,8,0,0" MinHeight="44" Opacity="0">
      <ItemsControl x:Name="PreviewRows" ItemsSource="{x:Bind PreviewItems}" VerticalAlignment="Bottom" IsTabStop="False">
       <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:EntryPreviewRow">
-       <TextBlock Text="{x:Bind Text}" Margin="{x:Bind Margin}" FontSize="13" Height="25" LineHeight="25" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Text="{x:Bind Text}" Foreground="White" Margin="{x:Bind Margin}" FontSize="13" Height="25" LineHeight="25" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
       </DataTemplate></ItemsControl.ItemTemplate>
      </ItemsControl>
     </Border>

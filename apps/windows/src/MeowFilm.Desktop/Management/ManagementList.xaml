@@ -9,12 +9,16 @@
   </Grid.RowDefinitions>
   <local:DockPanel x:Name="Toolbar" Margin="0,8,32,8">
    <StackPanel x:Name="ToolsPanel" local:DockPanel.Dock="Right" Orientation="Horizontal"/>
-   <TextBox x:Name="SearchBox" Style="{StaticResource MeowFilm.ManagementSearch}" MinWidth="120"
-            Margin="0,0,12,0" PlaceholderText="搜索"
-            AutomationProperties.Name="搜索"/>
+   <Grid Margin="0,0,12,0">
+    <TextBox x:Name="SearchBox" Style="{StaticResource MeowFilm.ManagementSearch}" MinWidth="120"
+             Padding="36,6,12,6" PlaceholderText="搜索" AutomationProperties.Name="搜索"/>
+    <FontIcon Glyph="&#xE721;" FontSize="{StaticResource MeowFilm.Font.Size.Body}" Margin="14,0,0,0"
+              HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" IsHitTestVisible="False"/>
+   </Grid>
   </local:DockPanel>
   <Border x:Name="Card" Grid.Row="1" Style="{StaticResource MeowFilm.FloatingSurface}"
-          CornerRadius="22" BorderThickness="1" Padding="8,8,8,76" Margin="0,0,32,0">
+          CornerRadius="22" BorderThickness="1" Padding="8,8,8,76" Margin="0,0,32,0" Translation="0,0,16">
+   <Border.Shadow><ThemeShadow/></Border.Shadow>
    <Grid>
     <Grid.RowDefinitions>
      <RowDefinition Height="Auto"/>
@@ -39,8 +43,9 @@
    </Grid>
   </Border>
   <Border x:Name="FloatingBar" Grid.Row="1" Style="{StaticResource MeowFilm.FloatingSurface}"
-          CornerRadius="26" BorderThickness="1" Padding="14,8,12,8" Margin="12,0,44,12"
+          CornerRadius="26" BorderThickness="1" Padding="14,8,12,8" Margin="12,0,44,12" Translation="0,0,16"
           Height="52" VerticalAlignment="Bottom">
+   <Border.Shadow><ThemeShadow/></Border.Shadow>
    <local:DockPanel>
     <StackPanel local:DockPanel.Dock="Right" Orientation="Horizontal">
      <Button x:Name="InverseButton" Content="反选" Style="{StaticResource MeowFilm.QuietButton}"

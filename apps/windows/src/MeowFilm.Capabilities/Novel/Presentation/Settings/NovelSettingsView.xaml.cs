@@ -21,6 +21,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     private bool reverse, ungroupedRules, disposed, shuttingDown, switchingTab;
     private CancellationTokenSource pending = new();
     private Task? activeRun;
+    private readonly IDisposable visibility;
 
     internal string CurrentDebugTab => tab;
 
@@ -72,15 +73,15 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         RuleList.Delete += () => Run(ct => RemoveRulesAsync(module.Library.Rules.Where(r => RuleList.Selected.Contains(r.Id)).ToArray(), ct));
         InitSourceMenus();
         InitRuleMenus();
-        Loaded += (_, _) =>
+        ApplyTabVisuals();
+        visibility = DesktopVisual.ObserveVisibility(this, visible =>
         {
             if (disposed || shuttingDown) return;
-            if (pending.IsCancellationRequested) Resume();
+            if (!visible) { Cancel(); return; }
+            Resume();
             RefreshActiveTab();
             Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.RefreshAsync(ct); }, waitPrevious: true);
-        };
-        Unloaded += (_, _) => { if (!IsLoaded) Cancel(); };
-        ApplyTabVisuals();
+        });
     }
 
     internal void PostNotice(string text) => NoticeOutlet.Post(this, text);
@@ -218,7 +219,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             menu.Items.Add(Item("置顶", () => Run(ct => MoveSourceAsync(source, true, ct))));
             menu.Items.Add(Item("置底", () => Run(ct => MoveSourceAsync(source, false, ct))));
             if (source.HasExplore) menu.Items.Add(Item(source.EnabledExplore ? "禁用发现" : "启用发现", () => Run(ct => module.Sources.UpdateAsync(source, new { enabledExplore = !source.EnabledExplore }, ct))));
-            if (source.Enabled) menu.Items.Add(Item("登录", () => Run(async ct => { await module.Sources.InvokeAsync(source, "login", new { }, ct); module.Notify("书源登录已完成"); })));
+            if (source.Enabled && source.Actions.Contains("login")) menu.Items.Add(Item("登录", () => Run(async ct => { await module.Sources.InvokeAsync(source, "login", new { }, ct); module.Notify("书源登录已完成"); })));
             menu.Items.Add(Item("导出", () => Run(ct => ExportSourcesAsync([source.InstallationId], ct))));
             menu.Items.Add(Item("删除", () => Run(ct => RemoveSourcesAsync([source], ct))));
         };
@@ -392,6 +393,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        visibility.Dispose();
         shuttingDown = true;
         if (!pending.IsCancellationRequested) pending.Cancel();
         pending.Dispose();

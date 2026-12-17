@@ -10,6 +10,7 @@ public sealed partial class MusicAccountsView : UserControl
 {
     public MusicAccountsController Accounts { get; private set; } = null!;
     public ObservableCollection<MusicAccountTableRow> AccountTableRows { get; } = [];
+    private readonly MusicAccountTableRow[] publicCatalogs = [new("kw", "酷我音乐"), new("mg", "咪咕音乐")];
     private readonly HashSet<Grid> mountedRows = [];
     private bool isCompact;
     private void Notice(string message) => NoticeOutlet.Post(this, message);
@@ -20,16 +21,24 @@ public sealed partial class MusicAccountsView : UserControl
     }
     public void Bind(MusicAccountsController accounts)
     {
-        if (Accounts is not null) Accounts.Notice -= Notice;
-        Accounts = accounts; Accounts.Notice += Notice;
-        for (int i = 0; i < accounts.PlatformSettings.Count; i++)
+        if (Accounts is not null)
         {
-            var row = accounts.PlatformSettings[i];
-            if (i >= AccountTableRows.Count) AccountTableRows.Add(new(row));
-            else if (!ReferenceEquals(AccountTableRows[i].Source, row)) AccountTableRows[i] = new(row);
+            Accounts.Notice -= Notice;
+            Accounts.PlatformSettings.CollectionChanged -= PlatformSettingsChanged;
         }
+        Accounts = accounts;
+        Accounts.Notice += Notice;
+        Accounts.PlatformSettings.CollectionChanged += PlatformSettingsChanged;
+        UpdateTableRows();
         Bindings.Update();
         UpdateColumns(AccountTableHeader);
+    }
+    private void PlatformSettingsChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateTableRows();
+    private void UpdateTableRows()
+    {
+        var rows = Accounts.PlatformSettings.Select(source =>
+            AccountTableRows.FirstOrDefault(item => ReferenceEquals(item.Source, source)) ?? new MusicAccountTableRow(source));
+        MusicSettingsPageController.Reconcile(AccountTableRows, rows.Concat(publicCatalogs).ToArray(), row => row.Platform);
     }
     private void AccountTableScroll_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -77,7 +86,18 @@ public sealed partial class MusicAccountsView : UserControl
     }
     private async void Logout_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: MusicPlatformSettingsRow row }) await RunAsync("accounts.logout", () => Accounts.LogoutAccountAsync(row.Account, true));
+        if (sender is not Button { Tag: MusicPlatformSettingsRow row }) return;
+        var account = row.Account;
+        await RunAsync("accounts.logout", async () =>
+        {
+            var result = await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
+            {
+                Title = "退出账号", Message = "退出此账号？", PrimaryButtonText = "确定", CloseButtonText = "取消",
+                DefaultButton = DesktopDialogDefaultButton.Close
+            });
+            if (result == DesktopDialogResult.Primary && row.Account.Generation == account.Generation)
+                await Accounts.LogoutAccountAsync(account, true);
+        });
     }
     private async void RefreshDetails_Click(object sender, RoutedEventArgs e)
     {
@@ -85,13 +105,17 @@ public sealed partial class MusicAccountsView : UserControl
     }
     private async void Feedback_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is CheckBox { Tag: MusicPlatformSettingsRow row } box) await RunAsync("accounts.feedback." + row.Platform, () => Accounts.SetPlatformFeedbackAsync(row, box.IsChecked == true));
+        if (sender is not CheckBox { Tag: MusicPlatformSettingsRow row } box) return;
+        await RunAsync("accounts.feedback." + row.Platform, () => Accounts.SetPlatformFeedbackAsync(row, box.IsChecked == true));
+        box.IsChecked = row.FeedbackEnabled;
     }
     private async void FavoritesSync_Click(object sender, RoutedEventArgs e) => await SetSync(sender, "favorites");
     private async void PlaylistsSync_Click(object sender, RoutedEventArgs e) => await SetSync(sender, "playlists");
     private async Task SetSync(object sender, string kind)
     {
-        if (sender is CheckBox { Tag: MusicPlatformSettingsRow row } box) await RunAsync("accounts.sync." + row.Platform, () => Accounts.SetPlatformSyncAsync(row, kind, box.IsChecked == true));
+        if (sender is not CheckBox { Tag: MusicPlatformSettingsRow row } box) return;
+        await RunAsync("accounts.sync." + row.Platform, () => Accounts.SetPlatformSyncAsync(row, kind, box.IsChecked == true));
+        box.IsChecked = kind == "favorites" ? row.FavoritesSyncEnabled : row.PlaylistsSyncEnabled;
     }
     private async void ConfirmSync_Click(object sender, RoutedEventArgs e) => await RunAsync("accounts.sync", Accounts.ConfirmPlatformSyncAsync);
     private async void ResetSyncAccount_Click(object sender, RoutedEventArgs e) => await RunAsync("accounts.sync", () => Accounts.ResetPlatformSyncAccountAsync(Accounts.LibrarySync.RebindPlatform));

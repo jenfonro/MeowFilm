@@ -14,14 +14,18 @@
       <ColumnDefinition Width="*"/>
       <ColumnDefinition Width="Auto"/>
      </Grid.ColumnDefinitions>
-     <StackPanel Orientation="Horizontal">
-      <RadioButton x:Name="SourcesTab" Content="书源管理" GroupName="novel-settings-area" IsChecked="True"
-                   Style="{StaticResource MeowFilm.SettingsArea}" AutomationProperties.Name="书源管理"
-                   Tag="sources" Checked="Tab_Checked"/>
-      <RadioButton x:Name="RulesTab" Content="替换净化" GroupName="novel-settings-area"
-                   Style="{StaticResource MeowFilm.SettingsArea}" AutomationProperties.Name="替换净化"
-                   Tag="rules" Checked="Tab_Checked"/>
-     </StackPanel>
+     <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+      <desktop:SettingsTabHost>
+       <StackPanel Orientation="Horizontal">
+        <RadioButton x:Name="SourcesTab" Content="书源管理" GroupName="novel-settings-area" IsChecked="True"
+                     Style="{StaticResource MeowFilm.SettingsTab}" AutomationProperties.Name="书源管理"
+                     Tag="sources" Checked="Tab_Checked"/>
+        <RadioButton x:Name="RulesTab" Content="替换净化" GroupName="novel-settings-area"
+                     Style="{StaticResource MeowFilm.SettingsTab}" AutomationProperties.Name="替换净化"
+                     Tag="rules" Checked="Tab_Checked"/>
+       </StackPanel>
+      </desktop:SettingsTabHost>
+     </ScrollViewer>
      <Button x:Name="AppearanceButton" Grid.Column="1" Content="阅读排版" Style="{StaticResource MeowFilm.QuietButton}"
              Margin="0" Height="32" MinHeight="32" Padding="12,0"
              AutomationProperties.Name="阅读排版" Click="Appearance_Click"/>

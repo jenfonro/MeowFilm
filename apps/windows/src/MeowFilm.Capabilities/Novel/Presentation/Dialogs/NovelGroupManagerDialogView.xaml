@@ -8,7 +8,6 @@
   <Grid RowSpacing="12">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
-    <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
     <RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
@@ -19,7 +18,7 @@
             Style="{StaticResource MeowFilm.Button}" MinHeight="32" Padding="12,5"
             AutomationProperties.Name="新增分组" Click="AddGroup_Click"/>
    </Grid>
-   <Grid Grid.Row="2" MinHeight="120" MaxHeight="380">
+   <Grid Grid.Row="1" MinHeight="120" MaxHeight="380">
     <ListView x:Name="GroupList" SelectionMode="None" HorizontalContentAlignment="Stretch"
               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
               ScrollViewer.VerticalScrollBarVisibility="Auto">
@@ -49,7 +48,7 @@
     <TextBlock x:Name="EmptyText" Text="暂无分组" Style="{StaticResource Capability.Muted}" FontSize="14"
                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
    </Grid>
-   <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+   <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
     <Button x:Name="DoneButton" Content="完成" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="72"
             AutomationProperties.Name="完成" Click="Done_Click"/>
    </StackPanel>

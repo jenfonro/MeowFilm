@@ -219,19 +219,22 @@ public static class DesktopVisual
         FindResource(view, key) ?? throw new KeyNotFoundException(key);
     private static object? FindResource(FrameworkElement view, string key)
     {
-        bool contrast = SystemAppearance.IsHighContrast;
+        string? themeKey = SystemAppearance.IsHighContrast ? "HighContrast"
+            : view.RequestedTheme == ElementTheme.Dark ||
+              view.RequestedTheme == ElementTheme.Default && view.ActualTheme == ElementTheme.Dark
+                ? "Dark" : null;
         for (DependencyObject? node = view; node is not null; node = VisualTreeHelper.GetParent(node))
-            if (node is FrameworkElement element && Find(element.Resources, key, contrast) is { } value) return value;
-        if (view.XamlRoot?.Content is FrameworkElement root && Find(root.Resources, key, contrast) is { } rooted) return rooted;
-        return Find(Application.Current.Resources, key, contrast);
+            if (node is FrameworkElement element && Find(element.Resources, key, themeKey) is { } value) return value;
+        if (view.XamlRoot?.Content is FrameworkElement root && Find(root.Resources, key, themeKey) is { } rooted) return rooted;
+        return Find(Application.Current.Resources, key, themeKey);
     }
-    private static object? Find(ResourceDictionary resources, string key, bool contrast)
+    private static object? Find(ResourceDictionary resources, string key, string? themeKey)
     {
-        if (contrast && resources.ThemeDictionaries.TryGetValue("HighContrast", out var theme) &&
-            theme is ResourceDictionary highContrast && highContrast.TryGetValue(key, out var contrasted)) return contrasted;
-        if (contrast)
+        if (themeKey is not null && resources.ThemeDictionaries.TryGetValue(themeKey, out var theme) &&
+            theme is ResourceDictionary themed && themed.TryGetValue(key, out var themedValue)) return themedValue;
+        if (themeKey is not null)
             for (int index = resources.MergedDictionaries.Count - 1; index >= 0; index--)
-                if (resources.MergedDictionaries[index].ThemeDictionaries.TryGetValue("HighContrast", out var mergedTheme) &&
+                if (resources.MergedDictionaries[index].ThemeDictionaries.TryGetValue(themeKey, out var mergedTheme) &&
                     mergedTheme is ResourceDictionary merged && merged.TryGetValue(key, out var mergedValue)) return mergedValue;
         return resources.TryGetValue(key, out var value) ? value : null;
     }

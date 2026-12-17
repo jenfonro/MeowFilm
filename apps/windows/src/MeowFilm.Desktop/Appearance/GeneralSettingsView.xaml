@@ -9,17 +9,19 @@
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
   <Border Style="{StaticResource MeowFilm.SettingsNavigationBar}">
    <ScrollViewer HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
-    <StackPanel x:Name="Areas" Orientation="Horizontal">
-     <RadioButton Content="外观" Tag="appearance" IsChecked="True" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-     <RadioButton Content="缓存控制" Tag="cache" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-     <RadioButton x:Name="DataArea" Content="数据管理" Tag="data" Visibility="Collapsed"
-                  Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
-                  AutomationProperties.Name="数据管理"/>
-     <RadioButton x:Name="WindowArea" Content="窗口行为" Tag="window" Visibility="Collapsed"
-                  Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
-                  AutomationProperties.Name="窗口行为"/>
-     <RadioButton x:Name="ShortcutsArea" Content="快捷键" Tag="shortcuts" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-    </StackPanel>
+    <local:SettingsTabHost>
+     <StackPanel x:Name="Areas" Orientation="Horizontal">
+      <RadioButton Content="外观" Tag="appearance" IsChecked="True" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+      <RadioButton Content="缓存控制" Tag="cache" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+      <RadioButton x:Name="DataArea" Content="数据管理" Tag="data" Visibility="Collapsed"
+                   Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"
+                   AutomationProperties.Name="数据管理"/>
+      <RadioButton x:Name="WindowArea" Content="窗口行为" Tag="window" Visibility="Collapsed"
+                   Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"
+                   AutomationProperties.Name="窗口行为"/>
+      <RadioButton x:Name="ShortcutsArea" Content="快捷键" Tag="shortcuts" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+     </StackPanel>
+    </local:SettingsTabHost>
    </ScrollViewer>
   </Border>
   <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"

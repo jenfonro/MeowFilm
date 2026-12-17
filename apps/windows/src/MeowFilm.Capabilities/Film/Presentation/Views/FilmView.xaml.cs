@@ -9,7 +9,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
     private readonly FilmCapability module;
     private readonly CatalogBrowseView browseView;
     internal CatalogBrowseView BrowseViewControl => browseView;
-    private DesktopWindow? ownerWindow;
+    private bool hostVisible;
     public FilmCapability Module => module;
     internal FilmPlaybackView PlaybackViewControl => PlaybackView;
 
@@ -19,32 +19,35 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
         browseView = new CatalogBrowseView(module.Catalog);
         InitializeComponent();
         BrowseHost.Content = browseView;
+        RegisterPropertyChangedCallback(DesktopPresentation.IsHiddenToTrayProperty, (_, _) =>
+        {
+            if (DesktopPresentation.GetIsHiddenToTray(this)) module.SuspendPresentation(hiddenToTray: true);
+        });
+        RegisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, (_, _) => SyncHostVisible());
         Loaded += (_, _) =>
         {
             module.PropertyChanged -= OnModulePropertyChanged;
             module.PropertyChanged += OnModulePropertyChanged;
             module.OperationFailed -= OnModuleOperationFailed;
             module.OperationFailed += OnModuleOperationFailed;
-            if (ownerWindow is not null) ownerWindow.VisibilityChanged -= OwnerVisibilityChanged;
-            ownerWindow = DesktopWindow.GetWindow(this);
-            if (ownerWindow is not null) ownerWindow.VisibilityChanged += OwnerVisibilityChanged;
-            module.ResumePresentation();
+            SyncHostVisible();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             module.PropertyChanged -= OnModulePropertyChanged;
             module.OperationFailed -= OnModuleOperationFailed;
-            if (ownerWindow is not null) ownerWindow.VisibilityChanged -= OwnerVisibilityChanged;
-            ownerWindow = null;
-            module.SuspendPresentation();
+            hostVisible = false;
+            module.SuspendPresentation(hiddenToTray: DesktopPresentation.GetIsHiddenToTray(this));
         };
     }
 
-    private void OwnerVisibilityChanged(object? sender, EventArgs args)
+    private void SyncHostVisible()
     {
-        if (ownerWindow?.IsVisible == true) module.ResumePresentation();
-        else module.SuspendPresentation();
+        bool next = IsLoaded && DesktopPresentation.GetIsHostVisible(this);
+        if (next == hostVisible) return;
+        hostVisible = next;
+        if (next) module.ResumePresentation();
     }
 
     private void OnModuleOperationFailed(object? sender, string message) => NoticeOutlet.Post(this, message);

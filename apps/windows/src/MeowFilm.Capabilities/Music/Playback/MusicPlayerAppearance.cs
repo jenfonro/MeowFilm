@@ -1,3 +1,4 @@
+using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 using Microsoft.UI.Xaml.Media;
 
@@ -14,13 +15,14 @@ internal sealed class MusicPlayerAppearance(ArtworkService artwork) : IDisposabl
     internal Brush Progress { get; private set; } = MusicPlayerArtwork.Progress(MeowFilm.Desktop.DesktopVisual.Brush("#504D4C"));
     internal void AcceptPalette(Brush palette)
     {
-        Background = MusicPlayerArtwork.Backdrop(palette);
-        Progress = MusicPlayerArtwork.Progress(palette);
+        var background = MusicPlayerArtwork.Backdrop(palette);
+        var progress = MusicPlayerArtwork.Progress(palette);
+        Background = background; Progress = progress;
     }
     internal async Task LoadAsync(string next)
     {
         address = next;
-        if (next.Length == 0) { lease?.Dispose(); lease = null; return; }
+        if (next.Length == 0) { lease?.Dispose(); lease = null; PaletteChanged?.Invoke(DesktopVisual.Brush("#504D4C")); return; }
         var acquired = await artwork.AcquireAsync(next);
         if (address != next) { acquired.Dispose(); return; }
         lease?.Dispose(); lease = acquired;

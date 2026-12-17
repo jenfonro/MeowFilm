@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.CompilerServices;
 using MeowFilm.Capabilities.Accounts;
 using MeowFilm.Capabilities.Feedback;
@@ -9,6 +10,7 @@ using MeowFilm.Desktop;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SkiaSharp;
 
 namespace MeowFilm.Capabilities;
 
@@ -45,6 +47,8 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     private string accountStatus = "";
     private WriteableBitmap? accountQrImage;
     private string? qrPlatform;
+    private MusicAccountQrChallenge? qrChallenge;
+    private bool qrLoading;
     private Task? disposal;
 
     public MusicAccountsController(MusicAccountOwner accounts, MusicPreferencesService preferences,
@@ -70,6 +74,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     public MusicLibrarySyncViewModel LibrarySync { get; }
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? Notice;
+    public event Action<string>? LoginSucceeded;
     public bool CanEdit => !disposed;
     internal bool CanEditFeedback => feedback is not null && !disposed;
     public MusicPlatformAccount? SelectedAccount { get => selectedAccount; set { selectedAccount = value; AccountBindings(); } }
@@ -79,7 +84,8 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     public bool CanManageAccount => !disposed && selectedAccount is not null && !accountTransferBusy && !accountMutationBusy;
     public WriteableBitmap? AccountQrImage => accountQrImage;
     public bool HasAccountQr => accountQrImage is not null;
-    public bool CanBeginAccountQr => CanManageAccount;
+    public bool CanSaveAccountQr => HasAccountQr && CanBeginAccountQr;
+    public bool CanBeginAccountQr => CanManageAccount && !qrLoading;
     public bool CanCancelAccount => qrCancellation is not null;
     public string AccountQrAccessibleName => (SelectedAccount?.Name ?? "") + "登录二维码";
     private void Changed([CallerMemberName] string name = "") => PropertyChanged?.Invoke(this, new(name));
@@ -175,7 +181,8 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     }
     public async Task SetPlatformSyncAsync(MusicPlatformSettingsRow row, string kind, bool enabled)
     {
-        bool confirmed = !enabled || await ConfirmAsync("开启" + row.Name + "同步？", "平台同步", CancellationToken.None);
+        string label = kind == "favorites" ? "收藏歌曲" : "歌单";
+        bool confirmed = !enabled || await ConfirmAsync($"开启{row.Name}{label}同步？", "平台同步", CancellationToken.None);
         await LibrarySync.SetAsync(row.Sync, kind, enabled, confirmed);
     }
     public async Task ConfirmPlatformSyncAsync()
@@ -187,10 +194,13 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     private static string AccountError(Exception error) => MusicErrors.ErrorText(error);
     public async Task BeginAccountQrAsync()
     {
+        if (!CanBeginAccountQr) return;
         qrCancellation?.Cancel();
         await qrTransitions.WaitAsync();
         try
         {
+            LeaveAccountSms();
+            accountStatus = "";
             await CancelQrCoreAsync();
             if (SelectedAccount is not { } selected || disposed) return;
             var cancellation = new CancellationTokenSource();
@@ -199,23 +209,49 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         }
         finally { qrTransitions.Release(); }
     }
+
+    public async Task SaveAccountQrAsync()
+    {
+        if (!CanSaveAccountQr || qrChallenge is not { } challenge) return;
+        byte[] bytes;
+        if (challenge.DisplayKind == "png")
+        {
+            using var decoded = SKBitmap.Decode(Convert.FromBase64String(challenge.ImageBase64!))
+                ?? throw new MusicOperationException("INVALID_RESPONSE");
+            using var image = SKImage.FromBitmap(decoded)
+                ?? throw new MusicOperationException("INVALID_RESPONSE");
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100)
+                ?? throw new MusicOperationException("INVALID_RESPONSE");
+            bytes = data.ToArray();
+        }
+        else bytes = QrCodeImage.CreatePngBytes(challenge.Url!);
+        string? path = await CapabilityFilePicker.SaveAsync(modalOwner(), "保存二维码", "meowfilm-account-qr.png", ".png");
+        if (path is null) return;
+        await File.WriteAllBytesAsync(path, bytes);
+    }
+
     private async Task RunQrAsync(string platform, CancellationTokenSource cancellation)
     {
         var token = cancellation.Token;
         try
         {
+            qrLoading = true;
+            AccountBindings();
             var challenge = await accounts.BeginQrAsync(platform, token);
             token.ThrowIfCancellationRequested();
+            qrChallenge = challenge;
             accountQrImage = challenge.DisplayKind == "png" ? MusicAccountQrImage.DecodePng(challenge.ImageBase64!) : MusicAccountQrImage.Create(challenge.Url!);
+            qrLoading = false;
             accountStatus = "等待扫码"; AccountBindings();
             while (!token.IsCancellationRequested)
             {
                 long remainingToExpiresAtMs = challenge.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (remainingToExpiresAtMs <= 0) { accountStatus = "二维码已过期"; break; }
                 var reply = await accounts.PollQrAsync(platform, challenge.ChallengeId, token);
+                token.ThrowIfCancellationRequested();
                 accountStatus = reply.Status switch { "waiting" => "等待扫码", "confirming" => "等待确认", "refused" => "已拒绝登录", "authenticated" => "登录成功", _ => "二维码已过期" };
                 AccountBindings();
-                if (reply.Status is not ("waiting" or "confirming")) { if (reply.Status == "authenticated") { qrPlatform = null; await ReadAccountsAsync(); } break; }
+                if (reply.Status is not ("waiting" or "confirming")) { if (reply.Status == "authenticated") { qrPlatform = null; await ReadAccountsAsync(); if (!token.IsCancellationRequested && !disposed) LoginSucceeded?.Invoke(platform); } break; }
                 remainingToExpiresAtMs = challenge.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (remainingToExpiresAtMs <= 0) continue;
                 await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(3000, remainingToExpiresAtMs)), token);
@@ -224,13 +260,13 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (token.IsCancellationRequested && MusicErrors.ErrorCode(error) is "CANCELLED" or "STALE_SESSION") { }
         catch (Exception error) { Notice?.Invoke(MusicErrors.ErrorText(error)); }
-        finally { AccountBindings(); }
+        finally { qrLoading = false; AccountBindings(); }
     }
     public async Task CancelAccountAsync()
     {
         qrCancellation?.Cancel();
         await qrTransitions.WaitAsync();
-        try { await CancelQrCoreAsync(); HasAccountSms = false; AccountBindings(); }
+        try { LeaveAccountSms(); await CancelQrCoreAsync(); accountStatus = ""; AccountBindings(); }
         finally { qrTransitions.Release(); }
     }
     private async Task CancelQrCoreAsync()
@@ -241,7 +277,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         var active = qrWork;
         var cancel = qrPlatform is { } platform ? accounts.CancelAccountAsync(platform) : Task.CompletedTask;
         await Task.WhenAll(active, cancel);
-        if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; accountQrImage = null; }
+        if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; qrChallenge = null; accountQrImage = null; }
         cancellation.Dispose(); AccountBindings();
     }
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());

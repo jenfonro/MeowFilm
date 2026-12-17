@@ -310,9 +310,17 @@ public sealed class DesktopModalHost : Grid
         if (content is null)
         {
             for (int i = host.modals.Count - 1; i >= 0; i--)
-                if (ReferenceEquals(host.modals[i].Owner, owner)) host.CloseAt(i, restoreFocus: true);
+                if (ReferenceEquals(host.modals[i].Owner, owner) || DesktopVisual.Contains(owner, host.modals[i].Owner)) host.CloseAt(i, restoreFocus: true);
         }
         else host.Close(content);
+    }
+
+    public static void CloseNormalFor(DependencyObject owner)
+    {
+        if (Find(owner) is not { } host) return;
+        for (int i = host.modals.Count - 1; i >= 0; i--)
+            if (host.modals[i].Priority == DesktopModalPriority.Normal && (ReferenceEquals(host.modals[i].Owner, owner) || DesktopVisual.Contains(owner, host.modals[i].Owner)))
+                host.CloseAt(i, restoreFocus: true);
     }
 
     public void CloseAll() => CloseAll(restoreFocus: true);
@@ -367,6 +375,7 @@ public sealed class DesktopModalHost : Grid
             DispatcherQueue?.TryEnqueue(() =>
             {
                 if (ReferenceEquals(active?.Content, expectedTop) && focusTarget.IsLoaded &&
+                    DesktopVisual.IsVisible(focusTarget) &&
                     (focusTarget is not Control ctrl || ctrl.IsEnabled))
                     focusTarget.Focus(FocusState.Programmatic);
             });

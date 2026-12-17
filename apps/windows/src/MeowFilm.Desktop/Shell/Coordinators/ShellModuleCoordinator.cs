@@ -19,7 +19,7 @@ internal sealed class ShellModuleCoordinator
 
     private readonly ShellWindow _shell;
     private readonly List<ModuleSession> _sessions;
-    private Task serial = Task.CompletedTask;
+    private readonly Dictionary<ModuleSession, Task> sessionSerials = [];
     private CancellationTokenSource? active;
     private Func<Task>? cancelActive;
     private RequestPlan? activePlan;
@@ -112,7 +112,8 @@ internal sealed class ShellModuleCoordinator
         if (!ReferenceEquals(_current, session))
         {
             CancelActive();
-            _shell.RetireHeaderPresentation();
+            if (!(CurrentPage is null && (session.IsSettingsOpen || IsGeneralSettingsOpen)))
+                _shell.RetireHeaderPresentation();
             Volatile.Write(ref _current, session);
             _retryPlan = null;
             _shell.SetStatus();
@@ -225,6 +226,7 @@ internal sealed class ShellModuleCoordinator
             DebugLog.Info(DebugCategories.UiNav, "shell", "navigate",
                 new { moduleId = session.Module.Id, route });
         _settingsReturn = null;
+        IsGeneralSettingsOpen = false;
         if (_current is { } previous) previous.IsSettingsOpen = false;
         session.IsSettingsOpen = false;
         bool alreadyPending = ReferenceEquals(_current, session) &&
@@ -244,7 +246,8 @@ internal sealed class ShellModuleCoordinator
             return;
         }
         CancelActive();
-        _shell.RetireHeaderPresentation();
+        if (!(CurrentPage is null && (plan.Session.IsSettingsOpen || IsGeneralSettingsOpen)))
+            _shell.RetireHeaderPresentation();
         if (plan.Destination is { } target) _shell.SearchCoordinator.PrepareDestination(plan.Session, target);
         await ExecuteRequestAsync(plan, token => ExecuteModuleRequestAsync(plan, token), destination =>
         {
@@ -267,9 +270,9 @@ internal sealed class ShellModuleCoordinator
         Task? cancellation = null;
         Task CancelAsync() => cancellation ??= source.CancelAsync();
         cancelActive = CancelAsync;
-        var previous = serial;
+        var previous = sessionSerials.TryGetValue(plan.Session, out var prev) ? prev : Task.CompletedTask;
         var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        serial = settled.Task;
+        sessionSerials[plan.Session] = settled.Task;
         requests.Add(plan);
         var work = RunAsync();
         _shell.SetStatus(busy: true);
@@ -531,10 +534,10 @@ internal sealed class ShellModuleCoordinator
         return destination;
     }
 
-    internal void OnPublicPageSelectionChanged(object sender)
+    internal void OnPublicPageItemClick(object? sender, ItemClickEventArgs args)
     {
-        if (_shell.Sidebar.SuppressSelection || _shell.IsClosing || !ReferenceEquals(sender, _shell.PublicNavigationList)) return;
-        if (_shell.PublicNavigationList.SelectedItem is IDesktopPage page)
+        if (_shell.IsClosing || !ReferenceEquals(sender, _shell.PublicNavigationList)) return;
+        if (args.ClickedItem is IDesktopPage page)
             _shell.RunUiAction(() => ActivatePageAsync(Pages.Single(item => ReferenceEquals(item.Page, page))));
     }
     internal Task OpenSearchAsync(string query, string target)
@@ -595,8 +598,9 @@ internal sealed class ShellModuleCoordinator
     {
         Orientation = Orientation.Horizontal,
         VerticalAlignment = VerticalAlignment.Center,
-        Margin = new(0, 6, 0, 0)
+        Margin = new(0)
     };
+    internal readonly SettingsTabHost SettingsTabsHost = new() { Margin = new(0, 6, 0, 0) };
     private bool updatingSettingsTabs;
 
     internal void InitializeGeneralSettings(IDesktopAppearance? appearance, IDesktopClosePreferences? closePreferences,
@@ -636,7 +640,7 @@ internal sealed class ShellModuleCoordinator
             var general = new RadioButton
             {
                 Content = "通用", GroupName = "SettingsArea",
-                Style = (Style)DesktopVisual.Resource(_shell.Root, "MeowFilm.SettingsArea")
+                Style = DesktopVisual.TryAppStyle("MeowFilm.SettingsTab")
             };
             AutomationProperties.SetName(general, "通用设置");
             general.Checked += (_, _) =>
@@ -656,7 +660,7 @@ internal sealed class ShellModuleCoordinator
                 Content = session.Module.Title,
                 Tag = session,
                 GroupName = "SettingsArea",
-                Style = (Style)DesktopVisual.Resource(_shell.Root, "MeowFilm.SettingsArea")
+                Style = DesktopVisual.TryAppStyle("MeowFilm.SettingsTab")
             };
             AutomationProperties.SetName(tab, session.Module.Title + "设置");
             tab.Checked += (_, _) =>
@@ -668,6 +672,9 @@ internal sealed class ShellModuleCoordinator
         }
         if (SettingsTabs.Children.LastOrDefault() is FrameworkElement last)
             last.Margin = new(0, 0, 24, 0);
+        SettingsTabsHost.TabsHost = SettingsTabs;
+        SettingsTabsHost.Children.Add(SettingsTabs);
+        SettingsTabsHost.RefreshTabs();
     }
 
     internal async Task OpenSettingsAsync()
@@ -779,6 +786,7 @@ internal sealed class ShellModuleCoordinator
     internal void ApplyPresentation()
     {
         if (CurrentSession is not { } current) return;
+        CloseLeavingPresentationModals(current);
         if (current.Mounted && CurrentPage is null) RefreshSuppliedViews(current);
         foreach (var session in Sessions.Where(session => session.Mounted))
         {
@@ -807,8 +815,24 @@ internal sealed class ShellModuleCoordinator
         foreach (var page in Pages) page.Host.Visibility = ReferenceEquals(page, CurrentPage) ? Visibility.Visible : Visibility.Collapsed;
         _shell.Sidebar.RestoreSelection();
         UpdateNavigationRetention();
-        _shell.Caption?.Refresh();
+        _shell.UpdateCaption();
         _shell.PresentationApplied();
+    }
+
+    private void CloseLeavingPresentationModals(ModuleSession current)
+    {
+        bool publicPage = CurrentPage is not null;
+        foreach (var session in Sessions.Where(session => session.Mounted))
+        {
+            bool leavingMain = publicPage || !ReferenceEquals(session, current) || session.IsSettingsOpen;
+            bool leavingSettings = publicPage || !ReferenceEquals(session, current) || !session.IsSettingsOpen || IsGeneralSettingsOpen;
+            if (leavingMain && session.MainHost.Content is FrameworkElement main)
+                DesktopModalHost.CloseNormalFor(main);
+            if (leavingSettings && session.SettingsHost.Content is FrameworkElement settings)
+                DesktopModalHost.CloseNormalFor(settings);
+        }
+        if ((publicPage || !IsGeneralSettingsOpen) && GeneralSettingsHost.Content is FrameworkElement general)
+            DesktopModalHost.CloseNormalFor(general);
     }
 
     internal void InitializeHeaderPresentation()
@@ -840,7 +864,7 @@ internal sealed class ShellModuleCoordinator
                     () => !_shell.IsClosing, automationName: target.Page.Title))
                 .ToArray();
             _shell.PageHeaderHost.Present(null,
-                new("设置", SearchVisible: false, SearchEnabled: false, Slot: SettingsTabs),
+                new("设置", SearchVisible: false, SearchEnabled: false, Slot: SettingsTabsHost),
                 "设置", additionalActions);
             return;
         }

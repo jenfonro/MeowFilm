@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
+using System.Numerics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Hosting;
 
 namespace MeowFilm.Desktop;
 
@@ -51,6 +53,11 @@ public sealed partial class ManagementList : UserControl
     {
         InitializeComponent();
         List.ItemsSource = items;
+        var listVisual = ElementCompositionPreview.GetElementVisual(List);
+        var listClip = listVisual.Compositor.CreateRoundedRectangleGeometry();
+        listClip.CornerRadius = new Vector2(14);
+        listVisual.Clip = listVisual.Compositor.CreateGeometricClip(listClip);
+        List.SizeChanged += (_, args) => listClip.Size = new Vector2((float)args.NewSize.Width, (float)args.NewSize.Height);
         Layout.SizeChanged += (_, _) =>
         {
             bool nextNarrow = Layout.ActualWidth > 0 && Layout.ActualWidth < 720;

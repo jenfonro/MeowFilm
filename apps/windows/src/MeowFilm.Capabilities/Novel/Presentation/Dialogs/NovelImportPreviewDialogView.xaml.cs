@@ -13,6 +13,9 @@ public sealed class NovelImportPreviewItem : INotifyPropertyChanged
     public string Title { get; }
     public string Detail { get; }
     public string Status { get; }
+    public bool Existing => Status is "已存在" or "已有";
+    public Visibility ExistingVisibility => Existing ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility NewVisibility => Existing ? Visibility.Collapsed : Visibility.Visible;
     public string CheckAutomationName => "选择 " + Title;
 
     public bool Selected

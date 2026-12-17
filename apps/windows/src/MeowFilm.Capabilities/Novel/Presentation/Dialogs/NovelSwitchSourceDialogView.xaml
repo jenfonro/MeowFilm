@@ -10,7 +10,6 @@
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
     <RowDefinition Height="Auto"/>
-    <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
     <RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
@@ -22,7 +21,7 @@
             AutomationProperties.Name="关闭"
             Click="Cancel_Click"/>
    </Grid>
-   <desktop:WrapPanel Grid.Row="2">
+   <desktop:WrapPanel Grid.Row="1">
     <ComboBox x:Name="GroupBox" Width="180" Margin="0,0,10,4"
               Style="{StaticResource MeowFilm.ComboBox}"
               desktop:DropdownPlacement.Enabled="True"
@@ -35,12 +34,17 @@
             Margin="0,0,8,4" Padding="12,6" MinHeight="34"
             AutomationProperties.Name="加载更多" Click="LoadMore_Click"/>
    </desktop:WrapPanel>
-   <ListView x:Name="CandidateList" Grid.Row="3" MinHeight="220" MaxHeight="420"
+   <ListView x:Name="CandidateList" Grid.Row="2" MinHeight="220" MaxHeight="420"
              SelectionMode="Single" HorizontalContentAlignment="Stretch"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
              SelectionChanged="CandidateList_SelectionChanged"
              AutomationProperties.Name="候选书源列表">
+    <ListView.ItemContainerStyle>
+     <Style TargetType="ListViewItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+     </Style>
+    </ListView.ItemContainerStyle>
     <ListView.ItemTemplate>
      <DataTemplate x:DataType="local:NovelSwitchCandidateItem">
       <StackPanel Spacing="2" Padding="4,6">
@@ -58,7 +62,7 @@
      </DataTemplate>
     </ListView.ItemTemplate>
    </ListView>
-   <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+   <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
     <Button x:Name="CancelButton" Content="取消" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72"
             AutomationProperties.Name="取消" Click="Cancel_Click"/>
     <Button x:Name="SwitchButton" Content="切换书源" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="88"

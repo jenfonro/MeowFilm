@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Windows.Foundation;
 using Windows.System;
 using MeowFilm.Desktop;
@@ -71,6 +72,10 @@ public partial class Shelf : UserControl
     private INotifyCollectionChanged? observedItems;
     private double? targetOffset;
     private DesktopWindow? deactivatedWindow;
+    private uint? pointerId;
+    private Point pointerOrigin;
+    private double dragOffset;
+    private bool dragging;
     internal ScrollViewer? ScrollHost => rail;
 
     internal void SetArtworkItemKeySelector(Func<object, object> selector) =>
@@ -95,21 +100,14 @@ public partial class Shelf : UserControl
         ItemsHost.ScrollHostChanged += AttachRail;
         Loaded += (_, _) =>
         {
-            AttachRail(ItemsHost.ScrollHost);
             visibilityObservation ??= DesktopVisual.ObserveVisibility(this, OnVisibilityChanged);
-            SetSettled(IsSettled);
             ObserveItemsSource();
-            UpdateLayoutMetrics();
-            Restore();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            CommitOffset();
+            OnVisibilityChanged(false);
             UnsubscribeItemsSource();
-            if (rail is not null) rail.ViewChanged -= Scrolled;
-            SetSettled(true);
-            rail = null; targetOffset = null;
             visibilityObservation?.Dispose(); visibilityObservation = null;
         };
         SizeChanged += (_, e) => OnShelfSizeChanged(e);
@@ -121,12 +119,18 @@ public partial class Shelf : UserControl
             if (DesktopVisual.Modifiers != VirtualKeyModifiers.None) return;
             if (Navigate(e.Key)) e.Handled = true;
         };
+        ItemsHost.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnRailPressed), true);
+        ItemsHost.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnRailMoved), true);
+        ItemsHost.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnRailReleased), true);
+        ItemsHost.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnRailReleased), true);
+        ItemsHost.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnRailCaptureLost), true);
+        ItemsHost.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnRailWheel), true);
     }
 
     private void AttachRail(ScrollViewer? host)
     {
         if (rail is not null) rail.ViewChanged -= Scrolled;
-        rail = host;
+        rail = DesktopVisual.IsVisible(this) ? host : null;
         if (rail is not null) rail.ViewChanged += Scrolled;
         UpdateLayoutMetrics();
         Restore();
@@ -134,8 +138,79 @@ public partial class Shelf : UserControl
 
     private void OnVisibilityChanged(bool visible)
     {
-        if (!visible || !IsLoaded) return;
-        AttachRail(ItemsHost.ScrollHost);
+        if (!visible)
+        {
+            CancelPointerInput();
+            SetSettled(true);
+            CommitOffset();
+            targetOffset = null;
+            if (rail is not null) rail.ViewChanged -= Scrolled;
+            rail = null;
+            return;
+        }
+        if (IsLoaded) AttachRail(ItemsHost.ScrollHost);
+    }
+
+    private void OnRailPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (rail is null || !IsEnabled || MaximumOffset <= 0 || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+        var point = e.GetCurrentPoint(ItemsHost);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        pointerId = e.Pointer.PointerId;
+        pointerOrigin = point.Position;
+    }
+
+    private void OnRailMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (pointerId != e.Pointer.PointerId || rail is null) return;
+        var point = e.GetCurrentPoint(ItemsHost);
+        if (!point.Properties.IsLeftButtonPressed) { OnRailReleased(sender, e); return; }
+        double delta = point.Position.X - pointerOrigin.X;
+        if (!dragging)
+        {
+            if (Math.Abs(delta) < 8) return;
+            if (Math.Abs(delta) < Math.Abs(point.Position.Y - pointerOrigin.Y)) { pointerId = null; return; }
+            // Keep normal card clicks until the horizontal drag takes over.
+            if (e.OriginalSource is UIElement source && !ReferenceEquals(source, ItemsHost) &&
+                source.PointerCaptures?.Any(pointer => pointer.PointerId == e.Pointer.PointerId) == true)
+                source.ReleasePointerCapture(e.Pointer);
+            if (!ItemsHost.CapturePointer(e.Pointer)) { pointerId = null; return; }
+            dragging = true;
+            dragOffset = PresentedOffset;
+            targetOffset = null;
+            SetSettled(false);
+        }
+        rail.ChangeView(Math.Clamp(dragOffset - delta, 0, MaximumOffset), null, null, true);
+        e.Handled = true;
+    }
+
+    private void OnRailReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (pointerId != e.Pointer.PointerId) return;
+        if (!dragging) { pointerId = null; return; }
+        e.Handled = true;
+        CancelPointerInput();
+        Snap();
+    }
+
+    private void OnRailCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (ReferenceEquals(e.OriginalSource, ItemsHost)) OnRailReleased(sender, e);
+    }
+
+    private void CancelPointerInput()
+    {
+        pointerId = null;
+        if (!dragging) return;
+        dragging = false;
+        ItemsHost.ReleasePointerCaptures();
+    }
+
+    private void OnRailWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (rail is null || !IsEnabled || dragging || !DesktopVisual.Modifiers.HasFlag(VirtualKeyModifiers.Shift)) return;
+        int delta = e.GetCurrentPoint(this).Properties.MouseWheelDelta;
+        if (delta != 0 && Page(-Math.Sign(delta))) e.Handled = true;
     }
 
     private static void Changed(DependencyObject owner, DependencyPropertyChangedEventArgs e)
@@ -232,6 +307,7 @@ public partial class Shelf : UserControl
 
     private void Scrolled(object? sender, ScrollViewerViewChangedEventArgs e)
     {
+        if (dragging) { UpdateButtons(); return; }
         SetSettled(!e.IsIntermediate); UpdateButtons();
         if (e.IsIntermediate || restoring) return;
         if (targetOffset is { } target && Math.Abs(PresentedOffset - target) < .5) targetOffset = null;
@@ -333,7 +409,11 @@ public partial class Shelf : UserControl
         return false;
     }
 
-    private void Deactivated(object? sender, EventArgs e) => Snap();
+    private void Deactivated(object? sender, EventArgs e)
+    {
+        CancelPointerInput();
+        Snap();
+    }
 
     private void CommitOffset()
     {

@@ -132,14 +132,15 @@ internal sealed class ShellSurfaceCoordinator : IDisposable
         bool detail = ReferenceEquals(slot, Detail);
         double presented = detail ? slot.Transform.Y : slot.Transform.X;
         StopMotion(slot);
-        double distance = detail ? Math.Max(1, shell.Root.ActualHeight) : Math.Max(1, slot.Surface.ActualWidth) + 24;
+        double width = slot.Surface.ActualWidth > 0 ? slot.Surface.ActualWidth : slot.Surface.Width;
+        double distance = detail ? Math.Max(1, shell.Root.ActualHeight) : Math.Max(1, width) + 24;
         double from = Math.Clamp(presented, 0, distance), to = open ? 0 : distance;
         if (open && from < 1) from = distance;
         SetPosition(from);
         if (!SystemAppearance.AnimationsEnabled || SystemAppearance.IsHighContrast || !shell.IsVisible || Math.Abs(to - from) < .5)
         { Complete(); return; }
         var animation = new DoubleAnimation { From = from, To = to,
-            Duration = new Duration(TimeSpan.FromMilliseconds((open ? detail ? 520 : 180 : 360) * Math.Abs(to - from) / distance)),
+            Duration = new Duration(TimeSpan.FromMilliseconds((open ? (detail ? 520 : 180) : (detail ? 360 : 120)) * Math.Abs(to - from) / distance)),
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true };
         Storyboard.SetTarget(animation, slot.Transform); Storyboard.SetTargetProperty(animation, detail ? "Y" : "X");
         var motion = new Storyboard(); motion.Children.Add(animation); slot.Motion = motion;

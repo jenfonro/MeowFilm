@@ -56,6 +56,7 @@ public sealed class CardMotion : DependencyObject
     {
         internal bool Pointer, Focus;
         internal Storyboard? Storyboard;
+        internal IDisposable? Visibility;
         internal readonly CardMotion AnimationTarget;
         internal readonly List<FrameworkElement> Targets = [];
         internal Motion(FrameworkElement target) => AnimationTarget = new(target);
@@ -180,13 +181,13 @@ public sealed class CardMotion : DependencyObject
         };
         void Loaded() => Refresh(element, state);
         element.Loaded += (_, _) => Loaded();
-        element.DataContextChanged += (_, _) => { state.Pointer = state.Focus = false; Reset(element, state); };
+        element.DataContextChanged += (_, _) => Reset(element, state);
         if (element is Microsoft.UI.Xaml.Controls.Control control)
             control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.IsEnabledProperty, (_, _) => Refresh(element, state));
         element.Unloaded += (_, _) =>
         {
             if (element.IsLoaded) { Loaded(); return; }
-            state.Focus = state.Pointer = false; Reset(element, state);
+            Reset(element, state);
         };
         if (element.IsLoaded) Loaded();
     }
@@ -202,12 +203,16 @@ public sealed class CardMotion : DependencyObject
         double from = GetProgress(element), to = motion.Pointer || motion.Focus ? 1 : 0;
         if (!motion.Pointer && !motion.Focus && motion.Storyboard is null && Math.Abs(from) <= .001)
             return;
-        if (!GetEnabled(element) || !element.IsLoaded || element.Visibility != Visibility.Visible ||
+        if (!GetEnabled(element) || !DesktopVisual.IsVisible(element) ||
             element is Microsoft.UI.Xaml.Controls.Control { IsEnabled: false })
         {
             Reset(element, motion);
             return;
         }
+        motion.Visibility ??= DesktopVisual.ObserveVisibility(element, visible =>
+        {
+            if (!visible) Reset(element, motion);
+        });
         if (motion.Storyboard is null && Math.Abs(from - to) <= .001) return;
         motion.Storyboard?.Stop(); motion.Storyboard = null;
         if (DesktopVisual.CanAnimate(element) && Math.Abs(from - to) > .001)
@@ -233,10 +238,10 @@ public sealed class CardMotion : DependencyObject
 
     private static void Reset(FrameworkElement element, Motion motion)
     {
+        motion.Pointer = motion.Focus = false;
+        motion.Visibility?.Dispose(); motion.Visibility = null;
         motion.Storyboard?.Stop(); motion.Storyboard = null;
-        if (Math.Abs(motion.AnimationTarget.AnimationProgress) > .001)
-            motion.AnimationTarget.AnimationProgress = 0;
-        else if (Math.Abs(GetProgress(element)) > .001)
-            SetProgress(element, 0);
+        motion.AnimationTarget.AnimationProgress = 0;
+        if (GetProgress(element) != 0) SetProgress(element, 0);
     }
 }

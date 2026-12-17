@@ -53,18 +53,22 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         RetireDataRequest(); ActiveData = selected;
         Changed(nameof(ActiveData)); Changed(nameof(BrowseActiveData));
     }
-    internal async Task NavigateAsync(bool home)
+    internal Task NavigateAsync(bool home)
     {
         IsHome = home; IsData = !home;
         Changed(nameof(IsHome)); Changed(nameof(IsData));
         if (home)
-            await Task.WhenAll(Sections.Where(s => s.State != CatalogSectionState.Ready && !requests.ContainsKey(s)).Select(s => StartSectionLoad(s)));
+        {
+            foreach (var section in Sections.Where(s => s.State != CatalogSectionState.Ready && !requests.ContainsKey(s)))
+                _ = StartSectionLoad(section);
+        }
         else
         {
             if (ActiveData.CanSeedFromHome) ActiveData.Seed(Sections.Single(s => s.Key == ActiveData.Key).Items);
             if (dataRequest is null && ActiveData.State != CatalogSectionState.Ready)
-                await StartDataLoad(ActiveData, DataPageSize, replace: true);
+                _ = StartDataLoad(ActiveData, DataPageSize, replace: true);
         }
+        return Task.CompletedTask;
     }
     internal Task OpenDataAsync(FilmHomeSection? section = null)
     {

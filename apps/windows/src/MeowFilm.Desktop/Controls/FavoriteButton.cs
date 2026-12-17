@@ -18,6 +18,7 @@ public sealed class FavoriteButton : Button
         new PropertyMetadata(18d, (owner, args) => ((FavoriteButton)owner).icon.FontSize = (double)args.NewValue));
 
     [ThreadStatic] private static Brush? activeBrush;
+    private IDisposable? themeObservation;
     private readonly FontIcon icon = new()
     {
         Glyph = "\uEB51", FontSize = 18,
@@ -35,9 +36,22 @@ public sealed class FavoriteButton : Button
         Content = icon;
         if (DesktopVisual.TryAppStyle("MeowFilm.GhostButton") is { } ghost) Style = ghost;
         RegisterPropertyChangedCallback(ForegroundProperty, (_, _) => { if (IsFavorited) RefreshGlyph(); });
-        RegisterPropertyChangedCallback(DesktopTheme.IsHighContrastProperty, (_, _) => RefreshGlyph());
-        ActualThemeChanged += (_, _) => RefreshGlyph();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
         RefreshGlyph();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        themeObservation?.Dispose();
+        themeObservation = DesktopTheme.Observe(this, RefreshGlyph);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        if (IsLoaded) return;
+        themeObservation?.Dispose();
+        themeObservation = null;
     }
 
     private void RefreshGlyph()

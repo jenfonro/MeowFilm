@@ -28,6 +28,9 @@ public sealed class MusicHomeController : MusicContentController
     public bool IsLoading => active is { } scope && flights.Keys.Any(key => key.Scope == scope);
     public bool CanLoadMore => IsActive && !IsLoading && more;
     public ObservableCollection<MusicCatalogSection> HomeSections { get; } = [];
+    public event Action<bool>? PlaylistListViewChanged;
+    private bool playlistListView;
+    public bool PlaylistListView => playlistListView;
 
     internal MusicHomeController(MusicPreferencesService preferences, MusicSongService songs,
         MusicHomeSnapshotStore store, MusicNativeCatalogOwner catalog, MusicAccountOwner accounts,
@@ -36,14 +39,24 @@ public sealed class MusicHomeController : MusicContentController
         (this.preferences, this.songs, this.store, this.catalog, this.accounts, this.actions) =
             (preferences, songs, store, catalog, accounts, actions);
         preferences.CatalogSourceChanged += SourceChanged;
+        preferences.AppearanceChanged += AppearanceChanged;
         accounts.SessionChanged += SessionChanged;
     }
 
     public async Task ActivateAsync()
     {
         Activate();
+        var appearance = await preferences.GetAppearanceAsync();
+        playlistListView = appearance.PlaylistView == "list";
+        PlaylistListViewChanged?.Invoke(playlistListView);
         await (hydration ??= HydrateAsync());
         await SelectSourceAsync(false);
+    }
+
+    private void AppearanceChanged(MusicAppearanceRecord value)
+    {
+        playlistListView = value.PlaylistView == "list";
+        PlaylistListViewChanged?.Invoke(playlistListView);
     }
 
     private async Task HydrateAsync()
@@ -140,5 +153,5 @@ public sealed class MusicHomeController : MusicContentController
     public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
     public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card));
     public override async ValueTask DisposeAsync()
-    { preferences.CatalogSourceChanged -= SourceChanged; accounts.SessionChanged -= SessionChanged; await base.DisposeAsync(); }
+    { preferences.CatalogSourceChanged -= SourceChanged; preferences.AppearanceChanged -= AppearanceChanged; accounts.SessionChanged -= SessionChanged; await base.DisposeAsync(); }
 }

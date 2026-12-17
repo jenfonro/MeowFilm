@@ -4,6 +4,8 @@ using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
@@ -18,16 +20,17 @@ public partial class MusicSearchResultsView : UserControl
     private readonly MusicCatalogContext context;
     private bool loadingMore;
     private MenuFlyout? menu;
+    private string lastTab = "overview";
+    private FrameworkElement? hoveredSongRow;
     internal MusicSearchResultsView(MusicSearchController search, MusicLibraryController library)
     {
         Search = search; this.library = library;
-        context = new(library, search.OpenCardAsync, search.OpenCardAsync,
-            card => card.Song is { } song ? search.AppendSongAsync(song) : Task.CompletedTask,
+        context = new(library, search.OpenCardAsync, search.PlayCardAsync, search.AppendCardAsync,
             search.ReportUiError, _ => { }, More: section => search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs"));
         InitializeComponent();
         overview.SetContext(context); overview.Observe(search.OverviewSections); OverviewItems.ItemsSource = overview.Items;
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);
-        ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).Id);
+        ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
         Loaded += (_, _) => { Search.PropertyChanged += Changed; Search.PlaylistSections.CollectionChanged += PlaylistsChanged; Refresh(); };
         Unloaded += (_, _) => { if (IsLoaded) return; Search.PropertyChanged -= Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; menu?.Hide(); };
@@ -47,24 +50,72 @@ public partial class MusicSearchResultsView : UserControl
     }
     private void Refresh()
     {
+        if (lastTab != Search.ActiveTab)
+        {
+            CaptureScroll(lastTab);
+            lastTab = Search.ActiveTab;
+        }
         OverviewScroll.Visibility = Search.IsSearchOverview ? Visibility.Visible : Visibility.Collapsed;
-        SongsList.Visibility = Search.IsSearchSongs ? Visibility.Visible : Visibility.Collapsed;
+        SongsPage.Visibility = Search.IsSearchSongs ? Visibility.Visible : Visibility.Collapsed;
         PlaylistsList.Visibility = Search.IsSearchPlaylists ? Visibility.Visible : Visibility.Collapsed;
         RefreshPlaylists();
+        RestoreScroll(Search.ActiveTab);
     }
+    private void CaptureScroll(string tab)
+    { if (ScrollFor(tab) is { } scroll) Search.SetScrollOffset(tab, scroll.VerticalOffset); }
+    private void RestoreScroll(string tab)
+    { if (ScrollFor(tab) is { XamlRoot: not null } scroll) scroll.ChangeView(null, Search.GetScrollOffset(tab), null, true); }
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        if (root is ScrollViewer scroll) return scroll;
+        for (int index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); index++)
+            if (FindScrollViewer(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index)) is { } found) return found;
+        return null;
+    }
+    private ScrollViewer? ScrollFor(string tab) => tab switch { "songs" => FindScrollViewer(SongsList), "playlists" => FindScrollViewer(PlaylistsList), _ => OverviewScroll };
     private async void Run(Func<Task> action)
     { try { await action(); } catch (Exception error) { Search.ReportUiError(error); } }
-    private void Song_Click(object sender, ItemClickEventArgs args)
-    { if (args.ClickedItem is SongRow song) Run(() => Search.PlaySongAsync(song)); }
+    private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
+    { if (args.OriginalSource is DependencyObject d) { while (d is not null && d is not ButtonBase) d = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(d); if (d is ButtonBase) return; } if (sender is FrameworkElement { DataContext: SongRow song }) { Search.SearchSelectedSong = song; args.Handled = true; Run(() => Search.PlaySongAsync(song)); } }
+    private void SongRow_PointerEntered(object sender, PointerRoutedEventArgs args)
+    { if (sender is FrameworkElement row) { hoveredSongRow = row; RefreshSongRows(); } }
+    private void SongRow_PointerExited(object sender, PointerRoutedEventArgs args)
+    { if (sender is FrameworkElement row && ReferenceEquals(hoveredSongRow, row)) { hoveredSongRow = null; RefreshSongRows(); } }
+    private void SongRow_Loaded(object sender, RoutedEventArgs args)
+    { if (sender is FrameworkElement row && FindRow(row) is { } item) RefreshSongRows(); }
+    private void SongRow_GotFocus(object sender, RoutedEventArgs args) => RefreshSongRows();
+    private void SongRow_LostFocus(object sender, RoutedEventArgs args) => DispatcherQueue.TryEnqueue(RefreshSongRows);
+    private static ListViewItem? FindRow(DependencyObject? node)
+    { while (node is not null) { if (node is ListViewItem item) return item; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); } return null; }
+    private void RefreshSongRows()
+    {
+        for (int index = 0; index < SongsList.Items.Count; index++)
+            if (SongsList.ContainerFromIndex(index) is ListViewItem item && item.ContentTemplateRoot is FrameworkElement root)
+            {
+                var song = item.Content as SongRow;
+                bool playing = song is not null && !string.IsNullOrEmpty(song.Id) && Search.PlaybackCurrentSongId == song.Id;
+                if (root.FindName("SongTitle") is TextBlock title) title.Foreground = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, playing ? "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text");
+                bool visible = ReferenceEquals(hoveredSongRow, root) || item.IsSelected || root.FocusState != FocusState.Unfocused;
+                if (root.FindName("SongActions") is StackPanel actions) { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }
+                if (visible && song is not null && root.FindName("SongFavoriteButton") is FavoriteButton fav) _ = UpdateFavoriteAsync(item, song, fav);
+            }
+    }
+    private async Task UpdateFavoriteAsync(ListViewItem item, SongRow song, FavoriteButton fav)
+    { try { bool favorited = await library.IsSongFavoritedAsync(song); if (item.IsLoaded && ReferenceEquals(item.Content, song)) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } } catch (Exception error) { Search.ReportUiError(error); } }
+    private void Favorite_Click(object sender, RoutedEventArgs args)
+    { if (sender is FrameworkElement { Tag: SongRow song }) Run(async () => { await library.ToggleSongFavoriteAsync(song); RefreshSongRows(); }); }
+    private void NextInQueue_Click(object sender, RoutedEventArgs args)
+    { if (sender is FrameworkElement { Tag: SongRow song }) Run(() => Search.AppendSongAsync(song)); }
+    private void SongMore_Click(object sender, RoutedEventArgs args)
+    { if (sender is FrameworkElement { Tag: SongRow song } host) OpenSongMenu(host, song); }
+    private void OpenSongMenu(FrameworkElement host, SongRow song)
+    { menu?.Hide(); menu = new(); MusicContentMenus.PopulateSongMenu(menu, library, song, () => Search.PlaySongAsync(song), () => Search.AppendSongAsync(song), () => IsLoaded && ReferenceEquals(host.DataContext, song), similar: () => library.PlaySimilarSongsAsync(song), album: () => library.OpenSongAlbumAsync(song)); MusicContentMenus.ApplyStyles(host, menu); menu.ShowAt(host); }
     private void Song_KeyDown(object sender, KeyRoutedEventArgs args)
     { if (args.Key == VirtualKey.Enter && Search.SearchSelectedSong is { } song) { args.Handled = true; Run(() => Search.PlaySongAsync(song)); } }
     private void Song_RightTapped(object sender, RightTappedRoutedEventArgs args)
     {
         if (sender is not FrameworkElement { DataContext: SongRow song } host) return;
-        menu?.Hide(); menu = new();
-        MusicContentMenus.PopulateSongMenu(menu, library, song, () => Search.PlaySongAsync(song), () => Search.AppendSongAsync(song),
-            () => IsLoaded && ReferenceEquals(host.DataContext, song));
-        MusicContentMenus.ApplyStyles(host, menu); menu.ShowAt(host); args.Handled = true;
+        OpenSongMenu(host, song); args.Handled = true;
     }
     private async void End_Visible(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {

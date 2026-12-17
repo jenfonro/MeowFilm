@@ -28,18 +28,19 @@
         <Grid x:Name="AccountCells">
          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="96"/><ColumnDefinition Width="288"/></Grid.ColumnDefinitions>
          <TextBlock Text="{x:Bind Name}" Style="{StaticResource Settings.Text}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-         <Grid Grid.Column="1">
+         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" VerticalAlignment="Center"
                      Visibility="{x:Bind HasSnapshot, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
-          <ProgressRing Style="{StaticResource MeowFilm.LoadingRing}" IsActive="{x:Bind IsBusy, Mode=OneWay}" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Bottom" />
-         </Grid>
-         <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <ProgressRing Style="{StaticResource MeowFilm.LoadingRing}" IsActive="{x:Bind IsBusy, Mode=OneWay}" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Visibility="{x:Bind IsBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" />
+         </StackPanel>
+         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
           <Button Content="{x:Bind LoginText, Mode=OneWay}" Click="Login_Click" Style="{StaticResource Settings.PrimaryButton}" Visibility="{x:Bind ShowLogin, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
                   IsEnabled="{x:Bind CanLogin, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=登录}"/>
           <Button Content="更换凭据" Click="EditCredentials_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowEdit, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
                   AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=编辑凭据}"/>
-          <Button Content="刷新" Click="Refresh_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowRefresh, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanRefresh, Mode=OneWay}" />
-          <Button Content="退出登录" Click="Logout_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowLogout, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Margin="8,0,0,0" IsEnabled="{x:Bind CanLogout, Mode=OneWay}"
+          <Button Content="刷新" Click="Refresh_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowRefresh, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanRefresh, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=刷新}"/>
+          <Button Content="退出登录" Click="Logout_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowLogout, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanLogout, Mode=OneWay}"
                   AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=退出登录}"/>
          </StackPanel>
         </Grid>

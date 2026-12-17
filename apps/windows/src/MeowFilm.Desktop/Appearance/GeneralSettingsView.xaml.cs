@@ -32,6 +32,11 @@ public partial class GeneralSettingsView : UserControl
         this.cachePreferences = cachePreferences;
         this.resetUserData = resetUserData;
         InitializeComponent();
+        RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (owner, _) =>
+        {
+            if (!DesktopPresentation.GetIsVisible(owner) && ShortcutsPage.Content is MediaControlSettingsView mediaView)
+                mediaView.NotifyHidden();
+        });
         DataArea.Visibility = dataManagement is not null || resetUserData is not null
             ? Visibility.Visible : Visibility.Collapsed;
         DataTransferSection.Visibility = dataManagement is not null ? Visibility.Visible : Visibility.Collapsed;

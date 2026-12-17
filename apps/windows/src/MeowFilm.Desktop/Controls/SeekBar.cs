@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Hosting;
@@ -104,6 +106,7 @@ public sealed class SeekBar : Slider
     private Size lastPreviewSize;
     private double lastPreviewLeft = -1, lastPreviewTop = double.NaN;
     private double pointerPreviewX = double.NaN;
+    private IDisposable? highContrastObservation;
 
     public bool IsScrubbing { get; private set; }
     public double DisplayValue => progressAnimating
@@ -131,6 +134,7 @@ public sealed class SeekBar : Slider
         shadeVisual.Opacity = 0f;
         headVisual.Properties.InsertVector3("Translation", Vector3.Zero);
         cache.IsHitTestVisible = played.IsHitTestVisible = marker.IsHitTestVisible = false;
+        shade.IsHitTestVisible = false;
         preview.Child = previewText;
         Canvas.SetZIndex(preview, 1);
 
@@ -140,18 +144,19 @@ public sealed class SeekBar : Slider
         {
             ResetPreviewCache();
             RefreshFull(resample: true);
+            highContrastObservation ??= DesktopTheme.Observe(this, () => RefreshFull(resample: false));
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             Deactivate();
             DisposeAnimations();
+            highContrastObservation?.Dispose();
+            highContrastObservation = null;
         };
         RegisterPropertyChangedCallback(IsEnabledProperty, (_, _) => { if (!(!IsEnabled && CancelScrub())) RefreshFull(resample: false); });
         RegisterPropertyChangedCallback(MaximumProperty, (_, _) => RefreshFull(resample: true));
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => OnPageVisibilityChanged());
-        RegisterPropertyChangedCallback(DesktopTheme.IsHighContrastProperty, (_, _) => RefreshFull(resample: false));
-        ActualThemeChanged += (_, _) => RefreshFull(resample: false);
         GotFocus += (_, _) => { if (!pointerGesture) RefreshFull(resample: false); };
         LostFocus += (_, _) => { if (!CancelScrub()) RefreshFull(resample: false); };
     }
@@ -325,13 +330,13 @@ public sealed class SeekBar : Slider
         var trackBrush = highContrast
             ? DesktopVisual.Resource(this, "SystemControlForegroundBaseLowBrush") as Brush ?? DefaultRailBrush
             : RailBrush ?? (ActualTheme == ElementTheme.Dark ? DefaultDarkRailBrush : DefaultRailBrush);
-        var thumbBrush = highContrast ? activeBrush : DefaultHeadBrush;
+        var headFill = highContrast ? activeBrush : DefaultHeadBrush;
 
         if (!ReferenceEquals(rail.Fill, trackBrush)) rail.Fill = trackBrush;
         if (!ReferenceEquals(cache.Fill, activeBrush)) cache.Fill = activeBrush;
         if (!ReferenceEquals(played.Fill, activeBrush)) played.Fill = activeBrush;
-        if (!ReferenceEquals(marker.Fill, activeBrush)) marker.Fill = activeBrush;
-        if (!ReferenceEquals(head.Fill, thumbBrush)) head.Fill = thumbBrush;
+        if (!ReferenceEquals(marker.Fill, headFill)) marker.Fill = headFill;
+        if (!ReferenceEquals(head.Fill, headFill)) head.Fill = headFill;
 
         var shadeTone = (activeBrush as SolidColorBrush)?.Color ?? Color.FromArgb(255, 128, 128, 128);
         if (cachedShadeTone != shadeTone || cachedShadeBrush is null)
@@ -359,7 +364,9 @@ public sealed class SeekBar : Slider
             marker.Visibility = Visibility.Collapsed;
 
         bool active = IsEnabled && (pointerWithin || IsScrubbing || FocusState != FocusState.Unfocused);
-        RefreshHover(IsEnabled && (pointerWithin || IsScrubbing), active, IsEnabled && pointerWithin && !IsScrubbing, allowAnimation: visible && IsEnabled && !highContrast);
+        bool interactive = IsEnabled && visible;
+        bool showShade = RailAtTop && interactive && (pointerWithin || IsScrubbing) && !highContrast;
+        RefreshHover(IsEnabled && (pointerWithin || IsScrubbing), active, showShade, allowAnimation: interactive && !highContrast);
         SyncProgressVisuals(display, width, visible);
         if (IsEnabled && IsScrubbing) UpdatePreview(Value);
         else if (IsEnabled && pointerWithin && !double.IsNaN(pointerPreviewX)) UpdatePreview(ValueAt(pointerPreviewX));
@@ -542,27 +549,48 @@ public sealed class SeekBar : Slider
 
     private bool HandleSeekKey(VirtualKey key, bool down, bool repeat = false)
     {
-        if (!IsEnabled) return false;
-        if (key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down)
+        if (key == VirtualKey.Escape && down && IsScrubbing) return CancelScrub();
+        if (!IsEnabled || key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or
+            VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown)) return false;
+        if (!down)
         {
-            if (down)
-            {
-                if (!repeat) BeginScrub();
-                double delta = key is VirtualKey.Right or VirtualKey.Up ? SmallChange : -SmallChange;
-                UpdateScrub(Value + delta);
-            }
-            else if (IsScrubbing)
-            {
-                EndScrub(true);
-            }
+            if (IsScrubbing && !pointerGesture) EndScrub(true);
             return true;
         }
-        if (key == VirtualKey.Escape && down && IsScrubbing)
+        if (repeat && !IsScrubbing) return true;
+        BeginScrub();
+        UpdateScrub(key switch
         {
-            CancelScrub();
-            return true;
+            VirtualKey.Home => Minimum,
+            VirtualKey.End => Maximum,
+            VirtualKey.PageUp => Value + LargeChange,
+            VirtualKey.PageDown => Value - LargeChange,
+            VirtualKey.Left or VirtualKey.Down => Value - SmallChange,
+            _ => Value + SmallChange
+        });
+        return true;
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new SeekPeer(this);
+
+    private sealed class SeekPeer(SeekBar owner) : FrameworkElementAutomationPeer(owner), IRangeValueProvider
+    {
+        protected override string GetClassNameCore() => nameof(SeekBar);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Slider;
+        protected override object GetPatternCore(PatternInterface patternInterface) =>
+            patternInterface == PatternInterface.RangeValue ? this : base.GetPatternCore(patternInterface);
+        bool IRangeValueProvider.IsReadOnly => !owner.IsEnabled;
+        double IRangeValueProvider.LargeChange => owner.LargeChange;
+        double IRangeValueProvider.SmallChange => owner.SmallChange;
+        double IRangeValueProvider.Minimum => owner.Minimum;
+        double IRangeValueProvider.Maximum => owner.Maximum;
+        double IRangeValueProvider.Value => owner.Value;
+        void IRangeValueProvider.SetValue(double value)
+        {
+            if (!owner.IsEnabled) throw new InvalidOperationException("The seek control is disabled.");
+            if (!double.IsFinite(value) || value < owner.Minimum || value > owner.Maximum) throw new ArgumentOutOfRangeException(nameof(value));
+            owner.BeginScrub(); owner.UpdateScrub(value); owner.EndScrub(true);
         }
-        return false;
     }
 
     private void UpdatePreview(double value)
@@ -574,7 +602,7 @@ public sealed class SeekBar : Slider
         {
             lastPreviewSec = sec;
             lastPreviewMaxSec = maxSec;
-            string text = FormatSeconds(sec);
+            string text = $"{FormatSeconds(sec)} / {FormatSeconds(maxSec)}";
             if (text.Length != lastPreviewLength)
             {
                 lastPreviewLength = text.Length;
@@ -591,7 +619,7 @@ public sealed class SeekBar : Slider
         }
         double fraction = Fraction(value);
         double left = Math.Clamp(fraction * ActualWidth - lastPreviewSize.Width / 2, 0, Math.Max(0, ActualWidth - lastPreviewSize.Width));
-        double top = Math.Max(0, RailOrigin - lastPreviewSize.Height - 10);
+        double top = RailOrigin - lastPreviewSize.Height - 8;
         if (Math.Abs(lastPreviewLeft - left) > 0.2)
         {
             lastPreviewLeft = left;

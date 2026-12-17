@@ -18,7 +18,7 @@
 
 页面按来源结果、typed 线路、资料入口与季度持有成功浏览切片、目录控件和滚动位置；切片不保存媒体 stage/current。已加载选择切回恢复原切片，未加载选择同步进入 loading。相同目录由 `FilmEpisodeDirectory.Apply` 复用条目，`HasExecution/SnapshotFor` 单独计算执行资格；迟到回执只归属自己的切片。
 
-`SuspendPresentation` 停止可见页面读取，临时设置或应用覆盖不停止已有输出。真正导航离开经 `LeaveNavigationAsync` 退休普通输出，显式 PiP 由媒体 owner 保留。重新可见调用 `ResumePresentation`；存活会话恢复观察，否则 `OpenPageSessionAsync` 以 `restoreOnly:true` 和原 entry 重开。恢复边界见[读取恢复](../runtime/film-playback.md#读取恢复)及[页面生命周期](../common/pages/data-requests.md#展示与执行生命周期)。
+`SuspendPresentation` 停止可见页面读取。Shell 通过 `DesktopPresentation.IsHiddenToTray` 明确通知入托盘；该状态不等同于常规离页，不调用 `Catalog.Suspend()`。只有准备中的会话没有实际媒体输出时才退休该会话；已有输出按 occurrence 保留。宿主的 `DesktopPresentation.IsHostVisible` 变为真时调用 `ResumePresentation`，恢复存活会话观察，或以 `restoreOnly:true` 和原 entry 重开。页内模态遮挡不构成入托盘。真正导航离开经 `LeaveNavigationAsync` 退休普通输出，显式 PiP 由媒体 owner 保留。恢复边界见[读取恢复](../runtime/film-playback.md#读取恢复)及[页面生命周期](../common/pages/data-requests.md#展示与执行生命周期)。
 
 关闭询问或取消不退休系统媒体会话。准确入托盘隐藏保留已有实际输出、occurrence 与暂停进度，恢复不重开；准备中无实际输出则取消排空。进程内重置等待排空，托盘退出及真正进程退出调用 `StopForProcessExitAsync` 立即停输出后结束进程，见[App 生命周期](app-runtime.md)。
 
@@ -32,7 +32,7 @@
 
 ## 播放器交互
 
-`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；进度控件复用共享 `SeekBar`，海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令。
+`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；影视进度与音量使用专属 `FilmBufferedSlider`。进度条以圆角轨显示播放位置与缓冲范围，短剧模式使用较细轨和较小滑块；音量条使用细轨和小滑块。拖动时按预览位置更新时间标签，释放时提交当前 occurrence 的 seek，失焦或捕获丢失时取消预览。海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令。
 
 画内控制层采用双胶囊底栏；内嵌画面圆角 12 DIP，全屏／浮窗为零。播放空闲 2200ms 后隐藏，暂停、缓冲、菜单或键盘焦点期间保持；鼠标离开收起。画面单击播放／暂停、双击全屏；空格控制播放，左右键跳转 5 秒，控件自己的键盘输入优先。
 

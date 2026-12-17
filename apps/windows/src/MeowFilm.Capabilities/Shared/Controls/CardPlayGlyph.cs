@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
 
@@ -14,7 +15,7 @@ public sealed class CardPlayGlyph : Grid
     public bool IsBusy { get => (bool)GetValue(IsBusyProperty); set => SetValue(IsBusyProperty, value); }
     public Brush? Foreground { get => (Brush?)GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
 
-    private readonly FontIcon playIcon = new() { Glyph = "\uE768", FontSize = 24 };
+    private readonly Microsoft.UI.Xaml.Shapes.Path playIcon = new() { Data = DesktopVisual.Geometry("M 4,3 L 22,14 L 4,25 Z") };
     private ProgressRing? busyRing;
 
     public CardPlayGlyph()
@@ -24,7 +25,7 @@ public sealed class CardPlayGlyph : Grid
         Unloaded += (_, _) => { if (!IsLoaded && busyRing is not null) busyRing.IsActive = false; };
     }
 
-    private void SetForeground(Brush? brush) { playIcon.Foreground = brush; if (busyRing is not null) busyRing.Foreground = brush; }
+    private void SetForeground(Brush? brush) { playIcon.Fill = brush; if (busyRing is not null) busyRing.Foreground = brush; }
 
     private void Refresh()
     {

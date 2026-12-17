@@ -6,7 +6,7 @@
   <Grid Height="28">
    <TextBlock Text="已启用书源" Style="{StaticResource Capability.Muted}" FontSize="12" Margin="0"
               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-   <Button x:Name="ManageButton" Style="{StaticResource MeowFilm.QuietButton}" Width="26" Height="26"
+   <Button x:Name="ManageButton" Style="{StaticResource MeowFilm.QuietButton}" Width="26" Height="26" Padding="0" MinWidth="26" MinHeight="26"
            HorizontalAlignment="Right" AutomationProperties.Name="书源管理"
            Click="Manage_Click">
     <Viewbox Width="14" Height="14" VerticalAlignment="Center">
@@ -22,7 +22,7 @@
    <ItemsControl.ItemTemplate>
     <DataTemplate x:DataType="local:NovelSidebarSourceItem">
      <Button Style="{StaticResource MeowFilm.QuietButton}"
-             Height="34" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+             Padding="8,0" MinHeight="34" Height="34" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
              IsEnabled="{x:Bind CanExplore, Mode=OneWay}"
              AutomationProperties.Name="{x:Bind Name, Mode=OneWay}"
              Click="Source_Click">
@@ -51,7 +51,7 @@
    </ItemsControl.ItemTemplate>
   </ItemsControl>
   <Button x:Name="ImportButton" Content="＋  导入书源" Style="{StaticResource MeowFilm.QuietButton}"
-          Height="32" Padding="12,0" Margin="0,12,0,0" BorderThickness="1" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
+          HorizontalAlignment="Stretch" MinHeight="32" Height="32" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Padding="12,0" Margin="0,12,0,0" BorderThickness="1" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
           AutomationProperties.Name="导入书源" Click="Import_Click"/>
  </StackPanel>
 </UserControl>

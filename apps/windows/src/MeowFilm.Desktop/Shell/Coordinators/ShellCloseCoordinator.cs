@@ -176,6 +176,7 @@ internal sealed class ShellCloseCoordinator(
         var restore = _trayRestoreState;
         bool restoreState = _hiddenToTray || shell.WindowState == DesktopWindowState.Minimized;
         _hiddenToTray = false;
+        shell.PresentationApplied();
         if (!shell.IsVisible) shell.Show();
         if (restoreState) shell.WindowState = restore;
         shell.Activate();
@@ -243,6 +244,7 @@ internal sealed class ShellCloseCoordinator(
         DismissCloseChoice(restoreFocus: false);
         if (shell.WindowState != DesktopWindowState.Minimized) _trayRestoreState = shell.WindowState;
         _hiddenToTray = true;
+        shell.PresentationApplied();
         shell.Hide();
     }
 

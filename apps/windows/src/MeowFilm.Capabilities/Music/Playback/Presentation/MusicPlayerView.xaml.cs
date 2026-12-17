@@ -27,6 +27,7 @@ public partial class MusicPlayerView : UserControl
     private Task flyoutRetired = Task.CompletedTask;
     private bool openingOverlay;
     private readonly List<IDisposable> registrations = [];
+    private IDisposable? themeObserver;
     private DesktopModalHost? sourceHost, fmHost;
     private MusicSourcePickerDialogView? sourcePicker;
     private string? scrubKey;
@@ -68,6 +69,7 @@ public partial class MusicPlayerView : UserControl
         Deactivate();
         RequestedTheme = inFullscreen ? ElementTheme.Dark : ElementTheme.Light;
         ArtworkButton.Visibility = inFullscreen ? Visibility.Collapsed : Visibility.Visible;
+        RefreshFooterPalette();
         if (IsLoaded) Activate();
     }
     private void Activate()
@@ -86,6 +88,7 @@ public partial class MusicPlayerView : UserControl
         Register(QueueButton, () => PlayerSurfaceInput.GetQueueOpen(this), () => _ = RunAsync(Playback.OpenPlayQueueAsync), true);
         if (DesktopWindow.GetWindow(this) is { } window)
             surfaceInput = new(window, this, () => activeFlyout?.IsOpen == true || sourceHost?.IsOpen == true || fmHost?.IsOpen == true);
+        themeObserver?.Dispose(); themeObserver = DesktopTheme.Observe(this, RefreshFooterPalette);
         if (ActualWidth > 0) Progress.Width = ActualWidth;
         Refresh();
     }
@@ -93,6 +96,7 @@ public partial class MusicPlayerView : UserControl
     {
         Playback.PropertyChanged -= PlaybackChanged; Clock.PropertyChanged -= ClockChanged;
         Playback.SetVisible(false); CloseFlyout(); sourceHost?.RequestClose(); fmHost?.RequestClose();
+        themeObserver?.Dispose(); themeObserver = null;
         foreach (var registration in registrations) registration.Dispose(); registrations.Clear();
         menuInput = null; surfaceInput?.Dispose(); surfaceInput = null;
         Progress.IsPageVisible = false; Progress.CancelScrub(); RestoreProgress();
@@ -132,7 +136,7 @@ public partial class MusicPlayerView : UserControl
     private ToggleMenuFlyoutItem QualityItem(MusicQualityChoice choice)
     {
         string song = Playback.CurrentSongId;
-        var item = new ToggleMenuFlyoutItem { Text = choice.Label, IsChecked = choice.Current };
+        var item = new ToggleMenuFlyoutItem { Text = choice.Label, IsChecked = choice.Current, IsEnabled = Playback.CanSwitchSource };
         item.Click += async (_, _) => { if (IsLoaded && song == Playback.CurrentSongId) await RunAsync(() => Playback.SwitchQualityAsync(choice.Key)); };
         return item;
     }
@@ -153,21 +157,23 @@ public partial class MusicPlayerView : UserControl
     private void OpenMode()
     {
         ModeMenu.Items.Clear(); string key = Playback.PlaybackPresentationKey;
-        void Add(string text, bool selected, Func<Task> action)
+        void Add(string text, bool selected, string iconKey, Func<Task> action)
         {
-            var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = selected };
+            var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = selected,
+                Icon = MusicPlaybackIcon.CreateMenuIcon(iconKey) };
             item.Click += async (_, _) => { if (IsLoaded && key == Playback.PlaybackPresentationKey) await RunAsync(action); };
             ModeMenu.Items.Add(item);
         }
-        if (Queue.CanReturnRecommendation) Add("退出推荐模式", false, Queue.ReturnRecommendationAsync);
-        if (Queue.HasActiveRecommendation) Add(Queue.PlaybackSpecialModeText, Queue.RecommendationContinue, () => Queue.ChangeRecommendationContinueAsync(!Queue.RecommendationContinue));
+        if (Queue.CanReturnRecommendation) Add(Queue.HasPlaybackHeartbeat ? "退出心动模式" : "退出推荐模式", false, "return", Queue.ReturnRecommendationAsync);
+        if (Queue.HasActiveRecommendation) Add(Queue.PlaybackSpecialModeText, Queue.RecommendationContinue, Queue.PlaybackSpecialModeIcon, () => Queue.ChangeRecommendationContinueAsync(!Queue.RecommendationContinue));
         else
         {
-            if (Queue.CanRecommendCurrent) Add("推荐模式", false, () => Queue.RecommendCurrentAsync(key));
-            if (Queue.CanHeartbeatCurrent) Add("心动模式", false, () => Queue.HeartbeatCurrentAsync(key));
+            if (Queue.CanRecommendCurrent) Add("推荐模式", false, "sparkles", () => Queue.RecommendCurrentAsync(key));
+            if (Queue.CanHeartbeatCurrent) Add("心动模式", false, "heartbeat", () => Queue.HeartbeatCurrentAsync(key));
         }
-        foreach (var (label, mode) in new[] { ("列表循环", 1), ("单曲循环", 3), ("随机播放", 2) }) Add(label, Playback.Mode == mode, () => Playback.ChangeModeAsync(mode));
-        if (Queue.HasPlaybackFm) Add("切换频道", false, OpenFmChoicesAsync);
+        foreach (var (label, mode, icon) in new[] { ("列表循环", 1, "repeat"), ("单曲循环", 3, "single"), ("随机播放", 2, "shuffle") })
+            Add(label, !Queue.RecommendationContinue && Playback.Mode == mode, icon, () => Playback.ChangeModeAsync(mode));
+        if (Queue.HasPlaybackFm) Add("切换频道", false, "fm", OpenFmChoicesAsync);
         Show(ModeMenu, ModeButton);
     }
     private async Task OpenFmChoicesAsync()
@@ -215,7 +221,7 @@ public partial class MusicPlayerView : UserControl
     internal void BeginSurfaceGesture(object originalSource) => surfaceInput?.Press(IsBlankSurface(originalSource));
     internal (bool Handled, Task Work) EndSurfaceGesture(object originalSource, bool handled = false)
     { bool open = surfaceInput?.Release(!handled && IsBlankSurface(originalSource)) == true; return (open, open ? Playback.OpenPlayerDetailAsync() : Task.CompletedTask); }
-    private void Surface_PointerPressed(object sender, PointerRoutedEventArgs e) { if (!e.Handled) BeginSurfaceGesture(e.OriginalSource); }
+    private void Surface_PointerPressed(object sender, PointerRoutedEventArgs e) { if (!e.Handled && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginSurfaceGesture(e.OriginalSource); }
     private async void Surface_PointerReleased(object sender, PointerRoutedEventArgs e) { var result = EndSurfaceGesture(e.OriginalSource, e.Handled); e.Handled |= result.Handled; await result.Work; }
     private async void Lyrics_Click(object sender, RoutedEventArgs e) => await RunAsync(Playback.OpenPlayerDetailAsync);
     private async void Favorite_Click(object sender, RoutedEventArgs e) => await RunAsync(Playback.ToggleCurrentFavoriteAsync);
@@ -226,6 +232,12 @@ public partial class MusicPlayerView : UserControl
     private async void VolumeCommit_PointerReleased(object sender, PointerRoutedEventArgs e) => await RunAsync(Playback.SaveVolumeAsync);
     private async void VolumeCommit_KeyUp(object sender, KeyRoutedEventArgs e) { if (IsRangeKey(e.Key)) await RunAsync(Playback.SaveVolumeAsync); }
     private void Quality_Click(object sender, RoutedEventArgs e) => menuInput?.Toggle(QualityButton);
+    private void Quality_RightTapped(object sender, RightTappedRoutedEventArgs e) { e.Handled = true; menuInput?.Show(QualityButton); }
+    private void Quality_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is VirtualKey.Application || e.Key == VirtualKey.F10 && DesktopVisual.Modifiers == VirtualKeyModifiers.Shift)
+        { e.Handled = true; menuInput?.Show(QualityButton); }
+    }
     private void More_Click(object sender, RoutedEventArgs e) => menuInput?.Toggle(MoreButton);
     private void Mode_Click(object sender, RoutedEventArgs e) => menuInput?.Toggle(ModeButton);
     private void Queue_Click(object sender, RoutedEventArgs e) => menuInput?.Toggle(QueueButton);
@@ -247,8 +259,23 @@ public partial class MusicPlayerView : UserControl
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => Refresh();
     private void Refresh()
     {
-        RecordView.Playing = Playback.IsPlaying; Progress.IsPlaying = Playback.IsPlaying; Progress.IsPageVisible = IsLoaded;
+        RecordView.Playing = Playback.IsPlaying && ArtworkButton.Visibility == Visibility.Visible; Progress.IsPlaying = Playback.IsPlaying; Progress.IsPageVisible = IsLoaded;
         PlayGlyph.Data = Playback.IsPlaying ? pauseGeometry : playGeometry;
         if (scrubKey is not null && scrubKey != Playback.PlaybackPresentationKey) { Progress.CancelScrub(); RestoreProgress(); }
+    }
+    private void RefreshFooterPalette()
+    {
+        bool contrast = DesktopTheme.GetIsHighContrast(this);
+        static Brush SystemBrush(global::Windows.UI.ViewManagement.UIElementType type) => SystemAppearance.GetElementBrush(type);
+        Brush Resource(string name) => (Brush)DesktopVisual.Resource(this, name);
+        Brush title = contrast ? SystemBrush(global::Windows.UI.ViewManagement.UIElementType.WindowText) : Resource("MeowFilm.Brush.Text");
+        Brush artist = contrast ? title : Resource("MeowFilm.Brush.Muted");
+        Brush icon = contrast ? title : (Brush)DesktopVisual.Resource(this, "MeowFilm.Player.Foreground");
+        MetadataTitleText.Foreground = title;
+        MetadataArtistText.Foreground = artist;
+        foreach (var button in new[] { ModeButton, PreviousButton, NextButton, QueueButton, QualityButton, PlaylistButton, FavoriteButton, DesktopLyricsButton, VolumeButton, MoreButton })
+            button.Foreground = contrast ? SystemBrush(button.IsEnabled ? global::Windows.UI.ViewManagement.UIElementType.WindowText : global::Windows.UI.ViewManagement.UIElementType.GrayText) : icon;
+        PlayButton.Background = contrast ? SystemBrush(global::Windows.UI.ViewManagement.UIElementType.Highlight) : Resource("MeowFilm.Brush.Accent");
+        PlayButton.Foreground = contrast ? SystemBrush(global::Windows.UI.ViewManagement.UIElementType.HighlightText) : DesktopVisual.WhiteBrush;
     }
 }

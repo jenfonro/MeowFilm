@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using MeowFilm.Capabilities.Library;
+using MeowFilm.Capabilities.Recommendations;
 using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
@@ -102,6 +103,27 @@ public sealed partial class MusicLibraryController : MusicContentController
         var membership = await collections.GetCollectionMembershipAsync("favorites", song.Record);
         if (membership.Present) await collections.RemoveSongFromCollectionAsync("favorites", membership.Revision, membership.SongId!);
         else await collections.AddSongsToCollectionAsync("favorites", membership.Revision, [song.Record]);
+    });
+    public Task PlaySimilarSongsAsync(SongRow song)
+    {
+        var card = MusicCatalogDto.SongCard(song.Record);
+        return !card.CanSimilar ? Task.CompletedTask : actions.RecommendAsync(
+            new CatalogTarget("similar", "wy", "相似歌曲",
+                new(SourceIds: [Recommendations.RecommendationJson.NativeId(song.Record)], SourceType: "song")));
+    }
+    public Task OpenSongAlbumAsync(SongRow song)
+    {
+        var card = MusicCatalogDto.SongCard(song.Record);
+        if (!card.CanAlbum) return Task.CompletedTask;
+        return actions.OpenAsync(MusicCatalogDispatcher.Target("album", card.Platform, song.Album.Length > 0 ? song.Album : "专辑",
+            new(Id: card.AlbumId)) with { Artwork = song.Cover, Subtitle = song.Artist });
+    }
+    public Task ToggleNetworkPlaylistAsync(string platform, string id, string name, string? cover, long? count) => TrackAsync(async () =>
+    {
+        var existing = NetworkPlaylists.FirstOrDefault(row => row.Platform == platform && row.RemoteId == id);
+        if (existing is null) await collections.SaveNetworkPlaylistAsync(platform, id, name, cover, count);
+        else await collections.RemoveNetworkPlaylistAsync(platform, id);
+        await RefreshPlaylists();
     });
     internal Task AppendSongNextAsync(SongRow? song, MusicPlayContextRecord? context = null) => song is null ? Task.CompletedTask : actions.AppendAsync([song.Record], context);
     public Task PlaySelectionAsync() => PlayCollectionCoreAsync(SelectedSong);

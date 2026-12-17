@@ -65,6 +65,16 @@ internal sealed class NativeBorderlessChildHost : IDisposable
     {
         var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
+        nint region = CreateRectRgn(-2, -2, -1, -1);
+        try { var blur = new DwmBlurBehind { Flags = 0x1 | 0x2, Enable = true, Region = region }; _ = DwmEnableBlurBehindWindow(hwnd, ref blur); }
+        finally { DeleteObject(region); }
+    }
+
+    public static nint EraseBackgroundBlack(nint hwnd, nint hdc)
+    {
+        if (!GetClientRect(hwnd, out var rect)) return 1;
+        _ = FillRect(hdc, ref rect, GetStockObject(4));
+        return 1;
     }
 
     private bool InspectChildWindow(nint child, nint _)
@@ -135,5 +145,13 @@ internal sealed class NativeBorderlessChildHost : IDisposable
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref uint attrValue, int attrSize);
     [StructLayout(LayoutKind.Sequential)] private struct Margins { internal int Left, Right, Top, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct DwmBlurBehind { internal uint Flags; [MarshalAs(UnmanagedType.Bool)] internal bool Enable; internal nint Region; [MarshalAs(UnmanagedType.Bool)] internal bool TransitionOnMaximized; }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeRect { internal int Left, Top, Right, Bottom; }
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint obj);
+    [DllImport("dwmapi.dll")] private static extern int DwmEnableBlurBehindWindow(nint hwnd, ref DwmBlurBehind blur);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetClientRect(nint hwnd, out NativeRect rect);
+    [DllImport("user32.dll")] private static extern int FillRect(nint hdc, ref NativeRect rect, nint brush);
+    [DllImport("gdi32.dll")] private static extern nint GetStockObject(int index);
     [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref Margins margins);
 }

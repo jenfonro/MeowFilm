@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,7 +8,8 @@ namespace MeowFilm.Capabilities;
 
 public sealed class NovelSourceFieldItem
 {
-    internal NovelSourceField Field { get; }
+    private readonly NovelSourceDraft draft;
+    private NovelSourceField Field { get; }
     public string Label => Field.Label;
     public string AutomationId => "novel.source.field." + Field.Path;
     public bool IsBool => Field.Kind == NovelSourceFieldKind.Bool;
@@ -19,116 +19,100 @@ public sealed class NovelSourceFieldItem
     public double InputHeight => Field.Rows > 1 ? Math.Max(72, Field.Rows * 23) : 25;
     public VerticalAlignment ContentAlignment => Field.Rows > 1 ? VerticalAlignment.Top : VerticalAlignment.Center;
     public ScrollBarVisibility ScrollVisibility => Field.Rows > 1 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
-    public bool? BoolValue { get; }
-    public string TextValue { get; }
+    public Visibility DividerVisibility { get; }
+    public bool? BoolValue
+    {
+        get => draft.Text(Field) == "true";
+        set => draft.Set(Field, value == true ? "true" : "false");
+    }
+    public string TextValue
+    {
+        get => draft.Text(Field);
+        set => draft.Set(Field, value);
+    }
 
-    internal NovelSourceFieldItem(NovelSourceField field, NovelSourceDraft draft)
+    internal NovelSourceFieldItem(NovelSourceField field, NovelSourceDraft draft, bool last)
     {
         Field = field;
-        string raw = draft.Text(field);
-        BoolValue = raw == "true";
-        TextValue = raw;
+        this.draft = draft;
+        DividerVisibility = last ? Visibility.Collapsed : Visibility.Visible;
     }
 }
 
 public sealed class NovelSourceTabItem
 {
-    public static readonly string[] ContentTypeLabels = ["文本", "音频", "图片", "文件"];
-
     public string Title { get; }
-    public Visibility BasicVisibility { get; }
-    public string[] ContentTypes => ContentTypeLabels;
-    public int ContentTypeIndex { get; }
-    internal int TrackedContentTypeIndex { get; set; }
-    public bool? Enabled { get; }
-    public bool? EnabledExplore { get; }
-    public bool? EnabledCookieJar { get; }
+    public bool? IsSelected { get; set; }
     public NovelSourceFieldItem[] Fields { get; }
 
-    internal NovelSourceTabItem(NovelSourceTab tab, NovelSourceDraft draft)
+    internal NovelSourceTabItem(NovelSourceTab tab, NovelSourceDraft draft, bool selected)
     {
         Title = tab.Title;
-        bool isBasic = tab.Title == "基本";
-        BasicVisibility = isBasic ? Visibility.Visible : Visibility.Collapsed;
-        ContentTypeIndex = isBasic && int.TryParse(draft.Text(new("bookSourceType", "内容类型")), out int current) && current is >= 0 and < 4 ? current : 0;
-        TrackedContentTypeIndex = ContentTypeIndex;
-        Enabled = isBasic && draft.Bool("enabled");
-        EnabledExplore = isBasic && draft.Bool("enabledExplore");
-        EnabledCookieJar = isBasic && draft.Bool("enabledCookieJar");
-        Fields = tab.Fields.Select(f => new NovelSourceFieldItem(f, draft)).ToArray();
+        IsSelected = selected;
+        Fields = tab.Fields.Select((field, index) => new NovelSourceFieldItem(field, draft, index == tab.Fields.Length - 1)).ToArray();
     }
 }
 
 public sealed partial class NovelSourceEditor : UserControl
 {
     internal static readonly string[] Protocols = ["legado", "qysg"];
-    private readonly ObservableCollection<NovelSourceTabItem> tabItems = [];
+    private static readonly NovelSourceField ContentType = new("bookSourceType", "内容类型", Kind: NovelSourceFieldKind.Number);
     private bool binding;
 
-    internal NovelSourceDraft Draft { get; private set; }
+    internal NovelSourceDraft Draft { get; private set; } = new("legado");
 
     public NovelSourceEditor()
     {
-        Draft = new("legado", null);
         InitializeComponent();
-        Tabs.TabItemsSource = tabItems;
+        ContentTypeBox.ItemsSource = new[] { "文本", "音频", "图片", "文件" };
     }
 
     internal void Load(string protocol, string? definition)
     {
         Draft = new(protocol, definition);
-        Render();
-    }
-
-    internal void ChangeProtocol(string protocol)
-    {
-        Draft = new(protocol);
-        Render();
-    }
-
-    private void Render()
-    {
         binding = true;
         try
         {
-            tabItems.Clear();
-            var allTabs = Draft.Tabs.Concat(Draft.ExtensionFields.Length == 0
-                ? []
-                : new[] { new NovelSourceTab("扩展字段", Draft.ExtensionFields) });
-            foreach (var tab in allTabs)
-                tabItems.Add(new NovelSourceTabItem(tab, Draft));
-            if (tabItems.Count > 0) Tabs.SelectedIndex = 0;
+            ContentTypeBox.SelectedIndex = int.TryParse(Draft.Text(ContentType), out int type) && type is >= 0 and < 4 ? type : 0;
+            EnabledCheck.IsChecked = Draft.Bool("enabled");
+            ExploreCheck.IsChecked = Draft.Bool("enabledExplore");
+            CookieJarCheck.IsChecked = Draft.Bool("enabledCookieJar");
         }
-        finally
-        {
-            binding = false;
-        }
+        finally { binding = false; }
+
+        IEnumerable<NovelSourceTab> tabs = Draft.Tabs;
+        if (Draft.ExtensionFields is { Length: > 0 } extensions)
+            tabs = tabs.Append(new("扩展字段", extensions));
+        var items = tabs.Select((tab, index) => new NovelSourceTabItem(tab, Draft, index == 0)).ToArray();
+        Tabs.ItemsSource = items;
+        if (items.Length > 0) ShowFields(items[0]);
+        else FieldsList.ItemsSource = Array.Empty<NovelSourceFieldItem>();
     }
+
+    internal void ChangeProtocol(string protocol) => Load(protocol, null);
 
     private void ContentType_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (binding || sender is not ComboBox { DataContext: NovelSourceTabItem { BasicVisibility: Visibility.Visible } tab, SelectedIndex: >= 0 and < 4 } combo) return;
-        if (combo.SelectedIndex == tab.TrackedContentTypeIndex) return;
-        tab.TrackedContentTypeIndex = combo.SelectedIndex;
-        Draft.Set(new("bookSourceType", "内容类型", Kind: NovelSourceFieldKind.Number), combo.SelectedIndex.ToString());
+        if (!binding && ContentTypeBox.SelectedIndex >= 0)
+            Draft.Set(ContentType, ContentTypeBox.SelectedIndex.ToString());
     }
 
     private void BasicCheck_Click(object sender, RoutedEventArgs e)
     {
-        if (binding || sender is not CheckBox { Tag: string key } check) return;
-        Draft.SetBool(key, check.IsChecked == true);
+        if (sender is CheckBox { Tag: string key } check)
+            Draft.SetBool(key, check.IsChecked == true);
     }
 
-    private void BoolField_Click(object sender, RoutedEventArgs e)
+    private void Tab_Checked(object sender, RoutedEventArgs e)
     {
-        if (binding || sender is not CheckBox { DataContext: NovelSourceFieldItem item } check) return;
-        Draft.Set(item.Field, check.IsChecked == true ? "true" : "false");
+        if (sender is RadioButton { Tag: NovelSourceTabItem tab }) ShowFields(tab);
     }
 
-    private void TextField_TextChanged(object sender, TextChangedEventArgs e)
+    private void ShowFields(NovelSourceTabItem tab)
     {
-        if (binding || sender is not TextBox { DataContext: NovelSourceFieldItem item } box) return;
-        Draft.Set(item.Field, box.Text);
+        if (ReferenceEquals(FieldsList.ItemsSource, tab.Fields)) return;
+        FieldsList.ItemsSource = tab.Fields;
+        FieldsScroller.ChangeView(null, 0, null, true);
     }
 
     private void TextField_KeyDown(object sender, KeyRoutedEventArgs e)

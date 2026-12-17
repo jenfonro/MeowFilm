@@ -20,7 +20,9 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmPlaybackView : UserControl
 {
-    private FilmPlaybackPage? boundPage;
+    private FilmPlaybackPage? boundPage, seekingPage;
+    private FilmBufferedSlider? seekingSlider;
+    private string? seekingIdentity;
     private FilmEpisodeDirectory? shownDirectory;
     private FilmListView? episodeList;
     private ScrollViewer? relatedScrollHost;
@@ -137,6 +139,12 @@ public partial class FilmPlaybackView : UserControl
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
                 page.MetadataOffset = MetadataScroll.VerticalOffset;
         };
+        foreach (var slider in new[] { SeekSlider, ShortVideoSeek })
+        {
+            slider.AddHandler(PointerPressedEvent, new PointerEventHandler(Seek_Begin), true);
+            slider.AddHandler(PointerReleasedEvent, new PointerEventHandler(Seek_End), true);
+            slider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Seek_CaptureLost), true);
+        }
         InitializePlayerControls();
     }
 
@@ -462,7 +470,6 @@ public partial class FilmPlaybackView : UserControl
     private async void SearchMoreSources_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not FilmPlaybackPage { CanSearchMore: true } page) return;
-        SourcePicker.IsDropDownOpen = false;
         await ExecuteAsync(page, page.SearchMoreSourcesAsync, "搜索失败，请重试");
     }
     private async void Reconnect_Click(object sender, RoutedEventArgs e)
@@ -546,15 +553,34 @@ public partial class FilmPlaybackView : UserControl
         }
         finally { if (dialog is not null && ReferenceEquals(directory, dialog)) directory = null; }
     }
-    private void Seek_Started(object? sender, EventArgs e) => ShowPlayerControls();
-    private async void Seek_Committed(object? sender, EventArgs e)
+    private void Seek_Begin(object sender, PointerRoutedEventArgs e) => BeginSeek((FilmBufferedSlider)sender);
+    private void BeginSeek(FilmBufferedSlider slider)
     {
-        if (sender is SeekBar slider && boundPage is { } page)
-            await ExecuteAsync(page, () => page.Session.SeekAsync(slider.Value), "跳转失败");
+        if (boundPage is not { Session.CanSeek: true } page) return;
+        seekingPage = page; seekingIdentity = page.Session.MediaIdentity; seekingSlider = slider;
+        ShowPlayerControls(); PreviewSeek(page, slider.Value);
+    }
+    private async void Seek_End(object sender, PointerRoutedEventArgs e) => await CommitSeekAsync(sender);
+    private async Task CommitSeekAsync(object sender)
+    {
+        if (seekingPage is not { } page || seekingSlider is not { } slider || !ReferenceEquals(sender, slider)) return;
+        double target = slider.Value;
+        bool current = ReferenceEquals(page, boundPage) && page.Session.MediaIdentity == seekingIdentity;
+        seekingPage = null; seekingSlider = null; seekingIdentity = null;
+        if (current) await ExecuteAsync(page, () => page.Session.SeekAsync(target), "跳转失败");
         UpdatePlayerProgress(); ShowPlayerControls();
     }
-    private void Seek_Cancelled(object? sender, EventArgs e) => UpdatePlayerProgress();
-    private void CancelSeek() { SeekSlider.CancelScrub(); ShortVideoSeek.CancelScrub(); }
+    private void Seek_CaptureLost(object sender, PointerRoutedEventArgs e) { if (ReferenceEquals(sender, seekingSlider)) CancelSeek(); }
+    private void Seek_LostFocus(object sender, RoutedEventArgs e) { if (ReferenceEquals(sender, seekingSlider)) CancelSeek(); }
+    private void CancelSeek() { seekingPage = null; seekingSlider = null; seekingIdentity = null; UpdatePlayerProgress(); }
+    private void Seek_Preview(object sender, RangeBaseValueChangedEventArgs e)
+    { if (seekingPage is { } page && ReferenceEquals(sender, seekingSlider)) PreviewSeek(page, e.NewValue); }
+    private void PreviewSeek(FilmPlaybackPage page, double position) => PlayerTime.Text = $"{FilmJson.Time(position)} / {FilmJson.Time(page.Session.Duration)}";
+    private static bool IsSeekKey(VirtualKey key) => key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown or VirtualKey.Home or VirtualKey.End;
+    private void Seek_KeyDown(object sender, KeyRoutedEventArgs e)
+    { if (IsSeekKey(e.Key) && !e.KeyStatus.WasKeyDown) BeginSeek((FilmBufferedSlider)sender); }
+    private async void Seek_KeyUp(object sender, KeyRoutedEventArgs e)
+    { if (!IsSeekKey(e.Key)) return; e.Handled = true; await CommitSeekAsync(sender); }
     private async void RateOption_Click(object sender, RoutedEventArgs e)
     {
         if (selectingControl || DataContext is not FilmPlaybackPage { Session.HasOutput: true } page ||
@@ -830,7 +856,7 @@ public partial class FilmPlaybackView : UserControl
         PlayerStatusStack.Width = Math.Max(0, Math.Min(520, PlayerOverlay.ActualWidth - 48));
     }
     private bool CanHidePlayerControls() => boundPage is { Session.IsPlaying: true, PlayerBusy: false, PlayerBuffering: false } &&
-        !controlsHovered && !HasPlayerMenu && !SeekSlider.IsScrubbing && !ShortVideoSeek.IsScrubbing && !(keyboardControls &&
+        !controlsHovered && !HasPlayerMenu && seekingPage is null && !(keyboardControls &&
             DesktopVisual.ContainsFocus(ControlBar));
     private bool HasPlayerMenu => ExtraMenuPanel.Visibility == Visibility.Visible || SettingsPanel.Visibility == Visibility.Visible;
     private void ShowPlayerControls()
@@ -1032,12 +1058,9 @@ public partial class FilmPlaybackView : UserControl
         if (boundPage is not { } page) return;
         SkipIntroButton.Visibility = page.Session.SkipIntroVisible ? Visibility.Visible : Visibility.Collapsed;
         SkipOutroButton.Visibility = page.Session.SkipOutroVisible ? Visibility.Visible : Visibility.Collapsed;
-        SeekSlider.PresentationKey = ShortVideoSeek.PresentationKey = page.Session.MediaIdentity ?? "";
-        SeekSlider.IsPageVisible = ShortVideoSeek.IsPageVisible = IsLoaded || pip;
-        SeekSlider.IsPlaying = ShortVideoSeek.IsPlaying = page.Session.IsPlaying;
-        SeekSlider.PlaybackRate = ShortVideoSeek.PlaybackRate = page.Session.Rate;
-        SeekSlider.CacheFraction = ShortVideoSeek.CacheFraction = page.Session.BufferedFraction;
-        if (SeekSlider.IsScrubbing || ShortVideoSeek.IsScrubbing) return;
+        SeekSlider.BufferedFraction = ShortVideoSeek.BufferedFraction = page.Session.BufferedFraction;
+
+        if (seekingPage is not null) return;
         int previousLength = PlayerTime.Text.Length;
         PlayerTime.Text = page.Session.ProgressLabel;
         SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.Duration);
@@ -1082,7 +1105,7 @@ public partial class FilmPlaybackView : UserControl
                 ? pauseGlyphGeometry ??= DesktopVisual.Geometry("M6,5 H10 V19 H6 Z M14,5 H18 V19 H14 Z")
                 : playGlyphGeometry ??= DesktopVisual.Geometry("M8,5 V19 L19,12 Z");
         }
-        if (!SeekSlider.IsScrubbing && !ShortVideoSeek.IsScrubbing)
+        if (seekingPage is null)
         {
             PlayerTime.Text = page.Session.ProgressLabel;
             SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.Duration); SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
