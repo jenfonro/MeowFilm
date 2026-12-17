@@ -139,7 +139,7 @@ public final class MusicFMSettingsViewController: PageViewController {
     public override func pageDidFinishAppearing() {
         drainClose()
     }
-    public override func pageDidBecomeInactive() { work?.cancel() }
+    public override func pageDidBecomeInactive() {}
 
     public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         transition.cancelInteractiveDismissal()

@@ -27,6 +27,7 @@ public struct MusicSearchPreferencesSnapshot: Equatable, Sendable {
 public struct MusicSearchPreferences: Codable, Equatable, Sendable {
     public struct Kind: Codable, Equatable, Sendable {
         public var platforms: [MusicPlatformID]
+        public var order: [MusicPlatformID]
         public var pages: Int
         public var concurrency: Int
         public var cacheMinutes: Int
@@ -34,6 +35,7 @@ public struct MusicSearchPreferences: Codable, Equatable, Sendable {
                     concurrency: Int = 1, cacheMinutes: Int = 60) {
             var seen = Set<MusicPlatformID>()
             self.platforms = platforms.filter { seen.insert($0).inserted }
+            self.order = self.platforms + MusicPlatformID.allCases.filter { !self.platforms.contains($0) }
             self.pages = pages
             self.concurrency = concurrency
             self.cacheMinutes = cacheMinutes

@@ -182,7 +182,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     }
 
     private func invalidateDetail() {
-        cancelObservationTask(key: "read"); reading = false
+        reading = false
         detail = nil; displayed = nil; error = nil
         clearErrorSource("read")
         if isViewLoaded { renderRows() }

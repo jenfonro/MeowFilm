@@ -228,9 +228,8 @@ public final class MusicSearchResultsModel: ObservableObject {
         states[section]?[platform]?.failure = nil
         let catalog = catalog
         let cache = cache
-        let cacheAccess = MusicWireCodec.canonicalStrings(MusicAccountPlatform.allCases.flatMap {
-            [$0.rawValue, String(access[$0]?.generation ?? 0)]
-        })
+        let account = MusicAccountPlatform(rawValue: platform.rawValue)
+        let cacheAccess = MusicWireCodec.canonicalStrings([platform.rawValue, String(account.flatMap { access[$0]?.generation } ?? 0)])
         do {
             try await MusicSearchRoundReader.read(platform: platform, start: start, pages: settings.pages,
                 concurrency: settings.concurrency, load: { range in

@@ -135,8 +135,7 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
          appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.store = store
         self.kind = kind
-        let enabled = (kind == .songs ? store.preferences.songs : store.preferences.playlists).platforms
-        self.order = enabled + MusicPlatformID.allCases.filter { !enabled.contains($0) }
+        self.order = (kind == .songs ? store.preferences.songs : store.preferences.playlists).order
         super.init(title: kind.platformTitle, themeProvider: themeProvider)
     }
 
@@ -193,10 +192,7 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
     private func syncOrderAndRender() {
         guard isViewLoaded, dataSource != nil else { return }
         if mutationTask == nil {
-            let enabled = (kind == .songs ? store.preferences.songs : store.preferences.playlists).platforms
-            if order.filter({ enabled.contains($0) }) != enabled {
-                order = enabled + order.filter { !enabled.contains($0) }
-            }
+            order = settings.order
         }
         let update = projection.update(section: 0, items: order, id: { $0 })
         let applied = dataSource.applyIfNeeded(update, animatingDifferences: false)
@@ -219,8 +215,8 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
     private func savePlatforms(_ platforms: [MusicPlatformID]) -> Task<Void, Never> {
         let task = Task { [self] in
             var value = store.preferences
-            if kind == .songs { value.songs.platforms = platforms }
-            else { value.playlists.platforms = platforms }
+            if kind == .songs { value.songs.platforms = platforms; value.songs.order = self.order }
+            else { value.playlists.platforms = platforms; value.playlists.order = self.order }
             let saved = await store.update(value)
             mutationTask = nil
             if !saved { setErrorMessage(store.persistenceError) }
