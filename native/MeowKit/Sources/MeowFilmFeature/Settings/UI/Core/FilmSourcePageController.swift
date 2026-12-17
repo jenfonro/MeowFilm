@@ -82,11 +82,12 @@ final class FilmSourcePageState {
             guard let self else { return }
             do {
                 try await operation()
+                let stopped = self.stopBatchRequested
                 self.snapshot = await service.snapshot
                 self.busy = false
                 self.stopBatchRequested = false
                 self.onRender()
-                if !self.stopBatchRequested, self.host?.isPageActive == true, self.host?.isPageVisible == true {
+                if !stopped, self.host?.isPageActive == true, self.host?.isPageVisible == true {
                     completed?()
                 }
             } catch is CancellationError {

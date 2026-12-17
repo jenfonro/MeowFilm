@@ -74,8 +74,9 @@ import MeowMusicPlatform
                 }
             }
             defer { permission.revoke() }
-            guard !Task.isCancelled, let self, self.active, self.authorization === permission else { return }
+            guard let self, self.authorization === permission else { return }
             self.run = nil; self.authorization = nil
+            guard !Task.isCancelled, self.active else { return }
             if self.pendingMutation { self.pendingMutation = false; self.start(.localMutation) }
         }
     }

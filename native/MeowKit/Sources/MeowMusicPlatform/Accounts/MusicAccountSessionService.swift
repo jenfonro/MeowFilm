@@ -233,7 +233,7 @@ public actor MusicAccountSessionService {
         let nextMembership = parsedMembership.vip == nil && baseline.profile?.membership.vip != nil
             ? baseline.profile!.membership : parsedMembership
         try check(baseline)
-        let current = try database.transactionSync { db in
+        _ = try database.transactionSync { db in
             let revision = try db.ownerRevision(Self.owner)
             let persisted = try Self.read(db, platform: platform)
             guard persisted.generation == baseline.generation, persisted.scope == baseline.scope else { throw SQLiteStorageError.conflict }
@@ -244,7 +244,11 @@ public actor MusicAccountSessionService {
         }
         if let scope = baseline.scope, let userID = baseline.userID { try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: .init(nickname: profile[music: "displayName"].musicText, avatarURL: MusicArtworkURL.normalized(profile[music: "avatar"].musicText), membership: nextMembership), membership: nextMembership) }
         let updated = try snapshot(platform: platform)
-        for observer in observersDetails.values { observer.yield(updated) }
+        if baseline.validatedAt == nil {
+            for observer in observers.values { observer.yield(.init(previous: baseline, current: updated)) }
+        } else {
+            for observer in observersDetails.values { observer.yield(updated) }
+        }
         return updated.status
     }
     public func scheduleBackgroundDetailsRefresh(platforms: [MusicAccountPlatform]) {
@@ -288,7 +292,11 @@ public actor MusicAccountSessionService {
             }
             try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: membership)
             let updated = try snapshot(platform: platform)
-            for observer in observersDetails.values { observer.yield(updated) }
+            if baseline.validatedAt == nil {
+                for observer in observers.values { observer.yield(.init(previous: baseline, current: updated)) }
+            } else {
+                for observer in observersDetails.values { observer.yield(updated) }
+            }
         } catch {
             guard !closed else { return }
             if let expected = baseline, let current = try? snapshot(platform: platform), current.scope == expected.scope, let scope = current.scope, let userID = current.userID {

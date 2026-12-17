@@ -711,20 +711,16 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     throw FilmSettingsStorageError.invalidPanCredentials
                 }
             }
-            let cookie: String? = if allowed.contains(.cookie), let c = entry?.cookie, !c.utf8.contains(0) {
-                let trimmed = FilmInputWhitespace.trim(c)
-                trimmed.isEmpty ? nil : trimmed
-            } else { nil }
-            let username: String? = if allowed.contains(.username), let u = entry?.username, !u.utf8.contains(0) {
-                let trimmed = FilmInputWhitespace.trim(u)
-                trimmed.isEmpty ? nil : trimmed
-            } else { nil }
+            func trimmedField(_ field: PanCredentialField, _ raw: String?) -> String? {
+                guard allowed.contains(field), let raw, !raw.utf8.contains(0) else { return nil }
+                let trimmed = FilmInputWhitespace.trim(raw)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            let cookie = trimmedField(.cookie, entry?.cookie)
+            let username = trimmedField(.username, entry?.username)
             let password: String? = if allowed.contains(.password), let p = entry?.password, !p.isEmpty,
                 !p.utf8.contains(0) { p } else { nil }
-            let authorization: String? = if allowed.contains(.authorization), let a = entry?.authorization, !a.utf8.contains(0) {
-                let trimmed = FilmInputWhitespace.trim(a)
-                trimmed.isEmpty ? nil : trimmed
-            } else { nil }
+            let authorization = trimmedField(.authorization, entry?.authorization)
             let refreshedAtMs: Int64? = if allowed.contains(.refreshedAt), let r = entry?.refreshedAtMs,
                 (0...9_007_199_254_740_991).contains(r) { r } else { nil }
             let expected = try await readPanRevisions(provider: provider.rawValue)
