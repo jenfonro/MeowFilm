@@ -917,6 +917,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         pendingPublication?.Cancel();
         var blocked = await client.BlockSourceAsync(
             state.SessionId, active.OccurrenceId, wholeItem, capturedConnection.Revoked);
+        business.NotifyLibraryChanged();
         var blockedSnapshot = new FilmPlaybackSnapshot(FilmJson.Member(blocked, "snapshot"));
         if (blockedSnapshot.SessionId != state.SessionId) throw new FilmPlaybackException("INVALID_RESPONSE");
         if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||

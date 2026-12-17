@@ -185,7 +185,7 @@ public sealed partial class PanAccounts
             if (draft.Keys.Any(key => !session.Row.CredentialFields.Any(field => field.Id == key)))
                 throw new BridgeException("INVALID_REQUEST");
             foreach (var field in session.Row.CredentialFields)
-                if (draft.TryGetValue(field.Id, out string? value) && value.Length > 0)
+                if (draft.TryGetValue(field.Id, out string? value) && (field.Id == "password" ? value.Length > 0 : !string.IsNullOrWhiteSpace(value)))
                     credentials.Add(field.Id, field.Parse(value));
         }
         catch (Exception error)

@@ -48,6 +48,8 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
         foreach (var row in Items) row.Selected = selectedKeys.Contains(row.Key);
         NotifySelection();
     }
+
+    public Task EnsureLoadedAsync() => Items.Count > 0 ? Task.CompletedTask : RefreshAsync();
     public async Task CheckSelectedAsync()
     {
         var targets = Items.Where(row => selectedKeys.Contains(row.Key) && !row.Checking).ToArray();

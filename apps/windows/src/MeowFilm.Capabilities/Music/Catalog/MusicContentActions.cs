@@ -9,6 +9,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Playback and navigation intents implemented by the composition root.</summary>
 internal interface IMusicContentActions
 {
+    MusicCatalogPlaybackState CatalogPlayback { get; }
     Task PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context = null,
         MusicQueueSourceRecord? source = null, bool searchDirect = false);
     /// <summary>Insert the songs immediately after the selected queue occurrence.</summary>

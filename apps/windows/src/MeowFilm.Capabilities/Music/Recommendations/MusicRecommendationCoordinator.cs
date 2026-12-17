@@ -268,7 +268,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
             "", active?.Batch ?? 0, request?.Restore == true && active?.Checkpoint is not null && active.Active,
             active?.Queue?.Revision ?? 0, active?.Queue?.CurrentId ?? "", "", active?.Queue?.Entries.Length ?? 0, 0,
             active?.Candidates ?? [], active?.Exhausted == true, request?.SourceType ?? "", request?.SongId ?? "", active?.Started == true,
-            active?.Offset ?? 0, active?.Heartbeat?.PlaylistId ?? "", request?.Mode ?? "default", request?.Submode ?? "", request?.RuleId ?? "", request?.TabTagId ?? "");
+            active?.Offset ?? 0, active?.Heartbeat?.PlaylistId ?? "", request?.Mode ?? "default", request?.Submode ?? "", request?.RuleId ?? "", request?.TabTagId ?? "", request?.OriginKey);
     }
     private void Publish() => Changed?.Invoke(Snapshot());
     public async Task PrepareShutdownAsync(CancellationToken token = default)

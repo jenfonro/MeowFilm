@@ -36,6 +36,8 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 `MusicCatalogSectionDisplayCollection` 保留栏目槽，卡片按 `Card.Key` 增量更新；未变控件和图片租约复用。`Shelf` 使用原生虚拟化容器，首页推荐单曲货架按原顺序每列三首；排行榜、搜索总览单曲和歌曲列表采用 400 DIP 起步、20 DIP 间距的双列卡片面板，榜单封面货架最小卡宽为 120 DIP。标题、预览、卡片封面与歌曲封面各消费自己的材料；未知或缺少可选字段只影响该材料。`MusicCatalogOptionalReadService` 按实际可见需求合并缺图、集合摘要与预览读取，页面隐藏后停止新派发。频道内存位置缓存保留筛选、分页和滚动，账号／来源失效时退休旧发布资格。
 
+目录与搜索卡片共用无底罩透明播放按钮样式，悬停时仅做轻微缩放。`MusicCatalogPlaybackState` 归 `MusicCapability` 持有并经 `MusicCatalogContext` 分发到各布局卡片，衔接目录／推荐拉取准备态与 `MusicPlaybackCoordinator` 的打开／缓冲及播放状态：起播或缓冲期间按钮保持常驻并显示旋转进度；与当前播放匹配的单曲、歌单／专辑、日推（区分默认与风格分支）及推荐会话（优先按来源键匹配，冷启动恢复时按平台、类型与模式参数匹配）卡片常驻显示暂停图标，再次点击在原位切换暂停或恢复而不重拉重播。
+
 ## 首页展示快照
 
 `MusicHomeSnapshotStore` 在缓存库维护唯一 `music.home.v1` 展示快照，覆盖最近成功的 `wy` 或 `kg` 首页，不按账号另建仓库。持久关系为 `windows_music_home_state`、`windows_music_home_pages`、`windows_music_home_locators`、`windows_music_home_actions`、`windows_music_home_action_items`、`windows_music_home_sections`、`windows_music_home_tabs`、`windows_music_home_cards` 和 `windows_music_home_card_previews`。
@@ -92,7 +94,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 `MusicSettingsPageController` 消费领域服务，账号和音源分别由专门控制器处理；视图不保存第二份偏好。`SettingsPriorityList` 以独立开关和单个拖拽手柄提交顺序，支持拖动及 Alt+Up／Alt+Down 键盘排序，补全可选行只影响显示。颜色、登录、源编辑和来源选择使用共享模态宿主；普通文字为系统常规字重。
 
-完整设置的 Music 载荷由各权威服务导出和容错导入，`MusicCapability` 编排账号、偏好、来源排除、同步与网络脚本；在线歌词固定使用 `music.online.lyricsEnabled`。脚本导出直接消费列表的网络 URL，不追加逐项详情读取。
+完整设置的 Music 载荷由各权威服务导出和容错导入，`MusicCapability` 编排账号、偏好、来源排除、同步与网络脚本；在线歌词固定使用 `music.online.lyricsEnabled`。脚本导出直接消费列表的网络 URL，不追加逐项详情读取。导入完成后按新偏好刷新外观、音量与播放模式，不中断当前正在播放的音频。
 
 设置修改直接提交 SQLite CAS，成功后安装权威值；冲突读取权威状态，不重放写入。已发出保存不因关页取消，未知或离页后失败经捕获窗口根的 `NoticeOutlet.PostPersistent` 发布，同项后续成功清除；迟到回执不更新退休控件。共同语义见[设置回执](../common/music/settings-receipts.md)。通用主题与图片缓存仍归 Desktop，音乐缓存入口管理歌词和音频等音乐资源。
 
@@ -100,4 +102,4 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 播放与推荐
 
-云端歌单播放上下文保存 `HeartbeatPlaylistId`；播放模式切换与心动模式沿用推荐会话生命周期。桌面歌词锁定后，解锁按钮只在歌词文字区域唤出，指针离开整个歌词窗口后隐藏。
+音乐输出仅由用户播放／队列替换、视频抢占或应用退出／数据重置停止；账号变更、音源管理、缓存清理与设置导入均不打断当前在播音频（详见[音源与播放](music-sources-playback.md#播放中断隔离边界)）。播放列表行由外层行容器单一拥有悬停／焦点底色与主题响应高亮，内层点击区域不再叠加状态底色。云端歌单播放上下文保存 `HeartbeatPlaylistId`；播放模式切换与心动模式沿用推荐会话生命周期。桌面歌词锁定后，解锁按钮只在歌词文字区域唤出，指针离开整个歌词窗口后隐藏。

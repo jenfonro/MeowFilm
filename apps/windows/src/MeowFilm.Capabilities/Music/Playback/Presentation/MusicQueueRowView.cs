@@ -10,12 +10,12 @@ namespace MeowFilm.Capabilities;
 
 public sealed class MusicQueueRowView : Grid
 {
-    [ThreadStatic] private static Brush? brushText, brushMuted, brushAccent;
     private MusicQueueSurfaceRow? observed;
     private Button? playButton, removeButton;
     private Border? playMark;
     private TextBlock? titleText, artistText, durationText;
     private bool partsResolved, pointerOver, focusWithin;
+    private IDisposable? themeObserver;
 
     public MusicQueueRowView()
     {
@@ -26,13 +26,14 @@ public sealed class MusicQueueRowView : Grid
         PointerCaptureLost += (_, _) => SetPointerOver(false);
         GotFocus += (_, _) => SetFocusWithin(true);
         LostFocus += (_, _) => SetFocusWithin(false);
-        Loaded += (_, _) => Observe(refresh: true);
+        Loaded += (_, _) => { themeObserver?.Dispose(); themeObserver = DesktopTheme.Observe(this, Refresh); Observe(refresh: true); };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             pointerOver = focusWithin = false;
             if (observed is not null) observed.PropertyChanged -= RowChanged;
             observed = null;
+            themeObserver?.Dispose(); themeObserver = null;
         };
         DataContextChanged += (_, _) => { pointerOver = focusWithin = false; Observe(refresh: true); };
     }
@@ -71,12 +72,12 @@ public sealed class MusicQueueRowView : Grid
         bool contrast = DesktopTheme.GetIsHighContrast(this);
         static Brush SystemBrush(UIElementType type) => SystemAppearance.GetElementBrush(type);
         var foreground = contrast ? SystemBrush(highlighted ? UIElementType.HighlightText : UIElementType.WindowText)
-            : brushText ??= (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Text");
-        var muted = contrast ? foreground : brushMuted ??= (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Muted");
+            : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Text");
+        var muted = contrast ? foreground : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Muted");
         Background = contrast ? SystemBrush(highlighted ? UIElementType.Highlight : UIElementType.Window)
             : highlighted ? AppearanceColors.ItemHover : DesktopVisual.TransparentBrush;
         if (titleText is not null)
-            titleText.Foreground = contrast ? foreground : current ? brushAccent ??= (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent") : foreground;
+            titleText.Foreground = contrast ? foreground : current ? (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent") : foreground;
         if (artistText is not null) artistText.Foreground = muted;
         if (durationText is not null) durationText.Foreground = muted;
         if (playButton is not null)

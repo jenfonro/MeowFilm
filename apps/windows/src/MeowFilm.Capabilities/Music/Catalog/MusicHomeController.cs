@@ -25,6 +25,7 @@ public sealed class MusicHomeController : MusicContentController
     private bool more;
     private Task? hydration;
     public string Platform { get; private set; } = "";
+    internal MusicCatalogPlaybackState CatalogPlayback => actions.CatalogPlayback;
     public bool IsLoading => active is { } scope && flights.Keys.Any(key => key.Scope == scope);
     public bool CanLoadMore => IsActive && !IsLoading && more;
     public ObservableCollection<MusicCatalogSection> HomeSections { get; } = [];
@@ -151,8 +152,8 @@ public sealed class MusicHomeController : MusicContentController
     });
     public void SelectSectionTab(MusicCatalogTab tab)
     { foreach (var section in HomeSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }
-    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
-    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card));
+    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.OpenAsync(actions, card)));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlayAsync(catalog, actions, card)));
     public override async ValueTask DisposeAsync()
     { preferences.CatalogSourceChanged -= SourceChanged; preferences.AppearanceChanged -= AppearanceChanged; accounts.SessionChanged -= SessionChanged; await base.DisposeAsync(); }
 }

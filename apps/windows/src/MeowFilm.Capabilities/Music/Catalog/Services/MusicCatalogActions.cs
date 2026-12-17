@@ -42,7 +42,8 @@ internal static class MusicCatalogActions
         {
             context = context with { HeartbeatPlaylistId = card.ActionId };
         }
+        string sourceId = card.Kind == "daily" ? (target.Params.Branch == "style" ? "daily:style" : "daily") : card.ActionId;
         if (append) await actions.AppendAsync(records, context);
-        else await actions.PlayAsync(records, 0, context, new(card.ActionId, card.Title, card.Kind, card.Platform));
+        else await actions.PlayAsync(records, 0, context, new(sourceId, card.Title, card.Kind, card.Platform));
     }
 }

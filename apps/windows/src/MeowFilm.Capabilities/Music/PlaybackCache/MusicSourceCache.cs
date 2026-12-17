@@ -93,6 +93,12 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
             int bytes = EstimateEntryBytes(pointer);
             if (bytes > MaximumBytes) return false;
             PlaybackSourceCacheStore.SaveEntry(db, scope, song, "pointers", pointer with { StoredBytes = bytes });
+            var url = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls");
+            if (url is not null && url.Signature == signature && info.QualityVerified == true)
+            {
+                var updated = url with { ActualQuality = info.ActualQuality, QualityVerified = true };
+                PlaybackSourceCacheStore.SaveEntry(db, scope, song, "urls", updated with { StoredBytes = EstimateEntryBytes(updated) });
+            }
             Trim(db, at);
             return true;
         }, token).ConfigureAwait(false);

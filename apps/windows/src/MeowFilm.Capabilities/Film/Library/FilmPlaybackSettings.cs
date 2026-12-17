@@ -59,6 +59,8 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
 {
     private readonly FilmPlaybackSession.Transport client = new(runtime);
     private readonly IRuntimeSettingsNotifications? notifications = runtime as IRuntimeSettingsNotifications;
+    internal event EventHandler? LibraryChanged;
+    internal void NotifyLibraryChanged() => LibraryChanged?.Invoke(this, EventArgs.Empty);
 
     internal Task<FilmPreferences> ReadPreferencesAsync(CancellationToken token) =>
         FilmPreferencesStore.ReadAsync(database, token);
@@ -129,9 +131,24 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
         client.CallAsync("library.remove",
             id is null ? new { kind = "history" } : new { kind = "history", id },
             token);
-    internal Task<JsonElement> SaveManualAsync(JsonElement item) => client.CallAsync("manual.update", new { action = "save", item });
-    internal Task<JsonElement> RemoveManualAsync(string id) => client.CallAsync("manual.update", new { action = "remove", id });
-    internal Task<JsonElement> RemoveBlockAsync(JsonElement? block) => client.CallAsync("library.remove", new { kind = "blocks", block });
+    internal async Task<JsonElement> SaveManualAsync(JsonElement item)
+    {
+        var result = await client.CallAsync("manual.update", new { action = "save", item });
+        NotifyLibraryChanged();
+        return result;
+    }
+    internal async Task<JsonElement> RemoveManualAsync(string id)
+    {
+        var result = await client.CallAsync("manual.update", new { action = "remove", id });
+        NotifyLibraryChanged();
+        return result;
+    }
+    internal async Task<JsonElement> RemoveBlockAsync(JsonElement? block)
+    {
+        var result = await client.CallAsync("library.remove", new { kind = "blocks", block });
+        NotifyLibraryChanged();
+        return result;
+    }
 }
 
 internal sealed record FilmManualMatchForm(

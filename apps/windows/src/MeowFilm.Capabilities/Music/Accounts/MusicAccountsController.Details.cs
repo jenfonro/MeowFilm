@@ -54,7 +54,7 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
         details.DisplayName is { Length: > 0 } detailName ? detailName :
         Account.DisplayName.Length > 0 ? Account.DisplayName : Name;
     public string Membership => IsLoggedIn ? details.MembershipSummary : "";
-    public string Avatar => IsLoggedIn ? details.Avatar : "";
+    public string Avatar => IsLoggedIn ? SafeAvatar(details.Avatar.Length > 0 ? details.Avatar : Account.Avatar) : "";
     public bool CanRefresh => IsLoggedIn && owner.CanEdit && !owner.AccountBusy && details.CanRefresh;
     public bool CanLogout => owner.CanEdit && owner.CanLogoutAccount(Account);
     public string RefreshText => details.IsBusy ? "刷新中" : "刷新资料";
@@ -82,6 +82,9 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
         Refresh();
         return details.ActivateAsync(token);
     }
+
+    private static string SafeAvatar(string value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" && uri.UserInfo.Length == 0 ? value : "";
+    internal void ReloadDetailsFromCache() => details.ReloadFromCache();
 
     internal Task DeactivateAsync() => details.DeactivateAsync();
     internal Task RefreshDetailsAsync() => CanRefresh ? details.RefreshAsync() : Task.CompletedTask;

@@ -9,7 +9,7 @@ namespace MeowFilm.Audio;
 /// </summary>
 public static class NativeAudioCacheProbe
 {
-    public static async Task<double> ValidateAsync(string file, double expectedDuration, CancellationToken token)
+    public static async Task<AudioProbeResult> ValidateAsync(string file, double expectedDuration, CancellationToken token)
     {
         if (!double.IsFinite(expectedDuration) || expectedDuration < 0)
             throw new PlaybackException(PlaybackError.InvalidRequest);
@@ -33,7 +33,7 @@ public static class NativeAudioCacheProbe
                 long decodedFrames = decoder.DecodeRawFramesToEof(deadline.Token);
                 deadline.Token.ThrowIfCancellationRequested();
                 if (decodedFrames <= 0) throw new PlaybackException(PlaybackError.ReadFailed);
-                return duration;
+                return new AudioProbeResult(duration, decoder.StreamInfo);
             }
         }, deadline.Token).ConfigureAwait(false);
     }

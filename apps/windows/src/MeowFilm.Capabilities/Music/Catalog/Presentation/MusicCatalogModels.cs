@@ -170,7 +170,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         if (!HasLabel && (IsPreviewEntry || Title.Length == 0) && name.Length > 0 && title != name)
         {
             title = name;
-            foreach (var property in new[] { nameof(Title), nameof(Caption) })
+            foreach (var property in new[] { nameof(Title), nameof(Caption), nameof(PlaybackActionLabel) })
                 PropertyChanged?.Invoke(this, new(property));
         }
         if (HasLabel && contextText.Length == 0 && name.Length > 0 && name != Label)
@@ -196,11 +196,12 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
             PropertyChanged?.Invoke(this, new(nameof(Cover)));
             PropertyChanged?.Invoke(this, new(nameof(HasCover)));
             PropertyChanged?.Invoke(this, new(nameof(Caption)));
+            PropertyChanged?.Invoke(this, new(nameof(PlaybackActionLabel)));
         }
         PropertyChanged?.Invoke(this, new(nameof(CanAlbum)));
     }
     private IReadOnlyList<MusicRankPreview>? initializedPreview;
-    private bool isPreparing;
+    private bool isPlaybackBusy, isPlaying;
     public IReadOnlyList<MusicRankPreview> PreviewSongs => Preview is { Count: > 0 } ? Preview : initializedPreview ?? [];
     public IReadOnlyList<MusicRankPreview> TopPreviewSongs => PreviewSongs.Count <= 3 ? PreviewSongs : PreviewSongs.Take(3).ToArray();
     public IReadOnlyList<string> PreviewTitles => PreviewSongs.Take(3).Select((song, index) => $"{index + 1} {song.Title}").ToArray();
@@ -211,10 +212,23 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         ? preview.Song?.Id ?? "" : Song?.Id ?? "";
     public string SecondPreviewIdentity => PreviewSongs.ElementAtOrDefault(1)?.Song?.Id ?? "";
     public string ThirdPreviewIdentity => PreviewSongs.ElementAtOrDefault(2)?.Song?.Id ?? "";
-    public bool IsPreparing
+    public bool IsPlaybackBusy => isPlaybackBusy;
+    public bool IsPlaying => isPlaying;
+    public bool PinPlaybackButton => isPlaybackBusy || isPlaying;
+    public string PlaybackActionLabel => isPlaybackBusy ? $"正在缓冲 {Title}" : isPlaying ? $"暂停 {Title}" : $"播放 {Title}";
+    internal void SetPlaybackState(bool busy, bool playing)
     {
-        get => isPreparing;
-        internal set { if (isPreparing == value) return; isPreparing = value; PropertyChanged?.Invoke(this, new(nameof(IsPreparing))); }
+        bool nextPlaying = !busy && playing;
+        if (isPlaybackBusy == busy && isPlaying == nextPlaying) return;
+        bool busyChanged = isPlaybackBusy != busy;
+        bool playingChanged = isPlaying != nextPlaying;
+        bool pinChanged = PinPlaybackButton != (busy || nextPlaying);
+        isPlaybackBusy = busy;
+        isPlaying = nextPlaying;
+        if (busyChanged) PropertyChanged?.Invoke(this, new(nameof(IsPlaybackBusy)));
+        if (playingChanged) PropertyChanged?.Invoke(this, new(nameof(IsPlaying)));
+        if (pinChanged) PropertyChanged?.Invoke(this, new(nameof(PinPlaybackButton)));
+        PropertyChanged?.Invoke(this, new(nameof(PlaybackActionLabel)));
     }
     internal void InitializePreview(IReadOnlyList<MusicRankPreview> songs)
     {
@@ -251,14 +265,14 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay,
         PlaybackSource, RankText, SalesText, IsCloudFavorites, IsManagedPlaylist, Count,
         Label, CoverRef, UsesSongDisplay, ChannelKind, contextText, playCount,
-        CoverLabel, initializedPreview, isSelected, isPreparing, PropertyChanged).Equals((
+        CoverLabel, initializedPreview, isSelected, PropertyChanged).Equals((
         other.Id, other.title, other.subtitle, other.cover, other.Kind, other.Platform,
         other.Song, other.ActionId, other.PageCode, other.Available, other.ErrorCode, other.StableKey,
         other.Action, other.Locator, other.MemberId, other.Preview, other.UpdateFrequency, other.Presentation,
         other.DayOfMonth, other.Decoration, other.RequiresAccount, other.Display, other.Placement, other.DirectPlay,
         other.PlaybackSource, other.RankText, other.SalesText, other.IsCloudFavorites, other.IsManagedPlaylist, other.Count,
         other.Label, other.CoverRef, other.UsesSongDisplay, other.ChannelKind, other.contextText, other.playCount,
-        other.CoverLabel, other.initializedPreview, other.isSelected, other.isPreparing, other.PropertyChanged));
+        other.CoverLabel, other.initializedPreview, other.isSelected, other.PropertyChanged));
     public override bool Equals(object? obj) => obj is MusicCatalogCard other && Equals(other);
     public override int GetHashCode() => (
         Id, title, subtitle, cover, Kind, Platform,
@@ -267,7 +281,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay,
         PlaybackSource, RankText, SalesText, IsCloudFavorites, IsManagedPlaylist, Count,
         Label, CoverRef, UsesSongDisplay, ChannelKind, contextText, playCount,
-        CoverLabel, initializedPreview, isSelected, isPreparing, PropertyChanged).GetHashCode();
+        CoverLabel, initializedPreview, isSelected, PropertyChanged).GetHashCode();
     public static bool operator ==(MusicCatalogCard? left, MusicCatalogCard? right) => Equals(left, right);
     public static bool operator !=(MusicCatalogCard? left, MusicCatalogCard? right) => !Equals(left, right);
     internal MusicCatalogCard WithKind(string kind)
@@ -279,7 +293,6 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
             contextText, playCount, CoverLabel);
         copy.initializedPreview = initializedPreview;
         copy.isSelected = isSelected;
-        copy.isPreparing = isPreparing;
         copy.PropertyChanged = PropertyChanged;
         return copy;
     }

@@ -2,12 +2,14 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Scripting;
+using MeowFilm.Threading;
+using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Capabilities;
 
 /// <summary>Settings commands borrow domain services; page lifetime never owns a dispatched save.</summary>
-public sealed class MusicSettingsPageController : INotifyPropertyChanged
+public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDisposable
 {
     private readonly MusicPreferencesService preferences;
     private readonly MusicExclusionService exclusions;
@@ -15,16 +17,24 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
     private readonly MusicSongService songs;
     private readonly Func<Task> clearPlaybackCache;
     private MusicPreferencesSnapshot? snapshot;
-    private bool hasSearchHistory;
+    private bool? hasSearchHistory;
+    private long? exclusionsRevision;
+    private readonly OwnerDispatcher dispatcher;
+    private bool disposed;
     public MusicSourcesSettingsController Sources { get; }
     public MusicSettingsPageController(MusicPreferencesService preferences, MusicExclusionService exclusions,
         MusicQueueService queue, MusicSongService songs, MusicScriptOwner scripts,
         Func<string, Task> revokeSource, Func<Task> clearPlaybackCache,
-        Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource)
+        Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource, OwnerDispatcher dispatcher)
     {
         this.preferences = preferences; this.exclusions = exclusions; this.queue = queue; this.songs = songs;
-        this.clearPlaybackCache = clearPlaybackCache;
+        this.clearPlaybackCache = clearPlaybackCache; this.dispatcher = dispatcher;
         Sources = new(preferences, scripts, revokeSource, checkOfficialSource);
+        preferences.AppearanceChanged += OnAppearanceChanged; preferences.CatalogSourceChanged += OnCatalogSourceChanged;
+        preferences.DesktopLyricsChanged += OnDesktopLyricsChanged; preferences.QualityPolicyChanged += OnQualityPolicyChanged;
+        preferences.MetadataPolicyChanged += OnMetadataPolicyChanged; preferences.SearchPolicyChanged += OnSearchPolicyChanged;
+        preferences.OnlineSettingsChanged += OnOnlineSettingsChanged; preferences.SearchHistoryChanged += OnSearchHistoryChanged;
+        exclusions.SourceExclusionsChanged += OnSourceExclusionsChanged;
     }
     public event PropertyChangedEventHandler? PropertyChanged;
     public MusicSearchKindSettings SongSearch { get; } = new("songs");
@@ -42,7 +52,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
     public MusicCatalogChoice[] PlaylistViews { get; } = [new("grid", "封面网格"), new("list", "封面列表")];
     public MusicCatalogChoice[] DesktopLayouts { get; } = [new("single", "单行"), new("double", "双行")];
     public bool CanEdit => snapshot is not null;
-    public bool HasSearchHistory => hasSearchHistory;
+    public bool HasSearchHistory => hasSearchHistory == true;
     public bool HasSourceExclusions => SourceExclusions.Count > 0;
     public bool CanClearPlaybackCache => true;
     public string CatalogSourcePlatform => snapshot?.CatalogSource.Platform ?? "wy";
@@ -60,15 +70,14 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
 
     public async Task ActivateSettingsAsync()
     {
-        await ReadPreferencesAsync();
-        hasSearchHistory = (await preferences.GetSearchHistoryAsync()).Items.Length > 0;
-        PropertyChanged?.Invoke(this, new(nameof(HasSearchHistory)));
-        await Sources.RefreshAsync();
-        await ReloadExclusionsAsync();
+        if (snapshot is null) await ReadPreferencesAsync();
+        if (hasSearchHistory is null) await ReadSearchHistoryAsync();
+        await Sources.EnsureLoadedAsync();
+        if (exclusionsRevision is null) await ReloadExclusionsAsync();
     }
     internal async Task RefreshExclusionOptionsAsync()
     {
-        await Sources.RefreshAsync();
+        await Sources.EnsureLoadedAsync();
         var currentQueue = await queue.ReadQueueAsync();
         var songRecords = await songs.ReadSongsAsync(currentQueue.Entries.Select(e => e.SongId).Distinct().ToArray());
         Reconcile(ExclusionSongs, songRecords.Values.Select(s => new MusicExclusionOption(s.SongId, s.Title, s.Artist)).ToArray(), r => r.Key);
@@ -162,6 +171,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
     public async Task ReloadExclusionsAsync()
     {
         var result = await exclusions.ListSourceExclusionsAsync();
+        exclusionsRevision = result.Revision;
         Reconcile(SourceExclusions, result.Items.Select(r => new MusicSourceExclusionRow(r.SongId, r.Provider, r.Platform, r.Title, r.Artist, r.ProviderName, r.SourceKey is null ? MusicSourceExclusionTier.ProviderPlatform : MusicSourceExclusionTier.Recording, recordingSourceKey: r.SourceKey)).ToArray(), r => (r.SongId, r.Provider, r.Platform, r.RecordingSourceKey));
         PropertyChanged?.Invoke(this, new(nameof(HasSourceExclusions)));
     }
@@ -175,4 +185,43 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
         else await exclusions.RemoveSourceExclusionAsync(row.SongId, row.Provider, row.Platform, CancellationToken.None);
         await ReloadExclusionsAsync();
     }
+    private async Task ReadSearchHistoryAsync() { hasSearchHistory = (await preferences.GetSearchHistoryAsync()).Items.Length > 0; PropertyChanged?.Invoke(this, new(nameof(HasSearchHistory))); }
+    private void OnAppearanceChanged(MusicAppearanceRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { Appearance = value }; Apply(); } });
+    private void OnCatalogSourceChanged(MusicCatalogSourceRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { CatalogSource = value }; Apply(); } });
+    private void OnDesktopLyricsChanged(MusicDesktopLyricsRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { DesktopLyrics = value }; Apply(); } });
+    private void OnQualityPolicyChanged(MusicQualitySettingsResult value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { QualityPolicy = value.Settings }; Apply(); } });
+    private void OnMetadataPolicyChanged(MusicMetadataPolicyRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { MetadataPolicy = value }; Apply(); } });
+    private void OnSearchPolicyChanged(MusicSearchPolicyRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { SearchPolicy = value }; Apply(); } });
+    private void OnOnlineSettingsChanged(MusicOnlineSettingsRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { OnlineSettings = value }; Apply(); } });
+    private void OnSearchHistoryChanged(MusicSearchHistoryRecord value) => Queue(() => { hasSearchHistory = value.Items.Length > 0; PropertyChanged?.Invoke(this, new(nameof(HasSearchHistory))); });
+    private void OnSourceExclusionsChanged()
+    {
+        if (!disposed && !dispatcher.IsClosing) _ = dispatcher.Queue.TryEnqueue(async () =>
+        {
+            if (disposed) return;
+            if (exclusionsRevision is not null)
+            {
+                try { await ReloadExclusionsAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "music.settings", "exclusions.reload.failed", error: error); }
+            }
+        });
+    }
+    private void Queue(Action action)
+    {
+        if (!disposed && !dispatcher.IsClosing) _ = dispatcher.Queue.TryEnqueue(() =>
+        {
+            if (disposed) return;
+            action();
+        });
+    }
+    public void Dispose()
+    {
+        disposed = true;
+        preferences.AppearanceChanged -= OnAppearanceChanged; preferences.CatalogSourceChanged -= OnCatalogSourceChanged;
+        preferences.DesktopLyricsChanged -= OnDesktopLyricsChanged; preferences.QualityPolicyChanged -= OnQualityPolicyChanged;
+        preferences.MetadataPolicyChanged -= OnMetadataPolicyChanged; preferences.SearchPolicyChanged -= OnSearchPolicyChanged;
+        preferences.OnlineSettingsChanged -= OnOnlineSettingsChanged; preferences.SearchHistoryChanged -= OnSearchHistoryChanged;
+        exclusions.SourceExclusionsChanged -= OnSourceExclusionsChanged;
+    }
+
 }

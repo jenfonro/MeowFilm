@@ -322,7 +322,7 @@ export const wyProvider = {
     }
     if (row.code != null && ![0, 200].includes(number(required(row.code)))) fail('UPSTREAM_ERROR');
     const duration = row.time == null ? null : number(row.time) / 1000;
-    const actualQuality = quality === '128k' ? { 128000: '128k', 192000: '192k', 320000: '320k' }[number(row.br)] ?? ''
+    const actualQuality = quality === '128k' ? { 128000: '128k', 192000: '192k', 320000: '320k' }[number(row.br)] ?? Object.keys(levelMap).find(key => levelMap[key] === row.level) ?? ''
       : Object.keys(levelMap).find(key => levelMap[key] === row.level) ?? '';
     return { url: mediaURL(row.url), headers: {}, requestQuality: quality,
       actualQuality, qualityVerified: Boolean(actualQuality),

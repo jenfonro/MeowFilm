@@ -21,6 +21,8 @@ public sealed class CardMotion : DependencyObject
         new PropertyMetadata(false, TargetPropertyChanged));
     public static readonly DependencyProperty HoverVisibilityProperty = DependencyProperty.RegisterAttached("HoverVisibility", typeof(bool), typeof(CardMotion),
         new PropertyMetadata(false, TargetPropertyChanged));
+    public static readonly DependencyProperty KeepVisibleProperty = DependencyProperty.RegisterAttached("KeepVisible", typeof(bool), typeof(CardMotion),
+        new PropertyMetadata(false, TargetPropertyChanged));
     public static readonly DependencyProperty AnimationProgressProperty = DependencyProperty.Register(nameof(AnimationProgress), typeof(double), typeof(CardMotion),
         new PropertyMetadata(0d, (owner, args) => { if (((CardMotion)owner).target is { } element) SetProgress(element, (double)args.NewValue); }));
 
@@ -51,6 +53,8 @@ public sealed class CardMotion : DependencyObject
     public static void SetHoverHitTest(DependencyObject owner, bool value) => owner.SetValue(HoverHitTestProperty, value);
     public static bool GetHoverVisibility(DependencyObject owner) => (bool)owner.GetValue(HoverVisibilityProperty);
     public static void SetHoverVisibility(DependencyObject owner, bool value) => owner.SetValue(HoverVisibilityProperty, value);
+    public static bool GetKeepVisible(DependencyObject owner) => (bool)owner.GetValue(KeepVisibleProperty);
+    public static void SetKeepVisible(DependencyObject owner, bool value) => owner.SetValue(KeepVisibleProperty, value);
 
     private sealed class Motion
     {
@@ -91,6 +95,8 @@ public sealed class CardMotion : DependencyObject
         HookTargetLifecycle(element, reg);
         if (element.IsLoaded || GetEnabled(element) || GetHost(element) is not null)
             AttachTarget(element, reg);
+        else
+            ApplyTarget(element, 0);
     }
 
     private static void HookTargetLifecycle(FrameworkElement element, TargetRegistration reg)
@@ -141,12 +147,13 @@ public sealed class CardMotion : DependencyObject
             transform.ScaleX = factor;
             transform.ScaleY = factor;
         }
+        double effective = GetKeepVisible(target) ? 1d : progress;
         if (GetHoverOpacity(target))
-            target.Opacity = progress;
+            target.Opacity = effective;
         if (GetHoverHitTest(target))
-            target.IsHitTestVisible = progress > 0;
+            target.IsHitTestVisible = effective > 0;
         if (GetHoverVisibility(target))
-            target.Visibility = progress > 0 ? Visibility.Visible : Visibility.Collapsed;
+            target.Visibility = effective > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static void EnabledChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
@@ -160,7 +167,7 @@ public sealed class CardMotion : DependencyObject
         if (args.NewValue is not true) return;
         var state = new Motion(element);
         element.SetValue(MotionStateProperty, state);
-        if (GetHoverScale(element) > 0 || GetHoverOpacity(element) || GetHoverHitTest(element) || GetHoverVisibility(element))
+        if (GetHoverScale(element) > 0 || GetHoverOpacity(element) || GetHoverHitTest(element) || GetHoverVisibility(element) || GetKeepVisible(element))
         {
             var reg = EnsureTargetRegistration(element);
             HookTargetLifecycle(element, reg);

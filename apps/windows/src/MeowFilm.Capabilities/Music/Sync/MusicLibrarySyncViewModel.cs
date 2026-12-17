@@ -44,7 +44,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
     private CancellationTokenSource? visibility;
     private Task? disposal;
     private bool busy, disposed;
-    private long revision;
+    private long? revision;
     private string status = "", confirmation = "", confirmationToken = "", rebindPlatform = "";
 
     internal MusicLibrarySyncViewModel(
@@ -76,7 +76,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         visibility = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Changed(nameof(IsActive));
         Changed(nameof(CanEdit));
-        return RefreshStatusAsync();
+        return revision is null ? RefreshStatusAsync() : Task.CompletedTask;
     }
 
     public Task RefreshStatusAsync() => ExecuteWorkAsync(
@@ -98,11 +98,11 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         return ExecuteWorkAsync(
             token => isClosed()
                 ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
-                : service.SetPlatformAsync(platform, favorites, playlists, revision, confirm: true, token),
+                : service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token),
             clearRebind: true,
             matchesReadback: () => row.Favorites == favorites && row.Playlists == playlists,
             rebindPlatformCandidate: platform,
-            retryAfterRebind: token => service.SetPlatformAsync(platform, favorites, playlists, revision, confirm: true, token),
+                retryAfterRebind: token => service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token),
             runAfterSave: true);
     }
 
@@ -113,7 +113,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         return ExecuteWorkAsync(
             token => isClosed()
                 ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
-                : service.ConfirmAsync(tokenToConfirm, revision, confirm: true, token),
+                : service.ConfirmAsync(tokenToConfirm, revision ?? 0, confirm: true, token),
             clearRebind: true,
             matchesReadback: null,
             rebindPlatformCandidate: null,
@@ -129,7 +129,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         return ExecuteWorkAsync(
             token => isClosed()
                 ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
-                : service.ResetAccountAsync(platform, revision, confirm: true, token),
+                : service.ResetAccountAsync(platform, revision ?? 0, confirm: true, token),
             clearRebind: true,
             matchesReadback: () => !row.Favorites && !row.Playlists,
             rebindPlatformCandidate: null,
@@ -201,7 +201,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         if (result.Ok && result.Platforms is { } platforms)
         {
             long observed = result.Revision;
-            if (observed >= revision)
+            if (revision is null || observed >= revision.Value)
             {
                 var values = Platforms.Select(row =>
                 {
@@ -243,6 +243,11 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         };
     }
 
+    internal void InvalidateStatus()
+    {
+        if (!IsActive) revision = null;
+    }
+
     public Task DeactivateAsync(CancellationToken cancellationToken = default)
     {
         var previous = visibility;
@@ -266,7 +271,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
     {
         void Refresh()
         {
-            if (!IsActive || busy || disposed) return;
+            if (!IsActive || busy || disposed) { revision = null; return; }
             _ = RefreshObservedAsync();
         }
         if (dispatcher is null) Refresh();

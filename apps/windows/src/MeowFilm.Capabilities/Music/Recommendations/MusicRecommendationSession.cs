@@ -11,7 +11,7 @@ public sealed record MusicPlaybackChoice(string Key, string Name)
 public sealed record MusicRecommendationStartRequest(string Kind, string Platform, string? Mode = null,
     string? Submode = null, string? RuleId = null, string? TabTagId = null, string[]? SourceIds = null,
     string? SourceType = null, string? Entry = null, string? SongId = null, string? PlaylistId = null,
-    string? SeedEntryId = null, bool Local = true, bool Restore = false, bool Continue = true, bool Play = true);
+    string? SeedEntryId = null, bool Local = true, bool Restore = false, bool Continue = true, bool Play = true, string? OriginKey = null);
 
 /// <summary>One recommendation intent with queue checkpoint and semantic request identity.</summary>
 internal sealed class MusicRecommendationSession(MusicRecommendationStartRequest request, MusicQueueStateRecord? checkpoint = null)

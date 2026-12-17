@@ -1,3 +1,4 @@
+import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { cleanKeywordFallback } from '@meowfilm/film-rules/text';
 import { normalizeDoubanImageURL } from './douban-image.js';
 import { isIdentifier, normalizeWorkKey, object, text, workTargetId } from './identity.js';
