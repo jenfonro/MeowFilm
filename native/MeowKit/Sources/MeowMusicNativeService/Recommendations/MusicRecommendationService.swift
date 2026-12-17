@@ -301,7 +301,7 @@ public actor MusicRecommendationService {
         return try await enterSimilarMode()
     }
     public func previewSimilarMode() async throws -> MusicSimilarModeSnapshot? {
-        var state = try await queue.state()
+        let state = try await queue.state()
         guard let entry = state.entries.first(where: { $0.id == state.currentID }),
               entry.context.collectionId == "favorites" || entry.context.sourceId == "favorites" else { return nil }
         let seed = try songs.readSongSync(entry.songID)
@@ -460,7 +460,7 @@ public actor MusicRecommendationService {
         if enabled {
             try ensureLoopMode()
         }
-        let state = try await queue.state()
+        var state = try await queue.state()
         if enabled, let current = state.entries.first(where: { $0.id == state.currentID }),
            state.entries.last(where: { !state.failed.contains($0.id) })?.id == current.id {
             if !candidates.isEmpty { state = try await append(session, state: state) }
