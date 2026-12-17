@@ -47,6 +47,7 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
     }
 
     public override func pageDidBecomeHidden() {
+        guard !isCoveredByOwnedNovelWeb(feature) else { return }
         feature.web.suspend()
         super.pageDidBecomeHidden()
     }

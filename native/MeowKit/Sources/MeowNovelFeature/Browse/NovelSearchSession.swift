@@ -54,7 +54,7 @@ public final class NovelSearchSession: ObservableObject {
         active = true
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard force || keyword != query || states.isEmpty else {
-            if !loading, states.contains(where: { $0.status == .idle || $0.status == .cancelled }) { loadMore() }
+            if !loading, states.contains(where: { $0.status == .idle || $0.status == .cancelled }) { startWave(onlyPending: true) }
             return
         }
         configure(keyword, sources: feature.sources.filter { $0.enabled && $0.actions.contains("search") }, start: true)
@@ -63,14 +63,20 @@ public final class NovelSearchSession: ObservableObject {
         cancel(); query = keyword; books = []; raw = []; error = nil
         states = sources.map { .init(source: $0) }
         active = start
-        if start { loadMore() }
+        if start { startWave(onlyPending: true) }
     }
     public func loadMore() {
+        startWave(onlyPending: false)
+    }
+    private func startWave(onlyPending: Bool) {
         guard !closed, !loading, !query.isEmpty else { return }
         feature.web.resume()
         active = true
         error = nil
-        let requested = states.filter { if case .exhausted = $0.status { return false }; return true }
+        let requested = states.filter { state in
+            if onlyPending { return state.status == .idle || state.status == .cancelled }
+            if case .exhausted = state.status { return false }; return true
+        }
         guard !requested.isEmpty else { return }
         let taskID = UUID(), client = feature.sourcesClient, keyword = query
         loading = true
@@ -89,7 +95,7 @@ public final class NovelSearchSession: ObservableObject {
             var inFlight = 0
             await withTaskGroup(of: (String, Int, Result<[NovelBook], Error>).self) { group in
                 while true {
-                    while nextIndex < requested.count,
+                    while nextIndex < requested.count, inFlight < Self.maxConcurrency,
                           !closed, !Task.isCancelled {
                         let candidate = requested[nextIndex]
                         nextIndex += 1
@@ -188,6 +194,8 @@ public final class NovelSearchSession: ObservableObject {
                     mergeTask = nil
                 }
             }
+            if !immediate { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
             await flushMerge()
         }
         mergeTask = next
@@ -220,7 +228,7 @@ public final class NovelSearchSession: ObservableObject {
                     "matchingBook": .bool(matchingBook != nil)
                 ]))
             } catch {
-                if !Task.isCancelled, !Task.isCancelled, !closed {
+                if !Task.isCancelled, !(error is CancellationError), !closed {
                     self.error = error.localizedDescription
                 }
                 return
