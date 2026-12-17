@@ -138,6 +138,8 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         closeButton.setImage(UIImage(systemName: "xmark")?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)), for: .normal)
         closeButton.accessibilityLabel = "关闭"
         closeButton.accessibilityIdentifier = "page.notice.close"
+        closeButton.setContentHuggingPriority(.required, for: .horizontal)
+        closeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         closeButton.addAction(UIAction { [weak self] _ in self?.settle(runRetry: false) }, for: .touchUpInside)
 
         let row = UIStackView(arrangedSubviews: [label, retryButton, closeButton])

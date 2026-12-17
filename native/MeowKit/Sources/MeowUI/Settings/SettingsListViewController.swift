@@ -192,7 +192,7 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
             var snap = snapshot()
             guard sourceIndexPath.section < snap.sectionIdentifiers.count,
                   destinationIndexPath.section == sourceIndexPath.section,
-                  sourceIndexPath.row < snapshot.itemIdentifiers(inSection: snapshot.sectionIdentifiers[sourceIndexPath.section]).count else { return }
+                  sourceIndexPath.row < snap.itemIdentifiers(inSection: snap.sectionIdentifiers[sourceIndexPath.section]).count else { return }
             let section = snap.sectionIdentifiers[sourceIndexPath.section]
             var items = snap.itemIdentifiers(inSection: section)
             let item = items.remove(at: sourceIndexPath.row)

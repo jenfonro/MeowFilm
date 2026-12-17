@@ -75,8 +75,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.activeImportTask = nil }
             let bytes = try await ImportedFileReader.read(url)
-            defer { if self.activeImportTask?.isCancelled == false { self.activeImportTask = nil } }
             try await self.importData(bytes)
         }
         activeImportTask = task
@@ -141,6 +141,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
     }
 
     private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+        do { try await applyImportRootImpl(root, assembly: assembly, resources: resources) } catch { throw error }
+    }
+
+    private func applyImportRootImpl(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
         let general = root.fields("general"), ios = root.fields("ios")
         try await assembly.appearance.importTransferFields(general?.fields("musicAppearance"), extras: ios?.fields("musicAppearanceExtras"))
         if let general {
@@ -178,7 +182,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             let fields = music?.fields("playback") ?? JSONObject.Fields()
             let modeChanged = try await resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))
             try await resources.music.preferences.importMetadataTransferFields(fields)
-            try await assembly.music?.reloadAfterSettingsImport(modeChanged: modeChanged)
         }
         if let exclusions = music?["sourceExclusions"] as? [Any] {
             try await resources.music.exclusions.importSourceExclusionsTransferFields(exclusions)
