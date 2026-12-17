@@ -199,7 +199,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
         -> UISwipeActionsConfiguration? {
         guard admitted, !changing, let session,
-              let id = dataSource.itemIdentifier(for: indexPath), let source = rowProjection[id],
+              let id = dataSource.itemIdentifier(for: indexPath), let source = rowProjection[id]?.source,
               let song = tracks.first,
               song.sources.count > 1 || song.sources.first?.sourceKey != source.selection.sourceKey else { return nil }
         let action = UIContextualAction(style: .destructive, title: "不是这首歌") { [weak self] _, _, finish in
