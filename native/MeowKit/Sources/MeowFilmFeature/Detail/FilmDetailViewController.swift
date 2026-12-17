@@ -1006,21 +1006,13 @@ extension FilmDetailViewController {
         }
         let token = AnyHashable(String(describing: error))
         if actionErr == nil, model.observationError != nil {
-            syncErrorSource("playback", message: error.localizedDescription, token: token, retry: { [weak model] in
-                model?.reconnect()
-            })
+            syncErrorSource("playback", message: error.localizedDescription, token: token)
         } else if model.presentation == nil {
-            syncErrorSource("playback", message: error.localizedDescription, token: token, retry: { [weak model] in
-                model?.open()
-            })
+            syncErrorSource("playback", message: error.localizedDescription, token: token)
         } else if model.restoringRead {
-            syncErrorSource("playback", message: error.localizedDescription, token: token, retry: { [weak model] in
-                model?.command("browse.refresh")
-            })
+            syncErrorSource("playback", message: error.localizedDescription, token: token)
         } else if actionErr == nil, model.observationError == nil, reported == nil, browsing != nil {
-            syncErrorSource("playback", message: error.localizedDescription, token: token, retry: { [weak model] in
-                model?.command("browse.refresh")
-            })
+            syncErrorSource("playback", message: error.localizedDescription, token: token)
         } else {
             syncErrorSource("playback", message: error.localizedDescription, token: token, acknowledged: { [weak self, weak model] in
                 self?.clearErrorSource("playback")

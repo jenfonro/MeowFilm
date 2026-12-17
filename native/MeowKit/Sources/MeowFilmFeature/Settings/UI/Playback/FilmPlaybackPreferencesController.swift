@@ -64,7 +64,7 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
     }
 
     private func load() {
-        runPageTask(key: "load", retry: { [weak self] in self?.load() }) { [weak self, owner] in
+        runPageTask(key: "load") { [weak self, owner] in
             try await owner.loadPreferences()
             self?.update()
         }
@@ -200,7 +200,7 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
             } catch is CancellationError {
             } catch {
                 guard !FilmPlaybackError.isCancelled(error) else { return }
-                self?.enqueueError(error.localizedDescription, retry: { [weak self] in self?.save() })
+                self?.enqueueError(error.localizedDescription)
             }
         }
     }

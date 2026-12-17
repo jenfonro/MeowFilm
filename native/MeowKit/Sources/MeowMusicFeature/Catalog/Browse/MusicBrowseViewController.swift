@@ -186,6 +186,10 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             observeDistinct(page.$selectedFilter.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
             observeDistinct(page.$previewResetRevision.eraseToAnyPublisher()) { [weak self] _ in self?.resetFMPreviews() }
         }
+        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
+        observeDistinct(queue.$fmPlayback.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
+        observeDistinct(queue.$similarMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
+        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] values in
             guard let self else { return }
             for platform in MusicAccountPlatform.allCases where self.observedAccounts[platform] != values[platform] {
@@ -224,6 +228,13 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         }
         if let page, page.needsDateRefresh { runPageTask { await page.refreshForDateIfNeeded() } }
         renderState()
+    }
+
+    public override func retryIfInitialNetworkFailed() {
+        guard isPageVisible, let page, !page.loaded, !page.isLoading else { return }
+        guard page.error == .connectionFailed || page.error == .networkOffline || page.error == .timeout else { return }
+        clearErrorSource("read")
+        runPageTask { await page.retry() }
     }
 
     public override func pageDidBecomeHidden() {
@@ -547,7 +558,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
 
     func showActionErrorIfNeeded() {
         guard let page, let error = page.actionError, let id = page.actionErrorID else { return }
-        enqueueError(error.message(operation: page.actionOperation, diagnosticID: page.actionDiagnosticID), acknowledged: { [weak page] in
+        enqueueError(error.message(operation: page.actionOperation, platform: page.requestPlatform?.title ?? page.displayedHomeSource?.selected.title, diagnosticID: page.actionDiagnosticID), acknowledged: { [weak page] in
             page?.dismissActionError(id: id)
         })
     }
@@ -561,11 +572,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         }
         let message = error.message(operation: page.errorContext,
             diagnosticID: page.errorDiagnosticID ?? section.flatMap { page.sectionDiagnosticIDs[$0.id] })
-        let request = page.actionPageID
-        syncErrorSource("read", message: message, retry: { [weak self] in
-            guard let self, page.actionPageID == request else { return }
-            self.runPageTask { await page.retry() }
-        })
+        syncErrorSource("read", message: message)
     }
 
     func configureActions() {
@@ -679,6 +686,11 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                 }
             }
             let operation: @MainActor () async throws -> Void = {
+                if MusicPlaybackMatch.matchesBrowseItem(item, isHome: page.request == .discovery(.home), queue: self.queue),
+                   (selected == nil || selected?.songID == self.queue.current?.songID) {
+                    try await self.playback.togglePlayback()
+                    return
+                }
                 switch item.content {
                 case .track(let song):
                     let tracks = section.items.compactMap { item -> MusicSong? in
@@ -699,7 +711,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                     try await self.queue.playHomeAction(action, title: item.title)
                 case .daily(let platform):
                     let tracks = try await self.catalog.recommendationTracks(platform: platform, kind: "daily")
-                    try await self.queue.playDisplayed(tracks, index: 0, title: item.title)
+                    try await self.queue.playRemoteSongs(tracks, title: item.title, reference: .init(platform: MusicPlatformID(accountPlatform: platform), remoteID: "daily"), index: 0, sourceType: "daily")
                 default: break
                 }
             }
@@ -725,7 +737,8 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             index = position
         } else { index = 0 }
         try await queue.playRemoteSongs(tracks, title: collection.title,
-            reference: collection.kind == .playlist ? .init(platform: collection.platform, remoteID: collection.nativeID, creator: collection.creator) : nil, index: index)
+            reference: .init(platform: collection.platform, remoteID: collection.nativeID, creator: collection.creator), index: index,
+            sourceType: collection.kind == .album ? "album" : "playlist")
     }
 
     func perform(operation: String, kind: MusicRequestTrace.Operation = .playback,

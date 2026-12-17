@@ -3,14 +3,20 @@ import MeowContracts
 import MeowDebug
 
 public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable, CancellationErrorRepresentable {
-    case cancelled, timeout, closed, invalidRequest, invalidResponse, remote(String)
+    case cancelled, timeout, closed, connectionFailed(Int), invalidRequest, invalidResponse, remote(String)
     public var isCancellationError: Bool { self == .cancelled }
 
     public var errorDescription: String? {
         switch self {
         case .cancelled: return "运行器请求已取消"
-        case .timeout: return "运行器请求超时"
-        case .closed: return "运行器连接已关闭"
+        case .timeout: return "本地运行器请求超时"
+        case .closed: return "本地运行器已关闭"
+        case .connectionFailed(let code):
+            switch code {
+            case NSURLErrorCannotConnectToHost: return "无法连接本地运行器（错误码 \(code)）"
+            case NSURLErrorNetworkConnectionLost: return "本地运行器连接中断（错误码 \(code)）"
+            default: return "本地运行器通信失败（错误码 \(code)）"
+            }
         case .invalidRequest: return "运行器请求无效"
         case .invalidResponse: return "运行器响应无效"
         case .remote(let code): return "运行器拒绝请求：\(code)"
@@ -89,8 +95,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         try await state.waitUntilClosed()
     }
 
-    public func describe() async throws -> RuntimeValue {
-        try await request(method: "GET", path: "/v1/describe")
+    public func describe(timeout: TimeInterval? = nil) async throws -> RuntimeValue {
+        try await request(method: "GET", path: "/v1/describe", timeout: timeout)
     }
 
     /// The relative reference is both the public image identity and cache key.
@@ -315,8 +321,14 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                             }
                             else if let error {
                                 let code = (error as NSError).code
-                                continuation.resume(throwing: code == NSURLErrorTimedOut ? RuntimeHTTPError.timeout
-                                    : code == NSURLErrorCancelled ? RuntimeHTTPError.cancelled : RuntimeHTTPError.closed)
+                                if code == NSURLErrorTimedOut {
+                                    continuation.resume(throwing: RuntimeHTTPError.timeout)
+                                } else if code == NSURLErrorCancelled {
+                                    continuation.resume(throwing: RuntimeHTTPError.cancelled)
+                                } else {
+                                    self.invalidate()
+                                    continuation.resume(throwing: RuntimeHTTPError.connectionFailed(code))
+                                }
                             } else if let data, let response = response as? HTTPURLResponse {
                                 continuation.resume(returning: (data, response))
                             } else { continuation.resume(throwing: RuntimeHTTPError.invalidResponse) }
@@ -613,8 +625,14 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         if cancelled { result = .failure(RuntimeHTTPError.cancelled) }
         else if let failure { result = .failure(failure) }
         else if let error {
-            result = .failure((error as NSError).code == NSURLErrorTimedOut
-                ? RuntimeHTTPError.timeout : RuntimeHTTPError.invalidResponse)
+            let code = (error as NSError).code
+            if code == NSURLErrorTimedOut {
+                result = .failure(RuntimeHTTPError.timeout)
+            } else if code == NSURLErrorCancelled {
+                result = .failure(RuntimeHTTPError.cancelled)
+            } else {
+                result = .failure(RuntimeHTTPError.connectionFailed(code))
+            }
         } else if let response {
             result = Result {
                 guard !bytes.isEmpty else { throw RuntimeHTTPError.invalidResponse }

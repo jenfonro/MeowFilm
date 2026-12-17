@@ -20,7 +20,7 @@ public actor FilmRuleService {
     public init(settingsRepository: FilmSettingsRepository,
                 connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
         self.settingsRepository = settingsRepository
-        let transport = FilmPlaybackTransport(connectionProvider: connection)
+        let transport = FilmPlaybackTransport(connectionProvider: connection, pinConnection: false)
         request = { try await transport.call($0, parameters: $1) }
     }
 

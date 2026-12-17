@@ -373,9 +373,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
 
     private func showFailure() {
         guard detail == nil else { return }
-        syncErrorSource("accounts", message: accounts.error ?? sync.error, retry: { [weak self] in
-            self?.accounts.reload()
-        })
+        syncErrorSource("accounts", message: accounts.error ?? sync.error)
     }
 
     var destructiveConfirmationSummary: String {

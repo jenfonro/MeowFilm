@@ -103,32 +103,32 @@ actor PanSettingsStore {
     private static func storageError(_ error: Error) -> Error {
         if let error = error as? SQLiteStorageError {
             switch error {
-            case .conflict: return RuntimeHTTPError.remote("STALE_ACCOUNT")
-            case .invalidSchema, .corrupt, .invalidValue: return RuntimeHTTPError.remote("CORRUPT_STORAGE")
-            case .closed: return RuntimeHTTPError.remote("CLOSED")
-            default: return RuntimeHTTPError.remote("STORAGE_ERROR")
+            case .conflict: return PanAccountError.storageConflict
+            case .invalidSchema, .corrupt, .invalidValue: return PanAccountError.corruptStorage
+            case .closed: return PanAccountError.storageClosed
+            default: return PanAccountError.storageFailed
             }
         }
         guard let error = error as? FilmSettingsStorageError else { return error }
         switch error {
-        case .conflict: return RuntimeHTTPError.remote("STALE_ACCOUNT")
-        case .invalidData, .corruptStorage: return RuntimeHTTPError.remote("CORRUPT_STORAGE")
-        case .closed: return RuntimeHTTPError.remote("CLOSED")
-        case .storageFailure: return RuntimeHTTPError.remote("STORAGE_ERROR")
+        case .conflict: return PanAccountError.storageConflict
+        case .invalidData, .corruptStorage: return PanAccountError.corruptStorage
+        case .closed: return PanAccountError.storageClosed
+        case .storageFailure: return PanAccountError.storageFailed
         }
     }
 
     public static func validateCredentials(_ provider: PanProviderID, _ credentials: RuntimeValue) throws {
-        guard let fields = credentials.objectValue else { throw RuntimeHTTPError.remote("INVALID_REQUEST") }
+        guard let fields = credentials.objectValue else { throw PanAccountError.invalidCredentials }
         let allowed = PanProvider.all.first { $0.id == provider }!.credentialFields
         for (name, value) in fields {
             guard let field = allowed.first(where: { $0.rawValue == name }) else { continue }
             if field.isNumber {
-                guard value.panInteger != nil else { throw RuntimeHTTPError.remote("INVALID_REQUEST") }
+                guard value.panInteger != nil else { throw PanAccountError.invalidCredentials }
             } else {
                 guard let text = value.stringValue, !text.utf8.contains(0),
                       field == .password || !text.utf8.contains(where: { $0 == 13 || $0 == 10 }) else {
-                    throw RuntimeHTTPError.remote("INVALID_REQUEST")
+                    throw PanAccountError.invalidCredentials
                 }
             }
         }

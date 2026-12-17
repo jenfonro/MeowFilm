@@ -67,9 +67,7 @@ public final class FilmSettingsViewController: SettingsListViewController {
     }
 
     private func showLoadError() {
-        syncErrorSource("load", message: model.loadError, retry: { [weak self] in
-            self?.model.start()
-        })
+        syncErrorSource("load", message: model.loadError)
     }
 }
 
@@ -122,7 +120,6 @@ final class FilmPanInterceptionViewController: SettingsListViewController {
         busy = true; update()
         runPageTask(
             key: "load",
-            retry: { [weak self] in self?.load() },
             onFinally: { [weak self] in
                 guard let self else { return }
                 self.busy = false
@@ -149,7 +146,7 @@ final class FilmPanInterceptionViewController: SettingsListViewController {
             } catch is CancellationError {
             } catch {
                 if let self, self.isPageActive, !FilmPlaybackError.isCancelled(error) {
-                    self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.load() })
+                    self.enqueueError(error.localizedDescription)
                 }
             }
         }
@@ -304,7 +301,7 @@ public final class FilmMetadataCacheSettingsViewController: SettingsListViewCont
     private func clear(_ scope: FilmMetadataCacheScope) {
         guard !owner.busy, !hasActivePageTask(key: "clear") else { return }
         let owner = self.owner
-        runPageTask(key: "clear", retry: { [weak self] in self?.clear(scope) }) { [weak self] in
+        runPageTask(key: "clear") { [weak self] in
             try await owner.clearMetadataCache(scope)
             self?.enqueueNotice(title: "缓存已清空")
         }

@@ -37,8 +37,13 @@ public actor MusicSongMatcher {
             let page: MusicSongPage
             do { page = try await search(platform: platform, query: query) }
             catch {
-                let failed = observation.result(.failed, checkedAt: Date().timeIntervalSince1970 * 1000, failure: MusicServiceError.sanitized(error))
+                let failure = MusicServiceError.sanitized(error)
+                let failed = observation.result(.failed, checkedAt: Date().timeIntervalSince1970 * 1000, failure: failure)
                 try cacheDatabase.transactionSync { try MusicSongMatchStore.record($0, songID: song.songID, observation: failed, sourceKeys: []) }
+                if MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || failure == .verificationRequired || failure.isAuthenticationFailure {
+                    DebugRuntime.logError(.musicPlayback, sub: "matcher", event: "discover.platform_failed", error: error)
+                    continue
+                }
                 throw error
             }
             let latest = try cacheDatabase.readSync { try MusicSongMatchStore.observations($0, songID: song.songID) }

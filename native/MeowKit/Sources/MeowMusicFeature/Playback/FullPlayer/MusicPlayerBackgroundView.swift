@@ -7,8 +7,9 @@ import MeowUI
 /// Each player presentation paints its complete local, opaque background.
 @MainActor
 class MusicPlayerBackgroundView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    private var gradient: CAGradientLayer { layer as! CAGradientLayer }
     enum Style { case card, full }
-    private let gradient = CAGradientLayer()
     private let style: Style
     private var colors: [CGColor] = []
 
@@ -17,7 +18,6 @@ class MusicPlayerBackgroundView: UIView {
         super.init(frame: .zero)
         isOpaque = true
         clipsToBounds = true
-        layer.insertSublayer(gradient, at: 0)
         apply(palette: palette, dark: dark, animated: false)
     }
 
@@ -81,10 +81,6 @@ class MusicPlayerBackgroundView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.frame = bounds
-        CATransaction.commit()
     }
 }
 #endif

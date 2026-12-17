@@ -41,12 +41,15 @@ public actor NovelRuleProcessor {
         } catch let error as RuntimeHTTPError {
             switch error {
             case .cancelled, .remote("CANCELLED"): throw CancellationError()
-            case .closed, .remote("CLOSED"): throw NovelError.closed
+            case .closed, .remote("CLOSED"): throw NovelError.runtimeClosed
+            case .connectionFailed(let code): throw NovelError.runtimeConnectionFailed(code)
             case .timeout: throw NovelError.ruleExecution("TIMEOUT")
             case .invalidRequest: throw NovelError.ruleExecution("INVALID_REQUEST")
             case .invalidResponse: throw NovelError.invalidResponse
             case .remote(let code): throw NovelError.ruleExecution(code)
             }
+        } catch let error as RuntimeLaunchError {
+            throw NovelError.runtimeLaunchFailed(error.localizedDescription)
         }
         guard !closed else { throw NovelError.closed }
         return output

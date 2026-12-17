@@ -132,7 +132,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
     override func pageDidBecomeActive() {
         Task { [weak self, owner] in
             do { try await owner.load(); self?.render() }
-            catch { self?.enqueueError(error.localizedDescription, retry: { [weak self] in self?.pageDidBecomeActive() }) }
+            catch { self?.enqueueError(error.localizedDescription) }
         }
     }
     override func pageDidBecomeVisible() { render(); startPendingTest() }
@@ -212,7 +212,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
             } catch {
                 guard let self else { return }
                 writing = false; render()
-                if isPageActive { enqueueError(error.localizedDescription, retry: { [weak self] in self?.save() }) }
+                if isPageActive { enqueueError(error.localizedDescription) }
             }
         }
     }
@@ -293,7 +293,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
             } catch {
                 guard let self, self.testing, self.testRequest == request, self.owner.rules(group) == rules else { return }
                 self.cancelTest()
-                self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.runTest() })
+                self.enqueueError(error.localizedDescription)
             }
         }
     }
@@ -310,7 +310,6 @@ final class FilmRulePageViewController: SettingsFormViewController {
         view.endEditing(true); writing = true; render()
         runPageTask(
             key: "restore",
-            retry: { [weak self] in self?.restore() },
             onFinally: { [weak self] in
                 guard let self else { return }
                 self.writing = false

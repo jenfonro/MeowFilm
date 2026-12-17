@@ -50,6 +50,13 @@ public final class FilmHomeViewController: PosterHomeViewController {
         model.refresh()
     }
 
+    public override func retryIfInitialNetworkFailed() {
+        guard isPageVisible, model.sections.isEmpty, !model.isLoading else { return }
+        guard model.error == .network || model.error == .timeout else { return }
+        clearErrorSource("home")
+        model.refresh()
+    }
+
     public override func didTapSectionMore(sectionID: String) {
         guard let category = model.categoryModel(sectionID: sectionID) else { return }
         onSelectCategory?(category)
@@ -108,8 +115,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
         syncErrorSource(
             "home",
             message: model.error?.localizedDescription,
-            token: model.error.map { AnyHashable(String(describing: $0)) },
-            retry: { [weak self] in self?.model.refresh() }
+            token: model.error.map { AnyHashable(String(describing: $0)) }
         )
     }
 }

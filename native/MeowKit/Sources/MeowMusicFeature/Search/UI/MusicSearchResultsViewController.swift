@@ -33,6 +33,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     let preferences: MusicSearchPreferencesStore
     let history: SearchHistoryStore
     let results: MusicSearchResultsModel
+    private let catalog: MusicCatalogService
     weak var router: (any MusicUIRouting)?
     let additionalCategories: [SearchResultCategory]
     let primaryTarget: SearchTargetOption
@@ -45,6 +46,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     private var syncingSearchTarget = false
     var songRows: [Data: (song: MusicSearchSong, index: Int)] = [:]
     var actionTask: Task<Void, Never>?
+    private var loadingPlaylistID: String?
     var busy: Bool { actionTask != nil || library.isChangingLibrary || queue.isChangingQueue }
     var kinds: [Kind] {
         (results.preferences.searchPlaylists || !additionalCategories.isEmpty ? Kind.music : [.songs])
@@ -68,6 +70,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
          themeProvider: any PageThemeProviding, router: (any MusicUIRouting)?, history: SearchHistoryStore,
          primaryTarget: SearchTargetOption = .init(id: "music", title: "音乐", placeholder: "搜索歌曲、歌手、歌单"),
          additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil) {
+        self.catalog = catalog
         self.accounts = accounts
         self.library = library
         self.queue = queue
@@ -150,11 +153,11 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         observeDistinct(results.$playlistFailures.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(library.$favoriteSongIDs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
         observeDistinct(library.$isChangingLibrary.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
-        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
+        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
         observeDistinct(preferences.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(appearance.$preferences.map(\.playlistView).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(queue.$isChangingQueue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
-        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
+        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in
             guard let self, self.results.syncAccess() else { return }
             self.activateSelectedContent()
@@ -324,23 +327,35 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         case .song(let key): configure(cell as! MusicSearchSongCell, song: songRows[key]!.song)
         case .playlists(let key):
             (cell as! MusicSearchPlaylistCell).configure(page.playlistRows[key]!, columns: page.columns,
-                displayVisible: isPageVisible && selected == kind, theme: theme, images: artworkImages) { [weak self] in
+                displayVisible: isPageVisible && selected == kind, theme: theme, images: artworkImages,
+                isPlaying: { [weak self] collection in
+                    guard let self else { return false }
+                    return MusicPlaybackMatch.matchesCollection(collection, queue: self.queue) && MusicPlaybackMatch.isActivelyPlaying(self.playback.phase)
+                },
+                loadingID: loadingPlaylistID, onPlay: { [weak self] in self?.playCollection($0) }) { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.router?.showPublicCollection($0)
             }
         case .heading(let section):
             (cell as! MusicSearchSectionHeaderCell).configure(title: section == 0 ? "单曲" : "歌单",
-                showsPlay: section == 0 && !results.songs.isEmpty, theme: theme) { [weak self] in self?.playAll() }
+                showsPlay: section == 0 && !results.songs.isEmpty,
+                isPlaying: section == 0 && MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme) { [weak self] in self?.playAll() }
         case .status(let section): (cell as! MusicSearchStatusCell).setFooter(statusView(kind: kind, section: section))
         }
     }
     private func configure(_ cell: MusicSearchSongCell, song: MusicSearchSong) {
         let request = results.query
-        cell.configure(song: song, active: queue.current?.songID == song.track.songID,
+        let active = queue.current?.songID == song.track.songID
+        cell.configure(song: song, active: active,
             favorite: library.isFavorite(song.track), enabled: !busy, theme: theme,
+            playing: active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), playbackAction: { [weak self] in
+                guard let self else { return }
+                self.perform { try await self.playback.togglePlayback() }
+            },
             onPlay: { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
-                self.playSingle(song)
+                if self.queue.current?.songID == song.track.songID { self.perform { try await self.playback.togglePlayback() } }
+                else { self.playSingle(song) }
             }, onFavorite: { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.toggleFavorite(song)
@@ -355,6 +370,23 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 guard case .song(let key)? = page.dataSource.itemIdentifier(for: path), let row = songRows[key],
                       let cell = page.table.cellForRow(at: path) as? MusicSearchSongCell else { continue }
                 configure(cell, song: row.song)
+            }
+        }
+    }
+    func updateVisiblePlayback() {
+        for (_, page) in pages {
+            for path in page.table.indexPathsForVisibleRows ?? [] {
+                guard let cell = page.table.cellForRow(at: path) else { continue }
+                if case .song(let key)? = page.dataSource.itemIdentifier(for: path), let row = songRows[key], let songCell = cell as? MusicSearchSongCell {
+                    let active = queue.current?.songID == row.song.track.songID
+                    songCell.setPlayback(active: active, playing: active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme)
+                } else if case .heading(0)? = page.dataSource.itemIdentifier(for: path), let header = cell as? MusicSearchSectionHeaderCell {
+                    header.setPlaying(MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
+                } else if let playlists = cell as? MusicSearchPlaylistCell {
+                    playlists.updatePlayback(isPlaying: { [weak self] collection in
+                        guard let self else { return false }; return MusicPlaybackMatch.matchesCollection(collection, queue: self.queue) && MusicPlaybackMatch.isActivelyPlaying(self.playback.phase)
+                    }, loadingID: loadingPlaylistID)
+                }
             }
         }
     }
@@ -384,8 +416,31 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     func playAll() {
         perform {
+            if MusicPlaybackMatch.matchesSearchBatch(query: self.results.query, queue: self.queue) { try await self.playback.togglePlayback(); return }
             let songs = try await self.results.batchSongs()
             try await self.queue.playSearchBatch(songs, query: self.results.query, index: 0)
+        }
+    }
+    func playCollection(_ collection: MusicPublicBrowseCollection) {
+        if MusicPlaybackMatch.matchesCollection(collection, queue: queue) {
+            perform { try await self.playback.togglePlayback() }; return
+        }
+        guard loadingPlaylistID == nil, isPageVisible, !busy, !playback.isClosed else { return }
+        loadingPlaylistID = collection.id
+        updateVisiblePlayback()
+        let task = perform {
+            defer {
+                self.loadingPlaylistID = nil
+                self.updateVisiblePlayback()
+            }
+            let tracks = try await self.catalog.collectionTracks(collection)
+            try await self.queue.playRemoteSongs(tracks, title: collection.title,
+                reference: .init(platform: collection.platform, remoteID: collection.nativeID), index: 0,
+                sourceType: collection.kind == .album ? "album" : "playlist")
+        }
+        if task == nil {
+            loadingPlaylistID = nil
+            updateVisiblePlayback()
         }
     }
     func playSingle(_ song: MusicSearchSong) {
@@ -471,7 +526,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         tableView.deselectRow(at: indexPath, animated: false)
         guard case .song(let key)? = pages[Kind.music[tableView.tag]]?.dataSource.itemIdentifier(for: indexPath),
               let song = songRows[key]?.song else { return }
-        playSingle(song)
+        if queue.current?.songID == song.track.songID { perform { try await self.playback.togglePlayback() } }
+        else { playSingle(song) }
     }
     public func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard case .song(let key)? = pages[Kind.music[tableView.tag]]?.dataSource.itemIdentifier(for: indexPath),
@@ -537,10 +593,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 platform: $0.platform.title, diagnosticID: $0.diagnosticID) }.joined(separator: "；")
             let request = results.query
             if force { clearErrorSource(sourceKey) }
-            syncErrorSource(sourceKey, message: message, token: "\(request)|\(message)", retry: { [weak self] in
-                guard let self, self.results.isCurrentQuery(request) else { return }
-                self.results.retry(section == 0 ? .songs : .playlists)
-            })
+            syncErrorSource(sourceKey, message: message, token: "\(request)|\(message)")
             return
         }
     }

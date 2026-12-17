@@ -246,6 +246,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
       finally { lifetime.signal.removeEventListener('abort', abort); }
     },
     ready,
+    rebind: () => runtime.rebindGateway(),
     port: Object.freeze({ ready: () => ready,
       status: (params, context) => methods['cat.script.status'](params, context),
       invoke: (params, context) => methods['cat.script.invoke'](params, context),

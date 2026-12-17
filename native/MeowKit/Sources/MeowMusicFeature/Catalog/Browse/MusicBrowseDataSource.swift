@@ -20,6 +20,18 @@ extension MusicSong {
 
 @MainActor
 extension MusicBrowseViewController {
+    func updateVisiblePlaybackState() {
+        for path in collection.indexPathsForVisibleItems {
+            guard let row = row(at: path), let cell = collection.cellForItem(at: path) as? MusicBrowseCell else { continue }
+            cell.setPlaying(MusicPlaybackMatch.matchesBrowseItem(row.item, isHome: page?.request == .discovery(.home), queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
+            cell.setCurrentPreviewSongID(queue.current?.songID)
+        }
+        let kind = UICollectionView.elementKindSectionHeader
+        for path in collection.indexPathsForVisibleSupplementaryElements(ofKind: kind) {
+            guard let section = section(at: path.section), let header = collection.supplementaryView(forElementKind: kind, at: path) as? MusicBrowseHeader else { continue }
+            header.setPlaying(MusicPlaybackMatch.matchesBrowseSection(section, isHome: page?.request == .discovery(.home), queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
+        }
+    }
     func makeCell(in collectionView: UICollectionView, at indexPath: IndexPath, id: ItemID)
         -> UICollectionViewCell? {
         guard let row = rows[id] else { return nil }
@@ -51,6 +63,8 @@ extension MusicBrowseViewController {
             self.play(item, section: current)
         }
         cell.accessibilityIdentifier = "music.browse.item.\(item.id)"
+        cell.setPlaying(MusicPlaybackMatch.matchesBrowseItem(item, isHome: page?.request == .discovery(.home), queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
+        cell.setCurrentPreviewSongID(queue.current?.songID)
         configurePlaybackLoading(cell, section: section, item: item)
     }
 
@@ -65,11 +79,13 @@ extension MusicBrowseViewController {
     }
 
     func configure(_ header: MusicBrowseHeader, section: MusicPublicBrowseSection, first: Bool) {
-        header.configure(section: section,
+        header.configure(section: section, isPlaying: MusicPlaybackMatch.matchesBrowseSection(section, isHome: page?.request == .discovery(.home), queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase),
                          theme: theme, images: artworkImages, showsSectionPlayback: showsSectionPlayback, onPlay: { [weak self] in
             guard let self, let current = self.sections.first(where: { $0.id == section.id }),
                   let item = current.items.first else { return }
-            self.play(item, section: current)
+            if MusicPlaybackMatch.matchesBrowseSection(current, isHome: self.page?.request == .discovery(.home), queue: self.queue) {
+                self.perform(operation: "播放歌曲") { try await self.playback.togglePlayback() }
+            } else { self.play(item, section: current) }
         }, onChannel: { [weak self] in
             if let channel = section.channel { self?.router?.selectChannel(channel) }
         }, onChoice: { [weak self] id in

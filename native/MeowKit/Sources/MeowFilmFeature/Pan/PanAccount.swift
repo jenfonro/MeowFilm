@@ -142,12 +142,18 @@ public struct PanAccount: Equatable, Sendable {
 
 public enum PanAccountError: Error, LocalizedError, Equatable {
     case invalidResponse, invalidNumber(String), invalidQRCode, unconfirmed
+    case invalidCredentials, storageConflict, corruptStorage, storageClosed, storageFailed
     public var errorDescription: String? {
         switch self {
         case .invalidResponse: return "网盘服务返回格式错误"
         case .invalidNumber(let field): return field + "须为非负安全整数"
         case .invalidQRCode: return "无法读取登录二维码"
         case .unconfirmed: return "网盘登录未确认"
+        case .invalidCredentials: return "网盘凭据格式无效"
+        case .storageConflict: return "网盘账号已被其他操作修改"
+        case .corruptStorage: return "网盘本地账号数据已损坏"
+        case .storageClosed: return "网盘本地存储已关闭"
+        case .storageFailed: return "网盘账号本地保存失败"
         }
     }
 }
@@ -157,10 +163,17 @@ struct PanAccountNotice: Identifiable, Equatable {
     let message: String
     init(_ error: Error) {
         if let error = error as? PanAccountError { message = error.localizedDescription; return }
-        guard let error = error as? RuntimeHTTPError else { message = "网盘操作失败"; return }
+        if let error = error as? FilmSettingsStorageError { message = error.localizedDescription; return }
+        if let error = error as? RuntimeLaunchError { message = error.localizedDescription; return }
+        guard let error = error as? RuntimeHTTPError else {
+            let desc = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = desc.isEmpty ? "网盘操作失败" : desc
+            return
+        }
         switch error {
         case .timeout: message = "网盘请求超时"
-        case .closed: message = "网盘服务连接已关闭"
+        case .closed: message = "本地运行器已关闭"
+        case .connectionFailed(let code): message = "本地运行器连接中断（错误码 \(code)）"
         case .invalidResponse: message = "网盘服务返回格式错误"
         case .cancelled: message = "网盘操作已取消"
         case .invalidRequest: message = "网盘请求无效"
@@ -174,7 +187,7 @@ struct PanAccountNotice: Identifiable, Equatable {
             case "STALE_ACCOUNT": message = "网盘账号已变更"
             case "INVALID_REQUEST": message = "网盘凭据无效"
             case "LOGIN_EXPIRED": message = "登录二维码已过期"
-            default: message = "网盘操作失败"
+            default: message = "网盘操作失败（\(code)）"
             }
         }
     }

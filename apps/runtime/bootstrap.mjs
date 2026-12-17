@@ -473,6 +473,33 @@ export function createAppRuntime({ sessionId,
         throw error;
       }
     },
+    async rebind() {
+      if (disposed) throw new BridgeError('CLOSED');
+      const nextBaseUrl = await server.rebind();
+      for (const module of modules) {
+        if (typeof module.rebind === 'function') {
+          try { await module.rebind(); }
+          catch (error) {
+            debug?.emit({
+              level: 'warn',
+              cat: 'runtime-node',
+              sub: 'runtime.rebind',
+              event: 'module.rebind.error',
+              data: { moduleId: module.id },
+              error,
+            });
+          }
+        }
+      }
+      debug?.emit({
+        level: 'info',
+        cat: 'runtime-node',
+        sub: 'runtime.rebind',
+        event: 'runtime.rebind.ready',
+        data: { product, baseUrl: nextBaseUrl },
+      });
+      return nextBaseUrl;
+    },
     close() {
       return closing ??= (async () => {
         const startedAt = debug ? performance.now() : 0;

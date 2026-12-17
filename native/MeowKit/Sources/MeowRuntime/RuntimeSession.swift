@@ -8,6 +8,8 @@ public actor RuntimeSession {
     private var outcome: Result<RuntimeHTTPClient, Error>?
     private var waiters: [UUID: CheckedContinuation<RuntimeHTTPClient, Error>] = [:]
     private var stopping: Task<Void, Never>?
+    private var healthCheck: Task<Void, Never>?
+    private var hasStartedOnce = false
     private var closed = false
     private var connectionLifetime: Task<Void, Never>?
     private var availability: [UUID: AsyncStream<RuntimeHTTPClient>.Continuation] = [:]
@@ -19,8 +21,14 @@ public actor RuntimeSession {
     public func connection() async throws -> RuntimeHTTPClient {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !closed else { throw RuntimeHTTPError.closed }
+        if let healthCheck {
+            await healthCheck.value
+            guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
+            guard !closed else { throw RuntimeHTTPError.closed }
+        }
         if case .success(let client)? = outcome, !client.isClosed { return client }
         if outcome != nil { self.outcome = nil; launch = nil }
+        hasStartedOnce = true
         let id = UUID()
         let client = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RuntimeHTTPClient, Error>) in
@@ -28,14 +36,7 @@ public actor RuntimeSession {
                     continuation.resume(throwing: RuntimeHTTPError.cancelled); return
                 }
                 waiters[id] = continuation
-                if launch == nil {
-                    launch = Task {
-                        let result: Result<RuntimeHTTPClient, Error>
-                        do { result = .success(try await launcher.connect()) }
-                        catch { result = .failure(error) }
-                        await finish(result)
-                    }
-                }
+                startLaunchIfNeeded(forceRebind: false)
             }
         } onCancel: {
             Task { await self.cancel(id) }
@@ -43,6 +44,45 @@ public actor RuntimeSession {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !closed, !client.isClosed else { throw RuntimeHTTPError.closed }
         return client
+    }
+
+    /// Probes the loopback HTTP listener after returning from background suspension
+    /// and rebinds (or restarts the session) in place before foreground UI reads run.
+    public func ensureHealthyOnForeground() async {
+        guard !closed, hasStartedOnce || launch != nil else { return }
+        if let existing = healthCheck {
+            await existing.value
+            return
+        }
+        let task = Task {
+            if let activeLaunch = launch {
+                await activeLaunch.value
+            }
+            guard !closed else { return }
+            if case .success(let client)? = outcome {
+                if !client.isClosed {
+                    do {
+                        _ = try await client.describe(timeout: 2)
+                        return
+                    } catch {
+                        DebugRuntime.logError(.runtimeBridge, sub: "session", event: "foreground.probe_failed", error: error)
+                        client.invalidate()
+                    }
+                }
+                if case .success(let current)? = outcome, current === client {
+                    outcome = nil
+                    launch = nil
+                    connectionLifetime?.cancel()
+                    connectionLifetime = nil
+                }
+                await reconnect(forceRebind: true)
+            } else if outcome == nil {
+                await reconnect(forceRebind: false)
+            }
+        }
+        healthCheck = task
+        await task.value
+        if healthCheck == task { healthCheck = nil }
     }
 
     /// Emits only a published, live connection. Subscribers do not own startup
@@ -61,12 +101,29 @@ public actor RuntimeSession {
 
     private func removeAvailability(_ id: UUID) { availability[id] = nil }
 
+    private func startLaunchIfNeeded(forceRebind: Bool) {
+        guard launch == nil else { return }
+        hasStartedOnce = true
+        launch = Task {
+            let result: Result<RuntimeHTTPClient, Error>
+            do { result = .success(try await launcher.connect(forceRebind: forceRebind)) }
+            catch { result = .failure(error) }
+            await finish(result)
+        }
+    }
+
+    private func reconnect(forceRebind: Bool) async {
+        guard !closed else { return }
+        startLaunchIfNeeded(forceRebind: forceRebind)
+        await launch?.value
+    }
+
     private func connectionEnded(_ client: RuntimeHTTPClient) async {
         guard !closed, case .success(let current)? = outcome, current === client else { return }
         outcome = nil; launch = nil; connectionLifetime = nil
-        // A launcher may reconnect to its existing executor. Embedded Node never
-        // reserves a second start; physical exit remains terminal for this App.
-        _ = try? await connection()
+        // A launcher may rebind its loopback listener or start a fresh session on
+        // the persistent supervisor channel; physical executor exit remains terminal.
+        await reconnect(forceRebind: true)
     }
 
     /// Settings saves do not own startup or wait for online availability.
@@ -122,6 +179,9 @@ public actor RuntimeSession {
     public func close() async {
         if let stopping { await stopping.value; return }
         closed = true
+        let pendingHealthCheck = healthCheck
+        healthCheck = nil
+        pendingHealthCheck?.cancel()
         connectionLifetime?.cancel(); connectionLifetime = nil
         for continuation in availability.values { continuation.finish() }
         availability.removeAll()
@@ -138,6 +198,7 @@ public actor RuntimeSession {
             async let executor: Void = launcher.close()
             if case .success(let client)? = outcome { await client.close() }
             await executor
+            await pendingHealthCheck?.value
             await launch?.value
             await launcher.waitForExit()
             for notification in notifications { await notification.value }

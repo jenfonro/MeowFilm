@@ -100,9 +100,10 @@ public actor MusicQueueService {
     }
 
     public func replaceRemoteSongs(_ songs: [MusicSong], title: String, reference: MusicNetworkPlaylistReference?, startIndex: Int,
+                                   sourceType: String = "playlist", dailyBranch: String? = nil,
                                    expectedRevision: Int, intent: MusicQueueAuthorization) throws -> MusicQueueState {
         try replace(songs: songs, startIndex: startIndex, context: .init(title: title, sourceTitle: title, playlist: title,
-            sourceType: "playlist", sourceId: reference?.remoteID, platform: reference?.platform.rawValue), expectedRevision: expectedRevision, intent: intent)
+            sourceType: sourceType, sourceId: reference?.remoteID, platform: reference?.platform.rawValue, dailyBranch: dailyBranch), expectedRevision: expectedRevision, intent: intent)
     }
 
     public func resolveReferences(_ references: [MusicReference]) throws -> [MusicSong] {

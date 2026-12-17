@@ -704,9 +704,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if let error = actionErr ?? model.observationError ?? reported ?? session {
             let token = AnyHashable(String(describing: error))
             if actionErr == nil, model.observationError != nil {
-                syncErrorSource("playback", message: error.localizedDescription, token: token, retry: { [weak model] in
-                    model?.reconnect()
-                })
+                syncErrorSource("playback", message: error.localizedDescription, token: token)
             } else {
                 syncErrorSource("playback", message: error.localizedDescription, token: token, acknowledged: { [weak self, weak model] in
                     self?.clearErrorSource("playback")

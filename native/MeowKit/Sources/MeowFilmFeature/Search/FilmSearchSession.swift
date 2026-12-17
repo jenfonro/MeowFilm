@@ -65,7 +65,7 @@ public final class FilmSearchSession: ObservableObject {
                 catch {
                     guard !session.stopped, !session.invalidated, !session.released,
                           !FilmPlaybackError.isCancelled(error) else { return }
-                    session.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
+                    session.error = FilmPlaybackError.from(error)
                 }
             }
         } else if observation == nil, allocatedID != nil {
@@ -109,7 +109,7 @@ public final class FilmSearchSession: ObservableObject {
             catch {
                 guard !session.stopped, !session.invalidated, !session.released,
                       !FilmPlaybackError.isCancelled(error) else { return }
-                session.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
+                session.error = FilmPlaybackError.from(error)
             }
         }
     }
@@ -205,7 +205,7 @@ public final class FilmSearchSession: ObservableObject {
             if let id = allocatedID {
                 do { _ = try await transport.call("search.release", fields(id)) }
                 catch {
-                    self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
+                    self.error = FilmPlaybackError.from(error)
                     DebugRuntime.logError(.search, sub: "session", event: "release.error", error: error)
                 }
             }
@@ -238,7 +238,7 @@ public final class FilmSearchSession: ObservableObject {
             guard !released, !invalidated else { return }
             snapshot.loading = false
             if !FilmPlaybackError.isCancelled(error) {
-                self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
+                self.error = FilmPlaybackError.from(error)
                 DebugRuntime.logError(.search, sub: "session", event: "open.error", error: error)
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
                 guard !released, !invalidated else { return }
@@ -263,7 +263,7 @@ public final class FilmSearchSession: ObservableObject {
             guard !released, !invalidated else { return }
             snapshot.loading = false
             if !FilmPlaybackError.isCancelled(error) {
-                self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
+                self.error = FilmPlaybackError.from(error)
                 DebugRuntime.logError(.search, sub: "session", event: "command.error", error: error,
                                       data: .object(["action": .string(action)]))
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
@@ -286,7 +286,7 @@ public final class FilmSearchSession: ObservableObject {
             } catch {
                 guard !Task.isCancelled, let self, self.allocatedID == id,
                       !self.stopped, !self.released, !self.invalidated, !FilmPlaybackError.isCancelled(error) else { return }
-                self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
+                self.error = FilmPlaybackError.from(error)
                 self.snapshot.loading = false
                 self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
                 DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error)

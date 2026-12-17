@@ -68,14 +68,20 @@ export async function startIOSAppRuntime({
     throw error;
   }
   channel.ref();
-  let activeRuntime, activeDebug;
+  let activeRuntime, activeSessionId, activeDebug;
   let commands = Promise.resolve();
   let stopping;
   const closeActiveSession = async () => {
     const current = activeRuntime;
     if (!current) return;
     try { await current.close(); }
-    finally { if (activeRuntime === current) { activeRuntime = undefined; activeDebug = undefined; } }
+    finally {
+      if (activeRuntime === current) {
+        activeRuntime = undefined;
+        activeSessionId = undefined;
+        activeDebug = undefined;
+      }
+    }
   };
   const removeProcessHooks = installIOSFailureBoundary({
     close: closeActiveSession,
@@ -94,6 +100,24 @@ export async function startIOSAppRuntime({
         await write(`${JSON.stringify({ protocol: 'runtime.http.v1', closed: true, sessionId: parsedSessionId })}\n`);
         return;
       }
+      if (value?.op === 'rebind') {
+        if (!activeRuntime || typeof activeRuntime.rebind !== 'function' ||
+            (typeof parsedSessionId === 'string' && activeSessionId !== parsedSessionId)) {
+          await write(`${JSON.stringify({
+            protocol: 'runtime.http.v1',
+            error: 'CLOSED',
+            ...(typeof parsedSessionId === 'string' ? { sessionId: parsedSessionId } : {}),
+          })}\n`);
+          return;
+        }
+        const baseUrl = await activeRuntime.rebind();
+        await write(`${JSON.stringify({
+          protocol: 'runtime.http.v1',
+          baseUrl,
+          sessionId: activeSessionId,
+        })}\n`);
+        return;
+      }
       await closeActiveSession();
       const sessionStream = new Duplex({
         read() {},
@@ -108,12 +132,14 @@ export async function startIOSAppRuntime({
         bufferedStages: [...bufferedStages],
         installProcessHooks: ({ close, getDebug }) => {
           activeRuntime = { close };
+          activeSessionId = parsedSessionId;
           activeDebug = getDebug;
           return () => { activeDebug = undefined; };
         },
       });
       sessionStream.push(Buffer.concat([rawLine, Buffer.from('\n')]));
       activeRuntime = await starting;
+      activeSessionId = parsedSessionId;
     } catch (error) {
       await write(`${JSON.stringify({
         protocol: 'runtime.http.v1',

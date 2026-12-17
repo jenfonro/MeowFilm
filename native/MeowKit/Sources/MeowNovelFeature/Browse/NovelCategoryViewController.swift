@@ -114,12 +114,10 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
 
     private func presentErrors() {
         guard isPageVisible else { return }
-        let retry: (() -> Void)? = model.hasMore ? { [weak self] in self?.model.loadMore() } : nil
         syncErrorSource(
             "novel.category",
             message: model.error,
-            token: model.error.map { AnyHashable($0) },
-            retry: retry
+            token: model.error.map { AnyHashable($0) }
         )
         if let error = feature.error {
             feature.error = nil

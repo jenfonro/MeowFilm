@@ -89,9 +89,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                 ]),
             ])
         }
-        syncErrorSource("persistence", message: owner.persistenceError, retry: { [weak self] in
-            self?.reloadOwner()
-        })
+        syncErrorSource("persistence", message: owner.persistenceError)
     }
 
     private static func rateTitle(_ value: Double) -> String {

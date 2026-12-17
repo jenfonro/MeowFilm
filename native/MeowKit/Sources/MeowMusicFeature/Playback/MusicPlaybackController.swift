@@ -41,6 +41,7 @@ public final class MusicPlaybackController: ObservableObject {
     private var factTail: Task<Void, Never>?
     private var control: Task<Void, Never>?
     private var navigation: Task<Void, Never>?
+    private var navigationIdentity: AnyObject?
     private var byteUpdates: Task<Void, Never>?
     private var wantsPlay = false
     private var automatic = false
@@ -67,7 +68,7 @@ public final class MusicPlaybackController: ObservableObject {
     public var canNext: Bool { canNavigate && queue.previewID(.next) != nil }
     public var canPrevious: Bool { canNavigate && queue.previewID(.previous) != nil }
     var canNavigate: Bool {
-        !isClosed && !isClosing && !queue.isChangingQueue && !sourceSession.isResolving && navigation == nil
+        !isClosed && !isClosing && !queue.isChangingQueue
     }
 
     public func prepareCurrent(automatic: Bool = false) async throws {
@@ -195,13 +196,19 @@ public final class MusicPlaybackController: ObservableObject {
                           onCompletion: (@MainActor () -> Void)? = nil) -> Bool {
         guard direction == .next ? canNext : canPrevious else { return false }
         control?.cancel()
+        navigation?.cancel()
         let access = accounts.snapshots
+        let identity = NSObject()
+        navigationIdentity = identity
         isNavigating = true
-        navigation = Task { [weak self] in
+        let work = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.navigation = nil
-                self.isNavigating = false
+                if self.navigationIdentity === identity {
+                    self.navigation = nil
+                    self.navigationIdentity = nil
+                    self.isNavigating = false
+                }
                 onCompletion?()
             }
             do {
@@ -209,6 +216,7 @@ public final class MusicPlaybackController: ObservableObject {
                 try await self.queue.advance(direction, automatic: automatic, onSelection: onSelection)
             } catch { self.report(error) }
         }
+        navigation = work
         return true
     }
 

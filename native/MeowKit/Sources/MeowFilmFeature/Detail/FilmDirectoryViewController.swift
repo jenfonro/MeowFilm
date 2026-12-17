@@ -62,12 +62,7 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
         syncErrorSource(
             "directory",
             message: failure?.code == "NO_VIDEO_SOURCES" ? nil : failure?.localizedDescription,
-            token: failure?.code,
-            retry: { [weak self] in
-                guard let self else { return }
-                if model.observationError != nil { model.reconnect() }
-                else { model.command("browse.refresh") }
-            }
+            token: failure?.code
         )
         guard let selected, ownsSelection, selected.directory.error == nil, !selected.directory.rawItems.isEmpty else {
             let loading = selected?.directory.loading == true

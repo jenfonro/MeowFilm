@@ -2,10 +2,13 @@ import Foundation
 import MeowRuntime
 
 public enum NovelError: Error, Equatable, Sendable, LocalizedError {
-    case closed, invalidResponse, corruptStorage, noSource, noChapter, differentBook, imageReleaseFailed, invalidInput(String), invalidRule([String]), importFailures([String]), ruleExecution(String)
+    case closed, runtimeClosed, runtimeConnectionFailed(Int), runtimeLaunchFailed(String), invalidResponse, corruptStorage, noSource, noChapter, differentBook, imageReleaseFailed, invalidInput(String), invalidRule([String]), importFailures([String]), ruleExecution(String)
     public var errorDescription: String? {
         switch self {
         case .closed: return "小说会话已关闭"
+        case .runtimeClosed: return "本地运行器已关闭"
+        case .runtimeConnectionFailed(let code): return "本地运行器连接中断（错误码 \(code)）"
+        case .runtimeLaunchFailed(let message): return message.isEmpty ? "本地运行器启动失败" : message
         case .invalidResponse: return "书源返回的数据无效"
         case .corruptStorage: return "小说本地数据损坏，原文件已保留"
         case .noSource: return "没有可用书源"

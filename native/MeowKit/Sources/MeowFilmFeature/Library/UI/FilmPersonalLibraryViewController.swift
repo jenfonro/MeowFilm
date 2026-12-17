@@ -162,8 +162,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
         )
         syncErrorSource(
             "film.history",
-            message: history.error?.localizedDescription ?? library.loadError?.localizedDescription,
-            retry: { [weak self] in self?.history.reload() }
+            message: history.error?.localizedDescription ?? library.loadError?.localizedDescription
         )
     }
 }
@@ -304,8 +303,7 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
             )
             syncErrorSource(
                 "film.history.category",
-                message: history.error?.localizedDescription,
-                retry: { [weak self] in self?.history.reload() }
+                message: history.error?.localizedDescription
             )
         }
     }

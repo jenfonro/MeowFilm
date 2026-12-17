@@ -333,9 +333,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         let empty = page.collection != nil && orderedRows.isEmpty
         configureFooter(text: empty && !page.isLoading ? (page.searchQuery.isEmpty ? "暂无歌曲" : "无匹配歌曲") : nil,
             loading: page.isLoading && orderedRows.isEmpty)
-        syncErrorSource("read", message: page.error?.localizedDescription, retry: { [weak page] in
-            page?.reload()
-        })
+        syncErrorSource("read", message: page.error?.localizedDescription)
     }
 
     func renderRemoteState(_ page: MusicPublicBrowseViewModel) {

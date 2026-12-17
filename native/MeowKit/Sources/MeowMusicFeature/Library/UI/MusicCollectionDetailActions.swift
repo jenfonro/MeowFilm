@@ -93,21 +93,70 @@ extension MusicCollectionViewController {
     func canActRemotely(_ page: MusicPublicBrowseViewModel) -> Bool {
         page === remotePage && page.loaded && page.contentIsCurrent && !page.isLoading && !page.isActing
     }
+    private func remotePlaybackIdentity(for page: MusicPublicBrowseViewModel) -> (sourceType: String, reference: MusicNetworkPlaylistReference?, dailyBranch: String?) {
+        switch page.request {
+        case .detail(let collection):
+            return (collection.kind == .album ? "album" : "playlist",
+                    MusicNetworkPlaylistReference(platform: collection.platform, remoteID: collection.nativeID, creator: collection.creator),
+                    nil)
+        case .homeAction(.daily(let branch), _):
+            return ("daily",
+                    MusicNetworkPlaylistReference(platform: .netease, remoteID: branch == .style ? "daily:style" : "daily"),
+                    branch.rawValue)
+        case .homeAction(.songCollection(let ids), _):
+            return ("song-collection",
+                    MusicNetworkPlaylistReference(platform: .netease, remoteID: MusicPlaybackMatch.songCollectionSourceID(ids: ids)),
+                    nil)
+        case .discovery(.daily(let platform)):
+            return ("daily",
+                    MusicNetworkPlaylistReference(platform: MusicPlatformID(accountPlatform: platform), remoteID: "daily"),
+                    nil)
+        case .accountRecommendation(let platform, let kind, _) where kind == "daily":
+            return ("daily",
+                    MusicNetworkPlaylistReference(platform: MusicPlatformID(accountPlatform: platform), remoteID: "daily"),
+                    nil)
+        default:
+            if let collection = page.networkSaveCollection {
+                return (collection.kind == .album ? "album" : "playlist",
+                        MusicNetworkPlaylistReference(platform: collection.platform, remoteID: collection.nativeID, creator: collection.creator),
+                        nil)
+            }
+            return ("playlist", nil, nil)
+        }
+    }
     func isCurrentRemoteCollection(_ page: MusicPublicBrowseViewModel) -> Bool {
         guard remoteFilter.isEmpty else { return false }
-        if let reference = page.networkSaveCollection {
-            return model.queue.queueState.source?.sourceId == reference.nativeID
+        let context = model.queue.current?.context
+        switch page.request {
+        case .detail(let collection):
+            return MusicPlaybackMatch.matchesCollection(collection, queue: model.queue)
+        case .homeAction(.daily(let branch), _):
+            return context?.sourceType == "daily" && context?.platform == "wy" &&
+                context?.sourceId == (branch == .style ? "daily:style" : "daily")
+        case .homeAction(.songCollection(let ids), _):
+            return context?.sourceType == "song-collection" &&
+                context?.sourceId == MusicPlaybackMatch.songCollectionSourceID(ids: ids)
+        case .discovery(.daily(let platform)):
+            return context?.sourceType == "daily" &&
+                context?.platform == MusicPlatformID(accountPlatform: platform).rawValue &&
+                (context?.sourceId == "daily" || context?.dailyBranch != "style")
+        case .accountRecommendation(let platform, let kind, _) where kind == "daily":
+            return context?.sourceType == "daily" &&
+                context?.platform == MusicPlatformID(accountPlatform: platform).rawValue &&
+                (context?.sourceId == "daily" || context?.dailyBranch != "style")
+        default:
+            if let reference = page.networkSaveCollection {
+                return MusicPlaybackMatch.matchesCollection(reference, queue: model.queue)
+            }
+            return model.queue.queueState.source?.sourceTitle == collectionTitle
         }
-        return model.queue.queueState.source?.sourceTitle == collectionTitle
     }
     func playRemote(_ song: MusicSong, page: MusicPublicBrowseViewModel) {
         let songs = orderedRows.map(\.row.track)
         guard let index = songs.firstIndex(where: { $0.ref == song.ref }) else { return }
-        let reference = page.networkSaveCollection.map { value in
-            MusicNetworkPlaylistReference(platform: value.platform, remoteID: value.nativeID, creator: value.creator)
-        }
+        let identity = remotePlaybackIdentity(for: page)
         performRemote(page: page, operation: "播放歌曲") { [model] in
-            try await model.queue.playRemoteSongs(songs, title: self.collectionTitle ?? "歌单", reference: reference, index: index)
+            try await model.queue.playRemoteSongs(songs, title: self.collectionTitle ?? "歌单", reference: identity.reference, index: index, sourceType: identity.sourceType, dailyBranch: identity.dailyBranch)
         }
     }
     func showSources(_ song: MusicSong) {
@@ -173,12 +222,7 @@ extension MusicCollectionViewController {
             operation: page.errorContext,
             diagnosticID: page.errorDiagnosticID
         )
-        let request = page.actionPageID
-        syncErrorSource("read", message: message, retry: { [weak self, weak page] in
-            guard let self, let page, page === self.remotePage,
-                  page.actionPageID == request else { return }
-            self.runPageTask { await page.retry() }
-        })
+        syncErrorSource("read", message: message)
     }
 
     func showRemoteActionError() {

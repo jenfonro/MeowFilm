@@ -41,7 +41,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 `MeowfilmLaunchController` 先完成用户数据清除的冷启动屏障，SQLite 尚未打开时由 `MeowfilmLaunchViewController` 展示等待或错误／重启确认，不提供设置入口。屏障成功后创建 `MeowfilmAssembly`，复用同一启动视图进入本地与运行器准备阶段，此时可以打开并保留设置栈。
 
-装配并发等待本地音乐／账号基线与 `RuntimeSession.connection()` 首次九模块 `/v1/describe` 校验结算。数据库基线失败停留在错误阻断态；数据库正常时，无论运行器成功或失败都安装五主栏。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 不永久缓存失败结果；可恢复的内嵌连接重试复用仍存活的端点，实际 Node 退出与显式关闭按会话生命周期处理。
+装配并发等待本地音乐／账号基线与 `RuntimeSession.connection()` 首次九模块 `/v1/describe` 校验结算。数据库基线失败停留在错误阻断态；数据库正常时，无论运行器成功或失败都安装五主栏。冷启动在实体设备上先由 `MeowfilmAssembly` 通过 `MeowfilmNetworkAccessMonitor` 等待无线数据权限；初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
 
 原生音乐和账号服务准备本地账号、首页来源与展示快照后发布模型；不等待远端账号校验、首页 HTTP 或全部脚本装载完成。关闭后不再发布迟到模型。普通终止停止播放，不等待业务排空；同进程用户数据重置先持久记录请求并停止交互／新任务准入，再等待音乐、影视、小说、图片、Web、运行器与存储所有者实际关闭。排空成功后删除应用自有数据根，释放旧装配、页面、导航和缓存，在同一进程内建立新双库、业务 owner、运行器及根页面。任一步失败均阻断新装配，保留未完成重置请求；中断后的冷启动在开库前完成该请求。正常重置无需退出或手动重启应用。
 
@@ -59,7 +59,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 | `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
-| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
+| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与持久 `AF_UNIX` 监督通道（支持前台探活、原地 `rebind` 与单次会话重建）；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
 | `MeowMusicPlatform` | 唯一歌曲与领域值契约、平台客户端与目录解码、账号会话／交换、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
 | `MeowMusicNativeService` | `MusicNativeApplication` 装配按表直写的 Songs、Preferences、Library、Sync、Queue、History、Search 与 Catalog 服务／Store，以及 Recommendations、Playback、Feedback、Lyrics、Scripting | Contracts、Debug、JSON、Platform、Runtime、Storage |
 | `MeowMusicFeature` | `MusicFeature` 生命周期、曲库／队列／来源会话／播放／元数据窄控制器、UIKit 界面、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
@@ -113,7 +113,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 2. **`FloatingCardDialogController`**：全仓唯一纯 UIKit 居中卡片弹窗基类（统一覆盖 `ManagementDialog`、音乐账号登录／详情、平台排序与网盘登录等），提供统一遮罩、圆角边框、键盘避让、托管异步任务（`runDialogTask(key:)`／`cancelDialogTask(key:)`，随离场与 `deinit` 自动取消并过滤 `CancellationError`）、`dialogWillClose()` 生命周期钩子与 `DebugDialogControllable` 协议。
 3. **`FixedSheetTransition` / `VerticalPageTransition` / `PageViewController.presentPageSheet`**：业务 Sheet、队列、音源、FM、频道选择、全屏播放器、阅读器与受控 Web 的呈现入口。
 
-瞬时错误与操作提示统一由 `PageViewController` 的 `PageFeedbackQueue` 排队去重，并投递至 `MeowfilmRootContainerViewController` 常驻覆盖槽位 `PageNoticeBannerView`（顶部居中非阻塞下滑提示条，跟随 `PageTheme` 并自动收起消失，支持同内容去重、可选内联“重试”操作与持久错误源对齐 `syncErrorSource`／`clearErrorSource`），由 `MeowfilmCoordinator` 承接全局错误出口，页面异步任务统一通过 keyed／抛出式 `runPageTask(key:)` 取消并路由错误，各业务域不再自建重复错误状态机或影子去重字段。
+瞬时错误与操作提示统一由 `PageViewController` 的 `PageFeedbackQueue` 排队去重，并投递至 `MeowfilmRootContainerViewController` 常驻覆盖槽位 `PageNoticeBannerView`（顶部居中非阻塞下滑提示条，跟随 `PageTheme` 并自动收起消失，支持同内容去重、仅含非阻塞文本与关闭按钮，并与持久错误源对齐 `syncErrorSource`／`clearErrorSource`），由 `MeowfilmCoordinator` 承接全局错误出口，页面异步任务统一通过 keyed／抛出式 `runPageTask(key:)` 取消并路由错误，各业务域不再自建重复错误状态机或影子去重字段。
 
 ### 图片／取色缓存、虚拟化列表、高频渲染与音频管线解耦边界
 
@@ -143,7 +143,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 页面跳转由路由显式调用，不通过业务状态标志触发。
 - 上层呈现通过视图层级阻挡下层触摸。
 - 资源活跃、页面可见及浮层呈现时机分别管理；待处理的错误在页面稳定出现或导航／呈现转场完成后处理，不因此重新加载业务。
-- `PageViewController.enqueueError` / `enqueueNotice` / `syncErrorSource` 作为瞬时错误与状态提示唯一入口，以窗口顶部居中非阻塞下滑提示条呈现并自动收起消失（对当前展示中与队列中的同内容提示统一去重，不阻塞下层触摸或模态呈现；需要显式恢复的页面通过 `retry:` 在提示条右侧提供“重试”；持久状态错误通过 `syncErrorSource` 按源去重并随成功或重试自动复位）。页面根据实际呈现关系和呈现完成回执记录已接受的浮层身份，不只检查同步的 `presentingViewController`；`dismissPageModal` 以实际退出回执结算该次转场后调用业务动作，系统文件选择器等浮层正在自动退出时复用已有转场，不再次发起退出；已有转场被取消时保留浮层及 picker 身份，继续接收选择／取消，不执行业务动作；UIKit 已自动退出才触发的 action 仍可消费一次，已失效页面不再重试。
+- `PageViewController.enqueueError` / `enqueueNotice` / `syncErrorSource` 作为瞬时错误与状态提示唯一入口，以窗口顶部居中非阻塞下滑提示条呈现并自动收起消失（对当前展示中与队列中的同内容提示统一去重，仅承载纯文本提示与关闭按钮，不阻塞下层触摸或模态呈现；持久状态错误通过 `syncErrorSource` 按源去重并随成功或重试自动复位）。页面根据实际呈现关系和呈现完成回执记录已接受的浮层身份，不只检查同步的 `presentingViewController`；`dismissPageModal` 以实际退出回执结算该次转场后调用业务动作，系统文件选择器等浮层正在自动退出时复用已有转场，不再次发起退出；已有转场被取消时保留浮层及 picker 身份，继续接收选择／取消，不执行业务动作；UIKit 已自动退出才触发的 action 仍可消费一次，已失效页面不再重试。
 
 ## 页面加载与刷新
 
@@ -191,7 +191,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 主文字与次级信息分别使用共享主题 `PageTheme.ink` 和 `PageTheme.muted`（基于动态 `UIColor { traits in ... }`），浅色默认值为 `#39343E` 和 `#7F7A7D`，深色对应高对比度浅色与次级灰阶。播放器标题、歌手及页面内容复用这组语义色，强调与状态保留各自颜色。
 - 元素容器默认透明，不设底色。页头不透明。底部播放器与底部栏区域铺按窗口坐标绘制的页面渐变，不使用模糊：推荐页内容可滚到胶囊（卡片）两侧，自其顶部起渐隐、到其底部完全遮住，底部栏处不透出内容；其他页面的列表延伸到屏幕底部，由这层不透明背景遮住，使内容止于胶囊上方 8 pt，避免胶囊与页面元素连在一起，胶囊下方（含胶囊收起时）不透出内容。这层背景是实现该边界的手段，不是多余遮挡。
 - 搜索热搜／音乐榜是明确分层的局部卡片，使用 `PageTheme.surface` 的不透明表面与 `border` 细描边，不加静态阴影；标题播放能力与成员行语义分离，热搜可批量播放但成员行仍执行搜索。历史／猜你喜欢／曲名以 14 pt、标题 16 pt、播放标签 12 pt 为动态字体基准，视觉尺寸与至少 44 pt 的控件热区分开。
-- 搜索结果的“综合／单曲／歌单”分类由横向分页承载，分类文字与指示条复用播放队列头部的分页插值，随页面位移连续变化。单曲行只显示歌曲文本及收藏、加入播放队列、更多三个操作，不显示封面或序号；“单曲”标题与圆形播放全部按钮作为列表内容随纵向滚动。歌单结果不显示播放控件，歌单分类不重复显示分类标题。
+- 搜索结果的“综合／单曲／歌单”分类由横向分页承载，分类文字与指示条复用播放队列头部的分页插值，随页面位移连续变化。单曲行显示歌曲文本及收藏、加入播放队列、更多三个操作；当前播放单曲额外显示同步播放／暂停状态切换按钮，不显示封面或序号；“单曲”标题与圆形播放全部按钮作为列表内容随纵向滚动。歌单结果卡片显示与当前播放来源同步的播放／暂停控件，歌单分类不重复显示分类标题。
 - 搜索结果按歌曲／歌单内容分别更新行投影，加载状态只更新对应状态行；标题可用性或请求代次变化才重新配置标题，未变列表不提交快照。补入来源会更新已显示行的菜单和操作输入。三个分类保留各自的 UITableView 复用与滚动位置，切分类不重算行源、不自动分页；切换后须有新的纵向拖动或显式加载操作才继续读取，旧请求代次的操作仍拒绝执行。
 - 页面背景按同一窗口坐标绘制主题渐变。
 - 底部栏图标与文字使用独立定义的固定颜色；底部栏不再单独铺白底，背景随上一条规则。

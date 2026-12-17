@@ -104,7 +104,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
                 self.render()
             } catch is CancellationError { } catch {
                 guard self.isPageActive else { return }
-                self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.loadSelectedProvider() })
+                self.enqueueError(error.localizedDescription)
             }
         }
     }
@@ -162,7 +162,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
                 self.render(); self.enqueueNotice(title: "已保存")
             } catch is CancellationError { } catch {
                 guard self.isPageActive else { return }
-                self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.save(isTMDB: isTMDB) })
+                self.enqueueError(error.localizedDescription)
             }
         }
     }

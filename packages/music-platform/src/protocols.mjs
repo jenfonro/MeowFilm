@@ -114,7 +114,7 @@ export function wySuccess(data, { dataStatus = false } = {}) {
   for (const [code, nested] of codes) {
     if (!Number.isInteger(code)) fail('INVALID_RESPONSE');
     if (code !== 200 && !(nested && code === 0)) fail(({ 301: 'AUTH_REQUIRED', 401: 'AUTH_REQUIRED', 403: 'FORBIDDEN',
-      404: 'NOT_FOUND', 405: 'RATE_LIMITED', 429: 'RATE_LIMITED', 509: 'RATE_LIMITED', 250: 'VERIFICATION_REQUIRED',
+      404: 'NOT_FOUND', 405: 'VERIFICATION_REQUIRED', 429: 'RATE_LIMITED', 509: 'RATE_LIMITED', 250: 'VERIFICATION_REQUIRED',
       460: 'VERIFICATION_REQUIRED', 461: 'VERIFICATION_REQUIRED' })[code] ?? 'UPSTREAM_ERROR');
   }
   return data;

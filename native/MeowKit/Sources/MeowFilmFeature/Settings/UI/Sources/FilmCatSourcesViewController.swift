@@ -73,10 +73,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
     private func presentRuntimeError() {
         let runtimeError = snapshot?.runtimeError
         let message = (runtimeError?.isEmpty == false) ? FilmSourceError.localizedMessage(for: runtimeError!) : nil
-        syncErrorSource("runtime", message: message, token: runtimeError, retry: { [weak self] in
-            guard let self, isPageActive else { return }
-            self.perform({ [service] in try await service.start() })
-        })
+        syncErrorSource("runtime", message: message, token: runtimeError)
     }
 
     override func applyTheme() {
@@ -142,7 +139,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         } else if action == 3 {
             let restartable = cats.filter(\.canRestart)
             var index = 0
-            runBatch(retry: { [weak self] in self?.batch(action) }) { [weak self, service] in
+            runBatch { [weak self, service] in
                 while index < restartable.count {
                     try Task.checkCancellation()
                     guard self?.isPageActive == true, self?.isPageVisible == true else { return }
@@ -154,7 +151,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         } else {
             var index = 0
             let enabled = action == 0
-            runBatch(retry: { [weak self] in self?.batch(action) }) { [weak self, service] in
+            runBatch { [weak self, service] in
                 while index < cats.count {
                     try Task.checkCancellation()
                     guard self?.isPageActive == true, self?.isPageVisible == true else { return }
@@ -198,7 +195,6 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
             navigationController?.pushViewController(editor, animated: true)
         } else {
             runBatch(
-                retry: { [weak self] in self?.update(cats) },
                 completed: { [weak self] in
                     guard let self, navigationController?.topViewController === self else { return }
                     update(Array(cats.dropFirst()))

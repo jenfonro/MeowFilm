@@ -161,7 +161,7 @@ public struct FilmSearchTransport: Sendable {
             do {
                 for try await value in events { try await receive(FilmSearchSnapshot(value: value)) }
                 await events.cancel()
-                throw FilmPlaybackError(code: "OBSERVATION_CLOSED")
+                throw FilmSearchError.observationClosed
             } catch {
                 await events.cancel()
                 throw error
@@ -181,6 +181,6 @@ public struct FilmSearchTransport: Sendable {
     func snapshots(sessionID: UUID, after: Int64,
                    receive: @escaping @Sendable (FilmSearchSnapshot) async throws -> Void) async throws {
         try await observation(sessionID, after, receive)
-        throw FilmPlaybackError(code: "OBSERVATION_CLOSED")
+        throw FilmSearchError.observationClosed
     }
 }

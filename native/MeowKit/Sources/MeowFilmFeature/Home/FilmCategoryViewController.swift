@@ -97,8 +97,7 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
         syncErrorSource(
             "category",
             message: model.error?.localizedDescription,
-            token: model.error.map { AnyHashable(String(describing: $0)) },
-            retry: { [weak self] in self?.model.loadMore() }
+            token: model.error.map { AnyHashable(String(describing: $0)) }
         )
     }
 }

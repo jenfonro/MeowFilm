@@ -143,12 +143,7 @@ public final class MusicDailyStyleViewController: PageViewController {
 
         done?.isEnabled = model.canSave
         if let error = model.error {
-            let retryAction: (@MainActor () -> Void)? = if model.canRetry {
-                { [weak self] in self?.model.retry() }
-            } else {
-                nil
-            }
-            syncErrorSource("dailyStyle", message: error, retry: retryAction, acknowledged: { [weak self, weak model] in
+            syncErrorSource("dailyStyle", message: error, acknowledged: { [weak self, weak model] in
                 self?.clearErrorSource("dailyStyle")
                 model?.dismissError(error)
             })

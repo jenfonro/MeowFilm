@@ -83,6 +83,7 @@ final class MeowfilmAssembly: ObservableObject {
     let appearance = MusicAppearancePreferencesStore()
     let pageAppearance = PageAppearanceStore()
     let cachePreferences = AppCachePreferencesStore()
+    let networkAccess = MeowfilmNetworkAccessMonitor()
     private var appearanceBridge: AnyCancellable?
     lazy var settingsTransfer: MeowfilmSettingsTransfer = {
         let value = MeowfilmSettingsTransfer(assembly: self)
@@ -92,7 +93,7 @@ final class MeowfilmAssembly: ObservableObject {
     private var initializedSettingsTransfer: MeowfilmSettingsTransfer?
     let filmLibrary = FilmLibrary()
     lazy var filmSources: [DoubanFilmSource] = [DoubanFilmSource { [weak self] in
-        guard let resources = await self?.resources else { throw FilmHomeError.network }
+        guard let resources = await self?.resources else { throw FilmHomeError.runtimeUnavailable }
         return try await resources.scriptSession.connection()
     }]
     private let filmHTTP = FilmHTTP()
@@ -212,6 +213,9 @@ final class MeowfilmAssembly: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.cancelFilmBackgroundTask()
+                if let scriptSession = self?.resources?.scriptSession {
+                    Task { await scriptSession.ensureHealthyOnForeground() }
+                }
             }
         })
         observers.append(center.addObserver(
@@ -304,7 +308,7 @@ final class MeowfilmAssembly: ObservableObject {
             for await _ in await resources.scriptSession.connections() {
                 guard !Task.isCancelled, let self, !self.closed else { return }
                 self.filmSearch?.runtimeDidBecomeAvailable()
-                self.filmHistory?.reload()
+                self.filmHistory?.runtimeDidBecomeAvailable()
                 for model in self.filmModels { model.runtimeDidBecomeAvailable() }
             }
         }
@@ -315,9 +319,9 @@ final class MeowfilmAssembly: ObservableObject {
         filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }
         self.novel = novel
-        let playbackSettings = FilmPlaybackSettingsModel(transport: FilmPlaybackTransport {
+        let playbackSettings = FilmPlaybackSettingsModel(transport: FilmPlaybackTransport(connectionProvider: {
             try await resources.scriptSession.connection()
-        }, settingsRepository: resources.filmSettings)
+        }, pinConnection: false), settingsRepository: resources.filmSettings)
         playbackSettings.playbackSnapshot = { [weak self] in
             self?.filmMediaPlayback?.snapshot ?? self?.filmPlayback?.snapshot
         }
@@ -328,9 +332,9 @@ final class MeowfilmAssembly: ObservableObject {
                                              pan: pan, playback: playbackSettings,
                                              player: playerPreferences)
         self.filmSettings = filmSettings
-        self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport {
+        self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport(connectionProvider: {
             try await resources.scriptSession.connection()
-        })
+        }, pinConnection: false))
         let model = await prepareMusic(resources, makeModel: {
             let model = MusicFeature(services: resources.music, transport: musicPlayback,
                 appearance: appearance, artworkImages: musicImages)
@@ -356,6 +360,8 @@ final class MeowfilmAssembly: ObservableObject {
             }
         }
         novel.start()
+        await networkAccess.ensureInitialPermissionSettled()
+        guard !closed, !Task.isCancelled else { return }
         music = model
         refreshCommands()
         refreshAutomaticSync()
@@ -406,6 +412,7 @@ final class MeowfilmAssembly: ObservableObject {
         stopping = Task { [weak self] in
             await initializedSettingsTransfer?.waitForIdle()
             guard let self else { return }
+            self.networkAccess.stop()
             self.music?.prepareForClose()
             self.filmSettings?.close()
             self.filmHistory?.close()

@@ -21,10 +21,14 @@ final class MeowfilmDockView: UIView, PageThemeable {
     private var playerSurfaceVisible = true
     private var currentTheme = PageTheme()
     var occupiesBottom: Bool { navigationVisible || playerSurfaceVisible }
+    var onPrepareDockLayout: (() -> Void)? {
+        get { surface.onPrepareDockLayoutChange }
+        set { surface.onPrepareDockLayoutChange = newValue }
+    }
     var occupiedHeight: CGFloat {
         guard dockVisible && occupiesBottom else { return 0 }
         return PageLayoutMetrics.dockTop +
-            (playerSurfaceVisible ? surface.dockHeight : 0) +
+            (playerSurfaceVisible ? surface.compactDockHeight : 0) +
             (navigationVisible ? PageLayoutMetrics.navigation : 0)
     }
 

@@ -140,7 +140,7 @@ public final class MusicQueueController: ObservableObject {
     }
 
     private func change(startPlayback: Bool, preservingRecommendations: Bool = false, automatic: Bool = false,
-                        onCommitted: (@MainActor (MusicQueueState) -> Void)? = nil,
+                        onCommitted: (@MainActor (MusicQueueState) async throws -> Void)? = nil,
                         _ operation: @escaping @MainActor (Int, MusicQueueAuthorization) async throws -> MusicQueueState) async throws {
         guard !closed else { throw MusicServiceError.closed }
         let access = accounts?.snapshots
@@ -175,7 +175,7 @@ public final class MusicQueueController: ObservableObject {
             try await syncTracks(for: value)
             queueState = value
             isChangingQueue = false
-            onCommitted?(value)
+            try await onCommitted?(value)
             queueNotice = nil
             if !preservingRecommendations {
                 await services.recommendations.retire()
@@ -186,7 +186,7 @@ public final class MusicQueueController: ObservableObject {
             if startPlayback, permission.isActive { try await playback?.prepareCurrent(automatic: automatic) }
             lastError = nil
         } catch {
-            if accounts?.snapshots == access, MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription }
+            if permission.isActive, accounts?.snapshots == access, MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription }
             throw error
         }
     }
@@ -222,10 +222,11 @@ public final class MusicQueueController: ObservableObject {
     }
 
     public func playRemoteSongs(_ songs: [MusicSong], title: String,
-                                reference: MusicNetworkPlaylistReference?, index: Int) async throws {
+                                reference: MusicNetworkPlaylistReference?, index: Int,
+                                sourceType: String = "playlist", dailyBranch: String? = nil) async throws {
         try await change(startPlayback: true) { revision, intent in
             try await self.services.queue.replaceRemoteSongs(songs, title: title, reference: reference,
-                startIndex: index, expectedRevision: revision, intent: intent)
+                startIndex: index, sourceType: sourceType, dailyBranch: dailyBranch, expectedRevision: revision, intent: intent)
         }
     }
 
@@ -284,14 +285,16 @@ public final class MusicQueueController: ObservableObject {
     }
 
     public func setMode(_ mode: MusicPlaybackMode) async throws {
-        preferences = try await services.preferences.updatePlaybackPreferences(.init(ifRevision: preferences.revision, mode: mode))
-        if mode != .loop {
-            let ids = [fmPlayback.flatMap { $0.continueEnabled ? $0.id : nil },
+        let latest = try await services.preferences.playbackPreferences()
+        preferences = latest
+        if latest.mode != mode {
+            preferences = try await services.preferences.updatePlaybackPreferences(.init(ifRevision: latest.revision, mode: mode))
+        }
+        let ids = [fmPlayback.flatMap { $0.continueEnabled ? $0.id : nil },
                        similarMode.flatMap { $0.active && $0.continueEnabled ? $0.id : nil },
                        queueRecommendations.flatMap { $0.active && $0.continueEnabled ? $0.id : nil }]
             for id in ids.compactMap({ $0 }) { try await services.recommendations.setContinue(false, sessionID: id) }
-            try await refreshRecommendations()
-        }
+        try await refreshRecommendations()
     }
 
     public func previewID(_ direction: MusicDirection) -> String? {
@@ -387,18 +390,25 @@ public final class MusicQueueController: ObservableObject {
         }
         try await syncTracks(for: result.state)
         queueState = result.state
+        if command === permission { isChangingQueue = false }
+        try await refreshRecommendations()
         switch result.action {
         case .playCurrent: try await playback?.prepareCurrent()
         case .togglePlayback: try await playback?.togglePlayback()
         case .keepCurrent, .restoreOnly: break
         }
-        try await refreshRecommendations()
     }
 
     public func playHomeAction(_ requested: MusicHomeAction, title: String, forceReload: Bool = false) async throws {
         var action = requested
         if !forceReload, case .fm(.default, "", nil) = requested { action = try await services.recommendations.rememberedFM() }
         switch action {
+        case .daily(let branch):
+            let songs = try await services.catalog.actionTracks(action)
+            try await playRemoteSongs(songs, title: title, reference: MusicNetworkPlaylistReference(platform: .netease, remoteID: branch == .style ? "daily:style" : "daily"), index: 0, sourceType: "daily", dailyBranch: branch.rawValue)
+        case .songCollection(let ids):
+            let songs = try await services.catalog.actionTracks(action)
+            try await playRemoteSongs(songs, title: title, reference: MusicNetworkPlaylistReference(platform: .netease, remoteID: MusicPlaybackMatch.songCollectionSourceID(ids: ids)), index: 0, sourceType: "song-collection")
         case .heartbeat: try await startSimilarMode(.heartbeat)
         case .heartbeatSong(let id): try await startSimilarMode(.heartbeatSong(songID: id))
         case .similar(let ids, let name): try await startSimilarMode(.songRoaming(sourceIDs: ids, sourceName: name))
@@ -409,7 +419,9 @@ public final class MusicQueueController: ObservableObject {
                     try await playback?.togglePlayback()
                     return
                 }
-                try await change(startPlayback: true, preservingRecommendations: true) { _, intent in
+                try await change(startPlayback: true, preservingRecommendations: true, onCommitted: { _ in
+                    try await self.refreshRecommendations()
+                }) { _, intent in
                     try await self.services.recommendations.startFM(action, intent: intent)
                 }
                 try await refreshRecommendations()

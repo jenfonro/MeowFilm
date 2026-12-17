@@ -36,13 +36,11 @@ final class MusicDailyStyleViewModel: ObservableObject {
     var selectedCategory: MusicDailyStyleCategory? { categories.first { $0.id == category } }
     var selected: Set<String> { choices[category, default: []] }
     var canSave: Bool { available && !working && !selected.isEmpty }
-    var canRetry: Bool { available && requested && !working && categories.isEmpty }
 
     func loadIfNeeded() {
         guard !requested, available else { return }
         load()
     }
-    func retry() { if canRetry { load() } }
     private func load() {
         guard available, !working, let platform = request.dailyPlatform else { return }
         requested = true
