@@ -269,7 +269,7 @@ extension MusicDailyStyleViewController: DebugPageInspectable, DebugPageActionab
         }
         return DebugContentSnapshot(
             target: "music.daily", kind: "list", loading: model.working, error: model.error, tabs: tabs, rows: rows, extra: [
-                "canSave": .bool(model.canSave), "canRetry": .bool(model.canRetry),
+                "canSave": .bool(model.canSave),
                 "selectedCount": .int(model.selected.count)
             ]
         )
@@ -295,13 +295,6 @@ extension MusicDailyStyleViewController: DebugPageInspectable, DebugPageActionab
             model.save()
             await model.finishPending()
             return .object(["saved": .bool(model.saved), "error": .optional(model.error)])
-        case "retry":
-            guard model.canRetry else {
-                throw DebugAPIError.invalidState("Daily style editor cannot retry right now")
-            }
-            model.retry()
-            await model.finishPending()
-            return .object(["retried": .bool(true), "categoriesCount": .int(model.categories.count)])
         default:
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MusicDailyStyleViewController")
         }
