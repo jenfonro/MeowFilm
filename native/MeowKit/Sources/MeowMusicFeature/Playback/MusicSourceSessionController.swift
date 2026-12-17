@@ -233,6 +233,8 @@ public final class MusicSourceSessionController: ObservableObject {
         try await select(.quality(quality), position: position, autoplay: playing)
     }
 
+    public func excludeRecording(_ source: MusicResolvedSource) async throws { guard let current = queue.current else { throw MusicServiceError.notFound }; try await services.exclusions.excludeRecordingSource(songID: current.songID, sourceKey: source.selection.sourceKey); if source.selection.sourceKey == playback?.candidate?.resolvedSelection.sourceKey { let position = playback?.clock.position ?? 0; let playing = playback?.wantsPlayback ?? false; let attempt = playback?.candidate?.attemptId; playback?.retireSelection(reason: .interrupt, rejecting: true); if let attempt { try await services.playbackSession.cancel(attemptID: attempt) }; try await select(.automatic, position: position, autoplay: playing) } else if let value = try? await currentSession() { try await value.reject(sourceKey: source.selection.sourceKey) } }
+
     public func reject(_ source: MusicResolvedSource) async throws {
         if playback?.candidate?.resolvedSelection.sourceKey == source.selection.sourceKey {
             try await rejectCurrentSource()
