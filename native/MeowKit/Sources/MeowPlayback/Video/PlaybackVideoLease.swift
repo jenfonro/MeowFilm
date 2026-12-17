@@ -278,9 +278,7 @@ public final class PlaybackVideoLease {
         var failure: Error?
         do { try await drain() } catch { failure = error }
         if active === stopped { active = nil }
-        if let id = attempt?.id, departingAttemptID == id {
-            departingAttemptID = nil; departingSystemOwnerEnded = false
-        }
+        if let id = attempt?.id, departing?.attempt.id == id { departing = nil }
         if let failure { throw failure }
     }
 
@@ -288,7 +286,7 @@ public final class PlaybackVideoLease {
         closed = true
         defer {
             binding?.cancel(); binding = nil
-            departingAttemptID = nil; departingSystemOwnerEnded = false
+            departing = nil
         }
         try await stop()
     }
@@ -400,18 +398,8 @@ public final class PlaybackVideoLease {
     }
 
     private func receive(_ event: PlaybackEvent) {
-        guard let transport = active?.attempt == event.attempt ? active : nil else {
-            if let id = departingAttemptID, id == event.attempt.id,
-               event.kind == .failed || event.kind == .replaced || event.kind == .stopped,
-               departingSystemOwnerEnded {
-                departingAttemptID = nil; departingSystemOwnerEnded = false
-                if let active {
-                    emit(.systemOwnerEnded, transport: active, attempt: event.attempt, snapshot: event.snapshot,
-                         wantsPlayback: event.wantsPlayback)
-                }
-            }
-            return
-        }
+        let matchedDeparting = departing.flatMap { $0.attempt.id == event.attempt.id ? $0 : nil }
+        guard let transport = (active?.attempt == event.attempt ? active : nil) ?? matchedDeparting?.transport else { return }
         let kind: PlaybackVideoEvent.Kind
         switch event.kind {
         case .progress, .played: kind = .progress
@@ -422,10 +410,8 @@ public final class PlaybackVideoLease {
         case .preparing, .prepared: return
         }
         let terminal = event.kind == .failed || event.kind == .replaced || event.kind == .stopped
-        let systemOwnerEnded = terminal && departingAttemptID == event.attempt.id && departingSystemOwnerEnded
-        if terminal && departingAttemptID == event.attempt.id {
-            departingAttemptID = nil; departingSystemOwnerEnded = false
-        }
+        let systemOwnerEnded = terminal && matchedDeparting?.systemOwnerEnded == true
+        if terminal && matchedDeparting != nil { departing = nil }
         emit(kind, transport: transport, attempt: event.attempt, snapshot: event.snapshot,
              position: event.position, wantsPlayback: event.wantsPlayback, error: event.error.map(Self.error))
         if systemOwnerEnded {

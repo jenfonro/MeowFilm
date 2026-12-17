@@ -191,8 +191,6 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             throw PlaybackVideoError.staleAttempt
         }
 
-        if let previousTransport { previousLease?.detach(previousTransport) }
-
         installVideoCallbacks(transport, lease: lease, token: token)
         core.state.ready(generation: token, duration: transport.kernel.duration, seekable: transport.kernel.seekable)
         core.state.progress(generation: token, position: transport.kernel.position)
@@ -200,10 +198,13 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             position: core.state.position, bufferedPosition: transport.kernel.bufferedPosition,
             duration: transport.kernel.duration
         ))
-        transport.installPictureInPicture(lease: lease, coordinator: self, attempt: attempt)
         transport.commit(attempt: attempt, rate: 0, volume: Float(controlsVolume))
+        transport.installPictureInPicture(lease: lease, coordinator: self, attempt: attempt)
         lease.commitOutput(transport.output)
-        if let previousTransport { retiringTransports.append(Task { try await previousTransport.close() }) }
+        if let previousTransport {
+            previousLease?.detach(previousTransport)
+            retiringTransports.append(Task { try await previousTransport.close() })
+        }
         drivePlayback(token: token)
         publish(forceTimeSync: true)
         finishHandoff?()
@@ -397,6 +398,9 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         }
         do {
             try transport.kernel.setRate(Float(effectiveRate))
+            if effectiveRate > 0 && core.state.snapshot.phase != .playing {
+                core.state.transport(generation: token, state: .playing, rate: effectiveRate)
+            }
         } catch {
             handleFailure(PlaybackVideoLease.error(error), token: token)
         }
@@ -409,7 +413,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             guard let self, let transport else { return }
             do {
                 let actual = try await transport.kernel.seek(to: seek.position)
-                guard !Task.isCancelled, self.activeTransport === transport, self.core.activeToken == token else { return }
+                guard !Task.isCancelled, self.activeTransport === transport, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
                 self.core.state.completeSeek(seek, actualPosition: actual)
                 self.progressSubject.send(PlaybackProgress(
                     position: self.core.state.position, bufferedPosition: transport.kernel.bufferedPosition,
@@ -420,9 +424,10 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             } catch {
                 // Decision 4: post-commit seek failure/cancellation holds confirmedPosition and
                 // reports seekFailed without tearing down the session or triggering source switch.
-                guard self.activeTransport === transport, self.core.activeToken == token else { return }
+                guard self.activeTransport === transport, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
                 let mapped = PlaybackVideoLease.error(error)
                 self.core.state.failSeek(seek)
+                self.drivePlayback(token: token)
                 self.progressSubject.send(PlaybackProgress(
                     position: self.core.state.position, bufferedPosition: transport.kernel.bufferedPosition,
                     duration: transport.kernel.duration

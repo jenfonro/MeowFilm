@@ -72,8 +72,13 @@ public actor MusicOfficialAudioClient {
                     bitrate: cached.bitrate, sampleRate: cached.sampleRate, duration: cached.duration) }, duration: cached.duration)
         } else {
             let catalog = platformCatalog
-            audio = try await accountSessions.perform(account: account) {
-                try await catalog.officialAudio(platform: account.platform, nativeID: source.nativeID, quality: selection.quality)
+            do {
+                audio = try await accountSessions.perform(account: account) {
+                    try await catalog.officialAudio(platform: account.platform, nativeID: source.nativeID, quality: selection.quality)
+                }
+            } catch let error as MusicServiceError where error == .authRequired {
+                if account.status.phase == .signedOut { throw MusicServiceError.permissionDenied }
+                throw error
             }
             guard audio.url != rejecting else { throw MusicServiceError.invalidMediaCandidate }
             try urlCache.put(.init(url: audio.url, full: audio.fileCachePolicy, actualQuality: audio.delivery?.quality,

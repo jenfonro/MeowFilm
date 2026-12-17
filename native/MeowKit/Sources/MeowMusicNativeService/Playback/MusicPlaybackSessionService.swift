@@ -338,7 +338,9 @@ public actor MusicPlaybackSessionService {
         if let active, active.source.resolvedSelection.installationId == id && active.file == nil {
             try cancel(attemptID: active.source.attemptId)
         }
-        if let attempt, attempt.selection.installationId == id { try cancel(attemptID: attempt.id) }
+        if let attempt, attempt.selection.installationId == id, active?.source.attemptId != attempt.id {
+            try cancel(attemptID: attempt.id)
+        }
     }
     public func close() async throws {
         try cancel()
