@@ -27,7 +27,8 @@ public partial class MusicSearchResultsView : UserControl
     {
         Search = search; this.library = library; this.playback = playback;
         context = new(library, search.OpenCardAsync, search.PlayCardAsync, search.AppendCardAsync,
-            search.ReportUiError, _ => { }, More: section => search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs"));
+            search.ReportUiError, _ => { }, More: section => search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs"),
+            PlaybackState: search.CatalogPlayback);
         InitializeComponent();
         overview.SetContext(context); overview.Observe(search.OverviewSections); OverviewItems.ItemsSource = overview.Items;
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);

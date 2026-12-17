@@ -67,6 +67,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     public bool PauseRequested => _pauseRequested;
     public double DurationSeconds => Volatile.Read(ref _duration);
     public string? LastErrorCode => _lastErrorCode;
+    public AudioStreamInfo? CurrentStreamInfo => Volatile.Read(ref _session)?.Decoder.StreamInfo;
 
     public double PositionSeconds
     {

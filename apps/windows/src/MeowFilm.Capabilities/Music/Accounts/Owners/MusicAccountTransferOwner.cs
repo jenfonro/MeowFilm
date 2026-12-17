@@ -208,60 +208,45 @@ public sealed partial class MusicAccountOwner
         {
             foreach (var entry in entries) _ = MusicAccountTransferCredentials.Cookie(entry);
             var targets = entries.ToDictionary(entry => entry.Platform, StringComparer.Ordinal);
+            var changed = new List<string>(); var written = new List<(string Platform, long Generation)>();
             foreach (string platform in AccountRules.Platforms)
             {
+                var before = await Load(platform, token).ConfigureAwait(false);
                 if (!targets.TryGetValue(platform, out var entry))
                 {
+                    if (before.Cookie is null) continue;
                     await Logout(platform, token).ConfigureAwait(false);
                     continue;
                 }
                 string cookie = MusicAccountTransferCredentials.Cookie(entry);
-                await CommitOfflineAsync(platform, cookie, new(platform, entry.UserId, "", null), token).ConfigureAwait(false);
+                lock (gate) if (before.Cookie == cookie && before.Profile?.UserId == entry.UserId && !states[platform].Revoked) continue;
+                long generation = await CommitOfflineAsync(platform, cookie, new(platform, entry.UserId, "", null), token).ConfigureAwait(false);
+                changed.Add(platform); written.Add((platform, generation));
             }
+            foreach (var platform in changed) Notify(platform);
+            foreach (var item in written) TriggerBackgroundDetailsRefresh(item.Platform, item.Generation);
             return true;
         }, cancellationToken);
 
-    private async Task CommitOfflineAsync(string platform, string cookie, MusicAccountProfile profile, CancellationToken token)
+    private async Task<long> CommitOfflineAsync(string platform, string cookie, MusicAccountProfile profile, CancellationToken token)
     {
-        using var op = Start(platform, token);
+        using var op = StartMutation(platform, token);
         try
         {
-            var before = await Load(platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
-            Guard(op);
+            var before = await Load(platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false); Guard(op);
             AccountRules.Require(before.Generation < AccountRules.MaxInteger, "LIMIT");
-            var next = new StoredAccount
+            var next = new StoredAccount { Generation = before.Generation + 1, Cookie = cookie, Profile = profile, Scope = Guid.NewGuid().ToString("D"), ValidatedAt = null };
+            var saved = await DiskAsync(async () =>
             {
-                Generation = before.Generation + 1,
-                Cookie = cookie,
-                Profile = profile,
-                Scope = Guid.NewGuid().ToString("D"),
-                ValidatedAt = null
-            };
-            await DiskAsync(async () =>
-            {
-                Guard(op);
-                op.Token.ThrowIfCancellationRequested();
-                var snapshot = await ReadSnapshot(op.Token, platform).ConfigureAwait(false);
-                Guard(op);
+                Guard(op); op.Token.ThrowIfCancellationRequested(); var snapshot = await ReadSnapshot(op.Token, platform).ConfigureAwait(false); Guard(op);
                 var current = snapshot.Get(platform);
-                AccountRules.Require(current.Generation == before.Generation &&
-                    current.Scope == before.Scope &&
-                    current.Profile?.UserId == before.Profile?.UserId, "STORAGE_CONFLICT");
-                var (saved, _) = await store.ReplaceAsync(platform, before, next, snapshot.Revision, CancellationToken.None).ConfigureAwait(false);
-                return saved;
+                AccountRules.Require(current.Generation == before.Generation && current.Scope == before.Scope && current.Profile?.UserId == before.Profile?.UserId, "STORAGE_CONFLICT");
+                var (committed, _) = await store.ReplaceAsync(platform, before, next, snapshot.Revision, CancellationToken.None).ConfigureAwait(false); return committed;
             }, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
-
-            lock (gate)
-            {
-                Guard(op);
-                var state = states[platform];
-                state.Revoked = false;
-                state.Current = null;
-                state.Verified = null;
-            }
-            await DeleteDetailsCacheAsync(platform).ConfigureAwait(false);
-            Guard(op);
-            Notify(platform);
+            object identity;
+            lock (gate) { Guard(op); var state = states[platform]; state.Identity = new(); identity = state.Identity; state.Revoked = false; state.Current = null; state.Verified = null; FenceDetailsLocked(platform); }
+            await DeleteDetailsCacheAsync(platform).ConfigureAwait(false); CheckCommittedIdentity(platform, identity);
+            return saved.Generation;
         }
         finally { Finish(op); }
     }

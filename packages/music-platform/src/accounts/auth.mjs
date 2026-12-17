@@ -174,8 +174,16 @@ export async function observation(c, { expectedUserId } = {}, authenticate = tru
       .map(key => [key, next[key]]))) };
   }
   if (kgPrepared) await requestContext.acceptKgAccount(kgPrepared.client, kgPrepared.device);
-  return { profile: result, profileFetchedAt: Date.now(),
-    entitlements: includeRights ? await rights(preparedContext) : unknownRights(Date.now(), null, c.platform),
+  let entitlements = unknownRights(Date.now(), null, c.platform);
+  if (includeRights) {
+    const rightsContext = preparedContext.withAccount(account);
+    try { entitlements = await rights(rightsContext); }
+    catch (error) {
+      if (!authenticate || c.signal?.aborted || error?.name === 'AbortError' || ['CANCELLED', 'CLOSED'].includes(error?.code)) throw error;
+      entitlements = unknownRights(Date.now(), error?.code ?? 'UPSTREAM_ERROR', c.platform);
+    }
+  }
+  return { profile: result, profileFetchedAt: Date.now(), entitlements,
     userId: result.userId, cookie: account.cookie };
 }
 export function createAuthOperations() {
@@ -195,7 +203,7 @@ export function createAuthOperations() {
         throw error;
       }
     },
-    'account.verify': (c, p) => observation(c, p),
+    'account.verify': (c, p) => observation(c, p, true, true),
     'account.profile': (c, p) => observation(c, p, false, true),
     async 'account.refresh'(c, p) {
       const original = c.accountRequired();
@@ -238,7 +246,7 @@ export function createAuthOperations() {
         var nextCookie = cookieHeader(updated);
       } else fail('UNSUPPORTED');
       const nextAccount = { ...original, cookie: nextCookie };
-      return observation(c.withAccount(nextAccount), { ...p, expectedUserId: original.userId }, true, false, false,
+      return observation(c.withAccount(nextAccount), { ...p, expectedUserId: original.userId }, true, true, false,
         prepared ? { ...prepared, account: nextAccount } : null);
     },
   };

@@ -9,7 +9,7 @@ public sealed partial class MusicAppearanceView : UserControl
     {
         Settings = settings; InitializeComponent();
         PaletteSelection.Presets = MusicAppearancePalette.Options.Select(p => new ColorPreset(p.Key, p.Name, p.Color)).ToArray();
-        Loaded += async (_, _) => await SaveAsync("music.appearance.load", Settings.ReadPreferencesAsync);
+        Loaded += async (_, _) => { if (!Settings.CanEdit) await SaveAsync("music.appearance.load", Settings.ReadPreferencesAsync); };
     }
     private async Task SaveAsync(string key, Func<Task> action, Action? restore = null)
     {

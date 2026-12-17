@@ -51,6 +51,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
     internal int SampleRate => 48000;
     internal int Channels => 2;
     internal double DurationSeconds { get; private set; }
+    internal AudioStreamInfo StreamInfo { get; private set; } = AudioStreamInfo.Empty;
     internal double Rate { get; private set; } = 1;
     internal bool CanSeek => _input.CanSeek;
     internal string InputKind => _input.InputKind;
@@ -191,6 +192,18 @@ internal unsafe sealed class AudioDecoder : IDisposable
         _codec->thread_count = 1;
         _codec->err_recognition = _format->error_recognition;
         Check(ffmpeg.avcodec_open2(_codec, codec, null), PlaybackError.ReadFormatUnsupported);
+        string codecName = Marshal.PtrToStringUTF8((IntPtr)codec->name) ?? "";
+        bool lossless = codecName is "flac" or "alac" or "ape" or "wavpack" or "wmalossless" ||
+            codecName.StartsWith("pcm_", StringComparison.Ordinal) || codecName.StartsWith("dsd_", StringComparison.Ordinal);
+        int sampleRate = stream->codecpar->sample_rate > 0 ? stream->codecpar->sample_rate : _codec->sample_rate;
+        int channels = stream->codecpar->ch_layout.nb_channels > 0 ? stream->codecpar->ch_layout.nb_channels : _codec->ch_layout.nb_channels;
+        int bitDepth = stream->codecpar->bits_per_raw_sample > 0 ? stream->codecpar->bits_per_raw_sample : stream->codecpar->bits_per_coded_sample;
+        if (bitDepth <= 0 && lossless)
+            bitDepth = ffmpeg.av_get_bits_per_sample(stream->codecpar->codec_id);
+        if (bitDepth <= 0 && lossless)
+            bitDepth = ffmpeg.av_get_bytes_per_sample(_codec->sample_fmt) * 8;
+        long bitrate = stream->codecpar->bit_rate > 0 ? stream->codecpar->bit_rate : _format->bit_rate > 0 ? _format->bit_rate : 0;
+        StreamInfo = new AudioStreamInfo(codecName, lossless, sampleRate, bitDepth, channels, bitrate);
         _streamTimeBase = stream->time_base;
         if (_streamTimeBase.num <= 0 || _streamTimeBase.den <= 0)
             throw new PlaybackException(PlaybackError.ReadFailed);
@@ -256,6 +269,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
             long totalFrames = 0;
             while (DecodeFrame())
             {
+                if (totalFrames == 0) RefreshStreamInfoFromCodec();
                 totalFrames += _decoded->nb_samples;
                 ffmpeg.av_frame_unref(_decoded);
             }
@@ -382,9 +396,25 @@ internal unsafe sealed class AudioDecoder : IDisposable
                 int flushed = ConvertFrame(null, submit: false);
                 if (flushed == 0) _resamplerEnded = true;
             }
-            if (_converted->nb_samples > 0) { _convertedReady = true; return; }
+            if (_converted->nb_samples > 0)
+            {
+                RefreshStreamInfoFromCodec();
+                _convertedReady = true;
+                return;
+            }
             if (_decoderEnded && _resamplerEnded) throw new PlaybackException(PlaybackError.ReadFailed);
         }
+    }
+
+    private void RefreshStreamInfoFromCodec()
+    {
+        if (StreamInfo.SampleRate > 0 && StreamInfo.Channels > 0 && (!StreamInfo.Lossless || StreamInfo.BitDepth > 0)) return;
+        int rate = StreamInfo.SampleRate > 0 ? StreamInfo.SampleRate : _codec->sample_rate;
+        int channels = StreamInfo.Channels > 0 ? StreamInfo.Channels : _codec->ch_layout.nb_channels;
+        int bits = StreamInfo.BitDepth;
+        if (bits <= 0 && StreamInfo.Lossless)
+            bits = _codec->bits_per_raw_sample > 0 ? _codec->bits_per_raw_sample : ffmpeg.av_get_bytes_per_sample(_codec->sample_fmt) * 8;
+        StreamInfo = StreamInfo with { SampleRate = rate, Channels = channels, BitDepth = bits };
     }
 
     private double PrimeAfterSeek(double requestedSeconds)

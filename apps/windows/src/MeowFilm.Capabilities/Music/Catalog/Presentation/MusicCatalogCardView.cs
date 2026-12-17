@@ -58,6 +58,7 @@ public sealed class MusicCatalogCardView : UserControl
         syncedFavoriteSong = null;
         if (IsLoaded) SubscribeContext();
         SyncFavorite();
+        SyncPlaybackState();
     }
 
     internal static IEnumerable<ArtworkItemResource> ArtworkResources(MusicCatalogCard card)
@@ -69,22 +70,73 @@ public sealed class MusicCatalogCardView : UserControl
         yield return new("third", card.ThirdPreviewCover, card.ThirdPreviewIdentity);
     }
 
-    private bool subscribed;
+    private bool favoriteSubscribed, playbackSubscribed;
 
     private void SubscribeContext()
     {
-        if (subscribed || context is null || Presentation != MusicCatalogCardLayout.Song) return;
-        subscribed = true;
-        context.Library.SongFavoritesChanged += OnFavoritesChanged;
-        context.Library.Playlists.CollectionChanged += OnPlaylistsChanged;
+        SyncFavoriteSubscription();
+        SyncPlaybackSubscription();
+    }
+
+    private void SyncFavoriteSubscription()
+    {
+        bool want = IsLoaded && context is not null && Presentation == MusicCatalogCardLayout.Song;
+        if (want == favoriteSubscribed) return;
+        if (want)
+        {
+            favoriteSubscribed = true;
+            context!.Library.SongFavoritesChanged += OnFavoritesChanged;
+            context.Library.Playlists.CollectionChanged += OnPlaylistsChanged;
+        }
+        else
+        {
+            if (context is not null)
+            {
+                context.Library.SongFavoritesChanged -= OnFavoritesChanged;
+                context.Library.Playlists.CollectionChanged -= OnPlaylistsChanged;
+            }
+            favoriteSubscribed = false;
+        }
+    }
+
+    private void SyncPlaybackSubscription()
+    {
+        bool want = IsLoaded && context?.PlaybackState is not null;
+        if (want == playbackSubscribed) return;
+        if (want)
+        {
+            playbackSubscribed = true;
+            context!.PlaybackState!.Changed += OnPlaybackStateChanged;
+        }
+        else
+        {
+            if (context?.PlaybackState is { } state) state.Changed -= OnPlaybackStateChanged;
+            playbackSubscribed = false;
+        }
     }
 
     private void UnsubscribeContext()
     {
-        if (!subscribed || context is null) return;
-        subscribed = false;
-        context.Library.SongFavoritesChanged -= OnFavoritesChanged;
-        context.Library.Playlists.CollectionChanged -= OnPlaylistsChanged;
+        if (favoriteSubscribed && context is not null)
+        {
+            context.Library.SongFavoritesChanged -= OnFavoritesChanged;
+            context.Library.Playlists.CollectionChanged -= OnPlaylistsChanged;
+        }
+        favoriteSubscribed = false;
+        if (playbackSubscribed && context?.PlaybackState is { } state)
+            state.Changed -= OnPlaybackStateChanged;
+        playbackSubscribed = false;
+    }
+
+    private void OnPlaybackStateChanged() => SyncPlaybackState();
+
+    private void SyncPlaybackState()
+    {
+        if (observed is not { } card) return;
+        if (context?.PlaybackState is { } state)
+            card.SetPlaybackState(state.IsBusy(card), state.IsPlaying(card));
+        else
+            card.SetPlaybackState(false, false);
     }
 
     private void OnPlaylistsChanged(object? sender, NotifyCollectionChangedEventArgs e) => SyncFavorite(force: true);
@@ -124,11 +176,12 @@ public sealed class MusicCatalogCardView : UserControl
         ApplyCardTemplate();
         if (!ReferenceEquals(cardHost.Content, observed)) cardHost.Content = observed;
         SyncFavorite();
+        SyncPlaybackState();
     }
 
     private void ApplyCardTemplate()
     {
-        if (IsLoaded) { if (Presentation == MusicCatalogCardLayout.Song) SubscribeContext(); else UnsubscribeContext(); }
+        SyncFavoriteSubscription();
         if (observed is null)
         {
             if (cardHost.ContentTemplate is not null)

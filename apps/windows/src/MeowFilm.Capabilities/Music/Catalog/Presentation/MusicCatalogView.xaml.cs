@@ -51,10 +51,10 @@ public partial class MusicCatalogView : UserControl
         home.PlaylistListViewChanged += PlaylistListViewChanged;
         homeContext = new(library, home.OpenCardAsync, home.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), home.ReportUiError,
-            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView);
+            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView, PlaybackState: home.CatalogPlayback);
         exploreContext = new(library, explore.OpenCardAsync, explore.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), explore.ReportUiError,
-            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView);
+            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView, PlaybackState: explore.CatalogPlayback);
         homeDisplay.SetContext(homeContext); homeDisplay.Observe(home.HomeSections);
         Bindings.Update(); if (IsLoaded) Attach(); Refresh();
     }

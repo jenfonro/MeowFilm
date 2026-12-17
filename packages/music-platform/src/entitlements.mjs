@@ -3,10 +3,11 @@
 import { optionalNumber, scalar } from './model.mjs';
 
 const day = 86400000;
+const failureCooldown = 6 * 3600000;
 const wyLevels = ['standard', 'higher', 'exhigh', 'lossless', 'hires', 'jyeffect', 'dolby', 'sky', 'jymaster', 'vivid'];
 export function unknownRights(now, errorCode = null, platform) {
   return { membership: { vip: null, tier: 'unknown', expiresAt: null }, checkedAt: now, recheckAt: 0,
-    audioLevels: [], verificationDeferred: true, errorCode, retryAt: platform === 'kg' ? now + 60000 : 0 };
+    audioLevels: [], verificationDeferred: true, errorCode, retryAt: errorCode != null ? now + failureCooldown : platform === 'kg' ? now + 60000 : 0 };
 }
 function expiry(value) {
   const numeric = optionalNumber(value);

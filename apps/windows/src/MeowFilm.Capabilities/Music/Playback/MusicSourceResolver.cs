@@ -5,7 +5,7 @@ using MeowFilm.Capabilities.Scripting;
 namespace MeowFilm.Capabilities;
 
 public sealed record MusicSourceChoice(string Key, string Provider, string Platform, string Quality, string State,
-    bool Current, bool Selectable, string QualitySymbol = "", string Recording = "", string Level = "")
+    bool Current, bool Selectable, string QualitySymbol = "", string Recording = "", string Level = "", string PlatformId = "", string ProviderId = "", bool CanExclude = false, string Title = "", string Detail = "")
 {
     public string Key { get; } = Key;
     public string Provider { get; } = Provider;
@@ -18,6 +18,11 @@ public sealed record MusicSourceChoice(string Key, string Provider, string Platf
     public string QualitySymbol { get; } = QualitySymbol;
     public string Recording { get; } = Recording;
     public string Level { get; } = Level;
+    public string PlatformId { get; } = PlatformId;
+    public string ProviderId { get; } = ProviderId;
+    public bool CanExclude { get; } = CanExclude;
+    public string Title { get; } = string.IsNullOrEmpty(Title) ? Provider : Title;
+    public string Detail { get; } = string.IsNullOrEmpty(Detail) ? SourceDescription : Detail;
     public string SourceDescription => string.IsNullOrEmpty(Platform) ? Provider : $"{Platform} · {Provider}";
 }
 public sealed record MusicQualityChoice(string Key, string Label, bool Current)
@@ -131,7 +136,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                             if (cached is not null)
                             {
                                 var cachedReceipt = new AudioFileInfoRecord("script", row.Platform, targetSong.SongId, row.SourceKey,
-                                    fileScope, null, installation.InstallationId, installation.Name, level, level, "", false,
+                                    fileScope, null, installation.InstallationId, installation.Name, level, level, cached.ActualQuality ?? "", cached.QualityVerified == true,
                                     false, policy.Signature, fileSignature, ExpectedDuration(cached.Duration), 0L, true,
                                     "script", null, null, null, null, null, null);
                                 return new ResolvedMusic(new(cached.Url!), new Dictionary<string, string>(), candidate, scope,

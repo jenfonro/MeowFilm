@@ -53,6 +53,7 @@ public sealed class MusicExploreController : MusicContentController
     public ObservableCollection<MusicCatalogTag> CatalogTags => active is { } key ? pages[key].Tags : empty.Tags;
     public string CurrentChannelKey => active?.Id ?? "";
     public string Platform => active?.Platform ?? "";
+    internal MusicCatalogPlaybackState CatalogPlayback => actions.CatalogPlayback;
     public bool IsLoading => active is { } key && flights.Keys.Any(flight => flight.Key == key);
     public bool CanLoadMore => IsActive && !IsLoading && active is { } key && pages[key].More;
 
@@ -170,8 +171,9 @@ public sealed class MusicExploreController : MusicContentController
     });
     public void SelectSectionTab(MusicCatalogTab tab)
     { foreach (var section in ChannelSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }
-    public Task OpenCardAsync(MusicCatalogCard card) => card.Kind == "channel" ? SelectChannelAsync(card) : TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
-    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card));
+    public Task OpenCardAsync(MusicCatalogCard card) => card.Kind == "channel" ? SelectChannelAsync(card)
+        : TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.OpenAsync(actions, card)));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlayAsync(catalog, actions, card)));
     public override async ValueTask DisposeAsync()
     { preferences.CatalogSourceChanged -= SourceChanged; accounts.SessionChanged -= SessionChanged; await base.DisposeAsync(); }
 }

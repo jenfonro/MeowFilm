@@ -8,8 +8,8 @@ namespace MeowFilm.Capabilities;
 
 internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase database)
 {
-    private static readonly Dictionary<string, string> verified = new(StringComparer.Ordinal);
-    private static readonly object verificationLock = new();
+    private readonly Dictionary<string, string> verified = new(StringComparer.Ordinal);
+    private readonly object verificationLock = new();
     private readonly PanCredentialRepository repository = new(database);
 
     internal static IReadOnlyList<PanProviderDescriptor> Providers { get; } =
@@ -84,7 +84,7 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         lock (verificationLock) verified[fingerprint] = status;
     }
 
-    private static void Invalidate(string provider)
+    private void Invalidate(string provider)
     {
         lock (verificationLock)
             foreach (var key in verified.Keys.Where(key => key.StartsWith(provider + ":", StringComparison.Ordinal)).ToArray()) verified.Remove(key);
@@ -143,16 +143,16 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
     private static HashSet<string> Fields(string provider, string code) =>
         (FindProvider(provider) ?? throw new BridgeException(code)).CredentialFields.ToHashSet(StringComparer.Ordinal);
 
-    private static PanAccountSnapshot ToSnapshot(string provider, PanAccountRecord? record)
+    private PanAccountSnapshot ToSnapshot(string provider, PanAccountRecord? record)
     {
         var allowed = Fields(provider, "INVALID_REQUEST");
         if (record is null || record.AccountRevision <= 0)
             return new(provider, 0, false, "signedOut", []);
         var fields = new List<string>();
-        if (allowed.Contains("cookie") && record.Cookie is { Length: > 0 }) fields.Add("cookie");
-        if (allowed.Contains("username") && record.Username is { Length: > 0 }) fields.Add("username");
+        if (allowed.Contains("cookie") && !string.IsNullOrWhiteSpace(record.Cookie)) fields.Add("cookie");
+        if (allowed.Contains("username") && !string.IsNullOrWhiteSpace(record.Username)) fields.Add("username");
         if (allowed.Contains("password") && record.Password is { Length: > 0 }) fields.Add("password");
-        if (allowed.Contains("authorization") && record.Authorization is { Length: > 0 }) fields.Add("authorization");
+        if (allowed.Contains("authorization") && !string.IsNullOrWhiteSpace(record.Authorization)) fields.Add("authorization");
         if (allowed.Contains("refreshedAt") && record.RefreshedAtMs is > 0) fields.Add("refreshedAt");
         string status = fields.Count > 0 ? "unverified" : "signedOut";
         if (fields.Count > 0 && Fingerprint(provider, record) is { } fingerprint)

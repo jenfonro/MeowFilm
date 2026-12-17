@@ -86,12 +86,26 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         if (disposed) return Task.CompletedTask;
         if (visible is not null) return requests;
         visible = CancellationTokenSource.CreateLinkedTokenSource(token);
-        if (account is not null) return ReadAsync();
+        if (account is not null && (snapshot is null || snapshot.Platform != account.Platform || snapshot.Generation != account.Generation)) return ReadAsync();
+        if (account is not null && snapshot is { } retained)
+        {
+            Notify(); ScheduleExpiration(account);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (retained.State is ("saved" or "verified") && (retained.MembershipFreshness != MusicAccountDetailsFreshness.Fresh || retained.MembershipRecheckAt > 0 && now >= retained.MembershipRecheckAt) && now >= retained.RetryAt)
+                source.TriggerBackgroundDetailsRefresh(retained.Platform, retained.Generation);
+            return Task.CompletedTask;
+        }
         Notify();
         return Task.CompletedTask;
     }
     public Task ReadAsync() => Start(refresh: false);
     public Task RefreshAsync() => !CanRefresh ? Task.CompletedTask : Start(refresh: true);
+    internal void ReloadFromCache()
+    {
+        if (disposed) return;
+        if (visible is null) snapshot = null;
+        else _ = ReadAsync();
+    }
 
     private Task Start(bool refresh)
     {
@@ -121,6 +135,8 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
                     refresh && selected.State is not ("saved" or "verified"))
                     throw new MusicOperationException("STALE_SESSION");
                 snapshot = result;
+                if (!refresh && result.State is ("saved" or "verified") && result.MembershipFreshness != MusicAccountDetailsFreshness.Fresh && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= result.RetryAt)
+                    source.TriggerBackgroundDetailsRefresh(result.Platform, result.Generation);
                 status = result.ErrorCode is { Length: > 0 } code ? Error(code) :
                     refresh && result.VerificationDeferred ? "等待平台验证" : "";
                 foreach (var observer in Observed?.GetInvocationList() ?? [])
@@ -189,7 +205,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
     {
         var old = visible; visible = null;
         Cancel(request); Cancel(expiration); Cancel(old);
-        snapshot = null; busy = false; status = ""; Notify();
+        busy = false; status = ""; Notify();
         try { await expirationTask; }
         finally { old?.Dispose(); }
     }

@@ -8,7 +8,7 @@ export function encodeWorkerPayload(value) {
 }
 
 export function decodeWorkerPayload(text) {
-  return parseJSONText(text, RPC_DEPTH_OFFSET);
+  return parseJSONText(text);
 }
 
 const requestMethods = new Set(['start', 'activate', 'invoke', 'stop',

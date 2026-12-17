@@ -31,6 +31,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         InitializeComponent();
         RuleOrder.ItemsSource = ruleItems; PanOrder.ItemsSource = panItems;
         PresentSection();
+        if (section == "preferences") service.LibraryChanged += Service_LibraryChanged;
     }
     public bool Idle => !stopping && !readBusy && !mutating;
     public bool ReadFailed { get; private set; }
@@ -71,6 +72,15 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         if (stopping) return;
         if ((preferences is null || section == "preferences" && !libraryLoaded) && IsLoaded && DesktopVisual.IsVisible(this)) await LoadAsync();
     }
+    private void Service_LibraryChanged(object? sender, EventArgs e)
+    {
+        _ = dispatcher.Queue.TryEnqueue(() =>
+        {
+            if (mutating) return;
+            libraryLoaded = false;
+            if (IsLoaded && DesktopVisual.IsVisible(this)) _ = LoadAsync();
+        });
+    }
     private void PresentSection()
     {
         PreferencesForm.Visibility = section == "preferences" ? Visibility.Visible : Visibility.Collapsed;
@@ -79,7 +89,6 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     internal void Deactivate()
     {
         active = false;
-        libraryLoaded = false;
         editorLifetime?.Cancel();
         confirmLifetime?.Cancel();
         Changed();
@@ -87,7 +96,9 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     internal void InvalidateCache() { preferences = null; libraryLoaded = false; }
     internal async Task PrepareShutdownAsync()
     {
-        stopping = true; Deactivate();
+        stopping = true;
+        if (section == "preferences") service.LibraryChanged -= Service_LibraryChanged;
+        Deactivate();
         // Drain admitted work, not the historical outcome of the last save. A failed
         // save is reported by its UI wrapper; it is not a failed resource retirement.
         await Task.WhenAll(reading ?? Task.CompletedTask, (Task?)mutation ?? Task.CompletedTask);

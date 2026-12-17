@@ -19,9 +19,12 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     private readonly ConcurrentDictionary<Task, byte> probes = new();
     private readonly ConcurrentDictionary<Task, byte> streams = new();
     private readonly ConcurrentDictionary<string, byte> rejected = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> excludedSourceKeys = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> excludedProviders = new(StringComparer.Ordinal);
     private MusicAudioFileCache.PreparedFile? prepared;
     private volatile bool retired;
     internal event Action<Exception>? Failed;
+    internal event Action? CandidateResolved;
     internal bool IsActive => !retired;
     internal MusicAudioFileCache.PreparedFile? PreparedFile => prepared;
     internal void Own(MusicAudioFileCache.PreparedFile value)
@@ -38,7 +41,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     {
         async Task<ResolvedMusic?> ProbeCandidates(MusicAudioCandidate[] tier)
         {
-            var candidates = tier.Where(item => !rejected.ContainsKey(item.Key) &&
+            var candidates = tier.Where(item => !rejected.ContainsKey(item.Key) && !excludedSourceKeys.ContainsKey(item.SourceKey) && !excludedProviders.ContainsKey(item.Provider) &&
                 (selectedKey is null || selectedKey == item.Key)).ToArray();
             var first = new TaskCompletionSource<ResolvedMusic>(TaskCreationOptions.RunContinuationsAsynchronously);
             int cursor = -1;
@@ -53,7 +56,8 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                     {
                         var result = await flights.GetOrAdd(candidate.Key, _ => new(() => Resolve(candidate),
                             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-                        first.TrySetResult(result);
+                        if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
+                            first.TrySetResult(result);
                     }
                     catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
                         ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
@@ -63,7 +67,11 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             async Task<ResolvedMusic> Resolve(MusicAudioCandidate candidate)
             {
                 var result = await candidate.Resolve();
-                Resolved[candidate.Key] = result;
+                if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
+                {
+                    Resolved[candidate.Key] = result;
+                    CandidateResolved?.Invoke();
+                }
                 return result;
             }
             var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
@@ -93,7 +101,8 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 if (await ProbeCandidates(activeTiers[tierIndex].Live.Where(candidate => !flights.ContainsKey(candidate.Key)).ToArray()) is { } added) return added;
             }
         }
-        if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key)) is { } available) return available;
+        if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key) &&
+            !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) && !excludedProviders.ContainsKey(item.Candidate.Provider)) is { } available) return available;
         var codes = Failures.Values.ToArray();
         string exhaustionCode = codes.Any(c => c is "TRIAL_ONLY" or "VIP_REQUIRED" or "PLAYBACK_RESTRICTED") ? "TRIAL_ONLY"
             : codes.Length > 0 && codes.All(c => c == "AUTH_REQUIRED") ? "AUTH_REQUIRED"
@@ -109,6 +118,16 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         catch (Exception error) { Failed?.Invoke(error); }
     }
     internal Task DrainProbesAsync() => Task.WhenAll(probes.Keys);
+    internal void RemoveBySourceKey(string sourceKey)
+    {
+        excludedSourceKeys.TryAdd(sourceKey, 0);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.SourceKey == sourceKey).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+    }
+    internal void RemoveByProvider(string provider)
+    {
+        excludedProviders.TryAdd(provider, 0);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.Provider == provider).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+    }
     internal async Task DrainAsync()
     {
         if (discoveryFlight is not null) await discoveryFlight;

@@ -343,7 +343,7 @@ private final class PanAccountTableCell: UITableViewCell {
             let labelText: String, suffix: String
             switch action {
             case .login: labelText = row.account?.status == .expired ? "重新登录" : "登录"; suffix = "login"
-            case .replaceCredentials: labelText = "更换凭据"; suffix = "replaceCredentials"
+            case .replaceCredentials: labelText = "编辑"; suffix = "replaceCredentials"
             case .refresh: labelText = "刷新"; suffix = "refresh"
             case .logout: labelText = "退出登录"; suffix = "logout"
             }

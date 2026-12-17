@@ -580,27 +580,29 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
 
             if (!full || partPath is null || fileId is null || partFileName is null) return;
             deadline.CancelAfter(TimeSpan.FromSeconds(120));
-            if (!isCurrent()) return;
+            if (!isCurrent() || prepared.Detached) return;
 
             long length = new FileInfo(partPath).Length;
-            double duration = await NativeAudioCacheProbe.ValidateAsync(partPath, expected, ct).ConfigureAwait(false);
+            var probe = await NativeAudioCacheProbe.ValidateAsync(partPath, expected, ct).ConfigureAwait(false);
+            double duration = probe.DurationSeconds;
             if (!double.IsFinite(duration) || duration <= 0 || expected > 0 && Math.Abs(duration - expected) > 10) return;
 
-            var storedInfo = SafeInfo(info with { Duration = duration, Size = length });
+            var storedInfo = SafeInfo(MeowFilm.Capabilities.MusicAudioQualityClassifier.ApplyMeasured(info with { Duration = duration, Size = length }, probe.Stream, length, duration, "decoded_file"));
             prepared.AcceptReceipt(storedInfo);
             prepared.Ready.TrySetResult(partPath);
+            if (prepared.Detached) return;
 
             deadline.CancelAfter(prepared.Speculative ? TimeSpan.FromSeconds(120) : Timeout.InfiniteTimeSpan);
             var playedAt = await prepared.Played.Task.WaitAsync(ct).ConfigureAwait(false);
             if (playedAt is null || playedAt <= 0) return;
             confirmed = playedAt.Value;
             ct.ThrowIfCancellationRequested();
-            if (!isCurrent()) return;
+            if (!isCurrent() || prepared.Detached) return;
 
 
             {
                 ct.ThrowIfCancellationRequested();
-                if (!isCurrent())
+                if (!isCurrent() || prepared.Detached)
                     return;
 
                 // Atomically commit .part -> .audio before publishing index row.
@@ -628,7 +630,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                     return prev;
                 }, ct, commit: commit =>
                 {
-                    if (ct.IsCancellationRequested || !isCurrent())
+                    if (ct.IsCancellationRequested || !isCurrent() || prepared.Detached)
                         throw new OperationCanceledException(ct);
                     commit();
                 }).ConfigureAwait(false);
@@ -686,9 +688,21 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         }
         try
         {
-            foreach (var transfer in transfers) transfer.Dispose();
+            foreach (var transfer in transfers)
+            {
+                if (transfer.Speculative) transfer.Dispose();
+                else
+                {
+                    transfer.Detached = true;
+                    lock (stateGate)
+                        if (activeByKey.TryGetValue(transfer.ResourceKey, out var current) && ReferenceEquals(current, transfer))
+                            activeByKey.Remove(transfer.ResourceKey);
+                    transfer.Played.TrySetResult(null);
+                    transfer.Pulse();
+                }
+            }
             await previousClear.ConfigureAwait(false);
-            await Task.WhenAll(transfers.Select(transfer => transfer.Work)).ConfigureAwait(false);
+            await Task.WhenAll(transfers.Where(transfer => transfer.Speculative).Select(transfer => transfer.Work)).ConfigureAwait(false);
             var rows = await database.WriteAsync(db =>
             {
                 var items = officialOnly ? AudioFileCacheStore.ReadOfficialFiles(db) :

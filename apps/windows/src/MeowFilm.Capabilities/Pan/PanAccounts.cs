@@ -72,6 +72,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         if (active) return load;
         active = true;
         foreach (var row in Rows) { row.Active = true; row.Changed(); }
+        if (Rows.Count > 0 && Rows.All(row => row.HasSnapshot) && !reloadPending && !loadFailed) return Task.CompletedTask;
         return ReloadAsync();
     }
 
@@ -226,7 +227,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
 
     public Task DeactivateAsync()
     {
-        active = false; reloadPending = false;
+        active = false;
         foreach (var row in Rows) { row.Active = false; row.Changed(); }
         return CloseLoginAsync();
     }
@@ -257,14 +258,14 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
             if (!SettingsTransferJson.TryGetObject(accounts, provider, out var entry))
             { await settings.ClearAsync(provider, token).ConfigureAwait(false); continue; }
             var fields = new Dictionary<string, object>();
-            if (descriptor.HasField("cookie") && SettingsTransferJson.TryGetString(entry, "cookie", out var cookie)) fields["cookie"] = cookie;
-            if (descriptor.HasField("username") && SettingsTransferJson.TryGetString(entry, "username", out var username)) fields["username"] = username;
+            if (descriptor.HasField("cookie") && SettingsTransferJson.TryGetString(entry, "cookie", out var cookie) && !string.IsNullOrWhiteSpace(cookie)) fields["cookie"] = cookie;
+            if (descriptor.HasField("username") && SettingsTransferJson.TryGetString(entry, "username", out var username) && !string.IsNullOrWhiteSpace(username)) fields["username"] = username;
             if (descriptor.HasField("password") && SettingsTransferJson.TryGetString(entry, "password", out var password)) fields["password"] = password;
-            if (descriptor.HasField("authorization") && SettingsTransferJson.TryGetString(entry, "authorization", out var authorization)) fields["authorization"] = authorization;
+            if (descriptor.HasField("authorization") && SettingsTransferJson.TryGetString(entry, "authorization", out var authorization) && !string.IsNullOrWhiteSpace(authorization)) fields["authorization"] = authorization;
             if (descriptor.HasField("refreshedAt") && SettingsTransferJson.TryGetInt64(entry, "refreshedAt", out var refreshedAt) && refreshedAt >= 0) fields["refreshedAt"] = refreshedAt;
             await settings.SaveAsync(provider, fields, token).ConfigureAwait(false);
         }
-        await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); });
+        await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); else reloadPending = true; });
     }
 
     internal async Task PrepareShutdownAsync()

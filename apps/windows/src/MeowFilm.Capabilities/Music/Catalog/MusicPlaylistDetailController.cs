@@ -49,6 +49,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     public bool CanSaveNetworkPlaylist => Current?.Target is { Operation: "playlist", ManagedPlaylist: false, Params.Personal: null };
     public bool HasBatchSelection => SelectedSongs.Count > 0;
     internal CatalogTarget? Target => Current?.Target;
+    internal MusicCatalogPlaybackState CatalogPlayback => actions.CatalogPlayback;
 
     internal MusicPlaylistDetailController(MusicNativeCatalogOwner catalog, MusicCollectionService collections,
         MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher,
@@ -121,7 +122,10 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         if (Current is not { } detail) return;
         var records = detail.Songs.Select(song => song.Record).ToArray();
         var context = Context;
-        var source = new MusicQueueSourceRecord(detail.Target.Params.Id, detail.Name, detail.Target.Operation, detail.Target.Platform);
+        string? sourceId = detail.Target.Operation == "daily"
+            ? (detail.Target.Params.Branch == "style" ? "daily:style" : "daily")
+            : detail.Target.Params.Id;
+        var source = new MusicQueueSourceRecord(sourceId, detail.Name, detail.Target.Operation, detail.Target.Platform);
         if (detail.Target.Operation == "playlist")
         {
             if (detail.Target.Platform == "wy") context = context with { HeartbeatPlaylistId = detail.Target.Params.Id };
@@ -137,8 +141,8 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     });
     public Task AppendSelectedAsync() => TrackAsync(() => actions.AppendAsync(SelectedSongs.Select(row => row.Record).ToArray(), Context));
     public Task AddSelectedToPlaylistAsync(string id, long revision) => TrackAsync(() => collections.AddSongsToCollectionAsync(id, revision, SelectedSongs.Select(row => row.Record).ToArray()));
-    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
-    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card));
+    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.OpenAsync(actions, card)));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlayAsync(catalog, actions, card)));
     public Task AppendCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card, append: true));
     public void SelectSectionTab(MusicCatalogTab tab)
     { foreach (var section in CatalogSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }

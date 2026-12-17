@@ -5,7 +5,7 @@ public sealed partial class MusicAccountOwner
 {
     private async Task<MusicAccountSmsSendResult> SendSmsCoreAsync(MusicAccountSmsInput input, CancellationToken token)
     {
-        using var op = Start(input.Platform, token);
+        using var op = StartLogin(input.Platform, token);
         try
         {
             _ = await Load(input.Platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
@@ -19,7 +19,8 @@ public sealed partial class MusicAccountOwner
 
     private async Task<MusicAccountStatusRecord> LoginSmsCoreAsync(MusicAccountSmsInput input, CancellationToken token)
     {
-        using var op = Start(input.Platform, token);
+        using var op = StartLogin(input.Platform, token);
+        bool committedChange = false;
         try
         {
             var before = await Load(input.Platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
@@ -38,12 +39,13 @@ public sealed partial class MusicAccountOwner
                     consumed = true;
                 }
                 committed = await Commit(op, before, handoff.Cookie, handoff.Details, true, authority).ConfigureAwait(false);
+                committedChange = true;
                 return true;
             }, op.Token).ConfigureAwait(false);
             Guard(op);
             AccountRules.Require(consumed && committed is not null, "HANDOFF_REJECTED");
             return Status(input.Platform, committed!);
         }
-        finally { Finish(op); }
+        finally { Finish(op); if (committedChange) Notify(input.Platform); }
     }
 }

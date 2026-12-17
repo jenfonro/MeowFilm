@@ -71,6 +71,8 @@ public partial class EntryCard : UserControl
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName is nameof(MusicCatalogCard.HasPreview) or
             nameof(MusicCatalogCard.HasLabel) or nameof(MusicCatalogCard.HasPlayCount) or nameof(MusicCatalogCard.HasCoverLabel) or
             nameof(MusicCatalogCard.CanPlay) or nameof(MusicCatalogCard.IsPreviewEntry)) Refresh();
+        else if (e.PropertyName is nameof(MusicCatalogCard.IsPlaybackBusy) or nameof(MusicCatalogCard.IsPlaying) or nameof(MusicCatalogCard.PinPlaybackButton))
+            UpdateMotion();
     }
     private void RefreshPreviewRows()
     {
@@ -143,10 +145,16 @@ public partial class EntryCard : UserControl
     private void UpdateMotion()
     {
         double progress = CardMotion.GetProgress(Surface);
-        CoverShade.Opacity = PreviewBlock.Opacity = PlayButton.Opacity = progress;
+        var card = Card;
+        bool preview = card is { IsPreviewEntry: true, HasPreview: true };
+        bool pinned = card is { CanPlay: true, PinPlaybackButton: true };
+        CoverShade.Opacity = !preview && pinned ? 1 : progress;
+        PreviewBlock.Opacity = progress;
+        PlayButton.Opacity = pinned ? 1 : progress;
+        PlayButton.IsHitTestVisible = pinned || progress > 0;
         ExpansionShade.Opacity = highContrast ? 1 : progress;
+        CaptionSlot.Margin = preview && pinned ? new Thickness(0, 0, 40, 0) : default;
         ContentTranslation.Y = -Math.Max(0, ContentBlock.ActualHeight - CaptionSlot.ActualHeight) * progress;
-        PlayButton.IsHitTestVisible = progress > 0;
     }
     private void Open_Click(object sender, RoutedEventArgs e) => OpenRequested?.Invoke(this, e);
     private void Play_Click(object sender, RoutedEventArgs e) => PlayRequested?.Invoke(this, e);

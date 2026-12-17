@@ -116,7 +116,7 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 普通字号保留平台、状态、操作三列，适配窄屏；辅助字号改为三个全宽纵向内容区，避免平台名与操作逐字竖排，不压缩字体。平台主文字及操作仍为 Body Regular，表头为 Subheadline Regular，平台图标保持 24pt。操作表头及按钮在同一内容区居中，离散状态采用公共小胶囊、浅色底及同色深文字／图标。未登录／不可用为中性，已登录为成功，未验证为警告，失效／配置损坏为错误；busy 继续显示真实操作进度。登录浮窗（`PanLoginViewController`）继承纯 UIKit `FloatingCardDialogController`，沿用 `MeowUI/Settings` 的共享输入、`SettingsBadgeView` 与 `SettingsActionButton`，不依赖音乐账号组件、服务或存储。刷新、整份替换、退出与二维码取消以[网盘公共契约](../runtime/pan-runtime.md#设置页)为唯一来源。
 
-行内动作统一为 `signedOut: [登录]`、`unverified: [登录, 刷新, 退出登录]`、`signedIn: [更换凭据, 刷新, 退出登录]`、`expired: [重新登录, 退出登录]`；更换凭据打开手动凭据输入，登录状态只随当前账号身份的真实观察变化。
+行内动作统一为 `signedOut: [登录]`、`unverified: [编辑, 刷新, 退出登录]`、`signedIn: [编辑, 刷新, 退出登录]`、`expired: [重新登录, 退出登录]`；编辑打开登录浮层并默认显示手动凭据输入，不自动发起二维码请求，登录状态只随当前账号身份的真实观察变化。
 
 原生 `PanProviderID` 只声明百度、普通夸克、普通 UC、天翼、移动五个平台；登录表单直接按各平台现行凭证字段生成。`PanAccountService` 只消费所选平台的真实 revision 和已知凭据，手动输入先投影本平台凭据，再整份替换所选已知凭据。其他已知平台账号保持不变；设置只接受当前声明的类型字段，不保存未知平台或扩展字段。
 

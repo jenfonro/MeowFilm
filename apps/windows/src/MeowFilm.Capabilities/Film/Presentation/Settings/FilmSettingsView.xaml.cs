@@ -97,7 +97,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         {
             if (visible) _ = ActivateCurrentGuardedAsync();
         });
-        _ = ActivateCurrentGuardedAsync();
     }
 
     private void View_Unloaded(object sender, RoutedEventArgs e)
@@ -110,7 +109,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
 
     private void Deactivate()
     {
-        _ = panAccounts.DeactivateAsync();
         siteCleanSettings?.Deactivate();
         playbackSettings?.Deactivate();
         ClosePopup();
@@ -123,8 +121,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private async Task ActivateCurrentAsync()
     {
         if (!Active) return;
-        if (section == "pan") await panAccounts.ActivateAsync();
-        else if (section == "pan-routing") await LoadPanInterceptionAsync();
+        if (section == "pan-routing") { if (panInterception is null && !SourcesBusy && !SourcesFailed) await LoadPanInterceptionAsync(); }
         else if (section == "rules")
         {
             var rulesLoad = (!RulesLoaded || rulesReloadPending) && !RulesBusy && !RulesFailed
@@ -196,6 +193,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         section = normalized;
         radio.IsChecked = true;
         ApplySectionVisibility(normalized);
+        if (normalized == "pan") await panAccounts.ActivateAsync();
         await ActivateCurrentAsync();
         return true;
     }

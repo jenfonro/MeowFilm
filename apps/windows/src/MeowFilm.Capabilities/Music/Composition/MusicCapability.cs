@@ -52,12 +52,13 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
             Preferences, Exclusions, resolver, audioFiles, localFiles, artwork, dispatcher, new(Application.PlatformCatalog, chorus));
         play = new(Application.Queue, Playback);
         recommendations = new(Application.PlatformCatalog, Application.Queue, Application.Songs, play, Application.Accounts, dataStore);
+        CatalogPlayback = new(Playback, recommendations, dispatcher);
         Queue = new(Application.Queue, Application.Songs, Application.Collections, play, Playback, recommendations, dispatcher);
         Lyrics = new(Playback, Application.Lyrics, Application.LocalLyrics, Preferences, dispatcher);
         desktopLyrics = new(Preferences, Playback, Lyrics, dispatcher);
         Presentation = new(this);
         Settings = new(Preferences, Exclusions, Application.Queue, Application.Songs, Application.Scripts,
-            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync);
+            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync, dispatcher);
         Accounts = new(Application.Accounts, Preferences, Application.LibrarySync,
             dispatcher.Queue, () => Presentation.Settings);
         Library = new(Application.Collections, Application.Songs, Application.History, Preferences, this, dispatcher);
@@ -97,6 +98,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     public MusicSettingsPageController Settings { get; }
     public MusicAccountsController Accounts { get; }
     public MusicPlaybackCoordinator Playback { get; }
+    internal MusicCatalogPlaybackState CatalogPlayback { get; }
     public MusicQueueProjection Queue { get; }
     public MusicLyricCoordinator Lyrics { get; }
     public MusicLibraryController Library { get; }
@@ -218,7 +220,6 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         Preferences.ImportDesktopLyricsTransferJsonAsync(block, ct);
     public async Task ImportTransferJsonAsync(JsonElement musicBlock, CancellationToken ct = default)
     {
-        if (Playback.OwnsCurrent) await Playback.StopAsync();
         if (SettingsTransferJson.TryGetArray(musicBlock, "accounts", out var accounts))
             await Application.Accounts.ImportOfflineEntriesAsync(accounts, ct);
         await Preferences.ImportMusicPreferencesTransferJsonAsync(musicBlock, ct);
@@ -232,11 +233,13 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         if (SettingsTransferJson.TryGetArray(musicBlock, "scripts", out var scripts)) await Application.Scripts.ImportNetworkTransferJsonAsync(scripts, ct);
     }
     public async Task RefreshSettingsAfterImportAsync(CancellationToken token = default)
-    { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Settings.Sources.RefreshAsync(); await Settings.ReloadExclusionsAsync(); await Accounts.ReadAccountsAsync(); if (Accounts.LibrarySync.IsActive) await Accounts.LibrarySync.RefreshStatusAsync(); await Playback.InitializeAsync(); }
+    { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Settings.Sources.RefreshAsync(); await Settings.ReloadExclusionsAsync(); await Accounts.RefreshAfterImportAsync(); await Playback.RefreshPreferencesAfterImportAsync(); }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {
         stopping = true; DeactivateContent();
+        CatalogPlayback.Dispose();
+        Settings.Dispose();
         Application.AccountSessionChanged -= AccountChanged; Application.Scripts.SourcesChanged -= ScriptChanged;
         Application.Collections.LocalCollectionsChanged -= PersistMatches;
         Application.LocalLyrics.LocalLyricsChanged -= PersistMatches;

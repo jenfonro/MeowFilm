@@ -48,7 +48,7 @@ public sealed record MusicRecommendationSnapshot(
     string Mode,
     string Submode,
     string RuleId,
-    string TabTagId);
+    string TabTagId, string? OriginKey = null);
 
 internal sealed class RecommendationException(string code) : Exception(code)
 { internal string Code { get; } = code; }

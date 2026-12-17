@@ -15,7 +15,7 @@ using SkiaSharp;
 namespace MeowFilm.Capabilities;
 
 public sealed record MusicPlatformAccount(string Platform, string Name, string State,
-    string DisplayName = "", string UserId = "", long Generation = 0)
+    string DisplayName = "", string UserId = "", long Generation = 0, string Avatar = "")
 {
     public string Platform { get; } = Platform;
     public string Name { get; } = Name;
@@ -65,6 +65,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
             PlatformSettings.Add(new(this, row, platform, MusicPlatformInfo.DisplayName(platform), accounts));
         }
         accounts.SessionChanged += SessionChanged;
+        accounts.DetailsChanged += DetailsChanged;
         preferences.FeedbackSettingsChanged += FeedbackChanged;
     }
 
@@ -100,6 +101,11 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         PlatformSettings.First(row => row.Platform == platform).InvalidateDetails();
         _ = ObserveAsync(ReadAccountsAsync());
     });
+    private void DetailsChanged(string platform) => dispatcher.TryEnqueue(() =>
+    {
+        if (disposed) return;
+        PlatformSettings.First(row => row.Platform == platform).ReloadDetailsFromCache();
+    });
     private void FeedbackChanged(MusicFeedbackSettings value) => dispatcher.TryEnqueue(() => AcceptFeedback(value));
     private void AcceptFeedback(MusicFeedbackSettings value)
     {
@@ -120,18 +126,28 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         {
             int index = Accounts.IndexOf(Accounts.First(row => row.Platform == item.Platform));
             var next = new MusicPlatformAccount(item.Platform, MusicPlatformInfo.DisplayName(item.Platform), item.State,
-                item.Profile?.DisplayName ?? "", item.Profile?.UserId ?? "", item.Generation);
+                item.Profile?.DisplayName ?? "", item.Profile?.UserId ?? "", item.Generation, item.Profile?.Avatar ?? "");
             if (next.Generation < Accounts[index].Generation) continue;
             if (Accounts[index] != next) Accounts[index] = next;
             if (selectedAccount?.Platform == next.Platform) selectedAccount = next;
         }
         AccountBindings();
     }
-    public async Task ActivatePlatformSettingsAsync(CancellationToken token = default)
+    public async Task RefreshAfterImportAsync()
     {
         await ReadAccountsAsync();
-        token.ThrowIfCancellationRequested();
-        AcceptFeedback(await preferences.GetFeedbackSettingsAsync(token));
+        AcceptFeedback(await preferences.GetFeedbackSettingsAsync());
+        LibrarySync.InvalidateStatus();
+        if (LibrarySync.IsActive) await LibrarySync.RefreshStatusAsync();
+    }
+    public async Task ActivatePlatformSettingsAsync(CancellationToken token = default)
+    {
+        if (feedback is null || Accounts.Any(a => a.State == "unknown"))
+        {
+            await ReadAccountsAsync();
+            token.ThrowIfCancellationRequested();
+            AcceptFeedback(await preferences.GetFeedbackSettingsAsync(token));
+        }
         token.ThrowIfCancellationRequested();
         await LibrarySync.ActivateAsync(token);
         token.ThrowIfCancellationRequested();
@@ -162,7 +178,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         var old = Accounts[index];
         if (details.Generation < old.Generation) return;
         var next = new MusicPlatformAccount(old.Platform, old.Name, details.State,
-            details.Profile?.DisplayName ?? "", details.Profile?.UserId ?? "", details.Generation);
+            details.Profile?.DisplayName ?? "", details.Profile?.UserId ?? "", details.Generation, details.Profile?.Avatar ?? "");
         if (next == old) return;
         Accounts[index] = next; AccountBindings();
     }
@@ -292,6 +308,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         await accountTransferSettlement;
         disposed = true;
         accounts.SessionChanged -= SessionChanged;
+        accounts.DetailsChanged -= DetailsChanged;
         preferences.FeedbackSettingsChanged -= FeedbackChanged;
         foreach (var row in PlatformSettings) await row.DisposeAsync();
         await LibrarySync.DisposeAsync();

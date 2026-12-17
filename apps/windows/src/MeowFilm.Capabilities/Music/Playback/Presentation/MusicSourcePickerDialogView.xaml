@@ -58,7 +58,6 @@
   <Grid RowSpacing="12">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
-    <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
     <RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
@@ -66,58 +65,39 @@
     <TextBlock Text="音源选择" FontSize="20" VerticalAlignment="Center"/>
     <Button x:Name="CloseSourcesButton" HorizontalAlignment="Right" Content="&#xE711;" FontFamily="{StaticResource MeowFilm.Font.Icons}" Click="CloseSources_Click" AutomationProperties.Name="关闭音源选择"/>
    </Grid>
-   <Border Grid.Row="1" Padding="10,8" CornerRadius="12" Background="{ThemeResource ControlFillColorSecondaryBrush}">
-    <StackPanel>
-     <TextBlock Text="当前播放" FontSize="12" Margin="0,0,0,4"/>
-     <Grid ColumnSpacing="8">
-      <Grid.ColumnDefinitions>
-       <ColumnDefinition Width="30"/>
-       <ColumnDefinition Width="*"/>
-      </Grid.ColumnDefinitions>
-      <TextBlock x:Name="CurrentSourceSymbol" Text="{x:Bind Playback.CurrentSourceSymbol,Mode=OneWay}" VerticalAlignment="Center"/>
-      <StackPanel Grid.Column="1">
-       <TextBlock x:Name="CurrentSourceQuality" Text="{x:Bind Playback.CurrentSourceQuality,Mode=OneWay}"/>
-       <TextBlock x:Name="CurrentSourceDescription" Text="{x:Bind Playback.CurrentSourceDescription,Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-      </StackPanel>
-     </Grid>
-    </StackPanel>
-   </Border>
-   <ScrollViewer x:Name="SourceChoicesScroll" Grid.Row="2" MinHeight="80" MaxHeight="300" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled"><StackPanel>
+   <ScrollViewer x:Name="SourceChoicesScroll" Grid.Row="1" MinHeight="80" MaxHeight="340" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled"><StackPanel>
      <TextBlock x:Name="SourceEmptyState" Text="暂无已确认可切换音源" HorizontalAlignment="Center" Margin="0,18"
       Visibility="{x:Bind Playback.HasEmptySources,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"
       AutomationProperties.LiveSetting="Polite"/>
      <ItemsControl ItemsSource="{x:Bind Playback.SourceChoices}" IsEnabled="{x:Bind Playback.CanSwitchSource,Mode=OneWay}">
       <ItemsControl.ItemTemplate>
        <DataTemplate x:DataType="local:MusicSourceChoice">
-        <ToggleButton x:Name="SourceChoice" Tag="{x:Bind}" IsChecked="{x:Bind Current}" Style="{StaticResource Source.Choice}" Click="SourceChoice_Click" Loaded="SourceChoice_Loaded"
-         IsEnabled="{x:Bind Selectable}" AutomationProperties.Name="{x:Bind Provider}">
-         <Grid ColumnSpacing="8">
+        <ToggleButton x:Name="SourceChoice" Tag="{x:Bind}" IsChecked="{x:Bind Current}" Style="{StaticResource Source.Choice}" Click="SourceChoice_Click" Loaded="SourceChoice_Loaded" RightTapped="SourceChoice_RightTapped"
+         IsEnabled="{x:Bind Selectable}" AutomationProperties.Name="{x:Bind Title}">
+         <Grid ColumnSpacing="12">
           <Grid.ColumnDefinitions>
-           <ColumnDefinition Width="30"/>
            <ColumnDefinition Width="*"/>
            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <TextBlock Text="{x:Bind QualitySymbol}" VerticalAlignment="Center"/>
-          <StackPanel Grid.Column="1">
-           <TextBlock Text="{x:Bind Quality}"/>
-           <TextBlock Text="{x:Bind SourceDescription}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-           <TextBlock Text="{x:Bind Recording}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+          <StackPanel Spacing="2">
+           <TextBlock Text="{x:Bind Title}" FontSize="14" TextTrimming="CharacterEllipsis"/>
+           <TextBlock Text="{x:Bind Detail}" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" TextTrimming="CharacterEllipsis"/>
           </StackPanel>
-          <TextBlock Grid.Column="2" Text="{x:Bind State}" FontSize="12" VerticalAlignment="Center"/>
+          <TextBlock Grid.Column="1" Text="{x:Bind State}" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.AccentText}" VerticalAlignment="Center"/>
          </Grid>
         </ToggleButton>
        </DataTemplate>
       </ItemsControl.ItemTemplate>
      </ItemsControl>
    </StackPanel></ScrollViewer>
-   <Grid Grid.Row="3">
+   <Grid Grid.Row="2" ColumnSpacing="8">
     <Grid.ColumnDefinitions>
      <ColumnDefinition Width="Auto"/>
      <ColumnDefinition Width="*"/>
      <ColumnDefinition Width="Auto"/>
     </Grid.ColumnDefinitions>
-    <Button x:Name="AutomaticSourceButton" Content="自动选择" Tag="{x:Bind Playback.AutomaticSourceChoice,Mode=OneWay}" Click="SourceChoice_Click" IsEnabled="{x:Bind Playback.CanSwitchSource,Mode=OneWay}"/>
-    <TextBlock Grid.Column="1" Text="正在搜索音源…" FontSize="12" VerticalAlignment="Center" Visibility="{x:Bind Playback.IsLoadingSources,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
+    <Button x:Name="AutomaticSourceButton" Style="{StaticResource Settings.Button}" Content="自动选择" Tag="{x:Bind Playback.AutomaticSourceChoice,Mode=OneWay}" Click="SourceChoice_Click" IsEnabled="{x:Bind Playback.CanSwitchSource,Mode=OneWay}" AutomationProperties.Name="自动选择"/>
+    <TextBlock Grid.Column="1" Text="正在获取音源…" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Playback.IsLoadingSources,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
     <Button x:Name="LoadMoreSourcesButton" Style="{StaticResource Settings.Button}" Grid.Column="2" Content="加载更多" Click="LoadMoreSources_Click" IsEnabled="{x:Bind Playback.CanLoadMoreSources,Mode=OneWay}" AutomationProperties.Name="加载更多"/>
    </Grid>
   </Grid>

@@ -6,6 +6,8 @@ namespace MeowFilm.Capabilities.Accounts;
 
 public sealed partial class MusicAccountOwner
 {
+    private const long DetailsFailureCooldownMs = 6L * 3600 * 1000;
+    internal event Action<string>? DetailsChanged;
     private readonly HashSet<DetailsFlight> detailsFlights = [];
     private readonly SemaphoreSlim detailsCacheGate = new(1, 1);
     private sealed class DetailsFlight(StoredAccount before, StoredAccountDetails? cache,
@@ -38,16 +40,9 @@ public sealed partial class MusicAccountOwner
             foreach (var flight in detailsFlights.Where(f => f.Session.Platform == platform).ToArray())
                 if (!IsCurrent(flight.Session)) flight.Abort(closed ? "CLOSED" : "SESSION_CHANGED");
     }
-    private void DetailsGuard(DetailsFlight flight)
-    {
-        lock (gate)
-        {
-            AccountRules.Require(!closed, "CLOSED");
-            AccountRules.Require(flight.Revocation is null, flight.Revocation ?? "SESSION_CHANGED");
-            AccountRules.Require(states[flight.Session.Platform].Identity == flight.Identity && IsCurrent(flight.Session), "SESSION_CHANGED");
-            AccountRules.Require(!flight.Deadline.IsCancellationRequested, "TIMEOUT");
-        }
-    }
+    private void GuardDetailsSession(DetailsFlight flight)
+    { lock (gate) { AccountRules.Require(!closed, "CLOSED"); AccountRules.Require(flight.Revocation is null, flight.Revocation ?? "SESSION_CHANGED"); AccountRules.Require(states[flight.Session.Platform].Identity == flight.Identity && IsCurrent(flight.Session), "SESSION_CHANGED"); } }
+    private void DetailsGuard(DetailsFlight flight) { GuardDetailsSession(flight); AccountRules.Require(!flight.Deadline.IsCancellationRequested, "TIMEOUT"); }
     private async Task<DetailsBaseline> LoadDetails(string platform, CancellationToken token)
     {
         object identity;
@@ -159,11 +154,12 @@ public sealed partial class MusicAccountOwner
             // refresh still returns unknown, never the old active rights as new proof.
             var persistRights = rights.Membership.Vip is null && platform is "wy" or "tx" &&
                 flight.Cache is { } old && old.BelongsTo(flight.Before) && old.Rights.Membership.Vip is not null
-                    ? old.Rights : rights;
+                    ? old.Rights with { RetryAt = rights.RetryAt > 0 ? rights.RetryAt : clock.GetUtcNow().ToUnixTimeMilliseconds() + DetailsFailureCooldownMs } : rights;
             var next = new StoredAccountDetails(
                 flight.Before.Scope!, flight.Session.UserId, profile,
                 observed.ProfileFetchedAt, observed.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, persistRights);
             await SaveDetails(flight, next).ConfigureAwait(false);
+            DetailsChanged?.Invoke(platform);
             lock (gate)
             {
                 DetailsGuard(flight);
@@ -182,6 +178,26 @@ public sealed partial class MusicAccountOwner
             }
             if (code is "AUTH_REQUIRED" or "AUTH_EXPIRED" or "INVALID_CREDENTIALS" or "IDENTITY_MISMATCH")
                 Revoke(flight.Session); // Exact issued snapshot only; a late failure cannot revoke its replacement.
+            if (code is "NETWORK_ERROR" or "TIMEOUT" or "UPSTREAM_HTTP" or "UPSTREAM_ERROR" or "RATE_LIMITED" or "INVALID_RESPONSE" or "UNKNOWN")
+            {
+                try
+                {
+                    GuardDetailsSession(flight);
+                    var profile = flight.Cache?.Profile ?? flight.Before.Profile ?? new MusicAccountProfile(platform, flight.Session.UserId, "", null);
+                    long now = clock.GetUtcNow().ToUnixTimeMilliseconds(), retryAt = now + DetailsFailureCooldownMs;
+                    var rights = flight.Cache is { } old && old.BelongsTo(flight.Before) && old.Rights.Membership.Vip is not null
+                        ? old.Rights with { RetryAt = retryAt }
+                        : new MusicAccountEntitlements(new(null, "unknown", null), now, 0, Array.Empty<string>(), ErrorCode: code, RetryAt: retryAt);
+                    var fallback = new StoredAccountDetails(flight.Before.Scope!, flight.Session.UserId, profile,
+                        flight.Cache?.ProfileFetchedAt ?? 0, flight.Cache?.ProfileExpiresAt ?? 0, rights);
+                    await SaveDetailsCacheAsync(platform, fallback, () => GuardDetailsSession(flight)).ConfigureAwait(false);
+                    DetailsChanged?.Invoke(platform);
+                }
+                catch (Exception saveError)
+                {
+                    DebugLog.Warn(DebugCategories.MusicAccount, "details", "cooldown_cache_save_failed", new { platform, error = saveError.Message });
+                }
+            }
             failure = new MusicAccountException(code);
         }
         finally
@@ -268,6 +284,18 @@ public sealed partial class MusicAccountOwner
                 if (enteredCache) detailsCacheGate.Release();
                 Leave(isPhysical: true);
             }
+        }
+    }
+
+    internal void TriggerBackgroundDetailsRefresh(string platform, long expectedGeneration)
+    {
+        lock (gate) { if (closed) return; Enter(isPhysical: true); }
+        _ = Run();
+        async Task Run()
+        {
+            try { await RefreshDetailsAsync(platform, expectedGeneration, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception error) { DebugLog.Warn(DebugCategories.MusicAccount, "details", "background_refresh_failed", new { platform, error = error.Message }); }
+            finally { Leave(isPhysical: true); }
         }
     }
 

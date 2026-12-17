@@ -109,12 +109,12 @@ public sealed class PanAccountRow : INotifyPropertyChanged
         };
     public bool HasSnapshot => snapshot is not null;
     public bool IsBusy => Request is not null;
-    public bool CanLogin => Available && Status != "signedIn";
+    public bool CanLogin => Available && Status is ("signedOut" or "expired");
     public bool CanEdit => Available;
     public bool CanRefresh => Available && Status is ("signedIn" or "unverified") && SupportsRefresh;
     public bool CanLogout => Available && Configured && Status is ("signedIn" or "unverified" or "expired");
-    public bool ShowLogin => HasSnapshot && Status is ("signedOut" or "unverified" or "expired");
-    public bool ShowEdit => Status == "signedIn";
+    public bool ShowLogin => HasSnapshot && Status is ("signedOut" or "expired");
+    public bool ShowEdit => Status is ("signedIn" or "unverified");
     public bool ShowRefresh => Status is ("signedIn" or "unverified");
     public bool ShowLogout => Status is ("signedIn" or "unverified" or "expired");
     public string LoginText => Status == "expired" ? "重新登录" : "登录";

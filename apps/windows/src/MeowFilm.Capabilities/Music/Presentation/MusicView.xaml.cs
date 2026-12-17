@@ -58,7 +58,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         deletePlaylistAction = new("music.playlist.delete", "删除", DeletePlaylistAsync, () => Library.CanDeleteCollection);
         InitializeComponent();
         detailDisplay.SetContext(new(library, detail.OpenCardAsync, detail.PlayCardAsync, detail.AppendCardAsync,
-            detail.ReportUiError, detail.SelectSectionTab));
+            detail.ReportUiError, detail.SelectSectionTab, PlaybackState: detail.CatalogPlayback));
         detailDisplay.Observe(detail.CatalogSections); DetailCards.ItemsSource = detailDisplay.Items;
         CatalogView.Bind(home, explore, library, catalog, optionalReads); DiscoveryView.Bind(discovery);
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);

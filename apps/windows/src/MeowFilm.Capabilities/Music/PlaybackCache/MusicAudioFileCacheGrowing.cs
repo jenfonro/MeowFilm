@@ -18,8 +18,11 @@ internal sealed partial class MusicAudioFileCache
         private long length, received, visiblePrefix;
         private int readers;
         private bool bodyComplete, published, workFinished;
+        private volatile bool detached;
+        internal bool Detached { get => detached; set => detached = value; }
+        internal long TotalLength { get { lock (bytesGate) return length; } }
         private bool transferStarted;
-        internal bool KeepsFile { get { lock (bytesGate) return bodyComplete && (disposed == 0 || readers > 0); } }
+        internal bool KeepsFile { get { lock (bytesGate) return bodyComplete && ((disposed == 0 && !detached) || readers > 0); } }
         private Exception? failure;
         internal double BufferedFraction
         {
@@ -106,7 +109,7 @@ internal sealed partial class MusicAudioFileCache
                     releaseLease = leasedFinalName;
                     leasedFinalName = null;
                 }
-                remove = workFinished && !published && readers == 0 && disposed != 0 ? path : null;
+                remove = workFinished && !published && readers == 0 && (disposed != 0 || detached) ? path : null;
                 if (remove is not null) path = null;
             }
             if (releaseLease is not null)

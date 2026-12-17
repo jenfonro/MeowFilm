@@ -40,7 +40,9 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
     private sealed class State
     {
         internal object Identity = new();
+        internal object LoginIdentity = new();
         internal Operation? Active;
+        internal Operation? LoginActive;
         internal bool Revoked;
         internal StoredAccount? Verified;
         internal StoredAccount? Current;
@@ -51,13 +53,14 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     private sealed class Operation : IDisposable
     {
-        internal Operation(string platform, object identity, CancellationToken external)
+        internal Operation(string platform, object identity, CancellationToken external, bool isLogin)
         {
-            Platform = platform; Identity = identity;
+            Platform = platform; Identity = identity; IsLogin = isLogin;
             Cancellation = CancellationTokenSource.CreateLinkedTokenSource(external);
             Token = Cancellation.Token;
         }
         internal string Platform { get; }
+        internal bool IsLogin { get; }
         internal object Identity { get; }
         internal CancellationTokenSource Cancellation { get; }
         internal CancellationToken Token { get; }
@@ -111,55 +114,42 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     private Task FenceLocked(string platform)
     {
-        var state = states[platform];
-        state.Identity = new();
-        state.Active?.Cancellation.Cancel();
-        state.Active = null; state.Current = null; state.Verified = null; state.Challenge = null;
-        FenceDetailsLocked(platform);
+        var state = states[platform]; state.Identity = new(); state.LoginIdentity = new();
+        state.Active?.Cancellation.Cancel(); state.Active = null; state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null;
+        state.Current = null; state.Verified = null; state.Challenge = null; FenceDetailsLocked(platform);
         return protocol.CancelAsync(platform);
     }
-
-    private Operation Start(string platform, CancellationToken cancellation, bool logout = false, bool poll = false)
+    private Operation StartLogin(string platform, CancellationToken cancellation, bool poll = false)
     {
         cancellation.ThrowIfCancellationRequested();
-        Operation op;
-        bool fenced = false;
-        try
-        {
-            lock (gate)
-            {
-                AccountRules.Require(!closed, "CLOSED");
-                var state = states[platform];
-                if (!poll)
-                {
-                    fenced = true;
-                    _ = FenceLocked(platform);
-                    if (logout) state.Revoked = true;
-                }
-                else AccountRules.Require(state.Active is null, "BUSY");
-                op = new(platform, state.Identity, cancellation);
-                state.Active = op;
-            }
-        }
-        finally { if (fenced) Notify(platform); }
-        return op;
-    }
-
-    private void Finish(Operation op)
-    {
-        lock (gate) if (ReferenceEquals(states[op.Platform].Active, op)) states[op.Platform].Active = null;
-        op.Dispose();
-    }
-
-    private void Guard(Operation op)
-    {
         lock (gate)
         {
-            AccountRules.Require(!closed, "CLOSED");
-            AccountRules.Require(!op.Token.IsCancellationRequested, "CANCELLED");
-            AccountRules.Require(states[op.Platform].Identity == op.Identity, "STALE_SESSION");
+            AccountRules.Require(!closed, "CLOSED"); var state = states[platform];
+            if (!poll) { state.LoginIdentity = new(); state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null; state.Challenge = null; _ = protocol.CancelAsync(platform); }
+            else AccountRules.Require(state.LoginActive is null, "BUSY");
+            var op = new Operation(platform, state.LoginIdentity, cancellation, true); state.LoginActive = op; return op;
         }
     }
+    private Operation StartMutation(string platform, CancellationToken cancellation, bool logout = false)
+    {
+        cancellation.ThrowIfCancellationRequested(); lock (gate)
+        {
+            AccountRules.Require(!closed, "CLOSED"); var state = states[platform]; _ = FenceLocked(platform);
+            if (logout) state.Revoked = true;
+            var op = new Operation(platform, state.Identity, cancellation, false); state.Active = op; return op;
+        }
+    }
+    private void Finish(Operation op)
+    {
+        lock (gate) { var state = states[op.Platform]; if (op.IsLogin) { if (ReferenceEquals(state.LoginActive, op)) state.LoginActive = null; } else if (ReferenceEquals(state.Active, op)) state.Active = null; }
+        op.Dispose();
+    }
+    private void Guard(Operation op)
+    {
+        lock (gate) { AccountRules.Require(!closed, "CLOSED"); AccountRules.Require(!op.Token.IsCancellationRequested, "CANCELLED"); var state = states[op.Platform]; AccountRules.Require((op.IsLogin ? state.LoginIdentity : state.Identity) == op.Identity, "STALE_SESSION"); }
+    }
+    private void CheckCommittedIdentity(string platform, object identity)
+    { lock (gate) AccountRules.Require(!closed && states[platform].Identity == identity, "STALE_SESSION"); }
 
     private async Task<T> DiskAsync<T>(Func<Task<T>> action, CancellationToken token)
     {
@@ -204,8 +194,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         cancellationToken.ThrowIfCancellationRequested();
         string p = AccountRules.Platform(platform);
         Task cancellation;
-        lock (gate) { AccountRules.Require(!closed, "CLOSED"); cancellation = FenceLocked(p); }
-        Notify(p);
+        lock (gate) { AccountRules.Require(!closed, "CLOSED"); var state = states[p]; state.LoginIdentity = new(); state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null; state.Challenge = null; cancellation = protocol.CancelAsync(p); }
         await cancellation.ConfigureAwait(false);
     }
 
@@ -321,22 +310,20 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             return committed;
         }, writeToken);
         var committed = await task.WaitAsync(writeToken).ConfigureAwait(false);
+        object committedIdentity;
         lock (gate)
         {
-            Guard(op);
-            writeToken.ThrowIfCancellationRequested();
-            var state = states[op.Platform];
-            state.Revoked = false; state.Current = null;
-            state.Verified = cookie is null ? null : committed;
+            Guard(op); writeToken.ThrowIfCancellationRequested();
+            var state = states[op.Platform]; state.Identity = new(); committedIdentity = state.Identity;
+            state.Revoked = false; state.Current = null; state.Verified = cookie is null ? null : committed; FenceDetailsLocked(op.Platform);
         }
         if (observation is not null)
             await SaveDetailsCacheAsync(op.Platform, new(committed.Scope!,
                 observation.Profile.UserId, observation.Profile, observation.ProfileFetchedAt,
-                observation.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, observation.Entitlements), () => Guard(op)).ConfigureAwait(false);
+                observation.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, observation.Entitlements), () => CheckCommittedIdentity(op.Platform, committedIdentity)).ConfigureAwait(false);
         else
             await DeleteDetailsCacheAsync(op.Platform).ConfigureAwait(false);
-        Guard(op);
-        Notify(op.Platform);
+        CheckCommittedIdentity(op.Platform, committedIdentity);
         return committed;
     }
 
@@ -360,20 +347,23 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     private async Task<MusicAccountStatusRecord> Logout(string platform, CancellationToken token)
     {
-        using var op = Start(platform, token, logout: true);
+        using var op = StartMutation(platform, token, logout: true);
+        bool committed = false;
         try
         {
             var before = await Load(platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
             Guard(op);
-            return Status(platform, await Commit(op, before, null, null, false).ConfigureAwait(false));
+            var result = Status(platform, await Commit(op, before, null, null, false).ConfigureAwait(false));
+            committed = true;
+            return result;
         }
-        finally { Finish(op); }
+        finally { Finish(op); if (committed) Notify(platform); }
     }
 
     private async Task<MusicAccountQrChallenge> Begin(string platform, CancellationToken token)
     {
         AccountRules.Require(platform is "wy" or "tx" or "kg", "UNSUPPORTED");
-        using var op = Start(platform, token);
+        using var op = StartLogin(platform, token);
         try
         {
             var before = await Load(platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
@@ -398,7 +388,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         lock (gate) challenge = states[platform].Challenge;
         if (challenge is null || challenge.Value.ChallengeId != challengeId || challenge.Consumed)
             return new MusicAccountQrPollResult(platform, challengeId, "expired");
-        using var op = Start(platform, token, poll: true);
+        using var op = StartLogin(platform, token, poll: true);
+        bool committedChange = false;
         try
         {
             AccountRules.Require(challenge.Identity == op.Identity, "STALE_SESSION");
@@ -413,6 +404,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                     challenge.Consumed = true;
                 }
                 challenge.Committed = await Commit(op, challenge.Before, handoff.Cookie, handoff.Details, true, handoffToken).ConfigureAwait(false);
+                committedChange = true;
                 return true;
             }, op.Token).ConfigureAwait(false);
             Guard(op);
@@ -434,7 +426,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             lock (gate) if (ReferenceEquals(states[platform].Challenge, challenge)) states[platform].Challenge = null;
             throw;
         }
-        finally { Finish(op); }
+        finally { Finish(op); if (committedChange) Notify(platform); }
     }
 
     private static bool Same(StoredAccount a, StoredAccount b) => a.Generation == b.Generation && a.Scope == b.Scope &&

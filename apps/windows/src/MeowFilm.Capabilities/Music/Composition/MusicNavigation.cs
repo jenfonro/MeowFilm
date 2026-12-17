@@ -98,6 +98,7 @@ public sealed partial class MusicCapability
     Task IMusicContentActions.SearchAsync(string query, string tab) => OpenSearch!(query, tab);
     Task IMusicContentActions.PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context,
         MusicQueueSourceRecord? source, bool searchDirect) => play.PlayAsync(songs, index, context, source);
+    MusicCatalogPlaybackState IMusicContentActions.CatalogPlayback => CatalogPlayback;
     Task IMusicContentActions.AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context) => play.EnqueueAsync(songs, true, context);
     async Task IMusicContentActions.RestoreQueueAsync(MusicHistoryPlaylistRecord archive)
     {
@@ -117,7 +118,8 @@ public sealed partial class MusicCapability
     {
         var p = target.Params;
         await recommendations.StartAsync(new(target.Operation, target.Platform, p.Mode, p.Submode, p.RuleId, p.TabTagId,
-            p.SourceIds, p.SourceType, p.Entry, p.SongId, p.PlaylistId, p.SeedEntryId, Restore: p.Restore, Continue: p.Continue ?? true));
+            p.SourceIds, p.SourceType, p.Entry, p.SongId, p.PlaylistId, p.SeedEntryId, Restore: p.Restore, Continue: p.Continue ?? true,
+            OriginKey: card is null ? null : MusicCatalogPlaybackState.PlaybackKey(card)));
     }
     Task IMusicContentActions.OpenAsync(CatalogTarget target) =>
         RequestNavigationAsync("catalog-target/" + Uri.EscapeDataString(JsonSerializer.Serialize(target)));

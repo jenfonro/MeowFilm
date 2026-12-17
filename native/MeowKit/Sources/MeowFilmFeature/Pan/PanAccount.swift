@@ -85,7 +85,7 @@ public enum PanAccountStatus: String, Sendable, Equatable {
         case .signedIn: return [.replaceCredentials, .refresh, .logout]
         case .expired: return [.login, .logout]
         case .signedOut: return [.login]
-        case .unverified: return [.login, .refresh, .logout]
+        case .unverified: return [.replaceCredentials, .refresh, .logout]
         }
     }
 }

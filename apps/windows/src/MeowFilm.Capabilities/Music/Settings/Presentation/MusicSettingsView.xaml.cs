@@ -96,7 +96,7 @@ public sealed partial class MusicSettingsView : UserControl
     {
         try
         {
-            await Settings.Sources.RefreshAsync();
+            await Settings.Sources.EnsureLoadedAsync();
             SourcesPage.RefreshRows();
         }
         catch (Exception error)

@@ -115,7 +115,7 @@ export function createQrOperations() {
         if (current.expiresAt <= Date.now()) fail('QR_EXPIRED');
         if (result.status === 'authenticated') {
           const account = { cookie: result.cookie, userId: result.userId ?? credentialID(c.platform, result.cookie) };
-          result.account = await observation(pollingContext.withAccount(account), {}, true, false, false);
+          result.account = await observation(pollingContext.withAccount(account), {}, true, true, false);
           delete result.cookie; delete result.userId;
         }
         pollingContext.signal.throwIfAborted();

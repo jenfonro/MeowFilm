@@ -94,7 +94,7 @@ export function createSmsOperations() {
           KUGOU_API_MAC: '02:00:00:00:00:00', ...(client.dfid ? { dfid: client.dfid } : {}),
           ...(first(secured.t1, raw.t1) == null ? {} : { t1: scalar(first(secured.t1, raw.t1)) }) }) };
       }
-      return await observation(c.withAccount(account), {}, true, false, false);
+      return await observation(c.withAccount(account), {}, true, true, false);
       } catch (error) {
         if (error.status === 429) throw new MusicPlatformError('RATE_LIMITED', 60);
         if (error.status === 403) fail('FORBIDDEN');
