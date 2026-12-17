@@ -33,6 +33,7 @@ final class FilmPlaybackLibraryController: SettingsListViewController {
     }
 
     override func pageDidBecomeVisible() {
+        update()
         run { [owner, area] in try await owner.loadLibrary(area: area) }
     }
 

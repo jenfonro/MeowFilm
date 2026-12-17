@@ -70,10 +70,9 @@ public final class FilmSettingsModel: ObservableObject {
         let observe = observation
         loading = nil; observation = nil
         observe?.cancel()
-        pan.close()
+        await pan.close()
         await load?.value
         await observe?.value
-        await pan.closing?.value
     }
     public func reloadAfterImport() async throws {
         try await rules.service.initialize()
