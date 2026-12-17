@@ -417,7 +417,7 @@ extension NativeMusicScriptService {
             }
         }
         } catch {
-            for item in imported { try await removeScriptSource(item.id) }
+            for item in imported { _ = try? await removeScriptSource(item.id) }
             throw error
         }
         for item in existing { try await removeScriptSource(item.id) }

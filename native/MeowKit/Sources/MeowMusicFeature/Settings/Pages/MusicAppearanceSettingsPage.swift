@@ -49,8 +49,8 @@ final class MusicColorSettingsViewController: SettingsListViewController {
     func render() {
         let value = store.preferences
         let menu = UIMenu(options: .singleSelection, children: MusicColorMode.allCases.map { mode in
-            UIAction(title: mode.title, state: value.colorMode == mode ? .on : .off) { [weak store] _ in
-                Task { await store?.set(\.colorMode, mode) }
+            UIAction(title: mode.title, state: value.colorMode == mode ? .on : .off) { [weak self, weak store] _ in
+                Task { [weak self, weak store] in guard let store else { return }; if await !store.set(\.colorMode, mode) { self?.render() } }
             }
         })
         var sections = [SettingsListSection(id: "mode", rows: [
@@ -60,7 +60,7 @@ final class MusicColorSettingsViewController: SettingsListViewController {
             var rows = PageColorway.allCases.map { palette in
                 SettingsListRow(id: "music.settings.palette." + palette.rawValue, title: palette.title,
                     accessory: value.colorPalette == .preset(palette) ? .checkmark : .none,
-                    action: { [weak store] in Task { await store?.selectFixedPalette(.preset(palette)) } })
+                    action: { [weak self, weak store] in Task { [weak self, weak store] in guard let store else { return }; if await !store.selectFixedPalette(.preset(palette)) { self?.render() } } })
             }
             let custom = if case .custom = value.colorPalette { true } else { false }
             rows.append(SettingsListRow(id: "settings.colors.custom", title: "自定义颜色", accessory: custom ? .checkmark : .none,
@@ -133,6 +133,7 @@ final class MusicCustomColorPickerController: UIColorPickerViewController, UICol
         Task { [self] in
             defer { committing = false }
             guard await store.selectFixedPalette(.custom(selected)) else {
+                store.endColorPreview()
                 presentPageAlert(title: "音乐偏好保存失败", message: store.persistenceError ?? "音乐偏好保存失败")
                 return
             }

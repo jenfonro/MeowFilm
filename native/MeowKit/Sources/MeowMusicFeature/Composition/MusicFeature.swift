@@ -72,7 +72,16 @@ public final class MusicFeature {
         await services.resolver.sourceConfigurationChanged()
         try await library.load()
         try await queue.refresh()
-        if modeChanged && queue.preferences.mode != .loop { await services.recommendations.setContinueEnabledForModeChange() }
+        if modeChanged, queue.preferences.mode != .loop {
+            let activeSessionID: UUID? =
+                (queue.fmPlayback?.continueEnabled == true ? queue.fmPlayback?.id : nil)
+                ?? (queue.similarMode.flatMap { $0.active && $0.continueEnabled ? $0.id : nil })
+                ?? (queue.queueRecommendations.flatMap { $0.active && $0.continueEnabled ? $0.id : nil })
+            if let sessionID = activeSessionID {
+                _ = try? await services.recommendations.setContinue(false, sessionID: sessionID)
+                try await queue.refresh()
+            }
+        }
         metadata.reloadPreferences()
     }
 

@@ -215,11 +215,16 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func selectHomeSource(_ platform: MusicPlatformID, ifRevision: Int) async throws -> MusicHomeSourceSelection {
-        let current = try await homeSourceSelection()
-        guard current.selected != platform else { return current }
-        let value = try await dataDatabase.transaction { [self] db in try applyHomeSelection(db, platform: platform, ifRevision: ifRevision) }
-        let invalidate = homeSourceInvalidation.withLock { $0 }
-        try await invalidate?()
+        let (value, changed) = try await dataDatabase.transaction { [self] db -> (MusicHomeSourceSelection, Bool) in
+            let existing = try readHomeSelection(db)
+            guard existing.revision == ifRevision else { throw MusicServiceError.staleRevision }
+            guard existing.selected != platform else { return (existing, false) }
+            return (try applyHomeSelection(db, platform: platform, ifRevision: ifRevision), true)
+        }
+        if changed {
+            let invalidate = homeSourceInvalidation.withLock { $0 }
+            try await invalidate?()
+        }
         return value
     }
 

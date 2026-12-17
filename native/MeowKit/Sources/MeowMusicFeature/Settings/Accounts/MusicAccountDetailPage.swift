@@ -32,6 +32,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private let membershipLabel = UILabel()
     private let expiryLabel = UILabel()
     private let validationLabel = UILabel()
+    private let syncStatusLabel = UILabel()
     let syncFavoritesSwitch = SettingsSwitch()
     let syncPlaylistsSwitch = SettingsSwitch()
     private let syncContainer = UIStackView()
@@ -46,6 +47,8 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var displayedBusy: Bool?
     private var displayedCanRefresh: Bool?
     private var displayedCanSync: Bool?
+    private var displayedCanResetSync: Bool?
+    private var localError: String?
 
     init(accounts: MusicAccountsViewModel, access: MusicAccountAccessStore, sync: MusicLibrarySyncViewModel,
          preferences: MusicPreferencesService, feedbackService: MusicFeedbackService, platform: MusicAccountPlatform,
@@ -105,6 +108,11 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             self?.actions.perform(.playlists($0))
         }
         addBodyView(syncContainer)
+        syncStatusLabel.font = .preferredFont(forTextStyle: .subheadline)
+        syncStatusLabel.adjustsFontForContentSizeCategory = true
+        syncStatusLabel.numberOfLines = 0
+        registerMutedLabel(syncStatusLabel)
+        addBodyView(syncStatusLabel)
         syncConfirmButton = button("继续同步", id: "confirmDestructiveSync", style: .primary) { [weak self] in
             self?.actions.confirmDestructiveSync()
         }
@@ -133,7 +141,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 if let account = self.summary?.account {
                     self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
                 }
-            } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+            } catch { self.localError = MusicServiceError.sanitized(error).localizedDescription; self.render() }
         }
     }
 
@@ -171,11 +179,14 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         access.snapshots[platform].map { MusicAccountSettingsSummary(account: $0.status) }
     }
     var canResetSync: Bool {
-        sync.state.phase == .blocked && (sync.state.hasUnresolvedFences || sync.state.issues.contains { $0.platform == platform })
+        sync.state.phase == .blocked && (sync.state.hasUnresolvedFences || sync.state.issues.contains {
+            ($0.platform == nil || $0.platform == platform) && ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code)
+        })
     }
     override func applyTheme() {
         super.applyTheme()
         moreButton.tintColor = UIColor(theme.settings.muted)
+        syncStatusLabel.textColor = UIColor(theme.settings.muted)
         validationLabel.textColor = UIColor(theme.settings.danger)
         avatar.backgroundColor = UIColor(theme.settings.input)
         if let membership = summary?.membership(at: Date()) {
@@ -188,7 +199,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     private func render() {
         guard isViewLoaded, let summary else { return }
-        setErrorMessage(accounts.error ?? sync.error)
+        setErrorMessage(accounts.error ?? sync.error ?? localError)
         let account = summary.account
         let membership = summary.membership(at: Date())
         nameLabel.text = summary.detail(at: Date()).name ?? platform.title
@@ -207,16 +218,24 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         syncConfirmButton.isEnabled = sync.canSync
         syncResetButton.isHidden = !canResetSync
         syncResetButton.isEnabled = canResetSync && !sync.busy
+        let syncIssue = sync.state.issues.first {
+            ($0.platform == nil || $0.platform == platform) && ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code)
+        }
+        let syncStatus = canResetSync ? (syncIssue?.title ?? sync.state.phase.title) :
+            ([.pulling, .pushing].contains(sync.state.phase) ? sync.state.phase.title : nil)
+        syncStatusLabel.text = syncStatus
+        syncStatusLabel.isHidden = syncStatus == nil
         refreshProfileButton.isEnabled = signedIn && !accounts.isBusy
         logoutButton.isEnabled = !accounts.isBusy
         let canRefresh = accounts.canRefreshSession(platform)
         if displayedAccount != account || displayedSync != selection || displayedBusy != sync.busy ||
-            displayedCanRefresh != canRefresh || displayedCanSync != sync.canSync {
+            displayedCanRefresh != canRefresh || displayedCanSync != sync.canSync || displayedCanResetSync != canResetSync {
             displayedAccount = account
             displayedSync = selection
             displayedBusy = sync.busy
             displayedCanRefresh = canRefresh
             displayedCanSync = sync.canSync
+            displayedCanResetSync = canResetSync
             moreButton.menu = buildMoreMenu(accounts: accounts, account: account, signedIn: signedIn)
         }
         applyTheme()
@@ -230,10 +249,11 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 do {
                     self.feedback = try await self.feedbackService.setPlaybackFeedback(platform: self.platform,
                         enabled: enabled, expectedRevision: feedback.revision)
+                    self.localError = nil
                     if let account = self.summary?.account {
                         self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
                     }
-                } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+                } catch { self.localError = MusicServiceError.sanitized(error).localizedDescription; self.render() }
             }
         }
         if platform == .kugou, enabled {
@@ -302,7 +322,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 let result = try await images.read(url)
                 guard let self, self.currentAvatarURL == url else { return }
                 self.avatar.image = result.0
-            } catch { self?.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+                self.localError = nil
+                self.render()
+            } catch { self?.localError = MusicServiceError.sanitized(error).localizedDescription; self?.render() }
         }
     }
     // MARK: - DebugDialogControllable

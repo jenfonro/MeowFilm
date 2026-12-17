@@ -60,7 +60,10 @@ public actor MusicLibrarySyncService {
         let saved = try automaticLibrarySyncPreferences()
         if saved.selections.isEmpty {
             for observer in events.values { observer.yield(.refreshed) }
-            return .init(preferences: saved, synchronization: Task { .success(try self.librarySyncState()) })
+            return .init(preferences: saved, synchronization: Task {
+                do { return .success(try self.librarySyncState()) }
+                catch { return .failure(MusicServiceError.sanitized(error)) }
+            })
         }
         let task = Task<Result<MusicLibrarySyncState, MusicServiceError>, Never> {
             do { return .success(try await self.synchronizeLibrary(.init(id: requestID, selections: saved.selections), authorization: authorization)) }
