@@ -328,19 +328,15 @@ public actor MusicPlaybackSessionService {
         for (id, value) in prepared where value.source.resolvedSelection.siteId == platform.rawValue && value.source.resolvedSelection.installationId.hasPrefix(provider) {
             discardSource(attemptID: id)
         }
-        if let attempt, attempt.selection.siteId == platform.rawValue, attempt.selection.installationId.hasPrefix(provider) { try cancel(attemptID: attempt.id) }
         try await officialAudio.revoke(platform: platform)
     }
     public func revoke(scriptInstallationID id: String) throws {
         for (attemptID, value) in prepared where value.source.resolvedSelection.installationId == id && value.file == nil {
             discardSource(attemptID: attemptID)
         }
-        if let active, active.source.resolvedSelection.installationId == id && active.file == nil {
-            try cancel(attemptID: active.source.attemptId)
-        }
-        if let attempt, attempt.selection.installationId == id, active?.source.attemptId != attempt.id {
-            try cancel(attemptID: attempt.id)
-        }
+    }
+    public func recordMeasuredDelivery(attemptID: String, delivery: MusicAudioDelivery) async {
+        if let value = active, value.source.attemptId == attemptID, value.source.resolvedSelection.installationId.hasPrefix("official:") { await officialAudio.updateMeasuredDelivery(value.source, delivery: delivery) } else if let value = prepared[attemptID], value.source.resolvedSelection.installationId.hasPrefix("official:") { await officialAudio.updateMeasuredDelivery(value.source, delivery: delivery) }
     }
     public func close() async throws {
         try cancel()

@@ -29,7 +29,7 @@ struct NativeMusicAudioCacheInspection: Sendable {
             }
             return (bitDepth ?? 16) > 16 || sampleRate > 48_000 ? "flac24bit" : "flac"
         }
-        guard requested.hasSuffix("k") else { throw NativeMusicAudioCacheFailure.miss }
+        guard bitrate > 0 else { throw NativeMusicAudioCacheFailure.miss }
         return bitrate >= 256_000 ? "320k" : bitrate >= 160_000 ? "192k" : "128k"
     }
 }
