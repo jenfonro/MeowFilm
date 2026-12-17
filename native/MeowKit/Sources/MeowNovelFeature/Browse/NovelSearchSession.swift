@@ -12,6 +12,7 @@ public struct NovelSearchSourceState: Equatable, Sendable {
 @MainActor
 public final class NovelSearchSession: ObservableObject {
     private static let mergeBatchThreshold = 4
+    private static let maxConcurrency = 6
 
     public let feature: NovelFeature
     @Published public private(set) var books: [NovelSearchBook] = []

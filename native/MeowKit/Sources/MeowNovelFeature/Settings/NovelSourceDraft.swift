@@ -26,11 +26,18 @@ struct NovelSourceDraft {
     private func object(_ value: RuntimeValue?) throws -> RuntimeObject {
         if case .object(let object) = value { return object }
         if let text = value?.string {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
             let decoded = try RuntimeJSON.decode(Data(text.utf8))
             guard case .object(let fields) = decoded else { throw NovelError.invalidResponse }
             return fields
         }
         return [:]
+    }
+    var hasChanges: Bool { !edits.isEmpty }
+    mutating func markSaved(definition: String) throws {
+        let value = try RuntimeJSON.decode(Data(definition.utf8))
+        guard case .object(let object) = value else { throw NovelError.invalidResponse }
+        base = object; edits.removeAll()
     }
     private func original(_ field: NovelSourceField) throws -> RuntimeValue? {
         let parts = field.parts

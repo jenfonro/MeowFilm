@@ -159,18 +159,21 @@ enum NovelLibraryRepository {
         try db.execute("DELETE FROM novel_books WHERE on_shelf=0")
     }
 
-    static func record(_ bookID: String, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> String {
+    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> String {
+        var resolvedID = incoming.id
+        let exists = try db.queryOne("SELECT 1 FROM novel_books WHERE book_id=?", [.text(resolvedID)]) { _ in true } ?? false
+        if !exists { resolvedID = try retain(incoming, shelf: false, db) }
         try db.upsert(
             "novel_progress",
             columns: ["book_id", "chapter_url", "chapter_title", "chapter_index", "block_index", "utf16_offset", "ratio", "read_at_ms"],
             values: [
-                .text(bookID), .text(anchor.chapterUrl), .text(anchor.chapterTitle),
+                .text(resolvedID), .text(anchor.chapterUrl), .text(anchor.chapterTitle),
                 .integer(anchor.chapterIndex), .integer(anchor.blockIndex),
                 .integer(anchor.utf16Offset), .real(anchor.ratio), .epochMillis(Date()),
             ],
             key: ["book_id"]
         )
-        return bookID
+        return resolvedID
     }
 
     private static func resolveConflicts(_ next: inout NovelBookStorageRecord, preserveProgress: Bool, _ db: SQLiteConnection) throws -> (anchor: NovelAnchor, readAt: Date)? {
