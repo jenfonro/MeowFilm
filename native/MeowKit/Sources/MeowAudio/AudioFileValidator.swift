@@ -15,6 +15,7 @@ public struct AudioFileValidator: AudioFileValidating, Sendable {
                 sourceSampleRate: info.sourceSampleRate,
                 sourceChannels: info.sourceChannels,
                 decodedSourceFrames: info.decodedSourceFrames
+                , codec: info.codec, lossless: info.lossless, bitDepth: info.bitDepth, bitrate: info.bitrate
             )
         } catch {
             try? await decoder.close()

@@ -1,4 +1,31 @@
 -- iOS-specific rebuildable caches: song palettes, audio URLs, audio file index, source discovery, and music home display snapshot.
+CREATE TABLE ios_music_account_details (
+    platform TEXT PRIMARY KEY NOT NULL,
+    account_scope TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    profile_fetched_at_ms INTEGER,
+    profile_expires_at_ms INTEGER,
+    profile_platform TEXT,
+    profile_user_id TEXT,
+    profile_display_name TEXT,
+    profile_avatar TEXT,
+    rights_vip INTEGER CHECK (rights_vip IS NULL OR rights_vip IN (0, 1)),
+    rights_tier TEXT,
+    rights_expires_at_ms INTEGER,
+    rights_checked_at_ms INTEGER,
+    rights_recheck_at_ms INTEGER,
+    rights_verification_deferred INTEGER CHECK (rights_verification_deferred IS NULL OR rights_verification_deferred IN (0, 1)),
+    rights_error_code TEXT,
+    rights_retry_at_ms INTEGER
+) STRICT;
+
+CREATE TABLE ios_music_account_audio_levels (
+    platform TEXT NOT NULL REFERENCES ios_music_account_details(platform) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    level TEXT NOT NULL,
+    PRIMARY KEY (platform, position)
+) STRICT;
+
 CREATE TABLE ios_music_song_palettes (
     song_key TEXT PRIMARY KEY NOT NULL,
     palette TEXT NOT NULL,
