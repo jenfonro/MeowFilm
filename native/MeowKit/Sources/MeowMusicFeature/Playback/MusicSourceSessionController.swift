@@ -13,10 +13,12 @@ public final class MusicSourceSessionController: ObservableObject {
         case quality(String)
         case candidate(String)
     }
+    @Published public private(set) var activeAudioDelivery: MusicAudioDelivery?
     @Published public private(set) var sources: [MusicResolvedSource] = []
     @Published public private(set) var isResolving = false
     @Published public private(set) var hasMore = true
     @Published public private(set) var lastError: String?
+    public func updateActiveAudioDelivery(_ delivery: MusicAudioDelivery?) { if activeAudioDelivery != delivery { activeAudioDelivery = delivery } }
     public var activeSelection: MusicPlaybackSelection? { playback?.activePlaybackSelection }
     public var activeAttemptPublisher: AnyPublisher<String?, Never> { playback?.$activeAttemptID.eraseToAnyPublisher() ?? Just(nil).eraseToAnyPublisher() }
     public private(set) var intent = Intent.automatic
@@ -122,9 +124,7 @@ public final class MusicSourceSessionController: ObservableObject {
                   selection === permission, playback.nativeAttempt == oldNative else { throw MusicServiceError.staleResult }
         }
         do {
-            oldMatch?.cancel()
             matching = nil
-            _ = await oldMatch?.result
             if case .success(let old)? = await oldPreparation?.result { old.cancel() }
             try check()
             let value = try await currentSession()
@@ -348,9 +348,7 @@ public final class MusicSourceSessionController: ObservableObject {
         selection?.revoke()
         selection = nil
         preparing?.cancel()
-        matching?.cancel()
         matching = nil
-        recovery?.cancel()
         pendingFailure = nil
         isResolving = false
     }
