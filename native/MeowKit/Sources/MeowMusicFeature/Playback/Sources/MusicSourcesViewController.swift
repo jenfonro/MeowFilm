@@ -28,7 +28,8 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     private var ownsInspection = false
     private var readError: String?
     private var dataSource: UITableViewDiffableDataSource<Int, String>!
-    private var rowProjection = IndexedDiffableProjection<Int, String, MusicResolvedSource>()
+    private struct Row { let source: MusicResolvedSource; let isCurrent: Bool }
+    private var rowProjection = IndexedDiffableProjection<Int, String, Row>()
 
     init(resolver: MusicSourceResolver, exclusions: MusicExclusionService,
          sourceSession: MusicSourceSessionController, queue: MusicQueueController,
@@ -62,7 +63,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
             guard let self, let source = self.rowProjection[id] else { return nil }
             let cell = table.dequeueReusableCell(withIdentifier: MusicSourceRowCell.reuseIdentifier,
                                                 for: path) as! MusicSourceRowCell
-            cell.configure(source: source, theme: self.theme)
+            cell.configure(source: source.source, isCurrent: source.isCurrent, theme: self.theme)
             return cell
         }
         table.translatesAutoresizingMaskIntoConstraints = false
@@ -82,13 +83,18 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
         ) { [weak self] in self?.loadMore() }])
         observeDistinct(queue.$queueState.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
+        observeDistinct(sourceSession.activeAttemptPublisher) { [weak self] _ in self?.render() }
         render()
     }
 
     override func pageDidBecomeActive() { startInspection() }
     override func pageDidBecomeVisible() { render() }
     override func pageDidBecomeInactive() {
-        closeInspection()
+        if ownsInspection, let session {
+            self.session = nil
+            ownsInspection = false
+            Task { await session.close() }
+        } else { closeInspection() }
     }
 
     private var admitted: Bool {
@@ -103,7 +109,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     private func reconcileAccess() {
         guard isPageActive, !admitted else { return }
         closeInspection()
-        dismissSelf(animated: true)
+        dismissSheet()
     }
 
     private func closeInspection() {
@@ -143,7 +149,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                     self.render()
                 }
             } catch {
-                guard self.admitted, !Task.isCancelled else { return }
+                guard self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled else { return }
                 self.readError = MusicServiceError.sanitized(error).localizedDescription
                 self.render()
             }
@@ -164,7 +170,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                 guard self.admitted, !Task.isCancelled else { return }
                 self.snapshot = value
             } catch {
-                if self.admitted { self.readError = MusicServiceError.sanitized(error).localizedDescription }
+                if self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.readError = MusicServiceError.sanitized(error).localizedDescription }
             }
         }
     }
@@ -174,13 +180,18 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
         guard admitted, canSelect, !changing, let session,
               let id = dataSource.itemIdentifier(for: indexPath) else { return }
         changing = true
-        runPageTask { [weak self] in
+        let host = noticeHost
+        Task { @MainActor [weak self, weak host] in
             guard let self else { return }
             defer { self.changing = false; self.render() }
             do {
                 try await self.sourceSession.choose(sourceID: id, from: session)
-                if self.admitted { self.dismissSelf(animated: true) }
-            } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+                if self.admitted { self.dismissSheet() }
+            } catch {
+                guard MusicServiceError.sanitized(error) != .cancelled else { return }
+                let message = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
+                if self.isPageActive { self.enqueueError(message) } else { host?.enqueueNotice(PageNoticeItem(key: "source-select-error", text: message, persistent: true)) }
+            }
         }
     }
 
@@ -200,7 +211,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                     try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
                     if self.canSelect { try await self.sourceSession.reject(source) }
                     else { try await session.reject(sourceKey: source.selection.sourceKey) }
-                } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+                } catch { if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) } }
             }
             finish(true)
         }
@@ -221,8 +232,10 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
 
     private func render() {
         guard dataSource != nil else { return }
-        let update = rowProjection.update(section: 0, items: snapshot?.sources ?? [], id: \.id,
-            isChanged: { $0.title != $1.title || $0.selection != $1.selection || $0.delivery != $1.delivery })
+        let current = sourceSession.activeSelection
+        let rows = (snapshot?.sources ?? []).map { Row(source: $0, isCurrent: $0.selection == current) }
+        let update = rowProjection.update(section: 0, items: rows, id: { $0.source.id },
+            isChanged: { $0.source.title != $1.source.title || $0.source.selection != $1.source.selection || $0.source.delivery != $1.source.delivery || $0.isCurrent != $1.isCurrent })
         dataSource.applyIfNeeded(update, animatingDifferences: false)
         more.isHidden = snapshot?.hasMore == false
         more.isEnabled = admitted && !loading && !changing
@@ -235,9 +248,8 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
         }
     }
 
-    isolated deinit {
-        if ownsInspection, let session { Task { await session.close() } }
-    }
+    private func dismissSheet() { dismissSelf(animated: true) }
+
 }
 
 @MainActor
@@ -278,13 +290,13 @@ private final class MusicSourceRowCell: UITableViewCell, PageThemeable {
         detailLabel.text = nil
     }
 
-    func configure(source: MusicResolvedSource, theme: PageTheme) {
+    func configure(source: MusicResolvedSource, isCurrent: Bool, theme: PageTheme) {
         let platform = MusicPlatformID(rawValue: source.selection.siteId)?.title ?? source.selection.siteId
         let quality = source.delivery.map { MusicQualityLabel.name($0.quality) }
             ?? "请求\(MusicQualityLabel.name(source.selection.quality)) · 实际音质未确认"
-        titleLabel.text = source.title
+        titleLabel.text = source.title + (isCurrent ? "  当前" : "")
         titleLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        detailLabel.text = platform + " · " + quality + "\n录音 " + source.selection.sourceKey
+        detailLabel.text = platform + " · " + quality
         detailLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
         applyTheme(theme)
     }
