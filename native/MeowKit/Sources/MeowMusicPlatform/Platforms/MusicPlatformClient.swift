@@ -64,7 +64,7 @@ public actor MusicPlatformClient {
         let payload = RuntimeValue.object(fields)
         let timeout: RuntimeCallTimeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard
         let task = Task { try await runtime.call(module: .musicPlatform, operation: "request", parameters: payload,
-            timeout: timeout, preservingAcceptedReceipt: Self.writes.contains(operation), onDispatch: { try authorize?() }) }
+            timeout: timeout, onDispatch: { try authorize?() }) }
         let id = UUID()
         work[id] = (platform, Self.writes.contains(operation), task)
         defer { work.removeValue(forKey: id) }

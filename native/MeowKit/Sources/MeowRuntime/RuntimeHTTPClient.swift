@@ -147,8 +147,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
         let read = RuntimeHTTPImageRead(provider: provider, state: state)
         let outgoing = request
-        let data: Data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
                 state.start(continuation: continuation) {
                     let transport = imageSession ?? session
                     let task = transport.dataTask(with: outgoing)
@@ -157,8 +156,6 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                     task.resume()
                 }
             }
-        } onCancel: { read.cancel() }
-        guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !isClosed else { throw RuntimeHTTPError.closed }
         if debugEnabled {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
@@ -174,7 +171,6 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
 
     public func call(module: RuntimeModule, operation: String,
                      parameters: RuntimeValue = .object([:]), timeout: RuntimeCallTimeout = .standard,
-                     preservingAcceptedReceipt: Bool = false,
                      onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
         guard !operation.isEmpty else {
             throw RuntimeHTTPError.invalidRequest
@@ -195,15 +191,13 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             let transport = try state.rulesClient { RuntimeHTTPClient(rulesFor: self) }
             let value = try await transport.request(method: "POST", path: path,
                                                     body: body, module: module, timeout: effectiveTimeout,
-                                                    preservingAcceptedReceipt: preservingAcceptedReceipt, onDispatch: onDispatch)
-            guard preservingAcceptedReceipt || !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
+                                                    onDispatch: onDispatch)
             guard !isClosed else { throw RuntimeHTTPError.closed }
             return value
         }
         return try await request(method: "POST", path: path,
                                  body: body, module: module,
                                  timeout: effectiveTimeout,
-                                 preservingAcceptedReceipt: preservingAcceptedReceipt,
                                  onDispatch: onDispatch)
     }
 
@@ -277,8 +271,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
 
     private func request(method: String, path: String, body: Data? = nil, raw: Bool = false,
                          module: RuntimeModule? = nil, timeout: TimeInterval? = nil,
-                         preservingAcceptedReceipt: Bool = false,
-                         onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
+                             onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !isClosed else { throw RuntimeHTTPError.closed }
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
@@ -306,19 +299,14 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let state = state
         let (data, response): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
+            (data, response) = try await withCheckedThrowingContinuation { continuation in
                     state.start(continuation: continuation) {
                         do { try onDispatch?() }
                         catch { continuation.resume(throwing: error); return }
                         let task = session.dataTask(with: outgoingRequest) { data, response, error in
                             let cancellation = owner.finish()
                             if state.isClosed { continuation.resume(throwing: RuntimeHTTPError.closed) }
-                            else if let cancellation,
-                                    !(preservingAcceptedReceipt && cancellation == .cancelled && error == nil &&
-                                      data != nil && response is HTTPURLResponse) {
-                                continuation.resume(throwing: cancellation)
-                            }
+                            else if let cancellation { continuation.resume(throwing: cancellation) }
                             else if let error {
                                 let code = (error as NSError).code
                                 if code == NSURLErrorTimedOut {
@@ -337,7 +325,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                         task.resume()
                     }
                 }
-            } onCancel: { owner.cancel() }
+            }
         } catch {
             if debugEnabled {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
@@ -351,7 +339,6 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         }
         // A successfully completed resource-acquisition response transfers a
         // lease to its owner. Late cancellation must not hide that receipt.
-        guard preservingAcceptedReceipt || !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !isClosed else { throw RuntimeHTTPError.closed }
         let result = Result { try Self.value(data: data, response: response, module: module) }
         if debugEnabled {
@@ -388,7 +375,6 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                  error: DebugErrorPayload(error: error, code: rejectionCode ?? String(describing: error)))
             }
         }
-        guard preservingAcceptedReceipt || !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !isClosed else { throw RuntimeHTTPError.closed }
         return try result.get()
     }
@@ -567,7 +553,6 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
     private var response: HTTPURLResponse?
     private var bytes = Data()
     private var failure: Error?
-    private var cancelled = false
     private var timer: DispatchWorkItem?
     init(provider: RuntimeModule, state: RuntimeHTTPState) {
         self.provider = provider; self.state = state
@@ -590,10 +575,6 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         lock.unlock()
         task?.cancel()
     }
-    func cancel() {
-        lock.lock(); cancelled = true; let task = task; lock.unlock()
-        task?.cancel()
-    }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         lock.lock()
@@ -606,13 +587,13 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
                 failure = RuntimeHTTPError.invalidResponse
             }
         } else { failure = RuntimeHTTPError.invalidResponse }
-        let allow = failure == nil && !cancelled
+        let allow = failure == nil
         lock.unlock()
         completionHandler(allow ? .allow : .cancel)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
-        guard !cancelled, failure == nil else { lock.unlock(); return }
+        guard failure == nil else { lock.unlock(); return }
         bytes.append(data)
         lock.unlock()
     }
@@ -622,8 +603,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         self.continuation = nil; self.task = nil
         timer?.cancel(); timer = nil
         let result: Result<Data, Error>
-        if cancelled { result = .failure(RuntimeHTTPError.cancelled) }
-        else if let failure { result = .failure(failure) }
+        if let failure { result = .failure(failure) }
         else if let error {
             let code = (error as NSError).code
             if code == NSURLErrorTimedOut {

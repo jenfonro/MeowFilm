@@ -75,9 +75,8 @@ final class MeowfilmNetworkAccessMonitor {
         stopped = true
         onStateUpdated = nil
         cellularData.cellularDataRestrictionDidUpdateNotifier = nil
-        probeTask?.cancel()
         probeTask = nil
-        probeSession?.invalidateAndCancel()
+        probeSession?.finishTasksAndInvalidate()
         probeSession = nil
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -209,9 +208,8 @@ final class MeowfilmNetworkAccessMonitor {
                 if let self {
                     self.onStateUpdated = nil
                     self.activeWaitCancel = nil
-                    self.probeTask?.cancel()
                     self.probeTask = nil
-                    self.probeSession?.invalidateAndCancel()
+                    self.probeSession?.finishTasksAndInvalidate()
                     self.probeSession = nil
                 }
                 continuation.resume()
