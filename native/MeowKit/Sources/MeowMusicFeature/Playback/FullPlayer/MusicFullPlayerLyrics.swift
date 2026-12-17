@@ -67,6 +67,7 @@ extension MusicFullPlayerView {
         }
         lyricHeights.removeAll()
         lyricsPositioned = false
+        cancelLyricAutoReturn()
         applyingLyrics = true
         followedLine = nil
         lyricDataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self] in

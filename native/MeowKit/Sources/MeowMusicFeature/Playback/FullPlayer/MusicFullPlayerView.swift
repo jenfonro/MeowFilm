@@ -477,6 +477,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             if displayedFence?.occurrence != presentation.fence.occurrence { lyricsPositioned = false }
             centerAfterSeekSample = false
             displayedFence = presentation.fence
+            cancelLyricAutoReturn()
             lyricSelection.cancel()
             followedLine = nil
             updateLyricClock()
