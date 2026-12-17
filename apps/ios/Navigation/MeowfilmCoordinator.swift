@@ -520,19 +520,19 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     private func activateFilmPage(_ page: UIViewController) {
         let previous = filmNavigation
-        previous?.cancel()
         let model = (page as? any FilmPlaybackPage)?.filmPlaybackModel
         filmNavigation = Task { [weak self, weak page] in
+            guard let self else { return }
             await previous?.value
-            guard let self, !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.navigation.topViewController === page else { return }
             do {
                 if let model {
                     try await self.assembly.activateFilm(model)
-                    try Task.checkCancellation()
+                    guard !Task.isCancelled, self.navigation.topViewController === page else { return }
                     await model.open()?.value
                 } else {
                     try await self.assembly.leaveFilm()
-                    try Task.checkCancellation()
+                    guard !Task.isCancelled, self.navigation.topViewController === page else { return }
                 }
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled else { return }
@@ -569,7 +569,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private func install(_ model: MusicFeature) {
         guard main == nil, !model.playback.isClosed else { return }
         let appearance = assembly.appearance
-        let filmHome = FilmHomeModel(sources: assembly.filmSources)
+        guard let filmHome = assembly.filmHome else { return }
         let factories: [@MainActor () -> UIViewController] = [
             { [weak self] in
                 guard let self else { return UIViewController() }

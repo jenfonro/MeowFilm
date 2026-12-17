@@ -108,8 +108,10 @@ public final class FilmHistoryModel: ObservableObject {
         error = nil
     }
 
-    public func close() {
+    public func close() async {
         closed = true
+        await activeTask?.value
+        activeTask = nil
     }
 
     private static func parsePage(_ raw: RuntimeValue) throws -> (items: [FilmItem], cursor: RuntimeObject?) {
