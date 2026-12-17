@@ -4,7 +4,7 @@
 
 ## 会话与公共入口
 
-`apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。关闭时先排空 HTTP 请求，再按三段逆序关闭模块：Stage 1 为 `film`／`music-platform`，Stage 2 为 `music`／`cat`／`source`，Stage 3 为 `pan`／`tmdb`／`douban`／`netease`。
+`apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),rebind(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。关闭时先排空 HTTP 请求，再按三段逆序关闭模块：Stage 1 为 `film`／`music-platform`，Stage 2 为 `music`／`cat`／`source`，Stage 3 为 `pan`／`tmdb`／`douban`／`netease`。
 
 监听系统分配的回环端口，返回的 `baseUrl` 使用本机 `http://127.0.0.1:<port>`。普通请求无需启动密钥、session 或认证头，服务端不按域名、Host 或 Origin 拒绝请求。
 
@@ -36,7 +36,7 @@
 
 ## 启动控制通道
 
-App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,debug?}` 与单行就绪结果 `{protocol:"runtime.http.v1",baseUrl}`，各行均以 `\n` 结束；通道不承载设置读取或凭据写回。Windows 每轮宿主生命周期启动独立 `node.exe` 与经过 PID 核对的 Named Pipe，单行配置入、单行就绪出，之后额外字节视为协议违规，EOF 排空退出。iOS 因进程内 `node_start` 仅单次初始化，在唯一持久 socketpair 上按序承载单活跃会话，单行配置入、单行就绪出，同进程重置或退出时经显式 `{op:"close",sessionId}` 帧等待该会话与 `storageHost` 物理排空确认 `{protocol:"runtime.http.v1",closed:true,sessionId}` 后再擦除或重建；iOS 启动描述符自 `node_start` 起由 Node 独占关闭，会话关闭期间监督通道保持存活。
+App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,debug?}` 与单行就绪结果 `{protocol:"runtime.http.v1",baseUrl}`，各行均以 `\n` 结束；通道不承载设置读取或凭据写回。Windows 每轮宿主生命周期启动独立 `node.exe` 与经过 PID 核对的 Named Pipe，单行配置入、单行就绪出，之后额外字节视为协议违规，EOF 排空退出。iOS 因进程内 `node_start` 仅单次初始化，在唯一持久 AF_UNIX 监督通道上按序承载单活跃会话；支持 `{op:"rebind",sessionId}` 原地端口 rebind，单会话失效时重建会话，单行配置入、单行就绪出，同进程重置或退出时经显式 `{op:"close",sessionId}` 帧等待该会话与 `storageHost` 物理排空确认 `{protocol:"runtime.http.v1",closed:true,sessionId}` 后再擦除或重建；iOS 启动描述符自 `node_start` 起由 Node 独占关闭，会话关闭期间监督通道保持存活。
 
 收到就绪行后还须完成 `GET /v1/describe` 的 `runtime.http.v1` 与九个内置模块 id／version／contract 核对，才发布可用连接。双端冷启动等待首次尝试结算；数据库正常而运行器失败时仍进入主界面，以非阻塞通知报告，保留离线资源与显式恢复入口。
 
@@ -135,4 +135,4 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 通用 handler 抛出的未知值（包括 `null`／`undefined`）返回 `INVALID_RESPONSE`；错误响应本身写入失败则关闭该交换，不等待未发送的响应。正常响应背压仍由原请求持有至完成或连接关闭。
 
-客户端严格检查响应 contract、请求 ID、信封和允许的 code；截断/断连为 CLOSED，坏响应为 INVALID_RESPONSE，无重试或降级。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)。
+客户端严格检查响应 contract、请求 ID、信封和允许的 code；显式 close 或服务端返回 CLOSED 映射为 `.closed`；传输层断连／连接失败映射为 `.connectionFailed(code)`；启动器失败映射为 `RuntimeLaunchError`，坏响应为 INVALID_RESPONSE，无重试或降级。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)。

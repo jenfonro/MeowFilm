@@ -13,8 +13,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     public var onPresent: ((MusicPlaybackDestination) -> Void)?
     public var onMore: (() -> Void)?
     public var onSources: (() -> Void)?
-    public var onPrepareSizeChange: (() -> Void)?
-    public var onSizeChanged: (() -> Void)?
+    public var onPrepareDockLayoutChange: (() -> Void)?
     public var onDockLayoutChange: (() -> Void)?
     public var dockView: UIView { self }
     public var isDockVisible: Bool { !isHidden }
@@ -130,6 +129,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     public var dockHeight: CGFloat {
         CGFloat(form == .card ? controls.miniLayout.expandedHeight : controls.miniLayout.compactHeight)
     }
+    public var compactDockHeight: CGFloat { CGFloat(controls.miniLayout.compactHeight) }
 
     public func collapseDockIfExpanded() { collapse() }
 
@@ -324,6 +324,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         cardBackground.frame = bounds
         artworkHost.frame = bounds
         controls.frame = bounds
+        controls.layoutIfNeeded()
         layer.cornerRadius = form == .compact ? bounds.height / 2 : 24
         cardBackground.layer.cornerRadius = layer.cornerRadius
         artworkHost.layer.cornerRadius = layer.cornerRadius
@@ -346,8 +347,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         cancelTitleSwipe()
         let interrupted = morphAnimator != nil
         if !interrupted {
-            onPrepareSizeChange?()
-            onDockLayoutChange?()
+            onPrepareDockLayoutChange?()
         }
         let shadow = layer.presentation()?.shadowPath ?? layer.shadowPath
         interruptDockMorph()
@@ -367,9 +367,9 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
                 button.accessibilityElementsHidden = !visible
             }
             self.cardBackground.alpha = target == .card ? 1 : 0
-            self.onSizeChanged?()
             self.onDockLayoutChange?()
             self.setNeedsLayout()
+            self.layoutIfNeeded()
             if duration > 0, let shadow {
                 let animation = CABasicAnimation(keyPath: "shadowPath")
                 animation.fromValue = shadow

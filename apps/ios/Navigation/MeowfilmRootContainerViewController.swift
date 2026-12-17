@@ -91,10 +91,15 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         loadViewIfNeeded()
         let dock = MeowfilmDockView(surface: surface)
         dock.onSelectPage = { [weak self] page in self?.onSelectPage?(page) }
+        dock.onPrepareDockLayout = { [weak self] in
+            guard let self, self.isViewLoaded, self.view.window != nil else { return }
+            self.view.layoutIfNeeded()
+        }
         dock.onDockHeightChanged = { [weak self] in
             guard let self, self.isViewLoaded else { return }
             self.updateNavigationBottomInset()
             self.view.setNeedsLayout()
+            if self.view.window != nil { self.view.layoutIfNeeded() }
         }
         dock.accessibilityIdentifier = "app.dock"
         view.addSubview(dock)
@@ -204,6 +209,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
             transition.animate(alongsideTransition: { [weak self] _ in
                 self?.updateBottomBackdrop()
                 self?.view.setNeedsLayout()
+                self?.view.layoutIfNeeded()
             })
         } else {
             updateBottomBackdrop()
