@@ -150,9 +150,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         commitScrollAnchor()
         session.suspend(); stopClock(); cancelImages(clearLoaded: true)
         cancelObservationTask(key: "backdropDecode")
-        closing = Task { [session, tasks = Array(runningImages.values)] in
-            for task in tasks { await task.value }; await session.close()
-        }
+        closing = Task { [session] in await session.leave() }
     }
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
         !animating && (settings.mode == .scroll || currentPage == 0)

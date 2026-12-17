@@ -89,12 +89,8 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
             guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { throw NovelError.invalidRule(["网络地址无效"]) }
             let config = URLSessionConfiguration.ephemeral; config.httpCookieStorage = nil
             let session = URLSession(configuration: config)
-            defer { session.invalidateAndCancel() }
-            let (data, response) = try await withTaskCancellationHandler {
-                try await session.data(from: url)
-            } onCancel: {
-                session.invalidateAndCancel()
-            }
+            defer { session.finishTasksAndInvalidate() }
+            let (data, response) = try await session.data(from: url)
             guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode), let text = String(data: data, encoding: .utf8) else { throw NovelError.invalidResponse }
             preview = try await Task.detached(priority: .userInitiated) { try Self.parse(text) }.value
         }, completed: { [weak self] in self?.showPreview(preview.rules, failures: preview.failures) })

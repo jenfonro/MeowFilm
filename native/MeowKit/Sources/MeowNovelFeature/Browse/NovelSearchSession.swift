@@ -21,9 +21,14 @@ public final class NovelSearchSession: ObservableObject {
     @Published public var error: String?
     public private(set) var query = ""
     private var raw: [NovelBook] = []
-    private var task: Task<Void, Never>?
-    private var mergeTask: Task<Void, Never>?
-    private var mergingInFlight = false
+    private var activeWaveID: UUID?
+    private var waveKeyword = ""
+    private var pendingSources: [NovelSource] = []
+    private var nextIndex = 0
+    private var inFlight = 0
+    private var mergeDebounceTask: Task<Void, Never>?
+    private var activeMergeID: UUID?
+    private var finishingWaveID: UUID?
     private var mergeDirty = false
     private var mergePendingSources = 0
     private var running: [UUID: Task<Void, Never>] = [:]
@@ -78,139 +83,94 @@ public final class NovelSearchSession: ObservableObject {
             if case .exhausted = state.status { return false }; return true
         }
         guard !requested.isEmpty else { return }
-        let taskID = UUID(), client = feature.sourcesClient, keyword = query
+        let taskID = UUID()
+        activeWaveID = taskID; waveKeyword = query; pendingSources = requested.map(\.source); nextIndex = 0; inFlight = 0
         loading = true
         DebugRuntime.log(.search, sub: "novel", event: "wave.start", level: .info, data: .object([
-            "query": .string(keyword),
+            "query": .string(waveKeyword),
             "sourceCount": .int(requested.count),
             "matchingBook": .bool(matchingBook != nil)
         ]))
-        task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                running[taskID] = nil
-                if !Task.isCancelled { loading = false }
-            }
-            var nextIndex = 0
-            var inFlight = 0
-            await withTaskGroup(of: (String, Int, Result<[NovelBook], Error>).self) { group in
-                while true {
-                    while nextIndex < requested.count, inFlight < Self.maxConcurrency,
-                          !closed, !Task.isCancelled {
-                        let candidate = requested[nextIndex]
-                        nextIndex += 1
-                        guard let stateIndex = states.firstIndex(where: { $0.source.id == candidate.source.id }) else { continue }
-                        guard feature.accepts(states[stateIndex].source) else {
-                            states[stateIndex].status = .cancelled
-                            continue
-                        }
-                        states[stateIndex].status = .loading
-                        let source = states[stateIndex].source
-                        let nextPage = states[stateIndex].page + 1
-                        inFlight += 1
-                        group.addTask {
-                            do { return (source.id, nextPage, .success(try await client.search(source, keyword: keyword, page: nextPage))) }
-                            catch { return (source.id, nextPage, .failure(error)) }
-                        }
-                    }
-                    guard inFlight > 0 else { break }
-                    guard let (id, page, result) = await group.next() else { break }
-                    inFlight -= 1
-                    guard !closed, !Task.isCancelled,
-                          let index = states.firstIndex(where: { $0.source.id == id }) else { continue }
-                    if !feature.accepts(states[index].source) {
-                        states[index].status = .cancelled
-                    } else {
-                        switch result {
-                        case .success(let incoming):
-                            var existing = Set(raw.map { $0.installationId + "\n" + $0.bookUrl })
-                            let added = incoming.filter { existing.insert($0.installationId + "\n" + $0.bookUrl).inserted }
-                            raw.append(contentsOf: added)
-                            states[index].page = page
-                            states[index].status = added.isEmpty ? .exhausted : .loaded
-                            DebugRuntime.log(.search, sub: "novel", event: "source.done", level: .debug, data: .object([
-                                "sourceId": .string(id),
-                                "page": .int(page),
-                                "incomingCount": .int(incoming.count),
-                                "addedCount": .int(added.count),
-                                "exhausted": .bool(added.isEmpty)
-                            ]))
-                            if !added.isEmpty {
-                                mergeDirty = true
-                                mergePendingSources += 1
-                                scheduleMerge(immediate: mergePendingSources >= Self.mergeBatchThreshold)
-                            }
-                        case .failure(let failure):
-                            states[index].status = .failed(failure.localizedDescription)
-                            DebugRuntime.logError(.search, sub: "novel", event: "source.error", error: failure, data: .object([
-                                "sourceId": .string(id),
-                                "page": .int(page)
-                            ]), level: .warn)
-                        }
+        dispatchNextSources(for: taskID)
+    }
+    private func dispatchNextSources(for waveID: UUID) {
+        while !closed, activeWaveID == waveID, nextIndex < pendingSources.count, inFlight < Self.maxConcurrency {
+            let candidate = pendingSources[nextIndex]; nextIndex += 1
+            guard let stateIndex = states.firstIndex(where: { $0.source.id == candidate.id }) else { continue }
+            guard feature.accepts(states[stateIndex].source) else { states[stateIndex].status = .cancelled; continue }
+            states[stateIndex].status = .loading
+            let source = states[stateIndex].source, page = states[stateIndex].page + 1
+            let keyword = waveKeyword, client = feature.sourcesClient, requestID = UUID()
+            inFlight += 1
+            let request = Task { [weak self] in
+                let result: Result<[NovelBook], Error>
+                do { result = .success(try await client.search(source, keyword: keyword, page: page)) }
+                catch { result = .failure(error) }
+                guard let self else { return }
+                running[requestID] = nil
+                guard !closed, activeWaveID == waveID else { return }
+                inFlight -= 1
+                guard let index = states.firstIndex(where: { $0.source.id == source.id }) else { dispatchNextSources(for: waveID); return }
+                if !feature.accepts(states[index].source) { states[index].status = .cancelled }
+                else {
+                    switch result {
+                    case .success(let incoming):
+                        var existing = Set(raw.map { $0.installationId + "\n" + $0.bookUrl })
+                        let added = incoming.filter { existing.insert($0.installationId + "\n" + $0.bookUrl).inserted }
+                        raw.append(contentsOf: added); states[index].page = page; states[index].status = added.isEmpty ? .exhausted : .loaded
+                        if !added.isEmpty { mergeDirty = true; mergePendingSources += 1; scheduleMerge(immediate: mergePendingSources >= Self.mergeBatchThreshold) }
+                    case .failure(let failure): states[index].status = .failed(failure.localizedDescription)
                     }
                 }
+                dispatchNextSources(for: waveID)
             }
-            if !closed, !Task.isCancelled {
-                if let pendingMerge = mergeTask {
-                    await pendingMerge.value
-                }
-                if mergeDirty, !closed, !Task.isCancelled {
-                    await flushMerge()
-                }
-                let failedCount = states.reduce(0) { count, item in
-                    if case .failed = item.status { return count + 1 }
-                    return count
-                }
-                let exhaustedCount = states.reduce(0) { count, item in
-                    if case .exhausted = item.status { return count + 1 }
-                    return count
-                }
-                DebugRuntime.log(.search, sub: "novel", event: "wave.end", level: .info, data: .object([
-                    "query": .string(keyword),
-                    "rawCount": .int(raw.count),
-                    "booksCount": .int(books.count),
-                    "failedCount": .int(failedCount),
-                    "exhaustedCount": .int(exhaustedCount)
-                ]))
-            }
+            running[requestID] = request
         }
-        running[taskID] = task
+        if inFlight == 0, nextIndex >= pendingSources.count, finishingWaveID != waveID {
+            finishingWaveID = waveID
+            Task { await finishWave(waveID) }
+        }
+    }
+    private func finishWave(_ waveID: UUID) async {
+        guard !closed, activeWaveID == waveID else { return }
+        mergeDebounceTask?.cancel(); mergeDebounceTask = nil
+        if let mergeID = activeMergeID, let mergeTask = running[mergeID] { await mergeTask.value }
+        if mergeDirty, !closed, activeWaveID == waveID { await flushMerge(for: waveID) }
+        guard !closed, activeWaveID == waveID else { return }
+        let failed = states.filter { if case .failed = $0.status { return true }; return false }.count
+        let exhausted = states.filter { $0.status == .exhausted }.count
+        DebugRuntime.log(.search, sub: "novel", event: "wave.end", level: .info, data: .object(["query": .string(waveKeyword), "rawCount": .int(raw.count), "booksCount": .int(books.count), "failedCount": .int(failed), "exhaustedCount": .int(exhausted)]))
+        activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false
     }
     private func scheduleMerge(immediate: Bool) {
-        if let current = mergeTask {
-            if immediate, !mergingInFlight {
-                current.cancel()
-                mergeTask = nil
-            } else {
-                return
+        guard activeMergeID == nil, let waveID = activeWaveID else { return }
+        mergeDebounceTask?.cancel()
+        if immediate {
+            mergeDebounceTask = nil
+            startMerge(for: waveID)
+        } else {
+            mergeDebounceTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !closed, activeWaveID == waveID else { return }
+                mergeDebounceTask = nil
+                startMerge(for: waveID)
             }
         }
-        let mergeID = UUID()
+    }
+    private func startMerge(for waveID: UUID) {
+        guard activeMergeID == nil else { return }
+        let mergeID = UUID(); activeMergeID = mergeID
         let next = Task { [weak self] in
             guard let self else { return }
-            defer {
-                running[mergeID] = nil
-                if !Task.isCancelled {
-                    mergeTask = nil
-                }
-            }
-            if !immediate { try? await Task.sleep(for: .milliseconds(100)) }
-            guard !Task.isCancelled else { return }
-            await flushMerge()
+            await flushMerge(for: waveID)
+            running[mergeID] = nil
+            if activeMergeID == mergeID { activeMergeID = nil }
+            if !closed, activeWaveID == waveID, mergeDirty { scheduleMerge(immediate: false) }
         }
-        mergeTask = next
         running[mergeID] = next
     }
-    private func flushMerge() async {
-        guard !mergingInFlight else { return }
-        mergingInFlight = true
-        defer {
-            mergingInFlight = false
-            if !closed && mergeDirty && mergeTask == nil {
-                scheduleMerge(immediate: false)
-            }
-        }
-        while mergeDirty, !closed, !Task.isCancelled {
+    private func flushMerge(for waveID: UUID) async {
+        while mergeDirty, !closed, activeWaveID == waveID {
             mergeDirty = false
             mergePendingSources = 0
             let snapshot = raw
@@ -220,7 +180,7 @@ public final class NovelSearchSession: ObservableObject {
                 if let matchingBook {
                     merged = try await feature.rules.sourceCandidates(merged, for: matchingBook)
                 }
-                guard !closed, !Task.isCancelled else { return }
+                guard !closed, activeWaveID == waveID else { return }
                 books = merged
                 DebugRuntime.log(.search, sub: "novel", event: "merge.flush", level: .debug, data: .object([
                     "rawCount": .int(snapshot.count),
@@ -228,7 +188,7 @@ public final class NovelSearchSession: ObservableObject {
                     "matchingBook": .bool(matchingBook != nil)
                 ]))
             } catch {
-                if !Task.isCancelled, !(error is CancellationError), !closed {
+                if !closed, activeWaveID == waveID {
                     self.error = error.localizedDescription
                 }
                 return
@@ -237,10 +197,9 @@ public final class NovelSearchSession: ObservableObject {
     }
     public func cancel() {
         feature.web.suspend()
-        loading = false; active = false
+        activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; active = false
         mergeDirty = false; mergePendingSources = 0
-        mergeTask?.cancel(); mergeTask = nil
-        task?.cancel(); task = nil
+        mergeDebounceTask?.cancel(); mergeDebounceTask = nil
         for index in states.indices { if states[index].status == .loading { states[index].status = .cancelled } }
     }
     public func close() async {
