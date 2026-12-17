@@ -23,6 +23,10 @@ final class NovelSourceEditor: SettingsFormViewController {
         super.init(themeProvider: themeProvider); pageTitle = "编辑\(`protocol`.title)"
     }
     override var formHeader: UIView? { panel }
+    override func requestsBackConfirmationForNavigationPop() -> Bool { draft.hasChanges }
+    override func requestBackConfirmationForNavigationPop() {
+        presentPageConfirmation(title: "放弃未保存的修改？", confirmTitle: "放弃", cancelTitle: "继续编辑", destructive: true) { [weak self] in self?.navigationController?.popViewController(animated: true) }
+    }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.source.editor"
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside); saveButton.accessibilityIdentifier = "novel.source.save"

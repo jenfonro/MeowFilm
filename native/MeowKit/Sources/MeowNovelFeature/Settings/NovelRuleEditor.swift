@@ -9,7 +9,13 @@ final class NovelRuleEditor: SettingsFormViewController {
     private var rule: NovelRule
     private let feature: NovelFeature
     private var timeout: String
-    init(rule: NovelRule, feature: NovelFeature, themeProvider: any PageThemeProviding) { self.rule = rule; self.feature = feature; timeout = String(rule.timeoutMillisecond); super.init(themeProvider: themeProvider); pageTitle = "替换规则编辑" }
+    private var savedRule: NovelRule
+    private var savedTimeout: String
+    init(rule: NovelRule, feature: NovelFeature, themeProvider: any PageThemeProviding) { self.rule = rule; savedRule = rule; self.feature = feature; timeout = String(rule.timeoutMillisecond); savedTimeout = String(rule.timeoutMillisecond); super.init(themeProvider: themeProvider); pageTitle = "替换规则编辑" }
+    override func requestsBackConfirmationForNavigationPop() -> Bool { rule != savedRule || timeout != savedTimeout }
+    override func requestBackConfirmationForNavigationPop() {
+        presentPageConfirmation(title: "放弃未保存的修改？", confirmTitle: "放弃", cancelTitle: "继续编辑", destructive: true) { [weak self] in self?.navigationController?.popViewController(animated: true) }
+    }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.rule.editor"
         let save = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"
@@ -49,6 +55,7 @@ final class NovelRuleEditor: SettingsFormViewController {
                 var next = feature.local.rules
                 if let index = next.firstIndex(where: { $0.id == rule.id }) { next[index] = rule } else { next.append(rule) }
                 try await feature.saveRules(next)
+                self.savedRule = rule; self.savedTimeout = String(rule.timeoutMillisecond)
                 navigationController?.popViewController(animated: true)
             }
         } catch { enqueueError(error.localizedDescription) }

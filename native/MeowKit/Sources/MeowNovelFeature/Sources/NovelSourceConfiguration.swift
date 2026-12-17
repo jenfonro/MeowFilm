@@ -44,10 +44,11 @@ public actor NovelSourceConfiguration {
             }
         }
     }
-    public func definition(_ source: NovelSource) async throws -> (source: NovelSource, definition: String) {
+    public func definition(_ source: NovelSource, includeCustomOrder: Bool = false) async throws -> (source: NovelSource, definition: String) {
         try await database.snapshot { db in
             try Self.require(source, db)
-            return (source, try Self.definition(source, db))
+            let row = try Self.list(db).first { $0.id == source.id }!
+            return (row, try Self.definition(row, db, includeCustomOrder: includeCustomOrder))
         }
     }
     public func exportAllDefinitions() async throws -> [ExportedNovelSourceItem] {
@@ -148,7 +149,7 @@ public actor NovelSourceConfiguration {
     public func export(_ sources: [NovelSource]) async throws -> String {
         var values: [RuntimeValue] = []
         for source in sources {
-            let item = try await definition(source)
+            let item = try await definition(source, includeCustomOrder: true)
             values.append(try RuntimeJSON.decode(Data(item.definition.utf8)))
         }
         return String(decoding: try RuntimeJSON.encode(.array(values)), as: UTF8.self)
@@ -294,9 +295,9 @@ public actor NovelSourceConfiguration {
         .init(installationId: source.id, revision: source.revision, name: source.name, sourceUrl: source.sourceUrl, group: source.group,
             order: source.order, enabled: source.enabled, enabledExplore: source.enabledExplore, protocolName: source.protocol, definition: definition)
     }
-    private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "weight", "lastUpdateTime", "respondTime"]
+    private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "login", "html", "weight", "lastUpdateTime", "respondTime"]
     private static func hints(_ source: NovelSource, value: RuntimeValue) -> NovelSource {
-        let values = RuntimeObject(uniqueKeysWithValues: (hintKeys + ["login", "html"]).map { key in
+        let values = RuntimeObject(uniqueKeysWithValues: hintKeys.map { key in
             (key, key == "ruleContent.payAction" ? value["ruleContent"]["payAction"] : value[key])
         })
         return hints(source, values: values)
@@ -324,7 +325,15 @@ public actor NovelSourceConfiguration {
         source.hasExplore = source.protocol == "qysg" || has("exploreUrl")
         source.weight = metric("weight"); source.lastUpdateTime = metric("lastUpdateTime"); source.respondTime = metric("respondTime")
         return source
-        func truthy(_ key: String) -> Bool { if case .bool(let v) = values[key] { return v }; return has(key) }
+        func truthy(_ key: String) -> Bool {
+            switch values[key] {
+            case .bool(let value): return value
+            case .number(let value): return value != 0
+            case .exactNumber(let value): return Double(value.literal) != 0
+            case .string(let value): return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: return false
+            }
+        }
         func hasQysgLoginScript(_ value: RuntimeValue?) -> Bool { guard case .string(let html) = value else { return false }; return html.range(of: "login", options: [.caseInsensitive]) != nil }
     }
     private static func hintValues(_ id: String, _ db: SQLiteConnection) throws -> RuntimeObject {
@@ -423,7 +432,7 @@ extension NovelSourceConfiguration {
     }
     static func definition(_ source: NovelSource, _ db: SQLiteConnection, includeCustomOrder: Bool = false) throws -> String {
         do {
-            let rows = try db.query("SELECT \(SQLiteValueTree.selectColumns) FROM novel_source_definition_nodes WHERE installation_id=? ORDER BY node_id", [.text(id)]) {
+            let rows = try db.query("SELECT \(SQLiteValueTree.selectColumns) FROM novel_source_definition_nodes WHERE installation_id=? ORDER BY node_id", [.text(source.id)]) {
                 try SQLiteValueTree.readNodeRow($0)
             }
             let value = try RuntimeValue(storageTree: SQLiteValueTree.decode(rows))
