@@ -1,6 +1,7 @@
 #if os(iOS)
 import Combine
 import UIKit
+import MeowContracts
 import MeowDebug
 import MeowUI
 
@@ -73,7 +74,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
 
     public override func didRequestRefresh() {
         clearErrorSource("film.history")
-        if history.isLoading { collection.refreshControl?.endRefreshing(); return }
+        if history.isLoading { render(); return }
         history.reload()
     }
 
@@ -241,7 +242,7 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
     public override func didRequestRefresh() {
         if sectionKind == .history {
             clearErrorSource("film.history.category")
-            if history.isLoading { endRefreshing(); return }
+            if history.isLoading { render(); return }
             history.reload()
         } else {
             render()
@@ -253,10 +254,6 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
             clearErrorSource("film.history.category")
             history.loadMore()
         }
-    }
-
-    private func endRefreshing() {
-        (viewIfLoaded as? UIScrollView)?.refreshControl?.endRefreshing()
     }
 
     private func requestClearHistory() {

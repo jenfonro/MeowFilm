@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import UniformTypeIdentifiers
+import MeowContracts
 import MeowUI
 import Foundation
 import MeowStorage
