@@ -113,11 +113,12 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
             }
         ) { [weak self, service] in
             for key in keys {
-                if detectionStopRequested { return }
+                if self?.detectionStopRequested == true { return }
                 try Task.checkCancellation()
                 _ = try await service.detect(key)
                 completedCount += 1
                 guard let self, !Task.isCancelled else { return }
+                guard self.detectionStopRequested != true else { return }
                 self.detectingKeys.remove(key)
                 self.render()
             }
@@ -127,7 +128,6 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
     private func cancelDetection() {
         let wasDetecting = detecting || !detectingKeys.isEmpty
         detectionStopRequested = true
-        cancelObservationTask(key: "detect")
         detecting = false
         detectingKeys = []
         if wasDetecting, isViewLoaded { render() }
