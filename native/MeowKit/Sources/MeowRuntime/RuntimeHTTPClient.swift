@@ -324,7 +324,6 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                         owner.install(task, timeout: deadline)
                         task.resume()
                     }
-                }
             }
         } catch {
             if debugEnabled {
