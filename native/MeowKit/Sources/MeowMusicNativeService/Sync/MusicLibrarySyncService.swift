@@ -149,7 +149,7 @@ public actor MusicLibrarySyncService {
                 }
                 for observer in events.values { observer.yield(.refreshed) }
             }
-            return try syncState()
+            return try librarySyncState()
         }
         let result = try await synchronizeLibrary(.init(id: request.id, selections: runnable), authorization: request.authorization)
         if !skippedIssues.isEmpty {

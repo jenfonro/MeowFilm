@@ -476,13 +476,20 @@ public final class MusicPreferencesService: Sendable {
         let current = try await searchPreferences()
         func kind(_ name: String, current: MusicSearchPreferences.Kind) -> MusicSearchPreferences.Kind {
             guard let fields = JSONObject.dict(fields[name]) else { return current }
-            let importedOrder = fields.stringArray("order").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
-            let importedEnabled = fields.stringArray("enabled").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
-            return .init(platforms: importedEnabled ?? current.platforms,
-                order: importedOrder ?? (importedEnabled == nil ? current.order : nil),
-                pages: fields.int("pages").flatMap { $0 >= 1 ? $0 : nil } ?? current.pages,
-                concurrency: fields.int("concurrency").flatMap { $0 >= 1 ? $0 : nil } ?? current.concurrency,
-                cacheMinutes: fields.int("cacheMinutes").flatMap { (1...1440).contains($0) ? $0 : nil } ?? current.cacheMinutes)
+            let importedOrder: [MusicPlatformID]? = fields.stringArray("order").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
+            let importedEnabled: [MusicPlatformID]? = fields.stringArray("enabled").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
+            let platforms = importedEnabled ?? current.platforms
+            let order: [MusicPlatformID]? = importedOrder ?? (importedEnabled == nil ? current.order : nil)
+            let pages = fields.int("pages").flatMap { $0 >= 1 ? $0 : nil } ?? current.pages
+            let concurrency = fields.int("concurrency").flatMap { $0 >= 1 ? $0 : nil } ?? current.concurrency
+            let cacheMinutes = fields.int("cacheMinutes").flatMap { (1...1440).contains($0) ? $0 : nil } ?? current.cacheMinutes
+            return MusicSearchPreferences.Kind(
+                platforms: platforms,
+                order: order,
+                pages: pages,
+                concurrency: concurrency,
+                cacheMinutes: cacheMinutes
+            )
         }
         _ = try await updateSearchPreferences(.init(searchPlaylists: searchPlaylists ?? current.preferences.searchPlaylists,
             songs: kind("songs", current: current.preferences.songs), playlists: kind("playlists", current: current.preferences.playlists)), expectedRevision: current.revision)
