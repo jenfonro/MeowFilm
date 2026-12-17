@@ -89,7 +89,8 @@ public final class MusicPlaybackController: ObservableObject {
 
     func beginAdmission(_ value: MusicPlaybackCandidate) {
         candidate = value
-        activeAudioDelivery = value.delivery
+        activeAudioDelivery = nil
+        sourceSession.updateActiveAudioDelivery(nil)
         activeAttemptID = value.attemptId
         nativeAttempt = nil
         activeAudioDelivery = nil
@@ -111,7 +112,8 @@ public final class MusicPlaybackController: ObservableObject {
 
     func restoreAdmission(_ value: MusicPlaybackCandidate?, native: PlayAttempt?) {
         candidate = value
-        activeAudioDelivery = value.delivery
+        activeAudioDelivery = nil
+        sourceSession.updateActiveAudioDelivery(nil)
         activeAttemptID = value?.attemptId
         nativeAttempt = native
         pendingResourceID = nil
