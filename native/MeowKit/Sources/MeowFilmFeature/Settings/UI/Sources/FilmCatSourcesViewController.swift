@@ -16,6 +16,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
     override func viewDidLoad() {
         pageTitle = "猫源"
         view.accessibilityIdentifier = "film.cats"
+        addButton.accessibilityIdentifier = "film.cats.add"
         manager.accessibilityIdentifier = "film.cats.managementList"
         manager.search.placeholder = "搜索猫源"
         manager.onSearch = { [weak self] in self?.query = $0; self?.render() }

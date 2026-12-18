@@ -106,7 +106,7 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     public var isAutoPreparedPaused: Bool {
-        nativeStatus == .paused && !userInitiatedPlayback && (playbackPreferences?.preferences.iosAutoPrepare ?? true)
+        nativeStatus == .paused && !userInitiatedPlayback && (playbackPreferences?.preferences?.iosAutoPrepare ?? true)
     }
 
     public var detailStatusTitle: String? {

@@ -280,7 +280,10 @@ open class PageViewController: UIViewController {
         ])
         pageHeader.title = pageTitle
         updateHeaderNavigationState(
-            canReturn: navigationController.map { $0.viewControllers.first !== self } ?? false
+            canReturn: navigationController.map { controller in
+                controller.viewControllers.contains(where: { $0 === self })
+                    && controller.viewControllers.first !== self
+            } ?? false
         )
     }
 

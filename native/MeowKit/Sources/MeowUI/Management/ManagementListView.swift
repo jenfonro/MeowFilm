@@ -161,7 +161,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             let menuItems: [String]
         }
 
-        var displaySignature: DisplaySignature {
+        @MainActor var displaySignature: DisplaySignature {
             DisplaySignature(
                 title: title,
                 detail: detail,

@@ -70,7 +70,7 @@ function wyAnonymousUsername(deviceId) {
   for (let index = 0; index < deviceId.length; index++) {
     xored += String.fromCharCode(deviceId.charCodeAt(index) ^ key.charCodeAt(index % key.length));
   }
-  const digest = createHash('md5').update(xored).digest('base64');
+  const digest = createHash('md5').update(xored).digest('base64').replace(/\//g, '_').replace(/\+/g, '-');
   return Buffer.from(`${deviceId} ${digest}`).toString('base64');
 }
 const chinaDay = time => Math.floor((time + 8 * 3600000) / 86400000);

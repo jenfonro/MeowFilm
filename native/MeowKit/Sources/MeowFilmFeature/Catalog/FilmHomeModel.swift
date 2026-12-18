@@ -89,7 +89,7 @@ public final class FilmHomeModel: ObservableObject {
             if let source = selectedSource,
                case .cat(let key, _, _, _) = source,
                let updated = snapshots[source] {
-                let remapped = Dictionary(uniqueKeysWithValues: updated.categories.compactMap { old in
+                let remapped = Dictionary(uniqueKeysWithValues: updated.categories.compactMap { old -> (String, CatFilmCategoryDescriptor)? in
                     guard let current = videos.first(where: { $0.key == key }),
                           let cat = catsByID[key.installationId] else { return nil }
                     return (old.id, CatFilmCategoryDescriptor(id: old.id, title: old.title,
