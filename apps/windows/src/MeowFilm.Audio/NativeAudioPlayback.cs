@@ -293,7 +293,19 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     public Task DiscardHandoffAsync() => RunSerialAsync(DiscardPreparedCoreAsync);
 
-    public Task StopAsync() => RunSerialAsync(StopCoreAsync);
+    public async Task StopAsync()
+    {
+        if (_disposed)
+        {
+            if (_disposal is { } pending) await pending.ConfigureAwait(false);
+            return;
+        }
+        try { await RunSerialAsync(StopCoreAsync).ConfigureAwait(false); }
+        catch (PlaybackException error) when (error.Code == PlaybackError.Disposed)
+        {
+            if (_disposal is { } pending) await pending.ConfigureAwait(false);
+        }
+    }
 
     public void StopImmediateForProcessExit()
     {

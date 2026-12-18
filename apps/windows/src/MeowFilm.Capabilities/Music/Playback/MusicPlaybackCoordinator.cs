@@ -794,8 +794,9 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private bool IsReplacedCancellation() => closed || state?.CurrentId != current?.EntryId;
     private void Track(Task task)
     {
-        work.TryAdd(task, 0); _ = Observe();
-        async Task Observe() { try { await task; } catch (OperationCanceledException) when (closed || IsReplacedCancellation()) { } catch (OperationCanceledException error) { Report(error); } catch (Exception error) { if (MusicErrors.ErrorCode(error) == "CANCELLED" && IsReplacedCancellation()) { } else Report(error); } finally { work.TryRemove(task, out _); } }
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        work.TryAdd(completion.Task, 0); _ = Observe();
+        async Task Observe() { try { await task; } catch (OperationCanceledException) when (closed || IsReplacedCancellation()) { } catch (OperationCanceledException error) { Report(error); } catch (Exception error) { if (MusicErrors.ErrorCode(error) == "CANCELLED" && IsReplacedCancellation()) { } else Report(error); } finally { work.TryRemove(completion.Task, out _); completion.TrySetResult(); } }
     }
     private async Task RetireSourceAsync()
     {

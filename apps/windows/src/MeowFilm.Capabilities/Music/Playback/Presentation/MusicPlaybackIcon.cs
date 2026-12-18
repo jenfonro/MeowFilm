@@ -26,6 +26,8 @@ public sealed class MusicPlaybackIcon : UserControl
         Width = Height = 20; IsTabStop = false; IsHitTestVisible = false;
         Visibility = Visibility.Collapsed;
         RegisterPropertyChangedCallback(ForegroundProperty, (_, _) => UpdateForeground());
+        Loaded += (_, _) => UpdateForeground();
+        ActualThemeChanged += (_, _) => UpdateForeground();
     }
     private void Rebuild()
     {

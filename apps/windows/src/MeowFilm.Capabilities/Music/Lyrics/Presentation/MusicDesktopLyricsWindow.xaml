@@ -11,10 +11,10 @@
     <StackPanel x:Name="Toolbar" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="8,4">
      <Button x:Name="ActivateButton" Content="&#xE8D6;" Click="Activate_Click" AutomationProperties.Name="打开 meowfilm"/>
      <Button x:Name="DelayButton" Click="Delay_Click" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词延后 0.5 秒">
-      <local:MusicPlaybackIcon Key="lyric-delay" Width="17" Height="17"/>
+      <local:MusicPlaybackIcon Key="lyric-delay" Width="17" Height="17" Foreground="{x:Bind DelayButton.Foreground,Mode=OneWay}"/>
      </Button>
      <Button x:Name="AdvanceButton" Click="Advance_Click" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词提前 0.5 秒">
-      <local:MusicPlaybackIcon Key="lyric-advance" Width="17" Height="17"/>
+      <local:MusicPlaybackIcon Key="lyric-advance" Width="17" Height="17" Foreground="{x:Bind AdvanceButton.Foreground,Mode=OneWay}"/>
      </Button>
      <Button x:Name="PreviousButton" Content="&#xE892;" Click="Previous_Click" IsEnabled="{x:Bind Playback.CanStep,Mode=OneWay}" AutomationProperties.Name="上一首"/>
      <Button x:Name="PlaybackButton" Content="&#xE768;" Click="Playback_Click" IsEnabled="{x:Bind Playback.CanTogglePlayback,Mode=OneWay}" AutomationProperties.Name="播放或暂停"/>

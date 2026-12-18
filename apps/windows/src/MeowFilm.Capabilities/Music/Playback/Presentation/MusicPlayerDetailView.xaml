@@ -80,10 +80,10 @@
    <StackPanel x:Name="LyricControlRail" Grid.Column="1" Grid.Row="2" Margin="12,16,0,0" VerticalAlignment="Top">
     <StackPanel x:Name="LyricTimingRail">
     <Button x:Name="DelayLyricButton" Click="DelayLyric_Click" Style="{StaticResource Player.LyricAdjust}" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词延后 0.5 秒">
-      <local:MusicPlaybackIcon Key="lyric-delay" Width="20" Height="20"/>
+      <local:MusicPlaybackIcon Key="lyric-delay" Width="20" Height="20" Foreground="{x:Bind DelayLyricButton.Foreground,Mode=OneWay}"/>
      </Button>
     <Button x:Name="AdvanceLyricButton" Click="AdvanceLyric_Click" Style="{StaticResource Player.LyricAdjust}" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词提前 0.5 秒">
-      <local:MusicPlaybackIcon Key="lyric-advance" Width="20" Height="20"/>
+      <local:MusicPlaybackIcon Key="lyric-advance" Width="20" Height="20" Foreground="{x:Bind AdvanceLyricButton.Foreground,Mode=OneWay}"/>
      </Button>
     </StackPanel>
     <Border Height="1" Margin="9,2,9,0" Background="#30FFFFFF"/>
