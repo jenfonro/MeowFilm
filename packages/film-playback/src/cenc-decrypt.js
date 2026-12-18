@@ -126,9 +126,18 @@ function parseTenc(bytes, box) {
   const pattern = bytes[box.dataStart + 5];
   const protectedContent = bytes[box.dataStart + 6];
   const ivSize = bytes[box.dataStart + 7];
-  if (protectedContent !== 1 || ![8, 16].includes(ivSize)) throw failure('MEDIA_CENC_UNSUPPORTED');
+  if (protectedContent !== 1 || ![0, 8, 16].includes(ivSize)) throw failure('MEDIA_CENC_UNSUPPORTED');
   if (version === 1 && pattern !== 0) throw failure('MEDIA_CENC_UNSUPPORTED');
+  let constantIV;
+  if (ivSize === 0) {
+    const sizeOffset = field + 16;
+    if (sizeOffset + 1 > box.end) throw failure('MEDIA_CENC_UNSUPPORTED');
+    const size = bytes[sizeOffset];
+    if (![8, 16].includes(size) || sizeOffset + 1 + size > box.end) throw failure('MEDIA_CENC_UNSUPPORTED');
+    constantIV = Buffer.from(bytes.subarray(sizeOffset + 1, sizeOffset + 1 + size));
+  }
   return { ivSize, kid: bytes.toString('hex', field, field + 16),
+    constantIV,
     cryptByteBlock: version === 1 ? pattern >> 4 : 0,
     skipByteBlock: version === 1 ? pattern & 15 : 0 };
 }
@@ -145,9 +154,10 @@ function parseSampleEntry(bytes, stsd) {
   const frma = one(sinfChildren, 'frma'), schm = one(sinfChildren, 'schm'), schi = one(sinfChildren, 'schi');
   if (!frma || frma.dataStart + 4 > frma.end || !schm || schm.dataStart + 8 > schm.end || !schi) throw failure();
   const clearType = typeAt(bytes, frma.dataStart);
-  if (typeAt(bytes, schm.dataStart + 4) !== 'cenc') throw failure('MEDIA_CENC_UNSUPPORTED');
+  const scheme = typeAt(bytes, schm.dataStart + 4);
+  if (scheme !== 'cenc') throw failure(`MEDIA_CENC_UNSUPPORTED_SCHEME_${scheme}`);
   const tenc = one(boxes(bytes, schi.dataStart, schi.end), 'tenc');
-  return { entry, sinf, clearType, ...parseTenc(bytes, tenc) };
+  return { entry, sinf, clearType, scheme, ...parseTenc(bytes, tenc) };
 }
 
 function parseTrackId(bytes, trak) {
@@ -206,15 +216,16 @@ function sampleOffsets(sizes, chunkOffsets, stsc, length) {
   return result;
 }
 
-function parseSenc(bytes, box, sampleCount, ivSize) {
+function parseSenc(bytes, box, sampleCount, protection) {
   if (!box || box.dataStart + 8 > box.end) throw failure();
   const { flags } = fullFlags(bytes, box), count = readU32(bytes, box.dataStart + 4);
   if (count !== sampleCount) throw failure();
   const subsampled = (flags & 2) !== 0, result = [];
   let cursor = box.dataStart + 8;
   for (let index = 0; index < count; index++) {
-    if (cursor + ivSize > box.end) throw failure();
-    const iv = Buffer.from(bytes.subarray(cursor, cursor + ivSize)); cursor += ivSize;
+    if (cursor + protection.ivSize > box.end) throw failure();
+    const iv = protection.ivSize ? Buffer.from(bytes.subarray(cursor, cursor + protection.ivSize)) : Buffer.from(protection.constantIV);
+    cursor += protection.ivSize;
     let pairs = null;
     if (subsampled) {
       const pairCount = readU16(bytes, cursor); cursor += 2;
@@ -256,14 +267,16 @@ function parseSaio(bytes, box, base) {
   return base + offset;
 }
 
-function parseAuxEntries(bytes, start, sizes, ivSize) {
+function parseAuxEntries(bytes, start, sizes, protection) {
   if (!Number.isSafeInteger(start) || start < 0 || start > bytes.length) throw failure();
   const result = [];
   let cursor = start;
   for (const size of sizes) {
     const end = cursor + size;
+    const ivSize = protection.ivSize;
     if (end > bytes.length || size < ivSize) throw failure();
-    const iv = Buffer.from(bytes.subarray(cursor, cursor + ivSize)); cursor += ivSize;
+    const iv = ivSize ? Buffer.from(bytes.subarray(cursor, cursor + ivSize)) : Buffer.from(protection.constantIV);
+    cursor += ivSize;
     let pairs = null;
     if (cursor < end) {
       const pairCount = readU16(bytes, cursor); cursor += 2;
@@ -337,8 +350,8 @@ function parseProgressiveTrack(bytes, trak) {
   const chunkBox = one(rows, 'stco') ?? one(rows, 'co64');
   const offsets = sampleOffsets(sizes, parseChunkOffsets(bytes, chunkBox), parseStsc(bytes, one(rows, 'stsc')), bytes.length);
   const senc = one(rows, 'senc'), saiz = one(rows, 'saiz'), saio = one(rows, 'saio');
-  const encryption = senc ? parseSenc(bytes, senc, sizes.length, protection.ivSize)
-    : parseAuxEntries(bytes, parseSaio(bytes, saio, 0), parseSaiz(bytes, saiz, sizes.length), protection.ivSize);
+  const encryption = senc ? parseSenc(bytes, senc, sizes.length, protection)
+    : parseAuxEntries(bytes, parseSaio(bytes, saio, 0), parseSaiz(bytes, saiz, sizes.length), protection);
   return { ...protection, sizes, offsets, encryption, auxBoxes: rows.filter(row =>
     row.type === 'senc' || row.type === 'saiz' || row.type === 'saio' ||
     ['sgpd', 'sbgp'].includes(row.type) && row.dataStart + 8 <= row.end && typeAt(bytes, row.dataStart + 4) === 'seig') };
@@ -413,7 +426,7 @@ export function transformCencInitSegment(input) {
   for (const pssh of many(moovChildren, 'pssh')) free(bytes, pssh);
   return { bytes, tracks: new Map([...tracks].map(([id, value]) => [id, {
     kid: value.kid, ivSize: value.ivSize, cryptByteBlock: value.cryptByteBlock,
-    skipByteBlock: value.skipByteBlock,
+    skipByteBlock: value.skipByteBlock, constantIV: value.constantIV,
   }])) };
 }
 
@@ -480,11 +493,11 @@ function parseTrexBoxSizes(bytes, init) {
 
 function fragmentEntries(bytes, traf, track, count, baseDataOffset, resourceOffset) {
   const rows = boxes(bytes, traf.dataStart, traf.end), senc = one(rows, 'senc');
-  if (senc) return parseSenc(bytes, senc, count, track.ivSize);
+  if (senc) return parseSenc(bytes, senc, count, track);
   const saiz = one(rows, 'saiz'), saio = one(rows, 'saio');
   if (!saiz || !saio) throw failure('MEDIA_CENC_AUXILIARY_UNAVAILABLE');
   const auxiliaryOffset = parseSaio(bytes, saio, baseDataOffset) - resourceOffset;
-  return parseAuxEntries(bytes, auxiliaryOffset, parseSaiz(bytes, saiz, count), track.ivSize);
+  return parseAuxEntries(bytes, auxiliaryOffset, parseSaiz(bytes, saiz, count), track);
 }
 
 function protectionAuxBox(bytes, box) {

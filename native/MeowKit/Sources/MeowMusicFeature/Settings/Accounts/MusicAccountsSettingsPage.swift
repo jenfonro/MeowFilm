@@ -233,9 +233,9 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        dismissPageModal(controller)
         guard controller === filePicker else { return }
         filePicker = nil
-        if controller.presentingViewController != nil { dismissPageModal(controller) }
         if exportingFile {
             cleanupExport()
             transferBusy = false
@@ -250,6 +250,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        dismissPageModal(controller)
         guard controller === filePicker else { return }
         filePicker = nil
         selectionCancelled()

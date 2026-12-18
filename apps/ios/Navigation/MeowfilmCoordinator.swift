@@ -535,7 +535,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             self.filmPlayer = nil
             if let top = self.navigation.topViewController { self.activateFilmPage(top) }
         }
-        page.present(from: root, completion: completion)
+        page.present(from: root, animated: false, completion: completion)
         if page.presentingViewController == nil && root.presentedViewController !== page {
             filmPlayer = nil
             return false

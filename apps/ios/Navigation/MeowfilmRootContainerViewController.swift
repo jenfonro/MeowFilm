@@ -18,9 +18,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     private var dockHidden = false
     private var miniPlayerHidden = false
     private var rootVisible = true
-    private var selectedPage = MeowfilmPrimaryPage.recommend
     private let bottomBackdrop = UIView()
-    private let opaqueBackdrop: WindowGradientView
     private let fadedBackdrop: WindowGradientView
     private let fadeMask = CAGradientLayer()
     private var backdropHeight: NSLayoutConstraint?
@@ -28,7 +26,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
 
     init(navigation: PageNavigationController, themeProvider: any PageThemeProviding) {
         self.navigation = navigation
-        opaqueBackdrop = WindowGradientView(themeProvider: themeProvider)
         fadedBackdrop = WindowGradientView(themeProvider: themeProvider)
         super.init(themeProvider: themeProvider)
         noticeHost = self
@@ -75,7 +72,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
             bottomBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             backdropHeight!,
         ])
-        for backdrop in [opaqueBackdrop, fadedBackdrop] as [UIView] {
+        for backdrop in [fadedBackdrop] as [UIView] {
             bottomBackdrop.addSubview(backdrop)
             backdrop.pinEdges(to: bottomBackdrop)
         }
@@ -230,12 +227,9 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     }
 
     func select(_ page: MeowfilmPrimaryPage, duration: TimeInterval = 0) {
-        selectedPage = page
         dock?.select(page)
         if duration > 0 && view.window != nil {
-            UIView.animate(withDuration: duration) { self.updateBottomBackdrop() }
-        } else {
-            updateBottomBackdrop()
+            UIView.animate(withDuration: duration) { self.view.layoutIfNeeded() }
         }
     }
 
@@ -248,7 +242,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     private func updateBottomBackdrop() {
         backdropHeight?.constant = fixedBackdropHeight
         bottomBackdrop.isHidden = dock == nil || dockHidden || (!rootVisible && miniPlayerHidden)
-        opaqueBackdrop.alpha = rootVisible && selectedPage == .recommend ? 0 : 1
     }
 
     nonisolated deinit {

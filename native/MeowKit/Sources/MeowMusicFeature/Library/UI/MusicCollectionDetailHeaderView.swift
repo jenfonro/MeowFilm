@@ -15,7 +15,7 @@ struct MusicCollectionDetailContent {
 final class MusicCollectionDetailActionBar: UIView, PageThemeable {
     static let actionHeight: CGFloat = 62
     static let searchHeight: CGFloat = 52
-    let play = UIButton(type: .system)
+    let play = MusicCollectionPlayAllButton()
     let edit = UIButton(type: .system)
     let searchField = UITextField()
     var searchVisible = false
@@ -28,21 +28,6 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
         accessibilityIdentifier = "music.collection.actions"
         background.isUserInteractionEnabled = false
         addSubview(background)
-        var config = UIButton.Configuration.plain()
-        config.contentInsets = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
-        config.imagePadding = 12
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var attributes = incoming
-            attributes.font = .systemFont(ofSize: 17, weight: .regular)
-            return attributes
-        }
-        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var attributes = incoming
-            attributes.font = .systemFont(ofSize: 12, weight: .regular)
-            return attributes
-        }
-        play.configuration = config
-        play.contentHorizontalAlignment = .leading
         play.accessibilityIdentifier = "music.collection.playAll"
         edit.setImage(PageIcon.image(.multiSelect), for: .normal)
         edit.accessibilityLabel = "多选"
@@ -71,7 +56,7 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
 
     func updateBackgroundPosition() { background.setNeedsLayout() }
     func applyTheme(_ theme: PageTheme) {
-        play.configuration?.baseForegroundColor = UIColor(theme.ink)
+        play.applyTheme(theme)
         edit.tintColor = UIColor(theme.muted)
         searchField.tintColor = UIColor(theme.accent)
         searchField.textColor = UIColor(theme.ink)
@@ -86,6 +71,53 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
         play.frame = CGRect(x: 0, y: 0, width: max(0, bounds.width - (edit.isHidden ? 0 : 60)), height: Self.actionHeight)
         edit.frame = CGRect(x: bounds.width - 60, y: 9, width: 44, height: 44)
         searchField.frame = CGRect(x: 16, y: Self.actionHeight + 6, width: max(0, bounds.width - 32), height: 40)
+    }
+}
+
+@MainActor
+final class MusicCollectionPlayAllButton: UIControl {
+    private let circle = UIView()
+    private let icon = UIImageView()
+    private let title = UILabel()
+    private let count = UILabel()
+    private var currentTheme = PageTheme()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "music.collection.playAll"
+        circle.layer.cornerRadius = 17
+        circle.isUserInteractionEnabled = false
+        icon.contentMode = .center
+        icon.isUserInteractionEnabled = false
+        title.font = .systemFont(ofSize: 17, weight: .regular)
+        count.font = .systemFont(ofSize: 12, weight: .regular)
+        for view in [circle, icon, title, count] { addSubview(view) }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func configure(title: String, count: Int, playing: Bool) {
+        self.title.text = title
+        self.count.text = "\(count) 首"
+        icon.image = PageIcon.image(playing ? .pause : .play, size: 16)
+        accessibilityLabel = title
+        accessibilityValue = "\(count) 首"
+        accessibilityTraits = playing ? [.button, .selected] : .button
+        setNeedsLayout()
+    }
+    func applyTheme(_ theme: PageTheme) {
+        currentTheme = theme
+        circle.backgroundColor = UIColor(theme.accent)
+        icon.tintColor = UIColor(theme.onAccent)
+        title.textColor = UIColor(theme.ink)
+        count.textColor = UIColor(theme.muted)
+    }
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.68 : 1 }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        circle.frame = CGRect(x: 16, y: (bounds.height - 34) / 2, width: 34, height: 34)
+        icon.frame = circle.frame
+        title.frame = CGRect(x: 62, y: (bounds.height - 40) / 2, width: max(0, bounds.width - 74), height: 22)
+        count.frame = CGRect(x: 62, y: title.frame.maxY, width: max(0, bounds.width - 74), height: 16)
     }
 }
 
@@ -178,13 +210,10 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
         accessibilityIdentifier = "music.collection.header"
         artwork.load(recommendation ? nil : content.artwork, displayIdentity: content.artworkIdentity, images: images)
         if searchField.text != searchQuery { searchField.text = searchQuery }
-        actionBar.play.configuration?.title = playTitle
-        actionBar.play.configuration?.subtitle = "\(filteredCount)首"
-        actionBar.play.configuration?.image = PageIcon.image(isPlaying ? .pause : .play, size: 22)
+        actionBar.play.configure(title: playTitle, count: filteredCount, playing: isPlaying)
         actionBar.play.isEnabled = canPlay
+        actionBar.play.alpha = canPlay ? 1 : 0.42
         actionBar.play.accessibilityLabel = playTitle
-        actionBar.play.accessibilityValue = "\(filteredCount)首"
-        actionBar.play.accessibilityTraits = isPlaying ? [.button, .selected] : .button
         save.isHidden = !showsSave
         save.isEnabled = canSave
         save.alpha = canSave ? 1 : 0.38
@@ -250,6 +279,7 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
         styleChoice.tintColor = UIColor(theme.accent)
         styleChoice.backgroundColor = UIColor(theme.chip)
         actionBar.applyTheme(theme)
+        actionBar.play.alpha = actionBar.play.isEnabled ? 1 : 0.42
     }
     override func layoutSubviews() {
         super.layoutSubviews()

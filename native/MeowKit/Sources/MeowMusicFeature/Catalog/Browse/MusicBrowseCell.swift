@@ -25,6 +25,8 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private let rankingPlayImage = PageIcon.image(.play, size: 23)
     private let regularPauseImage = PageIcon.image(.pause, size: 17)
     private let rankingPauseImage = PageIcon.image(.pause, size: 23)
+    private let smallPlayImage = PageIcon.image(.play, size: 12)
+    private let smallPauseImage = PageIcon.image(.pause, size: 12)
     private var isPlayingItem = false
     private var action: (() -> Void)?
     private var style = MusicPublicBrowseSection.Layout.list
@@ -186,7 +188,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         let loading: Bool
         if case .card? = playbackLoading { loading = visible && !play.isHidden }
         else { loading = false }
-        play.setImage(loading ? nil : (style == .rankingStack ? (isPlayingItem ? rankingPauseImage : rankingPlayImage) : (isPlayingItem ? regularPauseImage : regularPlayImage)), for: .normal)
+        play.setImage(loading ? nil : (style == .rankingStack ? (isPlayingItem ? rankingPauseImage : rankingPlayImage) : style == .rankingSmall ? (isPlayingItem ? smallPauseImage : smallPlayImage) : (isPlayingItem ? regularPauseImage : regularPlayImage)), for: .normal)
         play.isEnabled = !loading
         play.accessibilityValue = loading ? "加载中" : nil
         spinner.color = play.tintColor
@@ -236,7 +238,8 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
                    onPreview: ((MusicSong) -> Void)? = nil, showsPlayButton: Bool = true,
                    onPlay: @escaping () -> Void) {
         artworkImages = images
-        if itemID != item.id || style != layout { resetPressFeedback(); playbackLoading = nil }
+        if itemID != item.id || style != layout { resetPressFeedback() }
+        playbackLoading = nil; isPlayingItem = false
         style = layout; action = onPlay; itemID = item.id; currentTheme = theme
         artwork.contentMode = .scaleAspectFill
         artwork.layer.cornerRadius = layout == .banner || layout == .artistUpdates ? 0 : 8
@@ -246,11 +249,11 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         else { representedTrack = nil }
         rankingShowsFallback = false
         if layout != .rankingStack { loadArtwork(artworkURL ?? item.artwork) }
-        title.text = layout == .rankingStack || layout == .artistUpdates || item.coverLabel.isEmpty ?
+        title.text = layout == .rankingStack || layout == .artistUpdates || layout == .featureRail || item.coverLabel.isEmpty ?
             item.title : item.title + "\n" + item.coverLabel
         title.font = .systemFont(ofSize: layout == .rankingStack ? 20 :
                                     layout == .banner || layout == .artistUpdates ? 14 : 13)
-        title.numberOfLines = layout == .rankingStack || layout == .artistUpdates ? 1 : 2
+        title.numberOfLines = layout == .rankingStack || layout == .artistUpdates || layout == .featureRail ? 1 : 2
         subtitle.text = layout == .rankingStack ? item.ranking?.updateFrequency ?? "" : item.subtitle
         subtitle.font = .systemFont(ofSize: layout == .rankingStack ? 12 : 11)
         subtitle.textAlignment = layout == .rankingStack ? .right : .natural
@@ -300,7 +303,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         }
         title.textColor = UIColor(theme.ink); subtitle.textColor = UIColor(theme.muted)
         preview.textColor = UIColor(theme.ink)
-        play.setImage(layout == .rankingStack ? (isPlayingItem ? rankingPauseImage : rankingPlayImage) : (isPlayingItem ? regularPauseImage : regularPlayImage), for: .normal)
+        play.setImage(layout == .rankingStack ? (isPlayingItem ? rankingPauseImage : rankingPlayImage) : layout == .rankingSmall ? (isPlayingItem ? smallPauseImage : smallPlayImage) : (isPlayingItem ? regularPauseImage : regularPlayImage), for: .normal)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if layout == .rankingStack || layout == .artistUpdates {
             play.tintColor = UIColor.white.withAlphaComponent(0.9)
@@ -467,6 +470,22 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         }
     }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if !play.isHidden {
+            let hitFrame = play.frame.insetBy(dx: -6, dy: -6)
+            if hitFrame.contains(point) { return true }
+        }
+        return super.point(inside: point, with: event)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if !play.isHidden && play.isUserInteractionEnabled && play.alpha > 0,
+           play.convert(play.bounds, to: self).insetBy(dx: -8, dy: -8).contains(point) {
+            return play
+        }
+        return super.hitTest(point, with: event)
+    }
+
     override func layoutSubviews() {
         pressFeedback.layoutAtRest { super.layoutSubviews() }
         let width = bounds.width, height = bounds.height
@@ -542,6 +561,8 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
             let featureFooter = style == .featureRail && !textGradient.isHidden
             let captionOnly = style == .playlistRail || style == .grid || style == .artistGrid ||
                 style == .channelGrid || style == .rankingSmall
+            let playSize: CGFloat = style == .rankingSmall ? 24 : 32
+            play.layer.cornerRadius = playSize / 2
             let artHeight = featureFooter || captionOnly ? min(width, height) :
                 style == .featureRail ? height : min(width, max(0, height - 54))
             artwork.frame = CGRect(x: 0, y: 0, width: width, height: artHeight)
@@ -549,14 +570,21 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
             subtitle.frame = captionOnly ? .zero :
                 CGRect(x: 0, y: artHeight + 39, width: width, height: 14)
             if style == .featureRail {
-                title.frame = CGRect(x: 10, y: height - 44, width: max(0, width - 50), height: 32)
+                title.numberOfLines = 1
+                title.lineBreakMode = .byTruncatingTail
+                subtitle.numberOfLines = 1
+                let subtitleHeight = subtitle.font.lineHeight
+                let titleHeight = title.font.lineHeight
+                let subtitleY = height - 10 - subtitleHeight
+                let titleY = subtitleY - 4 - titleHeight
+                title.frame = CGRect(x: 10, y: titleY, width: max(0, width - 50), height: titleHeight)
                 title.textColor = .white
-                subtitle.frame = CGRect(x: 10, y: height - 17, width: max(0, width - 50), height: 14)
+                subtitle.frame = CGRect(x: 10, y: subtitleY, width: max(0, width - 50), height: subtitleHeight)
                 subtitle.textColor = .white
             }
             preview.frame = .zero
-            play.frame = CGRect(x: width - 38, y: (captionOnly ? artHeight : height) - 38,
-                                width: 32, height: 32)
+            play.frame = CGRect(x: width - (style == .rankingSmall ? 30 : 38), y: (captionOnly ? artHeight : height) - (style == .rankingSmall ? 30 : 38),
+                                width: playSize, height: playSize)
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         textGradient.frame = textGradient.isHidden ? .zero : style == .artistUpdates ?
@@ -649,6 +677,14 @@ final class MusicBrowseRankingPreviewRow: UIView {
             ]))
         }
         song.attributedText = copy
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if !play.isHidden {
+            let hitFrame = play.frame.insetBy(dx: -6, dy: -6)
+            if hitFrame.contains(point) { return true }
+        }
+        return super.point(inside: point, with: event)
     }
 
     override func layoutSubviews() {

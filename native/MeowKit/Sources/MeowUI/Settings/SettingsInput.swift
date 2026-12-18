@@ -11,6 +11,7 @@ public final class SettingsTextField: UITextField, PageThemeable {
     public var inputAppearance: SettingsInputAppearance = .outlined {
         didSet { updateAppearance(); setNeedsLayout() }
     }
+    public var cornerRadiusOverride: CGFloat? = nil { didSet { updateAppearance(); setNeedsLayout() } }
     private var inputTheme: SettingsTheme?
     private let underline = CALayer()
 
@@ -61,8 +62,9 @@ public final class SettingsTextField: UITextField, PageThemeable {
             theme: inputTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark).settings,
             underline: underline,
             in: self,
-            pillCorner: true
+            pillCorner: cornerRadiusOverride == nil
         )
+        if let radius = cornerRadiusOverride { layer.cornerRadius = radius; layer.cornerCurve = .continuous }
     }
 }
 

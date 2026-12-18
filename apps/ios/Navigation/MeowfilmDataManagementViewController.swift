@@ -228,10 +228,12 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        guard controller === filePicker else { return }
-        filePicker = nil
-        clearActivePicker()
-        renderSections()
+        dismissPageModal(controller) { [weak self] in
+            guard let self else { return }
+            self.filePicker = nil
+            self.clearActivePicker()
+            self.renderSections()
+        }
     }
 
     @discardableResult

@@ -109,14 +109,11 @@ export function discoveryCard(r, { banner = false, blockCode = '' } = {}) {
   let cardTitle = title(r), cardSubtitle = text(first(r.subTitle, r.subtitle)), contextText = '';
   if (text(r.singleLineTitle)) {
     const context = cardTitle;
-    cardTitle = kind === 'dailysongs' && r.dayOfMonth != null ? cardTitle.split(/\s*\|\s*/)[0] :
-      cardSubtitle || cardTitle;
+    cardTitle = kind === 'dailysongs' && r.dayOfMonth != null ? cardTitle.split(/\s*\|\s*/)[0] : cardTitle;
     contextText = context === cardTitle ? '' : context;
     cardSubtitle = r.singleLineTitle;
   } else if ((blockCode === 'PAGE_RECOMMEND_COMBINATION' || blockCode === 'PAGE_RECOMMEND_RADAR') && cardSubtitle) {
-    const promo = cardTitle;
-    cardTitle = cardSubtitle;
-    cardSubtitle = promo === cardTitle ? '' : promo;
+    cardSubtitle = cardSubtitle || cardTitle;
   }
   const base = {
     id, title: cardTitle, subtitle: cardSubtitle, contextText, cover: cover(r, banner),

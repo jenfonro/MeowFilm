@@ -1,14 +1,24 @@
 #if os(iOS)
+import Combine
 import MeowContracts
 import MeowMusicNativeService
 import MeowMusicPlatform
 import MeowPlayback
-import UIKit
 import MeowUI
+import UIKit
 
-/// Playback retains its source session; other songs use a page-owned inspection.
 @MainActor
-final class MusicSourcesViewController: MusicPageViewController, UITableViewDelegate {
+final class MusicSourcesViewController: FloatingCardDialogController, UITableViewDelegate, UIScrollViewDelegate {
+    override var cardMaxWidth: CGFloat { 510 }
+    override var cardCornerRadius: CGFloat { 22 }
+    override var showsCloseButton: Bool { true }
+    override var dismissesOnBackdropTap: Bool { true }
+    override var showsHeaderDivider: Bool { false }
+    override var showsFooter: Bool { false }
+    override var usesCustomBodyContainer: Bool { true }
+    override var fixedCardHeightRatio: CGFloat? { 0.68 }
+    override var fixedCardMaxHeight: CGFloat { 540 }
+
     let resolver: MusicSourceResolver
     let exclusions: MusicExclusionService
     let sourceSession: MusicSourceSessionController
@@ -20,14 +30,27 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
     private let inspectingCurrent: Bool
     private let access: [MusicAccountPlatform: MusicAccountSnapshot]
     private let table = UITableView(frame: .zero, style: .plain)
+    private let refresh = UIRefreshControl()
+    private let currentCard = UIView()
+    private let currentTitle = UILabel()
+    private let currentBadge = UILabel()
+    private let currentQuality = UILabel()
+    private let currentSource = UILabel()
+    private let footer = UIView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private let more = UIButton(type: .system)
-    private let emptyLabel = UILabel()
+    private let footerLabel = UILabel()
     private var session: MusicSourceSession?
     private var snapshot: MusicResolvedSourcesSnapshot?
     private var loading = false
     private var changing = false
     private var ownsInspection = false
     private var readError: String?
+    private var actionError: String?
+    private var isDialogActive = false
+    private var hasStartedInspection = false
+    private var observations: Set<AnyCancellable> = []
+    private var observationTask: Task<Void, Never>?
     private var dataSource: UITableViewDiffableDataSource<Int, String>!
     private struct Row { let source: MusicResolvedSource; let isCurrent: Bool }
     private var rowProjection = IndexedDiffableProjection<Int, String, Row>()
@@ -37,145 +60,166 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
          accounts: MusicAccountAccessStore, tracks: [MusicSong],
          appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
          originIsCurrent: @escaping @MainActor () -> Bool = { true }) {
-        self.resolver = resolver
-        self.exclusions = exclusions
-        self.sourceSession = sourceSession
-        self.queue = queue
-        self.accounts = accounts
-        self.tracks = tracks
-        self.originIsCurrent = originIsCurrent
+        self.resolver = resolver; self.exclusions = exclusions; self.sourceSession = sourceSession
+        self.queue = queue; self.accounts = accounts; self.tracks = tracks; self.originIsCurrent = originIsCurrent
         occurrence = queue.current?.id
         inspectingCurrent = tracks.contains { $0.songID == queue.current?.songID }
         access = accounts.snapshots
-        super.init(appearance: appearance, themeProvider: themeProvider)
-        pageTitle = "选择音源"
+        super.init(title: "音源选择", themeProvider: themeProvider)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        pageHeader.setLeading(PageHeaderButton(
-            image: PageIcon.image(.close, size: 18), accessibilityLabel: "关闭"
-        ) { [weak self] in self?.dismissSelf(animated: true) })
-        table.backgroundColor = .clear
-        table.separatorStyle = .none
-        table.delegate = self
+        currentCard.layer.cornerRadius = 12
+        currentCard.translatesAutoresizingMaskIntoConstraints = false
+        let contentStack = UIStackView(arrangedSubviews: [currentCard, table])
+        contentStack.axis = .vertical
+        contentStack.spacing = 10
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        bodyContainer.addSubview(contentStack)
+        currentTitle.text = "当前播放"
+        currentTitle.font = .systemFont(ofSize: 12, weight: .regular)
+        currentBadge.textAlignment = .center
+        currentBadge.font = .systemFont(ofSize: 11, weight: .regular)
+        currentBadge.layer.cornerRadius = 15
+        currentBadge.clipsToBounds = true
+        currentBadge.translatesAutoresizingMaskIntoConstraints = false
+        currentQuality.font = .systemFont(ofSize: 15, weight: .regular)
+        currentSource.font = .systemFont(ofSize: 12, weight: .regular)
+        let currentText = UIStackView(arrangedSubviews: [currentQuality, currentSource])
+        currentText.axis = .vertical; currentText.spacing = 2
+        let summary = UIStackView(arrangedSubviews: [currentBadge, currentText])
+        summary.axis = .horizontal; summary.alignment = .center; summary.spacing = 10
+        let summaryStack = UIStackView(arrangedSubviews: [currentTitle, summary])
+        summaryStack.axis = .vertical; summaryStack.spacing = 8
+        summaryStack.translatesAutoresizingMaskIntoConstraints = false
+        currentCard.addSubview(summaryStack)
+        NSLayoutConstraint.activate([
+            currentBadge.widthAnchor.constraint(equalToConstant: 30), currentBadge.heightAnchor.constraint(equalToConstant: 30),
+            summaryStack.leadingAnchor.constraint(equalTo: currentCard.leadingAnchor, constant: 12),
+            summaryStack.trailingAnchor.constraint(equalTo: currentCard.trailingAnchor, constant: -12),
+            summaryStack.topAnchor.constraint(equalTo: currentCard.topAnchor, constant: 12),
+            summaryStack.bottomAnchor.constraint(equalTo: currentCard.bottomAnchor, constant: -12)
+        ])
+        table.backgroundColor = .clear; table.separatorStyle = .none; table.delegate = self
+        table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 72
         table.register(MusicSourceRowCell.self, forCellReuseIdentifier: MusicSourceRowCell.reuseIdentifier)
-        dataSource = UITableViewDiffableDataSource(tableView: table) { [weak self] table, path, id in
-            guard let self, let source = self.rowProjection[id] else { return nil }
-            let cell = table.dequeueReusableCell(withIdentifier: MusicSourceRowCell.reuseIdentifier,
-                                                for: path) as! MusicSourceRowCell
-            cell.configure(source: source.source, isCurrent: source.isCurrent, theme: self.theme)
+        table.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(table)
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 8),
+            contentStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            currentCard.leadingAnchor.constraint(equalTo: contentStack.leadingAnchor, constant: 16),
+            currentCard.trailingAnchor.constraint(equalTo: contentStack.trailingAnchor, constant: -16)
+        ])
+        dataSource = UITableViewDiffableDataSource<Int, String>(tableView: table) { [weak self] table, path, id in
+            guard let self, let row = self.rowProjection[id] else { return nil }
+            let cell = table.dequeueReusableCell(withIdentifier: MusicSourceRowCell.reuseIdentifier, for: path) as! MusicSourceRowCell
+            cell.configure(source: row.source, isCurrent: row.isCurrent, theme: self.theme)
             return cell
         }
-        table.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(table)
-        NSLayoutConstraint.activate([
-            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            table.topAnchor.constraint(equalTo: contentTopAnchor),
-            table.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
+        refresh.addTarget(self, action: #selector(refreshSources), for: .valueChanged)
+        table.refreshControl = refresh
+        footer.addSubview(spinner); footer.addSubview(more); footer.addSubview(footerLabel)
         more.setTitle("加载更多", for: .normal)
-        more.frame.size.height = 48
+        more.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        more.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
         more.addAction(UIAction { [weak self] _ in self?.loadMore() }, for: .touchUpInside)
-        table.tableFooterView = more
-        pageHeader.setTrailing([PageHeaderButton(
-            image: UIImage(systemName: "arrow.clockwise")!, accessibilityLabel: "刷新"
-        ) { [weak self] in self?.loadMore() }])
-        observeDistinct(queue.$queueState.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
-        observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
-        observeDistinct(sourceSession.activeAttemptPublisher) { [weak self] _ in self?.render() }
-        observeDistinct(sourceSession.$activeAudioDelivery.eraseToAnyPublisher()) { [weak self] _ in self?.render() }
+        footerLabel.textAlignment = .center
+        footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
+        table.tableFooterView = footer
+        spinner.translatesAutoresizingMaskIntoConstraints = false; more.translatesAutoresizingMaskIntoConstraints = false
+        footerLabel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: footer.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            more.centerXAnchor.constraint(equalTo: footer.centerXAnchor), more.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            footerLabel.centerXAnchor.constraint(equalTo: footer.centerXAnchor), footerLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
+        ])
+        queue.$queueState.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileAccess() }.store(in: &observations)
+        accounts.$snapshots.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileAccess() }.store(in: &observations)
+        sourceSession.activeAttemptPublisher.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        sourceSession.$activeAudioDelivery.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
         render()
     }
 
-    override func pageDidBecomeActive() { startInspection() }
-    override func pageDidBecomeVisible() { render() }
-    override func pageDidBecomeInactive() {
-        if ownsInspection, let session {
-            self.session = nil
-            ownsInspection = false
-            Task { await session.close() }
-        } else { closeInspection() }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        isDialogActive = true
+        if !hasStartedInspection { hasStartedInspection = true; startInspection() }
+        render()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if footer.frame.width != table.bounds.width {
+            footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
+            table.tableFooterView = footer
+        }
+    }
+
+    override func dialogWillClose() {
+        isDialogActive = false
+        observations.removeAll()
+        observationTask?.cancel(); observationTask = nil
+        if ownsInspection, let session { Task { await session.close() } }
     }
 
     private var admitted: Bool {
-        isPageActive && originIsCurrent() && (!inspectingCurrent || queue.current?.id == occurrence) &&
-            accounts.snapshots == access
+        isDialogActive && originIsCurrent() && (!inspectingCurrent || queue.current?.id == occurrence) && accounts.snapshots == access
     }
-
     private var canSelect: Bool {
         tracks.contains { $0.songID == queue.current?.songID } && !sourceSession.isResolving
     }
-
     private func reconcileAccess() {
-        guard isPageActive, !admitted else { return }
-        closeInspection()
-        dismissSheet()
+        guard isDialogActive, !admitted else { return }
+        requestDismiss()
     }
-
-    private func closeInspection() {
-        cancelObservationTask(key: "inspect.updates")
-        if ownsInspection, let session { Task { await session.close() } }
-        ownsInspection = false
-        session = nil
-    }
-
     private func startInspection() {
         guard admitted, session == nil,
               let song = tracks.first(where: { $0.songID == queue.current?.songID }) ?? tracks.first else { return }
         let revision = queue.queueState.revision
-        runPageTask(key: "inspect") { [weak self] in
+        runDialogTask(key: "inspect") { [weak self] in
             guard let self else { return }
             do {
                 let value: MusicSourceSession
-                let ownsInspection: Bool
+                let owns: Bool
                 if self.inspectingCurrent, let occurrence = self.occurrence {
-                    value = try await self.resolver.sourceSession(occurrenceID: occurrence, expectedQueueRevision: revision)
-                    ownsInspection = false
-                } else {
-                    value = try await self.resolver.inspectSources(for: song)
-                    ownsInspection = true
-                }
-                guard self.admitted else {
-                    if ownsInspection { await value.close() }
-                    return
-                }
-                self.session = value
-                self.ownsInspection = ownsInspection
+                    value = try await self.resolver.sourceSession(occurrenceID: occurrence, expectedQueueRevision: revision); owns = false
+                } else { value = try await self.resolver.inspectSources(for: song); owns = true }
+                guard self.admitted else { if owns { await value.close() }; return }
+                self.session = value; self.ownsInspection = owns
                 let updates = await value.updates()
                 self.loadMore()
-                self.runObservationTask(key: "inspect.updates") { [weak self] in
+                self.observationTask = Task { [weak self] in
                     guard let self else { return }
                     do {
-                        for try await snapshot in updates {
+                        for try await value in updates {
                             guard self.admitted, !Task.isCancelled else { return }
-                            self.snapshot = snapshot
-                            self.render()
+                            self.snapshot = value; self.render()
                         }
                     } catch {
                         guard self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled else { return }
-                        self.readError = MusicServiceError.sanitized(error).localizedDescription
-                        self.render()
+                        self.readError = MusicServiceError.sanitized(error).localizedDescription; self.render()
                     }
                 }
             } catch {
                 guard self.admitted, MusicServiceError.sanitized(error) != .cancelled else { return }
-                self.readError = MusicServiceError.sanitized(error).localizedDescription
-                self.render()
+                self.readError = MusicServiceError.sanitized(error).localizedDescription; self.render()
             }
         }
     }
-
+    @objc private func refreshSources() { loadMore() }
     private func loadMore() {
         guard admitted, !loading, !changing else { return }
         guard let session else { startInspection(); return }
-        loading = true
-        readError = nil
-        render()
-        runPageTask { [weak self] in
+        loading = true; readError = nil; actionError = nil; render()
+        runDialogTask(key: "load-more") { [weak self] in
             guard let self else { return }
-            defer { self.loading = false; self.render() }
+            defer { self.loading = false; self.refresh.endRefreshing(); self.render() }
             do {
                 let value = try await session.loadMore()
                 guard self.admitted, !Task.isCancelled else { return }
@@ -185,37 +229,41 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
             }
         }
     }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
+              scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 120 else { return }
+        loadMore()
+    }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        guard !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
+              indexPath.row >= max(0, tableView.numberOfRows(inSection: 0) - 3) else { return }
+        loadMore()
+    }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard admitted, canSelect, !changing, let session,
-              let id = dataSource.itemIdentifier(for: indexPath) else { return }
+        guard admitted, canSelect, !changing, let session, let id = dataSource.itemIdentifier(for: indexPath) else { return }
         changing = true
-        let host = noticeHost
-        Task { @MainActor [weak self, weak host] in
+        actionError = nil
+        runDialogTask(key: "choose") { [weak self] in
             guard let self else { return }
             defer { self.changing = false; self.render() }
-            do {
-                try await self.sourceSession.choose(sourceID: id, from: session)
-                if self.admitted { self.dismissSheet() }
-            } catch {
+            do { try await self.sourceSession.choose(sourceID: id, from: session); if self.admitted { self.requestDismiss() } }
+            catch {
                 guard MusicServiceError.sanitized(error) != .cancelled else { return }
-                let message = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
-                if self.isPageActive { self.enqueueError(message) } else { host?.enqueueNotice(PageNoticeItem(key: "source-select-error", text: message, persistent: true)) }
+                self.actionError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
             }
         }
     }
-
-    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
-        -> UISwipeActionsConfiguration? {
-        guard admitted, !changing, let session,
-              let id = dataSource.itemIdentifier(for: indexPath), let source = rowProjection[id]?.source,
-              let song = snapshot?.song ?? tracks.first,
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard admitted, !changing, let session, let id = dataSource.itemIdentifier(for: indexPath),
+              let source = rowProjection[id]?.source, let song = snapshot?.song ?? tracks.first,
               song.sources.count > 1 || song.sources.first?.sourceKey != source.selection.sourceKey else { return nil }
         let action = UIContextualAction(style: .destructive, title: "不是这首歌") { [weak self] _, _, finish in
             guard let self, self.admitted else { finish(false); return }
             self.changing = true
-            self.runPageTask { [weak self] in
+            self.actionError = nil
+            self.runDialogTask(key: "exclude") { [weak self] in
                 guard let self else { return }
                 defer { self.changing = false; self.render() }
                 do {
@@ -224,107 +272,124 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                         try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
                         try await session.reject(sourceKey: source.selection.sourceKey)
                     }
-                } catch { if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) } }
+                } catch { if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.actionError = MusicServiceError.sanitized(error).localizedDescription } }
             }
             finish(true)
         }
-        let configuration = UISwipeActionsConfiguration(actions: [action])
-        configuration.performsFirstActionWithFullSwipe = false
-        return configuration
+        let result = UISwipeActionsConfiguration(actions: [action]); result.performsFirstActionWithFullSwipe = false; return result
     }
 
     override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
-        more.tintColor = UIColor(theme.ink)
-        emptyLabel.textColor = UIColor(theme.muted)
-        for cell in table.visibleCells {
-            (cell as? MusicSourceRowCell)?.applyTheme(theme)
-        }
+        currentCard.backgroundColor = UIColor(theme.chip)
+        currentTitle.textColor = UIColor(theme.muted)
+        currentBadge.backgroundColor = UIColor(theme.accent).withAlphaComponent(0.14)
+        currentBadge.textColor = UIColor(theme.accent)
+        currentQuality.textColor = UIColor(theme.ink); currentSource.textColor = UIColor(theme.muted)
+        refresh.tintColor = UIColor(theme.accent)
+        spinner.color = UIColor(theme.muted)
+        more.setTitleColor(UIColor(theme.muted), for: .normal)
+        footerLabel.textColor = UIColor(theme.muted)
+        for cell in table.visibleCells { (cell as? MusicSourceRowCell)?.applyTheme(theme) }
     }
 
     private func render() {
         guard dataSource != nil else { return }
-        let current = sourceSession.activeSelection
         let activeDelivery = sourceSession.activeAudioDelivery
+        let current = sourceSession.activeSelection
+        let activeSource = (snapshot?.sources ?? []).first { $0.selection == current }
+        let showCurrent = inspectingCurrent && queue.current?.songID == tracks.first(where: { $0.songID == queue.current?.songID })?.songID && activeDelivery != nil && activeSource != nil
+        currentCard.isHidden = !showCurrent
+        if let delivery = activeDelivery, let source = activeSource {
+            currentBadge.text = MusicQualityLabel.badge(delivery.quality)
+            currentQuality.text = MusicQualityLabel.name(delivery.quality)
+            currentSource.text = source.title
+        }
         let rows = (snapshot?.sources ?? []).map { source -> Row in
-            let isCurrent = source.selection == current
-            let projected = isCurrent && activeDelivery != nil
+            let selected = source.selection == current
+            let projected = selected && activeDelivery != nil
                 ? MusicResolvedSource(id: source.id, selection: source.selection, title: source.title, delivery: activeDelivery)
                 : source
-            return Row(source: projected, isCurrent: isCurrent)
+            return Row(source: projected, isCurrent: selected && activeDelivery != nil)
         }
         let update = rowProjection.update(section: 0, items: rows, id: { $0.source.id },
             isChanged: { $0.source.title != $1.source.title || $0.source.selection != $1.source.selection || $0.source.delivery != $1.source.delivery || $0.isCurrent != $1.isCurrent })
         dataSource.applyIfNeeded(update, animatingDifferences: false)
-        more.isHidden = snapshot?.hasMore == false
-        more.isEnabled = admitted && !loading && !changing
-        emptyLabel.text = loading ? "正在获取音源" : snapshot?.sources.isEmpty == true ? "暂无可用音源" : nil
-        emptyLabel.textAlignment = .center
-        table.backgroundView = emptyLabel.text == nil ? nil : emptyLabel
+        let isLoading = loading || snapshot?.isLoading == true
+        let hasMore = snapshot?.hasMore ?? true
+        spinner.isHidden = !isLoading
+        if isLoading { spinner.startAnimating() } else { spinner.stopAnimating() }
+        more.isHidden = isLoading || !hasMore
+        footerLabel.isHidden = isLoading || hasMore
+        footerLabel.text = rows.isEmpty ? "暂无已确认可切换音源" : "暂无更多"
+        more.isEnabled = admitted && !changing
+        table.backgroundColor = .clear
+        setErrorMessage(admitted ? actionError ?? readError : nil)
         applyTheme()
-        if admitted {
-            syncErrorSource("read", message: readError, token: occurrence)
-        }
     }
-
-    private func dismissSheet() { dismissSelf(animated: true) }
-
 }
 
 @MainActor
-private final class MusicSourceRowCell: UITableViewCell, PageThemeable {
+private final class MusicSourceRowCell: UITableViewCell {
     static let reuseIdentifier = "music.source.row"
-
-    private let titleLabel = UILabel()
-    private let detailLabel = UILabel()
-
+    private let card = UIView()
+    private let accent = UIView()
+    private let badge = UILabel()
+    private let title = UILabel()
+    private let detail = UILabel()
+    private let indicator = UIView()
+    private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)))
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
-        titleLabel.font = .preferredFont(forTextStyle: .body)
-        titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.numberOfLines = 0
-        detailLabel.font = .preferredFont(forTextStyle: .subheadline)
-        detailLabel.adjustsFontForContentSizeCategory = true
-        detailLabel.numberOfLines = 0
-        let stack = UIStackView(arrangedSubviews: [titleLabel, detailLabel])
-        stack.axis = .vertical
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(stack)
+        backgroundColor = .clear; contentView.backgroundColor = .clear; selectionStyle = .none
+        card.layer.cornerRadius = 12; card.clipsToBounds = true; card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+        accent.translatesAutoresizingMaskIntoConstraints = false
+        badge.layer.cornerRadius = 17; badge.clipsToBounds = true; badge.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [title, detail]); stack.axis = .vertical; stack.spacing = 3
+        title.font = .systemFont(ofSize: 16, weight: .regular); detail.font = .systemFont(ofSize: 12, weight: .regular)
+        badge.font = .systemFont(ofSize: 12, weight: .regular)
+        badge.translatesAutoresizingMaskIntoConstraints = false; stack.translatesAutoresizingMaskIntoConstraints = false
+        indicator.layer.cornerRadius = 11; indicator.layer.borderWidth = 1; indicator.translatesAutoresizingMaskIntoConstraints = false
+        check.translatesAutoresizingMaskIntoConstraints = false; check.contentMode = .scaleAspectFit; indicator.addSubview(check)
+        card.addSubview(accent); card.addSubview(badge); card.addSubview(stack); card.addSubview(indicator)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16), card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4), card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
+            accent.leadingAnchor.constraint(equalTo: card.leadingAnchor), accent.topAnchor.constraint(equalTo: card.topAnchor), accent.bottomAnchor.constraint(equalTo: card.bottomAnchor), accent.widthAnchor.constraint(equalToConstant: 3),
+            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12), badge.centerYAnchor.constraint(equalTo: card.centerYAnchor), badge.widthAnchor.constraint(equalToConstant: 34), badge.heightAnchor.constraint(equalToConstant: 34),
+            stack.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12), stack.centerYAnchor.constraint(equalTo: card.centerYAnchor), stack.trailingAnchor.constraint(lessThanOrEqualTo: indicator.leadingAnchor, constant: -8),
+            indicator.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12), indicator.centerYAnchor.constraint(equalTo: card.centerYAnchor), indicator.widthAnchor.constraint(equalToConstant: 22), indicator.heightAnchor.constraint(equalToConstant: 22),
+            check.centerXAnchor.constraint(equalTo: indicator.centerXAnchor), check.centerYAnchor.constraint(equalTo: indicator.centerYAnchor)
         ])
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func prepareForReuse() {
         super.prepareForReuse()
-        titleLabel.text = nil
-        detailLabel.text = nil
+        badge.text = nil
+        title.text = nil
+        detail.text = nil
+        applyTheme(PageTheme(), current: false)
     }
-
     func configure(source: MusicResolvedSource, isCurrent: Bool, theme: PageTheme) {
         let platform = MusicPlatformID(rawValue: source.selection.siteId)?.title ?? source.selection.siteId
-        let quality = source.delivery.map { MusicQualityLabel.name($0.quality) }
-            ?? "请求\(MusicQualityLabel.name(source.selection.quality)) · 实际音质未确认"
-        titleLabel.text = source.title + (isCurrent ? "  当前" : "")
-        titleLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        let showsPlatform = source.selection.installationId.hasPrefix("official:") == false && !source.title.contains(platform)
-        detailLabel.text = showsPlatform ? platform + " · " + quality : quality
-        detailLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
-        applyTheme(theme)
+        let quality = source.delivery.map { MusicQualityLabel.name($0.quality) } ?? "请求\(MusicQualityLabel.name(source.selection.quality)) · 实际音质未确认"
+        title.text = MusicQualityLabel.name(source.delivery?.quality ?? source.selection.quality)
+        detail.text = source.title
+        badge.text = MusicQualityLabel.badge(source.delivery?.quality ?? source.selection.quality)
+        applyTheme(theme, current: isCurrent)
     }
-
-    func applyTheme(_ theme: PageTheme) {
-        titleLabel.textColor = UIColor(theme.ink)
-        detailLabel.textColor = UIColor(theme.muted)
+    func applyTheme(_ theme: PageTheme, current: Bool? = nil) {
+        let selected = current ?? (accent.isHidden == false)
+        card.backgroundColor = UIColor(theme.accent).withAlphaComponent(selected ? 0.12 : 0.001)
+        accent.backgroundColor = UIColor(theme.accent); accent.isHidden = !selected
+        badge.backgroundColor = UIColor(theme.chip); badge.textColor = UIColor(theme.ink)
+        title.textColor = UIColor(theme.ink); detail.textColor = UIColor(theme.muted)
+        indicator.layer.borderColor = UIColor(theme.muted).withAlphaComponent(0.45).cgColor
+        indicator.backgroundColor = selected ? UIColor(theme.accent) : .clear
+        check.tintColor = UIColor(theme.onAccent); check.isHidden = !selected
     }
 }
 #endif

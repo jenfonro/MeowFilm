@@ -242,6 +242,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             runPageTask { await page.refreshForDateIfNeeded() }
         }
         renderState()
+        updateVisibleCells(force: true)
 
         model.artworkImages.retryFailedVisible()
     }
@@ -252,6 +253,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         remotePage?.setDisplayVisible(false)
         localPage?.setDisplayVisible(false)
         if remotePage != nil { automaticPaginationHeld = true }
+        for cell in table.visibleCells.compactMap({ $0 as? MusicCollectionTrackCell }) { cell.pausePlaybackAnimation() }
 
     }
 
@@ -438,7 +440,8 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             guard let id = dataSource.itemIdentifier(for: path), let row = projection[id]?.row,
                   let cell = table.cellForRow(at: path) as? MusicCollectionTrackCell else { continue }
             let active = model.queue.current?.songID == row.track.songID
-            if force || cell.representedActive != active {
+            let playing = active && model.playback.phase == .playing
+            if force || cell.representedActive != active || cell.representedPlaying != playing {
                 configure(cell, row: row)
             }
         }
@@ -527,7 +530,8 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     func configure(_ cell: MusicCollectionTrackCell, row: Row) {
         let track = row.track
         let enabled = localPage?.canAct ?? remotePage.map(canActRemotely) ?? false
-        cell.configure(track: track, active: model.queue.current?.songID == track.songID,
+        let active = model.queue.current?.songID == track.songID
+        cell.configure(track: track, active: active, playing: active && model.playback.phase == .playing,
             isFavorite: model.library.isFavorite(track),
             favoriteEnabled: enabled && !model.library.isChangingLibrary, actionsEnabled: enabled,
             theme: theme, images: model.artworkImages, actionRevision: rowActionsRevision,

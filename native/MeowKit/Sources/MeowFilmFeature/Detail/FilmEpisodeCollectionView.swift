@@ -46,11 +46,11 @@ struct FilmEpisodeListItem {
     let episode: FilmEpisode
     let accessibilityID: String
     var enabled: Bool
+    var isActive: Bool = false
     let onSelect: (@MainActor () -> Void)?
 }
 
-/// Virtualized episode list supporting both horizontal card rail and bounded vertical list
-/// backed by `MeowUI.IndexedDiffableProjection` and reusable `FilmEpisodeCell`.
+/// Virtualized horizontal episode card rail backed by `MeowUI.IndexedDiffableProjection`.
 @MainActor
 final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout {
     private let images: ArtworkImages
@@ -59,8 +59,10 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     private var projection = IndexedDiffableProjection<Int, String, FilmEpisodeListItem>()
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var heightConstraint: NSLayoutConstraint!
-    private var isListMode = false
     private var viewportWidth: CGFloat = 375
+    private var cardWidth: CGFloat = 152
+    private var cardHeight: CGFloat = 0
+    var onNearEnd: (@MainActor () -> Void)?
     private var theme: PageTheme
 
     var currentItems: [FilmEpisodeListItem] { projection.items }
@@ -73,28 +75,28 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         self.images = images
         self.theme = theme
         layout.scrollDirection = .horizontal
-        layout.minimumLineSpacing = 12
-        layout.minimumInteritemSpacing = 12
+        layout.minimumLineSpacing = 10
+        layout.minimumInteritemSpacing = 10
         layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(frame: .zero)
 
         collectionView.backgroundColor = .clear
         collectionView.showsHorizontalScrollIndicator = false
-        collectionView.showsVerticalScrollIndicator = true
+        collectionView.showsVerticalScrollIndicator = false
         collectionView.delaysContentTouches = false
         collectionView.delegate = self
         collectionView.register(FilmEpisodeCell.self, forCellWithReuseIdentifier: FilmEpisodeCell.reuseIdentifier)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(collectionView)
         collectionView.pinEdges(to: self)
-        heightConstraint = heightAnchor.constraint(equalToConstant: 190)
+        heightConstraint = heightAnchor.constraint(equalToConstant: 0)
         heightConstraint.isActive = true
 
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] cv, indexPath, id in
             let cell = cv.dequeueReusableCell(withReuseIdentifier: FilmEpisodeCell.reuseIdentifier, for: indexPath) as! FilmEpisodeCell
             if let self, let item = self.projection[id] {
-                cell.configure(item: item, images: self.images, list: self.isListMode, theme: self.theme)
+                cell.configure(item: item, images: self.images, theme: self.theme)
             }
             return cell
         }
@@ -103,38 +105,33 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func apply(items: [FilmEpisodeListItem], isList: Bool, viewportWidth: CGFloat, theme: PageTheme) {
+    func apply(items: [FilmEpisodeListItem], viewportWidth: CGFloat, theme: PageTheme) {
         self.theme = theme
-        let clampedWidth = max(240, viewportWidth)
-        let layoutChanged = isListMode != isList || abs(self.viewportWidth - clampedWidth) > 0.5
-        isListMode = isList
-        self.viewportWidth = clampedWidth
-        collectionView.accessibilityIdentifier = isList ? "film.detail.episode-list" : "film.detail.episode-cards"
-
-        if layoutChanged {
-            layout.scrollDirection = isList ? .vertical : .horizontal
-            layout.minimumLineSpacing = isList ? 14 : 12
-            layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-        }
+        self.viewportWidth = viewportWidth
+        collectionView.accessibilityIdentifier = "film.detail.episode-cards"
+        layout.scrollDirection = .horizontal
+        layout.minimumLineSpacing = 10
+        layout.minimumInteritemSpacing = 10
+        layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
 
         let update = projection.update(
             section: 0,
             items: items,
             id: { $0.id },
             isChanged: { prev, next in
-                layoutChanged || prev.episode != next.episode || prev.enabled != next.enabled ||
+                prev.episode != next.episode || prev.enabled != next.enabled || prev.isActive != next.isActive ||
                     prev.accessibilityID != next.accessibilityID
             }
         )
         dataSource.applyIfNeeded(update, animatingDifferences: false)
-        updateHeight(itemCount: projection.itemIDs.count)
+        updateCardSize()
     }
 
     func updateViewportWidth(_ width: CGFloat) {
-        let next = max(240, width)
+        let next = width
         guard abs(viewportWidth - next) > 0.5 else { return }
         viewportWidth = next
-        updateHeight(itemCount: projection.itemIDs.count)
+        updateCardSize()
     }
 
     func updateAvailability(_ available: Bool) {
@@ -171,38 +168,26 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         }
     }
 
-    private func cardSize() -> CGSize {
-        let width = min(250, floor(viewportWidth * 0.44))
-        let artHeight = ceil(width * 9.0 / 16.0)
-        return CGSize(width: width, height: artHeight + 82)
-    }
-
-    private func listItemSize() -> CGSize {
-        let width = max(200, viewportWidth - 32)
-        let artWidth = floor(width * 0.36)
-        let artHeight = ceil(artWidth * 9.0 / 16.0)
-        return CGSize(width: width, height: max(84, artHeight + 12))
-    }
-
-    private func updateHeight(itemCount: Int) {
-        let target: CGFloat
-        if isListMode {
-            let row = listItemSize().height
-            let total = itemCount > 0 ? CGFloat(itemCount) * row + CGFloat(max(0, itemCount - 1)) * 14 : 0
-            target = min(max(row, total), 460)
-            collectionView.isScrollEnabled = total > 460
-        } else {
-            target = cardSize().height
-            collectionView.isScrollEnabled = true
-        }
-        if abs(heightConstraint.constant - target) > 0.5 {
+    private func updateCardSize() {
+        let width = min(160, max(136, floor((viewportWidth - 42) / 2.25)))
+        cardWidth = width
+        let hasAnySummary = projection.items.contains { !$0.episode.summary.isEmpty }
+        let titleFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13))
+        let summaryFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 11.5))
+        let stillHeight = round(width * 9 / 16)
+        let titleHeight = ceil(titleFont.lineHeight)
+        let summaryHeight = ceil(summaryFont.lineHeight * 3)
+        let target = stillHeight + 5 + titleHeight + (hasAnySummary ? 2 + summaryHeight + 6 : 8)
+        if abs(heightConstraint.constant - target) > 0.5 || abs(cardHeight - target) > 0.5 {
+            cardHeight = target
             heightConstraint.constant = target
+            layout.invalidateLayout()
         }
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        isListMode ? listItemSize() : cardSize()
+        CGSize(width: cardWidth, height: cardHeight)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -214,6 +199,9 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         (cell as? FilmEpisodeCell)?.resumePendingLoad()
+        if !currentItems.isEmpty && indexPath.item >= max(0, currentItems.count - 2) {
+            onNearEnd?()
+        }
     }
 
 }
@@ -227,9 +215,6 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     private let summary = UILabel()
     private let textStack = UIStackView()
     private let stack = UIStackView()
-    private var listWidthConstraint: NSLayoutConstraint?
-    private var artAspectConstraint: NSLayoutConstraint?
-    private var isList = false
     private var currentURL: URL?
     private lazy var feedback = PressFeedback(view: contentView)
 
@@ -239,17 +224,19 @@ private final class FilmEpisodeCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        heading.font = .systemFont(ofSize: 14)
-        heading.numberOfLines = 2
-        summary.font = .systemFont(ofSize: 12)
+        heading.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13))
+        heading.numberOfLines = 1
+        heading.lineBreakMode = .byTruncatingTail
+        summary.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 11.5))
         summary.numberOfLines = 3
+        summary.lineBreakMode = .byTruncatingTail
         textStack.axis = .vertical
-        textStack.spacing = 4
+        textStack.spacing = 2
         textStack.addArrangedSubview(heading)
         textStack.addArrangedSubview(summary)
         stack.axis = .vertical
         stack.alignment = .fill
-        stack.spacing = 6
+        stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
         stack.pinEdges(to: contentView)
@@ -276,28 +263,18 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     private func ensureArtwork(images: ArtworkImages) -> ArtworkView {
         if let artwork { return artwork }
         let created = ArtworkView(size: 0, images: images)
-        created.layer.cornerRadius = 9
+        created.layer.cornerRadius = 8
+        created.clipsToBounds = true
         created.translatesAutoresizingMaskIntoConstraints = false
         stack.insertArrangedSubview(created, at: 0)
         stack.addArrangedSubview(textStack)
-        let aspect = created.heightAnchor.constraint(equalTo: created.widthAnchor, multiplier: 9.0 / 16.0)
-        aspect.priority = UILayoutPriority(999)
-        aspect.isActive = true
-        artAspectConstraint = aspect
-        listWidthConstraint = created.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.36)
+        created.heightAnchor.constraint(equalTo: created.widthAnchor, multiplier: 9.0 / 16.0).isActive = true
         artwork = created
         return created
     }
 
-    func configure(item: FilmEpisodeListItem, images: ArtworkImages, list: Bool, theme: PageTheme) {
+    func configure(item: FilmEpisodeListItem, images: ArtworkImages, theme: PageTheme) {
         let art = ensureArtwork(images: images)
-        if isList != list {
-            isList = list
-            stack.axis = list ? .horizontal : .vertical
-            stack.alignment = list ? .center : .fill
-            stack.spacing = list ? 12 : 6
-            listWidthConstraint?.isActive = list
-        }
         let episode = item.episode
         if currentURL != episode.artworkURL {
             currentURL = episode.artworkURL
@@ -306,13 +283,15 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         heading.text = episode.number.map {
             episode.title.isEmpty ? "第 \($0) 集" : "\($0). \(episode.title)"
         } ?? episode.title
-        heading.textAlignment = episode.title.isEmpty && !list ? .center : .natural
+        heading.textAlignment = .natural
         summary.text = episode.summary
         summary.isHidden = episode.summary.isEmpty
         accessibilityIdentifier = item.accessibilityID
         accessibilityLabel = [heading.text, episode.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         setItemEnabled(item.enabled)
         applyTheme(theme)
+        art.layer.borderWidth = item.isActive ? 2 : 0
+        art.layer.borderColor = item.isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
     }
 
     func setItemEnabled(_ enabled: Bool) {

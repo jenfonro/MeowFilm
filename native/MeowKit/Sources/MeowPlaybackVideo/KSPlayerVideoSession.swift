@@ -279,8 +279,11 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         }
         opts.formatContextOptions["rw_timeout"] = 15_000_000
         opts.formatContextOptions["tls_verify"] = 1
-        opts.formatContextOptions["reconnect"] = 0
-        opts.formatContextOptions["reconnect_streamed"] = 0
+        opts.formatContextOptions["err_detect"] = "crccheck"
+        opts.decoderOptions["err_detect"] = "crccheck"
+        opts.formatContextOptions["reconnect"] = 1
+        opts.formatContextOptions["reconnect_streamed"] = 1
+        opts.formatContextOptions["reconnect_delay_max"] = 5
         if !clearKeys.isEmpty {
             let keys = clearKeys.sorted { $0.key < $1.key }.map {
                 $0.key + "=" + $0.value.map { String(format: "%02x", $0) }.joined()
@@ -638,8 +641,35 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private static func classify(_ error: Error) -> PlaybackVideoError {
         if error is CancellationError { return .cancelled }
         let ns = error as NSError
-        if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorTimedOut {
-            return .timedOut
+        if ns.domain == NSURLErrorDomain {
+            if ns.code == NSURLErrorTimedOut { return .timedOut }
+            if [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost].contains(ns.code) { return .inputFailed }
+        }
+        if ns.domain == AVFoundationErrorDomain {
+            let formatErrors: Set<Int> = [
+                AVError.Code.fileFormatNotRecognized.rawValue,
+                AVError.Code.failedToParse.rawValue,
+                AVError.Code.decodeFailed.rawValue,
+                AVError.Code.contentIsNotPlayable.rawValue
+            ]
+            if formatErrors.contains(ns.code) { return .unsupportedFormat }
+        }
+        if ns.domain == KSPlayerErrorDomain {
+            let formatErrors: Set<Int> = [
+                KSPlayerErrorCode.formatCreate.rawValue,
+                KSPlayerErrorCode.formatFindStreamInfo.rawValue,
+                KSPlayerErrorCode.codecContextCreate.rawValue,
+                KSPlayerErrorCode.codecContextSetParam.rawValue,
+                KSPlayerErrorCode.codecContextFindDecoder.rawValue,
+                KSPlayerErrorCode.codesContextOpen.rawValue,
+                KSPlayerErrorCode.codecVideoSendPacket.rawValue,
+                KSPlayerErrorCode.codecAudioSendPacket.rawValue,
+                KSPlayerErrorCode.codecVideoReceiveFrame.rawValue,
+                KSPlayerErrorCode.codecAudioReceiveFrame.rawValue,
+                KSPlayerErrorCode.videoTracksUnplayable.rawValue
+            ]
+            if formatErrors.contains(ns.code) { return .unsupportedFormat }
         }
         return .inputFailed
     }

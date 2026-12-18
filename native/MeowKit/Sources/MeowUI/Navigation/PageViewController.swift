@@ -2,11 +2,19 @@
 import UIKit
 import Combine
 import MeowContracts
+import ObjectiveC
 
 /// Page resources live until removal; appearance and foreground only control
 /// visibility. Returning to a retained page does not reactivate its content.
 @MainActor
 open class PageViewController: UIViewController {
+    private final class DocumentPickerDismissBridge: NSObject, UIDocumentPickerDelegate {
+        weak var host: PageViewController?
+        init(host: PageViewController) { self.host = host }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { host?.dismissPageModal(controller) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { host?.dismissPageModal(controller) }
+    }
+    private static var documentPickerBridgeKey: UInt8 = 0
     private final class ModalPresentationObserver: NSObject, UIAdaptivePresentationControllerDelegate {
         func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
             PageViewController.reconcileWindowModalCoverage(from: presentationController.presentingViewController)
@@ -152,6 +160,11 @@ open class PageViewController: UIViewController {
 
     open override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool,
                                completion: (() -> Void)? = nil) {
+        if let picker = viewControllerToPresent as? UIDocumentPickerViewController, picker.delegate == nil {
+            let bridge = DocumentPickerDismissBridge(host: self)
+            picker.delegate = bridge
+            objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, bridge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
         if !(viewControllerToPresent is UIAlertController),
            viewControllerToPresent.presentationController?.delegate == nil {
             viewControllerToPresent.presentationController?.delegate = modalPresentationObserver
@@ -568,6 +581,8 @@ open class PageViewController: UIViewController {
         feedbackQueue.clearErrorSource(sourceKey)
     }
 
+    public func reconcileModalCoverage() { Self.reconcileWindowModalCoverage(from: viewIfLoaded?.window?.rootViewController ?? self) }
+
     static func reconcileWindowModalCoverage(from source: UIViewController?) {
         guard let source else { return }
         var targets: [PageViewController] = []
@@ -592,6 +607,7 @@ open class PageViewController: UIViewController {
         collect(source)
         guard !targets.isEmpty else { return }
         for page in targets {
+            if page.presentedPageModal != nil && page.presentedViewController !== page.presentedPageModal && page.presentedPageModal?.presentingViewController == nil { page.presentedPageModal = nil }
             let modal = page.presentedViewController ?? page.navigationController?.presentedViewController
             let covered = modal != nil && !(modal is UIAlertController) &&
                 modal?.isBeingPresented == false && modal?.isBeingDismissed == false
@@ -644,11 +660,13 @@ open class PageViewController: UIViewController {
     /// Dismiss a modal presented by this page. Guarantees `completion` is called exactly once
     /// across all branches (already dismissed, cancelled transition, or released host).
     public func dismissPageModal(_ modal: UIViewController, animated: Bool = true, completion: (() -> Void)? = nil) {
+        let reconcile = { Self.reconcileWindowModalCoverage(from: self.viewIfLoaded?.window?.rootViewController ?? self) }
         var remaining = completion
         let fireOnce: @MainActor () -> Void = {
             let cb = remaining
             remaining = nil
             cb?()
+            reconcile()
         }
         guard presentedViewController === modal || presentedPageModal === modal else {
             fireOnce()
@@ -663,7 +681,7 @@ open class PageViewController: UIViewController {
                 }
                 self.dismissPageModal(modal, animated: animated, completion: fireOnce)
             })
-            if !observing { fireOnce() }
+            if !observing { fireOnce(); reconcile() }
             return
         }
         if modal.isBeingDismissed, let transition {
@@ -679,7 +697,7 @@ open class PageViewController: UIViewController {
                     fireOnce()
                 }
             })
-            if !observing { fireOnce() }
+            if !observing { fireOnce(); reconcile() }
             return
         }
         if presentedPageModal === modal { presentedPageModal = nil }
@@ -700,6 +718,7 @@ open class PageViewController: UIViewController {
             }
         }
         transition = modal.transitionCoordinator ?? transition
+        reconcile()
         if modal.presentingViewController == nil, presentedViewController !== modal,
            !modal.isBeingPresented, !modal.isBeingDismissed {
             finishAppearance(transition: transition, completion: fireOnce)

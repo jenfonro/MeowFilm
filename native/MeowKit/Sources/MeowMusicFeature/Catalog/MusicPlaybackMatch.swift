@@ -4,7 +4,10 @@ import MeowMusicPlatform
 
 @MainActor
 enum MusicPlaybackMatch {
-    static func isActivelyPlaying(_ phase: PlaybackPhase) -> Bool { phase == .playing || phase == .buffering }
+    static func isActivelyPlaying(_ phase: PlaybackPhase) -> Bool { phase == .playing }
+    static func isPlaybackLoading(wantsPlayback: Bool, isChangingQueue: Bool, isResolving: Bool, phase: PlaybackPhase) -> Bool {
+        wantsPlayback && (isChangingQueue || isResolving || phase == .preparing || phase == .buffering)
+    }
     static func songCollectionSourceID(ids: [String]) -> String { "song-collection:" + ids.joined(separator: ",") }
 
     static func matchesCollection(_ col: MusicPublicBrowseCollection, queue: MusicQueueController) -> Bool {

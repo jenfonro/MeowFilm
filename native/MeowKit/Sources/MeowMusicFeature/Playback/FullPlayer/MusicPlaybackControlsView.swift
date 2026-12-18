@@ -35,6 +35,8 @@ final class MusicPlaybackControlsView: UIView {
     private let elapsed = UILabel(), durationLabel = UILabel()
     private let play = UIButton(type: .system), queue = UIButton(type: .system)
     private let compactPlay = UIButton(type: .system), compactQueue = UIButton(type: .system)
+    private let playSpinner = UIActivityIndicatorView(style: .medium)
+    private let compactPlaySpinner = UIActivityIndicatorView(style: .medium)
     private let previous = UIButton(type: .system), nextButton = UIButton(type: .system)
     private let favorite = UIButton(type: .system), mode = UIButton(type: .system)
     private let more = UIButton(type: .system), quality = UIButton(type: .system)
@@ -96,6 +98,16 @@ final class MusicPlaybackControlsView: UIView {
                      play, queue, compactPlay, compactQueue, previous, nextButton, favorite, mode,
                      more, quality, collapse] {
             addSubview(item)
+        }
+        for (button, spinner) in [(play, playSpinner), (compactPlay, compactPlaySpinner)] {
+            spinner.isUserInteractionEnabled = false
+            spinner.hidesWhenStopped = true
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(spinner)
+            NSLayoutConstraint.activate([
+                spinner.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                spinner.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+            ])
         }
         if layout == .full { addSubview(title) }
         else { addSubview(titleSwipe); addSubview(cardTitle) }
@@ -181,6 +193,8 @@ final class MusicPlaybackControlsView: UIView {
         progress.addAction(UIAction { [weak self] _ in self?.finishSeek() }, for: [.touchUpInside, .touchUpOutside])
         progress.addAction(UIAction { [weak self] _ in self?.cancelSeek() }, for: .touchCancel)
         subscriptions = [
+            presentation.playback.$wantsPlay.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.queue.$isChangingQueue.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$phase.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in
                 self?.readQueueSongs()
@@ -281,6 +295,7 @@ final class MusicPlaybackControlsView: UIView {
         }
         configureTitle()
         updateClock()
+        updatePlayback()
     }
 
     func beginTitleSwipe(previous: MusicQueueEntry?, next: MusicQueueEntry?) {
@@ -407,15 +422,31 @@ final class MusicPlaybackControlsView: UIView {
         view.accessibilityElementsHidden = !visible
     }
 
+    private var isPlaybackLoading: Bool {
+        let playback = presentation.playback
+        return playback.wantsPlayback && (presentation.queue.isChangingQueue ||
+            presentation.sourceSession.isResolving || playback.phase == .preparing || playback.phase == .buffering)
+    }
+
     private func updatePlayback() {
         let open = !presentation.playback.isClosed
         if scrubFence?.admits(presentation.fence, permitted: open) == false { cancelSeek() }
         let playing = presentation.playback.phase == .playing || (presentation.playback.phase == .buffering && presentation.playback.wantsPlayback)
         let playKind: PageIcon.Kind = layout == .full
             ? (playing ? .playerPause : .playerPlay) : (playing ? .pause : .play)
-        play.setImage(PageIcon.image(playKind, size: layout == .full ? 34 : 28),
-                      for: .normal)
-        compactPlay.setImage(PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
+        let loading = isPlaybackLoading && rendering
+        play.setImage(loading ? nil : PageIcon.image(playKind, size: layout == .full ? 34 : 28), for: .normal)
+        compactPlay.setImage(loading ? nil : PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
+        if loading && layout == .compact {
+            compactPlaySpinner.startAnimating()
+        } else {
+            compactPlaySpinner.stopAnimating()
+        }
+        if loading && layout != .compact {
+            playSpinner.startAnimating()
+        } else {
+            playSpinner.stopAnimating()
+        }
         play.isEnabled = open
         compactPlay.isEnabled = open
         previous.isEnabled = presentation.playback.canPrevious
@@ -688,6 +719,8 @@ final class MusicPlaybackControlsView: UIView {
     private func applyControlStyle() {
         let theme = currentTheme
         let ink = UIColor(theme.ink)
+        playSpinner.color = ink
+        compactPlaySpinner.color = ink
         let muted = UIColor(theme.muted)
         progress.minimumTrackTintColor = layout == .full ? muted : ink
         progress.tintColor = progress.minimumTrackTintColor
@@ -746,7 +779,7 @@ final class MusicPlaybackControlsView: UIView {
         if layout == .card {
             let text = presentation.metadata.currentLyricIndex.flatMap {
                 presentation.metadata.lyricLines.indices.contains($0) ? presentation.metadata.lyricLines[$0].text : nil
-            } ?? ""
+            } ?? presentation.metadata.lyricLines.first?.text ?? ""
             if lyricPreview.text != text { lyricPreview.text = text }
         }
     }

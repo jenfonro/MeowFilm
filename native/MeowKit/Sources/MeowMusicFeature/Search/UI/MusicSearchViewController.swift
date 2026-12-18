@@ -156,14 +156,12 @@ public final class MusicSearchViewController: SearchPageViewController,
         }
         render()
         if isMusicTarget {
-            measureMemberDemand()
             showDiscoveryError()
         }
     }
     public override func pageDidFinishAppearing() {
         if isMusicTarget {
             discoveryPage?.appear()
-            measureMemberDemand()
         } else {
             discoveryPage?.disappear()
         }
@@ -180,7 +178,6 @@ public final class MusicSearchViewController: SearchPageViewController,
             }
             render()
             if isPageVisible {
-                measureMemberDemand()
                 showDiscoveryError()
             }
         } else {
@@ -216,11 +213,6 @@ public final class MusicSearchViewController: SearchPageViewController,
         super.viewDidLayoutSubviews()
     }
 
-    public func scrollViewDidScroll(_ scrollView: UIScrollView) { if !isLayingOut { measureMemberDemand() } }
-    public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        if !isLayingOut { measureMemberDemand() }
-        if cell === chartsCell { chartsCell.onScrollChanged = { [weak self] in self?.measureMemberDemand() } }
-    }
 
 
     func submit(_ keyword: String, animated: Bool = true) {
@@ -246,7 +238,6 @@ public final class MusicSearchViewController: SearchPageViewController,
             clearErrorSource("discovery")
         }
         render()
-        if isPageVisible && isMusicTarget { measureMemberDemand() }
     }
 
     private func showDiscoveryError() {
@@ -337,7 +328,7 @@ public final class MusicSearchViewController: SearchPageViewController,
                 if self.needsRender {
                     self.needsRender = false
                     self.render()
-                } else { self.updateRowHeights(); self.measureMemberDemand() }
+                } else { self.updateRowHeights() }
             }
         } else { updateRowHeights() }
     }
@@ -360,8 +351,8 @@ public final class MusicSearchViewController: SearchPageViewController,
             case .failed: state = .failed
             }
             cards.append(.init(id: chart.id, title: chart.title,
-                rows: discoveryPage.members(of: chart.id).map {
-                    .init(id: $0.songID, rank: $0.sourcePosition.map { $0 + 1 }, title: $0.title, isCurrent: queue.current?.songID == $0.songID)
+                rows: discoveryPage.members(of: chart.id).enumerated().map { index, song in
+                    .init(id: song.songID, rank: index + 1, title: song.title, isCurrent: queue.current?.songID == song.songID)
                 }, rowsAreMusic: true, showsPlayButton: true, isPlaying: MusicPlaybackMatch.matchesCollection(chart, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), state: state))
         }
         return cards
@@ -370,15 +361,6 @@ public final class MusicSearchViewController: SearchPageViewController,
     private func updateRowHeights() {
         guard dataSource != nil, !applyingSnapshot else { return }
         table.performBatchUpdates(nil)
-    }
-
-    private func measureMemberDemand() {
-        guard isMusicTarget, isPageActive, isPageVisible, view.window != nil, chartsCell.superview != nil,
-              navigationController == nil || navigationController?.topViewController === self else { return }
-        let viewport = table.convert(table.bounds.inset(by: table.adjustedContentInset), to: view)
-            .intersection(view.safeAreaLayoutGuide.layoutFrame)
-        let ids = chartsCell.visibleMusicChartIDs(in: view.convert(viewport, to: chartsCell))
-        discoveryPage?.setVisibleCharts(ids)
     }
 
     private func play(chartID: String, nativeID: String?) {

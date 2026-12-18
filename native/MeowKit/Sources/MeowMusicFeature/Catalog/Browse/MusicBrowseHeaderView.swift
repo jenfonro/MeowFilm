@@ -42,7 +42,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
         play.setImage(PageIcon.image(.play), for: .normal)
         play.accessibilityLabel = "播放全部"
         play.addAction(UIAction { [weak self] _ in self?.playAction?() }, for: .touchUpInside)
-        choices.setImage(UIImage(systemName: "chevron.down"), for: .normal)
+        choices.setImage(UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .medium)), for: .normal)
         choices.accessibilityLabel = "选择栏目"
         channelButton.addAction(UIAction { [weak self] _ in self?.channelAction?() }, for: .touchUpInside)
         channelArrow.contentMode = .scaleAspectFit

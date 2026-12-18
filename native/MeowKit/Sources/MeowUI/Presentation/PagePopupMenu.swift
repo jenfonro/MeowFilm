@@ -14,8 +14,13 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
         public var minWidth: CGFloat
         public var maxHeight: CGFloat
         public var preferredAnchorEdge: AnchorEdge
+        public var style: Style
+        public var matchAnchorWidth: Bool
+        public var alignToAnchorLeading: Bool
         public var onWillOpen: (@MainActor () -> Void)?
         public var onDidClose: (@MainActor () -> Void)?
+
+        public enum Style { case standard, centeredPill }
 
         public enum AnchorEdge {
             case automatic
@@ -28,6 +33,9 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
             maxWidth: CGFloat = 320,
             maxHeight: CGFloat = 380,
             preferredAnchorEdge: AnchorEdge = .automatic,
+            style: Style = .standard,
+            matchAnchorWidth: Bool = false,
+            alignToAnchorLeading: Bool = false,
             onWillOpen: (@MainActor () -> Void)? = nil,
             onDidClose: (@MainActor () -> Void)? = nil
         ) {
@@ -35,6 +43,9 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
             self.maxWidth = maxWidth
             self.maxHeight = maxHeight
             self.preferredAnchorEdge = preferredAnchorEdge
+            self.style = style
+            self.matchAnchorWidth = matchAnchorWidth
+            self.alignToAnchorLeading = alignToAnchorLeading
             self.onWillOpen = onWillOpen
             self.onDidClose = onDidClose
         }
@@ -217,7 +228,7 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
 
         card.accessibilityIdentifier = "page.popup.menu.card"
         card.clipsToBounds = true
-        card.layer.cornerRadius = Self.cardCornerRadius
+        card.layer.cornerRadius = options.style == .centeredPill ? 14 : Self.cardCornerRadius
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 0.5
         cardShadow.addSubview(card)
@@ -231,6 +242,10 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
             stackView.axis = .vertical
             stackView.alignment = .fill
             stackView.spacing = 0
+            if options.style == .centeredPill {
+                stackView.isLayoutMarginsRelativeArrangement = true
+                stackView.layoutMargins = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+            }
             scrollView.addSubview(stackView)
             rebuildStandardContent()
         case .reorderable(let title, let items, let onSelect, let onReorder):
@@ -331,14 +346,14 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
             stackView.addArrangedSubview(makeDivider(fullWidth: true))
         }
         for (sectionIndex, section) in menu.sections.enumerated() {
-            if sectionIndex > 0 {
+            if sectionIndex > 0 && options.style != .centeredPill {
                 stackView.addArrangedSubview(makeSectionGap())
             }
             if let sectionTitle = section.title, !sectionTitle.isEmpty {
                 stackView.addArrangedSubview(makeTitleHeader(title: sectionTitle))
             }
             for (itemIndex, item) in section.items.enumerated() {
-                if itemIndex > 0 {
+                if itemIndex > 0 && options.style != .centeredPill {
                     stackView.addArrangedSubview(makeDivider(fullWidth: false))
                 }
                 stackView.addArrangedSubview(makeItemRow(item))
@@ -410,7 +425,7 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
         let row = PagePopupMenuRowButton()
         let height: CGFloat = (item.subtitle?.isEmpty == false) ? Self.rowHeightSubtitle : Self.rowHeightSingle
         row.heightAnchor.constraint(equalToConstant: height).isActive = true
-        row.configure(item: item, theme: currentTheme)
+        row.configure(item: item, theme: currentTheme, centeredPill: options.style == .centeredPill)
         row.addAction(UIAction { [weak self] _ in
             guard let self, item.isEnabled else { return }
             if let submenu = item.submenu, !submenu.isEmpty {
@@ -630,6 +645,10 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
                     neededWidth = max(neededWidth, rowW)
                 }
             }
+            if options.style == .centeredPill {
+                neededWidth += 12
+                totalHeight += 12
+            }
             return CGSize(width: min(maxWidth, max(options.minWidth, neededWidth)), height: totalHeight)
 
         case .reorderable(let title, _, _, _):
@@ -690,11 +709,11 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
 
         let availableVertical = placeAbove ? spaceAbove : spaceBelow
         let cardHeight = min(contentSize.height, min(options.maxHeight, max(Self.rowHeightSingle, availableVertical)))
-        let cardWidth = contentSize.width
+        let cardWidth = options.matchAnchorWidth ? min(maxAllowedWidth, max(options.minWidth, anchorRect.width)) : contentSize.width
 
         // Align left edge with anchor when on left half, right edge when on right half.
         let preferTrailingAlign = anchorRect.midX > safeBounds.midX
-        var originX = preferTrailingAlign ? (anchorRect.maxX - cardWidth) : anchorRect.minX
+        var originX = options.alignToAnchorLeading ? anchorRect.minX : (preferTrailingAlign ? (anchorRect.maxX - cardWidth) : anchorRect.minX)
         originX = min(safeBounds.maxX - cardWidth, max(safeBounds.minX, originX))
 
         var originY: CGFloat
@@ -925,10 +944,11 @@ private final class PagePopupMenuRowButton: UIControl {
     private let trailingView = UIImageView()
     private let rowStack = UIStackView()
     private var highlightColor: UIColor = .clear
+    private var baseBackgroundColor: UIColor = .clear
 
     override var isHighlighted: Bool {
         didSet {
-            backgroundColor = (isHighlighted && isEnabled) ? highlightColor : .clear
+            backgroundColor = (isHighlighted && isEnabled) ? highlightColor : baseBackgroundColor
         }
     }
 
@@ -984,7 +1004,7 @@ private final class PagePopupMenuRowButton: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(item: PageMenuItem, theme: PageTheme) {
+    func configure(item: PageMenuItem, theme: PageTheme, centeredPill: Bool = false) {
         isEnabled = item.isEnabled
         accessibilityIdentifier = item.accessibilityIdentifier ?? "page.popup.menu.item.\(item.id)"
         accessibilityLabel = item.subtitle.map { "\(item.title)，\($0)" } ?? item.title
@@ -992,7 +1012,12 @@ private final class PagePopupMenuRowButton: UIControl {
         if item.isSelected { traits.insert(.selected) }
         if !item.isEnabled { traits.insert(.notEnabled) }
         accessibilityTraits = traits
-        highlightColor = UIColor(theme.chip)
+        highlightColor = centeredPill ? UIColor(theme.chip).withAlphaComponent(0.65) : UIColor(theme.chip)
+        layer.cornerRadius = centeredPill ? 10 : 0
+        layer.cornerCurve = .continuous
+        clipsToBounds = centeredPill
+        baseBackgroundColor = centeredPill && item.isSelected ? UIColor(theme.chip) : .clear
+        backgroundColor = baseBackgroundColor
 
         let inkColor: UIColor = !item.isEnabled
             ? UIColor(theme.muted)
@@ -1001,9 +1026,16 @@ private final class PagePopupMenuRowButton: UIControl {
                 : item.isSelected ? UIColor(theme.accent) : UIColor(theme.ink)
 
         titleLabel.text = item.title
-        titleLabel.textColor = inkColor
+        titleLabel.textAlignment = centeredPill ? .center : .natural
+        titleLabel.font = centeredPill
+            ? UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14, weight: .regular))
+            : .systemFont(ofSize: 15, weight: .regular)
+        titleLabel.textColor = centeredPill ? UIColor(theme.ink) : inkColor
 
-        if let subtitle = item.subtitle, !subtitle.isEmpty {
+        if centeredPill {
+            subtitleLabel.text = nil
+            subtitleLabel.isHidden = true
+        } else if let subtitle = item.subtitle, !subtitle.isEmpty {
             subtitleLabel.text = subtitle
             subtitleLabel.textColor = UIColor(theme.muted)
             subtitleLabel.isHidden = false
@@ -1012,7 +1044,10 @@ private final class PagePopupMenuRowButton: UIControl {
             subtitleLabel.isHidden = true
         }
 
-        if let icon = item.icon {
+        if centeredPill {
+            iconView.image = nil
+            iconView.isHidden = true
+        } else if let icon = item.icon {
             iconView.image = icon.withRenderingMode(.alwaysTemplate)
             iconView.tintColor = inkColor
             iconView.isHidden = false
@@ -1021,7 +1056,10 @@ private final class PagePopupMenuRowButton: UIControl {
             iconView.isHidden = true
         }
 
-        if item.submenu != nil {
+        if centeredPill {
+            trailingView.image = nil
+            trailingView.isHidden = true
+        } else if item.submenu != nil {
             trailingView.image = UIImage(
                 systemName: "chevron.forward",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
@@ -1044,6 +1082,8 @@ private final class PagePopupMenuRowButton: UIControl {
     func configureBackHeader(title: String, theme: PageTheme) {
         isEnabled = true
         highlightColor = UIColor(theme.chip)
+        baseBackgroundColor = .clear
+        backgroundColor = baseBackgroundColor
         iconView.image = PageIcon.image(.back, size: 16)
         iconView.tintColor = UIColor(theme.accent)
         iconView.isHidden = false

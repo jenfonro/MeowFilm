@@ -31,3 +31,5 @@ SSE 断流保留成功显示并报告错误，显式重试读取同 session snap
 `RuntimeHTTPClient.metadataImageURL` 保留 `/v1/tmdb/images/...` 或 `/v1/douban/images/...` 相对身份，`filmImages` 以其作为 ArtworkImages 缓存键；真正读取才绑定 endpoint 和独立请求 ID。完整输入经 ImageIO 生成最长边 1024 缩略图，超过 4 MiB 可显示但不进入共享缓存；部分可解码图不缓存为成功。owner 关闭等待 URLSession task 的 didComplete 和 session 排空。普通外部图片走 FilmHTTP.readArtwork，不携带元数据 API 凭据。
 
 搜索结果在滚动到底部时自动请求下一页，不提供常驻“加载更多”按钮；加载与无结果／错误状态在内容区域居中呈现。
+
+作品 `groupKey` 规则见[影视搜索](../common/film/search.md)。流式回包改变排序时，稳定卡片身份通过动画增量 diff 更新，不重建整页或重置滚动位置。
