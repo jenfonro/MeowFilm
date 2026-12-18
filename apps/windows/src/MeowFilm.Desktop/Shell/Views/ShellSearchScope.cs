@@ -28,6 +28,7 @@ public sealed class ShellSearchScope : Button
         {
             isOpen = true;
             DropdownPlacement.NotifySearchScopeOpened(this);
+            Opened?.Invoke(this, EventArgs.Empty);
         };
         menu.Closed += (_, _) =>
         {
@@ -42,6 +43,7 @@ public sealed class ShellSearchScope : Button
 
     internal FrameworkElement? SearchField { get; set; }
     internal Control? SurfaceSource { get; set; }
+    internal event EventHandler? Opened;
 
     public IReadOnlyList<DesktopSearchTarget> ItemsSource
     {

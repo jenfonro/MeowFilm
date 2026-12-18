@@ -539,6 +539,11 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         _ => "FAILED"
     };
 
+    internal static bool IsLocalPlaybackFailure(string code) => code is
+        PlaybackError.CommandFailed or PlaybackError.FilmRenderFailed or PlaybackError.FilmDeviceLost or
+        PlaybackError.FilmAudioFailed or PlaybackError.AudioDeviceUnavailable or PlaybackError.NativeUnavailable or
+        PlaybackError.Disposed or PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread;
+
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());
 
     private async Task DisposeCoreAsync()
@@ -856,7 +861,10 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                     Apply(resolution.Snapshot);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception error) when (IsActive() && resolution.Mode != "direct") { lastMediaError = Code(error); }
+                catch (Exception error) when (IsActive() && resolution.Mode != "direct" && !IsLocalPlaybackFailure(Code(error)))
+                {
+                    lastMediaError = Code(error);
+                }
                 finally
                 {
                     try
@@ -1051,7 +1059,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                 OperationFailed?.Invoke(this, seekError);
                 return;
             }
-            if (failed && state.Player.Mode == "direct")
+            if (failed && (state.Player.Mode == "direct" || IsLocalPlaybackFailure(code ?? "")))
                 throw new FilmPlaybackException(code ?? PlaybackError.PlaybackFailed);
             var request = new Dictionary<string, object?>
             {

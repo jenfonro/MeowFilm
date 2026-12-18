@@ -18,6 +18,7 @@ public sealed class MusicExploreController : MusicContentController
         internal bool More, Loaded;
         internal MusicCatalogSection[] Receipts = [];
         internal MusicCatalogTag[] TagReceipts = [];
+        internal IReadOnlyList<MusicCatalogTagGroup> TagGroups = [];
     }
     private readonly MusicPreferencesService preferences;
     private readonly MusicNativeCatalogOwner catalog;
@@ -45,7 +46,7 @@ public sealed class MusicExploreController : MusicContentController
     private ChannelKey? active;
     private (string Id, string PageCode, string Tag) selection;
     private (string Platform, string Id, string PageCode)? lastChannel;
-    public IReadOnlyList<MusicCatalogTagGroup> CatalogTagGroups { get; private set; } = [];
+    public IReadOnlyList<MusicCatalogTagGroup> CatalogTagGroups => active is { } key ? pages[key].TagGroups : empty.TagGroups;
     private readonly ChannelPage empty = new();
     public ObservableCollection<MusicCatalogCard> ChannelTabs { get; } = [];
     public ObservableCollection<MusicCatalogSection> ChannelSections => active is { } key ? pages[key].Sections : empty.Sections;
@@ -87,8 +88,17 @@ public sealed class MusicExploreController : MusicContentController
         }
         var key = new ChannelKey(source.Platform, account, id, pageCode, tag);
         if (id.Length > 0) lastChannel = (source.Platform, id, pageCode);
+        var previousActive = active;
         active = key;
-        if (!pages.TryGetValue(key, out var page)) pages[key] = page = new();
+        if (!pages.TryGetValue(key, out var page))
+        {
+            pages[key] = page = new();
+            if (previousActive is { } prev && prev.Platform == key.Platform && prev.Account == key.Account &&
+                prev.Id == key.Id && prev.PageCode == key.PageCode &&
+                pages.TryGetValue(prev, out var prevPage) && prevPage.TagGroups.Count > 0)
+                page.TagGroups = prevPage.TagGroups.Select(group => new MusicCatalogTagGroup(group.Id,
+                    group.Items.Select(tag => new MusicCatalogTag(tag.Id, tag.Name, tag.Group, tag.Id == key.Tag)).ToArray())).ToArray();
+        }
         NotifyAll();
         if (!page.Loaded) await LoadAsync(key, false, false);
         else Publish(page);
@@ -137,7 +147,7 @@ public sealed class MusicExploreController : MusicContentController
         }, () => IsActive && active == key);
     }
     private void Publish(ChannelPage page)
-    { ReconcileSections(page.Sections, page.Receipts); Reconcile(page.Tags, page.TagReceipts, tag => (tag.Group, tag.Id)); CatalogTagGroups = page.TagReceipts.GroupBy(tag => tag.Group).Select(group => new MusicCatalogTagGroup(group.Key, group.ToArray())).ToArray(); NotifyAll(); }
+    { ReconcileSections(page.Sections, page.Receipts); Reconcile(page.Tags, page.TagReceipts, tag => (tag.Group, tag.Id)); page.TagGroups = page.TagReceipts.GroupBy(tag => tag.Group).Select(group => new MusicCatalogTagGroup(group.Key, group.ToArray())).ToArray(); NotifyAll(); }
     private void SourceChanged(MusicCatalogSourceRecord source) => _ = Dispatcher.EnqueueAsync(async () =>
     { active = null; lastChannel = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(); });
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>

@@ -159,17 +159,6 @@ CREATE TABLE windows_music_history_playlist_source_kind (
     FOREIGN KEY (scope, playlist_id) REFERENCES music_history_playlists(scope, playlist_id) ON DELETE CASCADE
 ) STRICT;
 
-CREATE TABLE windows_music_search_history (
-    scope TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    query_text TEXT NOT NULL,
-    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
-    used_at_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (scope, kind, query_text)
-) STRICT;
-
-CREATE INDEX idx_windows_music_search_history_order ON windows_music_search_history(scope, position);
-
 CREATE TABLE windows_music_local_lyrics (
     scope TEXT NOT NULL,
     song_id TEXT NOT NULL REFERENCES music_songs(song_id),

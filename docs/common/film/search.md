@@ -54,7 +54,7 @@ TMDB 上游身份为 `mediaType:id`，类型仅 `movie`／`tv`，ID 为正安全
 
 ## 展示排序与跨轮保序
 
-`compareDisplayedResults` 依次比较：高置信 TMDB 置顶类别、相关度降序、TMDB 之间的原始 `tmdbRank`、用户站点顺序、标题长度、原始序列。任一 TMDB 项 `score >= 1000` 时启用 `pinTmdbFirst`，该轮所有 TMDB 卡先于站点卡。
+`compareDisplayedResults` 固定按三级展示排序比较：TMDB 卡在最前，站点聚合卡居中，普通单站卡在后；同级内再依次比较相关度降序、TMDB 之间的原始 `tmdbRank`、用户站点顺序、标题长度、原始序列。
 
 首轮尚未结算时，`previousOrder`／`previousRawOrder` 为空，流式回包按完整比较器动态融合重排。轮次结算记录两种视图的 `displayKey` 顺序；之后的 `more` 或恢复续读使用上一结算顺序，保留仍存在的旧键位置，只排序新增键并追加。代表项、封面、成员和角标仍可原位更新。原始模式保留站点 typed 详情键，聚合模式的单站卡升级、聚合和唯一 TMDB 附着共用 `work:<groupKey>`，不重复造卡。
 

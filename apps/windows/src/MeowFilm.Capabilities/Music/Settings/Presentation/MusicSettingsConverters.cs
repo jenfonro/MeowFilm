@@ -7,7 +7,7 @@ namespace MeowFilm.Capabilities;
 
 public sealed class MusicSettingsValueConverter : IValueConverter
 {
-    [ThreadStatic] private static SolidColorBrush? dotOk, dotFailed, dotTransparent, dotUnsupportedOutline, dotDefault;
+    [ThreadStatic] private static SolidColorBrush? dotOk, dotFailed, dotDefault;
 
     public string Kind { get; set; } = "";
 
@@ -24,8 +24,6 @@ public sealed class MusicSettingsValueConverter : IValueConverter
         {
             "ok" => dotOk ??= new(Windows.UI.Color.FromArgb(255, 34, 163, 90)),
             "failed" => dotFailed ??= new(Windows.UI.Color.FromArgb(255, 229, 72, 77)),
-            "unsupported" when parameter as string != "outline" => dotTransparent ??= new(Microsoft.UI.Colors.Transparent),
-            "unsupported" => dotUnsupportedOutline ??= new(Windows.UI.Color.FromArgb(255, 206, 209, 216)),
             _ => dotDefault ??= new(Windows.UI.Color.FromArgb(255, 183, 188, 199))
         },
         "QualityName" => (value as string) switch

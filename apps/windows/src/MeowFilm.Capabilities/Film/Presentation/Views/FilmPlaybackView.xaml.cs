@@ -383,18 +383,6 @@ public partial class FilmPlaybackView : UserControl
         if (boundPage is { } page && !page.PlayerActionPending("switch"))
             await ExecuteAsync(page, () => page.Session.SwitchSourceAsync(page), "操作失败，请重试");
     }
-    private async void RetryMedia_Click(object sender, RoutedEventArgs e)
-    {
-
-        if (DataContext is FilmPlaybackPage page)
-            await ExecuteAsync(page, () => page.Session.RetryAsync(page), "取址失败");
-    }
-
-    private async void RetryLoading_Click(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is FilmPlaybackPage page)
-            await ExecuteAsync(page, () => page.Session.CommandAsync("browse.refresh"), "加载失败");
-    }
     private async void Block_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not FilmPlaybackPage { CanBlockAttempt: true } page || blockConfirmLifetime is not null) return;
@@ -469,16 +457,6 @@ public partial class FilmPlaybackView : UserControl
         PositionPlayerMenus();
         ShowPlayerControls();
     }
-    private async void SearchMoreSources_Click(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is not FilmPlaybackPage { CanSearchMore: true } page) return;
-        await ExecuteAsync(page, page.SearchMoreSourcesAsync, "搜索失败，请重试");
-    }
-    private async void Reconnect_Click(object sender, RoutedEventArgs e)
-    {
-
-        if (DataContext is FilmPlaybackPage page) await ExecuteAsync(page, page.Session.ReconnectAsync, "重连失败");
-    }
     private async void Favorite_Changed(object sender, RoutedEventArgs e)
     {
         if (DataContext is not FilmPlaybackPage { CanFavorite: true } page) return;
@@ -507,7 +485,7 @@ public partial class FilmPlaybackView : UserControl
         projectingSources = true;
         try
         {
-            if (!ReferenceEquals(SourcePicker.ItemsSource, boundPage?.Sources)) SourcePicker.ItemsSource = boundPage?.Sources;
+            if (!ReferenceEquals(SourcePicker.ItemsSource, boundPage?.SourcePickerItems)) SourcePicker.ItemsSource = boundPage?.SourcePickerItems;
             if (!ReferenceEquals(LinePicker.ItemsSource, boundPage?.Lines)) LinePicker.ItemsSource = boundPage?.Lines;
             SourcePicker.SelectedItem = boundPage?.SelectedSource;
             LinePicker.SelectedItem = boundPage?.SelectedLine;
@@ -519,6 +497,13 @@ public partial class FilmPlaybackView : UserControl
         if (!projectingSources && DataContext is FilmPlaybackPage { Applying: false } page &&
             SourcePicker.SelectedItem is FilmSelection value && value != page.SelectedSource)
         {
+            if (value.Kind == FilmPlaybackPage.SearchMoreActionKind)
+            {
+                UpdateSourceSelections();
+                if (page.CanSearchMore)
+                    await ExecuteAsync(page, page.SearchMoreSourcesAsync, "搜索失败，请重试");
+                return;
+            }
             try { await ExecuteAsync(page, () => page.BrowseSourceAsync(value), "来源加载失败"); }
             finally { UpdateSourceSelections(); }
         }
@@ -1186,7 +1171,6 @@ menu.MenuFlyoutPresenterStyle = (Style)DesktopVisual.Resource(PlayerOverlay, "Me
         if (boundPage is not { } page) return;
         UpdatePlayerProgress();
         PlayerStatusPanel.Visibility = PlayerStatusShade.Visibility = page.PlayerStatusVisible ? Visibility.Visible : Visibility.Collapsed;
-        PlayerRecoveryActions.Visibility = page.PlayerRecoveryActionsVisible ? Visibility.Visible : Visibility.Collapsed;
         PlayerStatus.Text = page.PlayerStatusText;
         projectedPan = page.PlayerPanVisible; projectedQuality = page.PlayerQualityVisible;
         projectedActions = page.ShowPlayerSwitchActions;
@@ -1223,7 +1207,6 @@ menu.MenuFlyoutPresenterStyle = (Style)DesktopVisual.Resource(PlayerOverlay, "Me
             PlayerTime.Text = page.Session.ProgressLabel;
             SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.Duration); SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
         }
-        RetryMediaRecoveryButton.Visibility = page.Session.NoOutput && page.CanRetryMedia ? Visibility.Visible : Visibility.Collapsed;
         OverviewToggle.Content = page.OverviewExpanded ? "收起简介" : "简介";
         AutomationProperties.SetName(OverviewToggle, page.OverviewExpanded ? "收起简介" : "展开简介");
         AutomationProperties.SetItemStatus(OverviewToggle, page.OverviewExpanded ? "已展开" : "已收起");

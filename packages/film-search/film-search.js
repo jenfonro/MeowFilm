@@ -579,12 +579,13 @@ const compareRepresentative = (candidate, current, context) => {
   return compareSiteSequence(candidate, current);
 };
 
+const displayTier = (item) => item.sourceKind === 'tmdb' ? 0 : item.aggregateKind === 'site' ? 1 : 2;
+
 const compareDisplayedResults = (left, right, context) => {
   const siteOrderMap = context && context.siteOrderMap instanceof Map ? context.siteOrderMap : new Map();
-  const pinTmdbFirst = !!(context && context.pinTmdbFirst);
-  const leftKind = pinTmdbFirst ? (left.sourceKind === 'tmdb' ? 0 : 1) : 0;
-  const rightKind = pinTmdbFirst ? (right.sourceKind === 'tmdb' ? 0 : 1) : 0;
-  if (leftKind !== rightKind) return leftKind - rightKind;
+  const leftTier = displayTier(left);
+  const rightTier = displayTier(right);
+  if (leftTier !== rightTier) return leftTier - rightTier;
   if (left.score !== right.score) return right.score - left.score;
   if (left.sourceKind === 'tmdb' && right.sourceKind === 'tmdb' && left.tmdbRank !== right.tmdbRank) {
     return left.tmdbRank - right.tmdbRank;
@@ -890,7 +891,7 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
 const mapTMDBSearch = ({ query, payload }) => {
   const safeQuery = normalizeString(query);
   const items = mapTmdbItems(payload, computeMatchScoreFactory(safeQuery), { rawQuery: safeQuery });
-  return { items, pinTmdbFirst: items.some((item) => item.score >= 1000) };
+  return { items };
 };
 
 const enrichTMDBDetail = ({ item, payload: detail, today }) => {
@@ -927,7 +928,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
   (Array.isArray(siteOrder) ? siteOrder : []).forEach((key, index) => {
     if (!siteOrderMap.has(key)) siteOrderMap.set(key, index);
   });
-  const context = { siteOrderMap, searchCoverSite, pinTmdbFirst: tmdb.some((item) => item.score >= 1000) };
+  const context = { siteOrderMap, searchCoverSite };
   const groups = buildSiteDisplayGroups(sites, { context });
   applyTMDBAggregateIntoCards(tmdbByGroup, groups);
   const siteGroupCounts = new Map();

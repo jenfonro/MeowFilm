@@ -1,16 +1,52 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
 
 namespace MeowFilm.Desktop;
 
-internal sealed class ShellSearchCoordinator(
-    TextBox searchBox,
-    ShellSearchScope picker,
-    Grid searchInput,
-    Border searchDivider,
-    Func<ShellPageSession?> getCurrentPage,
-    Func<RequestPlan?> getActiveRequest)
+public sealed class SearchHistoryRow : INotifyPropertyChanged
 {
+    private readonly Brush highlightBrush;
+    private bool isHighlighted;
+
+    internal SearchHistoryRow(string query, Brush highlightBrush)
+    {
+        Query = query;
+        this.highlightBrush = highlightBrush;
+    }
+
+    public string Query { get; }
+    public bool IsHighlighted
+    {
+        get => isHighlighted;
+        set
+        {
+            if (isHighlighted == value) return;
+            isHighlighted = value;
+            PropertyChanged?.Invoke(this, new(nameof(IsHighlighted)));
+            PropertyChanged?.Invoke(this, new(nameof(RowBackground)));
+        }
+    }
+    public Brush RowBackground => isHighlighted ? highlightBrush : DesktopVisual.TransparentBrush;
+    public string RemoveAccessibleName => "删除搜索历史 " + Query;
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+internal sealed class ShellSearchCoordinator : IDisposable
+{
+    private readonly ShellWindow shell;
+    private readonly TextBox searchBox;
+    private readonly ShellSearchScope picker;
+    private readonly Grid searchInput;
+    private readonly Border searchDivider;
+    private readonly Border historySurface;
+    private readonly FrameworkElement presentationSurface;
+    private readonly IDesktopSearchHistory? history;
+    private readonly Func<ShellPageSession?> getCurrentPage;
+    private readonly Func<RequestPlan?> getActiveRequest;
     private ModuleSession? _searchOwnerSession;
     private IDesktopSearchPage? _searchPage;
     private ModuleSession? _searchSession;
@@ -18,10 +54,35 @@ internal sealed class ShellSearchCoordinator(
     private string? _searchContext;
     private bool _suppressSearch;
     private bool _searchComposing;
+    private int highlightIndex = -1;
+    private Brush? highlightBrush;
+
+    public ShellSearchCoordinator(ShellWindow shell, TextBox searchBox, ShellSearchScope picker, Grid searchInput,
+        Border searchDivider, Border historySurface, FrameworkElement presentationSurface, IDesktopSearchHistory? history,
+        Func<ShellPageSession?> getCurrentPage, Func<RequestPlan?> getActiveRequest)
+    {
+        this.shell = shell;
+        this.searchBox = searchBox;
+        this.picker = picker;
+        this.searchInput = searchInput;
+        this.searchDivider = searchDivider;
+        this.historySurface = historySurface;
+        this.presentationSurface = presentationSurface;
+        this.history = history;
+        this.getCurrentPage = getCurrentPage;
+        this.getActiveRequest = getActiveRequest;
+        if (history is not null) history.Changed += OnHistoryChanged;
+        Reconcile();
+    }
 
     public ModuleSession? OwnerSession => _searchOwnerSession;
     public IDesktopSearchPage? SearchPage => _searchPage;
     public bool IsComposing => _searchComposing;
+    public ObservableCollection<SearchHistoryRow> HistoryRows { get; } = [];
+    public bool IsHistoryOpen => historySurface.Visibility == Visibility.Visible;
+    public string? HighlightedQuery => IsHistoryOpen && highlightIndex >= 0 && highlightIndex < HistoryRows.Count
+        ? HistoryRows[highlightIndex].Query
+        : null;
 
     public static string SearchKey(Destination? destination) => destination switch
     {
@@ -57,6 +118,7 @@ internal sealed class ShellSearchCoordinator(
     public void OnTextChanged()
     {
         if (_suppressSearch) return;
+        SetHighlight(-1);
         if (getCurrentPage() is { Page: IDesktopSearchPage } page) page.SearchDraft = searchBox.Text;
         else if (_searchSession is { } owner)
             owner.SearchDrafts[owner.ActiveSearchKey] = searchBox.Text;
@@ -124,5 +186,146 @@ internal sealed class ShellSearchCoordinator(
         var searchAvailable = !current.IsSettingsOpen && _searchOwnerSession is not null;
         searchInput.Visibility = searchAvailable ? Visibility.Visible : Visibility.Collapsed;
         searchBox.IsEnabled = picker.IsEnabled = searchAvailable;
+        if (!searchAvailable) CloseHistory();
+    }
+
+    public void OpenHistory()
+    {
+        if (searchInput.Visibility != Visibility.Visible || !searchBox.IsEnabled || searchInput.ActualWidth <= 0 ||
+            HistoryRows.Count == 0 || shell.Modules.CurrentSession is { IsSettingsOpen: true } ||
+            shell.IsAnyModalOpen || !shell.IsContentVisible) return;
+        if (picker.IsDropDownOpen) picker.Close();
+        PositionHistory();
+        SyncSurfaceBrush();
+        historySurface.Visibility = Visibility.Visible;
+        presentationSurface.UpdateLayout();
+        DropdownPlacement.NotifySearchHistoryOpened(searchBox, historySurface, () => HistoryRows.Select(row => row.Query).ToArray());
+        shell.RefreshCaptionImmediate();
+    }
+
+    public void CloseHistory()
+    {
+        if (!IsHistoryOpen) return;
+        historySurface.Visibility = Visibility.Collapsed;
+        SetHighlight(-1);
+        DropdownPlacement.NotifySearchHistoryClosed(historySurface);
+        shell.RefreshCaptionImmediate();
+    }
+
+    public bool MoveHighlight(int delta)
+    {
+        if (HistoryRows.Count == 0) return false;
+        if (!IsHistoryOpen) OpenHistory();
+        if (!IsHistoryOpen) return false;
+        int count = HistoryRows.Count;
+        int next = highlightIndex < 0 ? (delta > 0 ? 0 : count - 1) : ((highlightIndex + delta) % count + count) % count;
+        SetHighlight(next);
+        return true;
+    }
+
+    public void SelectHistory(string query)
+    {
+        SetBoxText(query);
+        CloseHistory();
+        shell.RunUiAction(shell.Input.SearchAsync);
+    }
+
+    public void RecordHistory(string query)
+    {
+        if (history is null) return;
+        _ = ShellTasks.ObserveAsync(history.RecordAsync(query));
+    }
+
+    public async Task RemoveHistoryAsync(string query)
+    {
+        if (history is null) return;
+        await history.RemoveAsync(query);
+        ApplyHistory();
+    }
+
+    public async Task ClearHistoryAsync()
+    {
+        if (history is null) return;
+        await history.ClearAsync();
+        ApplyHistory();
+    }
+
+    public void RefreshLayout()
+    {
+        if (!IsHistoryOpen) return;
+        PositionHistory();
+        shell.RefreshCaptionImmediate();
+    }
+
+    public void RefreshAppearance()
+    {
+        if (!IsHistoryOpen) return;
+        SyncSurfaceBrush();
+    }
+
+    private void OnHistoryChanged(object? sender, EventArgs args) =>
+        _ = ShellTasks.ObserveAsync(shell.Dispatcher.EnqueueAsync(ApplyHistory));
+
+    private void ApplyHistory()
+    {
+        int previous = HistoryRows.Count;
+        Reconcile();
+        if (HistoryRows.Count == 0) { CloseHistory(); return; }
+        if (IsHistoryOpen && HistoryRows.Count != previous)
+        {
+            PositionHistory();
+            presentationSurface.UpdateLayout();
+            shell.RefreshCaptionImmediate();
+        }
+    }
+
+    private void Reconcile()
+    {
+        IReadOnlyList<DesktopSearchHistoryItem> next = history?.Items ?? [];
+        var keys = next.Select(item => item.Query).ToHashSet(StringComparer.Ordinal);
+        for (int index = HistoryRows.Count - 1; index >= 0; index--)
+            if (!keys.Contains(HistoryRows[index].Query)) HistoryRows.RemoveAt(index);
+        for (int index = 0; index < next.Count; index++)
+        {
+            int found = index;
+            while (found < HistoryRows.Count && !string.Equals(HistoryRows[found].Query, next[index].Query, StringComparison.Ordinal)) found++;
+            if (found == HistoryRows.Count) HistoryRows.Insert(index, new SearchHistoryRow(next[index].Query, ResolveHighlightBrush()));
+            else if (found != index) HistoryRows.Move(found, index);
+        }
+        while (HistoryRows.Count > next.Count) HistoryRows.RemoveAt(HistoryRows.Count - 1);
+        if (highlightIndex >= HistoryRows.Count) SetHighlight(-1);
+    }
+
+    private Brush ResolveHighlightBrush() => highlightBrush ??= (Brush)DesktopVisual.Resource(searchBox, "MeowFilm.Brush.ItemSelected");
+
+    private void SetHighlight(int index)
+    {
+        if (index == highlightIndex) return;
+        if (highlightIndex >= 0 && highlightIndex < HistoryRows.Count) HistoryRows[highlightIndex].IsHighlighted = false;
+        highlightIndex = index;
+        if (highlightIndex >= 0 && highlightIndex < HistoryRows.Count) HistoryRows[highlightIndex].IsHighlighted = true;
+    }
+
+    private void PositionHistory()
+    {
+        var origin = searchInput.TransformToVisual(presentationSurface).TransformPoint(new Point(0, 0));
+        historySurface.Width = searchInput.ActualWidth;
+        historySurface.Margin = new Thickness(origin.X, origin.Y + searchInput.ActualHeight + 4, 0, 0);
+    }
+
+    private void SyncSurfaceBrush()
+    {
+        bool highContrast = SystemAppearance.IsHighContrast;
+        historySurface.Background = highContrast
+            ? DesktopVisual.Resource(searchBox, "MeowFilm.Brush.FloatingSurface") as Brush
+            : searchBox.Background;
+        historySurface.BorderBrush = highContrast
+            ? DesktopVisual.Resource(searchBox, "MeowFilm.Brush.Border") as Brush
+            : searchBox.BorderBrush;
+    }
+
+    public void Dispose()
+    {
+        if (history is not null) history.Changed -= OnHistoryChanged;
     }
 }

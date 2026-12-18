@@ -16,6 +16,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     private readonly FilmPlaybackSettings? preferences;
     private readonly ObservableCollection<FilmCardItem> recommendations = [];
     private readonly ObservableCollection<FilmSelection> sources = [];
+    private readonly ObservableCollection<FilmSelection> sourcePickerItems = [];
     private readonly ObservableCollection<FilmSelection> metadataSources = [];
     private readonly ObservableCollection<FilmSelection> lines = [];
     private readonly ObservableCollection<FilmSelection> seasons = [];
@@ -78,6 +79,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public IReadOnlyList<FilmCandidateItem> Candidates => EpisodeDirectory.Candidates;
     public IReadOnlyList<FilmCardItem> Recommendations => recommendations;
     public IReadOnlyList<FilmSelection> Sources => sources;
+    public IReadOnlyList<FilmSelection> SourcePickerItems => sourcePickerItems;
     public IReadOnlyList<FilmSelection> MetadataSources => metadataSources;
     public IReadOnlyList<FilmSelection> Lines => lines;
     public IReadOnlyList<FilmSelection> Seasons => seasons;
@@ -92,7 +94,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         : Seasons.FirstOrDefault();
     public FilmEpisodeItem? SelectedEpisode => Episodes.FirstOrDefault(e => e.IsSelected);
 
-    public bool CanBrowseSources => HasExecution && !NoSources && snapshot?.SourceMenu.Disabled != true && Sources.Count > 0;
+    public bool CanBrowseSources => HasExecution && !NoSources && snapshot?.SourceMenu.Disabled != true &&
+        (Sources.Count > 0 || HasMoreCandidates);
     public bool ShowLinePicker => snapshot?.LineMenu.Visible == true;
     public bool CanBrowseLines => HasExecution && ShowLinePicker && Lines.Count > 0 &&
         (!ListLoading || snapshot?.Directory.Refreshing == true);
@@ -156,8 +159,6 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         (Episodes.Count > 0 || Candidates.Count > 0);
     public bool CanRetryMedia => HasExecution && !NoSources &&
         snapshot?.Player.CanRetry == true;
-    public bool CanRetryLoading => HasExecution && !ExecutionFailed && !NoSources && !ListLoading &&
-        (ListError.Length > 0 || CurrentStage == "error");
 
     public bool CanBlockAttempt => HasExecution && !ExecutionFailed && !NoSources &&
         (snapshot?.Player.CanBlockSource == true || Session.BlockOccurrenceId is { Length: > 0 });
@@ -181,7 +182,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             "resolving" => "取址中…",
             "prepared" => "已准备",
             "pending" => "准备播放…",
-            "playing" => PlayerBuffering ? "缓冲中…" : Session.HasOutput ? Session.IsPlaying ? "播放中" : "已暂停" : "准备播放…",
+            "playing" => PlayerBuffering ? "缓冲中…" :
+                Session.HasOutput ? Session.IsPlaying ? "播放中" : "已暂停" :
+                Session.IsTransitioning ? "准备播放…" :
+                CurrentSnapshotError.Length > 0 ? FilmPlaybackError.Message(CurrentSnapshotError, "播放失败") :
+                ListError.Length > 0 ? ListError : "待播放",
             "error" => FilmPlaybackError.Message(CurrentSnapshotError, "播放失败"),
             "unavailable" => FilmPlaybackError.Message(CurrentSnapshotError, "未找到匹配片源"),
             "ended" => "已结束",
@@ -191,8 +196,6 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool ConnectionFailed => connectionError.Length > 0;
     public bool ExecutionFailed => Session.IsCurrentPage(this) && Session.ExecutionError.Length > 0;
-    private bool NoSourceFailure => NoSources || CurrentSnapshotError is "NO_MATCH" or "NO_VIDEO_SOURCES";
-    public bool NeedsRecovery => ConnectionFailed || ExecutionFailed && !NoSourceFailure;
     public bool ReportFailed => (snapshot?.ReportError.Length ?? 0) > 0;
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -216,6 +219,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 : workInfo is not null);
 
             if (SynchronizeSelections(sources, value.SourceMenu.Options)) Changed(nameof(Sources));
+            SyncSourcePickerItems();
 
             var nextMetadataSources = value.SourceMenu.Options
                 .Where(opt => opt.Kind is "tmdb" or "douban")
@@ -303,9 +307,28 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     {
         if (!CanSearchMore) return;
         searchMoreBusy = true;
+        SyncSourcePickerItems();
         Changed(nameof(CanSearchMore));
         try { await Session.CommandAsync("search.more"); }
-        finally { searchMoreBusy = false; Changed(nameof(CanSearchMore)); }
+        finally
+        {
+            searchMoreBusy = false;
+            SyncSourcePickerItems();
+            Changed(nameof(CanSearchMore));
+        }
+    }
+
+    internal const string SearchMoreActionId = "__action__:search-more";
+    internal const string SearchMoreActionKind = "action:search-more";
+
+    private void SyncSourcePickerItems()
+    {
+        var next = new List<FilmSelection>(sources);
+        if (HasMoreCandidates)
+            next.Add(new FilmSelection(SearchMoreActionId,
+                (searchMoreBusy || snapshot?.SourceMenu.LoadingMore == true) ? "加载中…" : "加载更多",
+                Kind: SearchMoreActionKind));
+        if (SynchronizeSelections(sourcePickerItems, next)) Changed(nameof(SourcePickerItems));
     }
 
     internal async Task LoadMoreEpisodesAsync()
@@ -587,9 +610,6 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool PlayerStatusVisible => PlayerStatusText.Length > 0 &&
         (NoSources || PlayerBusy || !Session.HasOutput || ConnectionFailed || ExecutionFailed || PlayerStage is "error" or "unavailable");
 
-    public bool PlayerRecoveryActionsVisible => ConnectionFailed ||
-        !NoSourceFailure && (ExecutionFailed || CanRetryLoading || Session.NoOutput && CanRetryMedia);
-
     public string PlayerStatusText =>
         ConnectionFailed || ExecutionFailed ? StatusText :
         snapshot is null ? "加载中..." :
@@ -613,7 +633,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         "resolving" => 1d / 2,
         "prepared" => 2d / 3,
         "pending" => 5d / 6,
-        "playing" or "ended" => 1,
+        "playing" => Session.HasOutput ? 1 : Session.IsTransitioning ? 5d / 6 : 0,
+        "ended" => 1,
         _ => 0
     };
 

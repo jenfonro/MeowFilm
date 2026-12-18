@@ -138,8 +138,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         CanRequestPreview && !HasPreview ||
         CanRequestFMArtwork ||
         CoverRef is { Kind: "playlist", Id.Length: > 0 } &&
-            (Cover.Length == 0 || Title.Length == 0 ||
-             IsPreviewEntry && (!HasLabel || ContextText.Length == 0 || PlayCount is null));
+            (Cover.Length == 0 || Title.Length == 0 || !HasLabel && IsPreviewEntry && PlayCount is null);
     private bool isSelected;
     public bool IsSelected
     {
@@ -167,17 +166,11 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
     internal void FillCollectionMetadata(string name, string artwork, long? plays)
     {
         FillCover(artwork);
-        if (!HasLabel && (IsPreviewEntry || Title.Length == 0) && name.Length > 0 && title != name)
+        if (!HasLabel && Title.Length == 0 && name.Length > 0 && title != name)
         {
             title = name;
             foreach (var property in new[] { nameof(Title), nameof(Caption), nameof(PlaybackActionLabel) })
                 PropertyChanged?.Invoke(this, new(property));
-        }
-        if (HasLabel && contextText.Length == 0 && name.Length > 0 && name != Label)
-        {
-            contextText = name;
-            PropertyChanged?.Invoke(this, new(nameof(ContextText)));
-            PropertyChanged?.Invoke(this, new(nameof(Caption)));
         }
         if (plays.HasValue && plays != playCount)
         {

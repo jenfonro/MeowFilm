@@ -122,6 +122,9 @@ internal sealed partial class ShellDebugAdapter
                 label = item.Label,
                 selected = string.Equals(item.Id, shell.SearchTargetPicker.SelectedValue, StringComparison.Ordinal)
             }).ToArray(),
+            searchHistoryOpen = shell.SearchCoordinator.IsHistoryOpen,
+            searchHistoryCount = shell.SearchCoordinator.HistoryRows.Count,
+            searchHistoryItems = shell.SearchCoordinator.HistoryRows.Select(row => row.Query).ToArray(),
             captionButtonsTheme = shell.WindowCaptionButtons.RequestedTheme.ToString(),
             windowState = shell.WindowState.ToString().ToLowerInvariant()
         };

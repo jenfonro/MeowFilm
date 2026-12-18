@@ -16,7 +16,7 @@
      </Border>
     </Grid>
    </local:AspectRatioDecorator>
-   <TextBlock x:Name="TitleText" Text="{x:Bind CardTitle}" Margin="0,9,0,0" Height="21" FontSize="15" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+   <TextBlock x:Name="TitleText" Text="{x:Bind CardTitle}" ToolTipService.ToolTip="{x:Bind CardTitleToolTip}" Margin="0,9,0,0" Height="21" FontSize="15" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
    <Border x:Name="SiteLabel" Background="{ThemeResource Film.Brush.SiteBackground}" BorderBrush="{ThemeResource Film.Brush.SiteBorder}" Margin="0,3,0,0" Padding="8,2" CornerRadius="8" BorderThickness="1" Height="21" HorizontalAlignment="Center" Visibility="{x:Bind SubtitleVisibility}">
     <TextBlock x:Name="Subtitle" Text="{x:Bind CardSubtitle}" Foreground="{ThemeResource Film.Brush.CardSubtitle}" FontSize="10" LineHeight="15" LineStackingStrategy="BlockLineHeight" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
    </Border>

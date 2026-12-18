@@ -185,6 +185,36 @@ async function readBody(record, incoming, limit = Infinity) {
   return Buffer.concat(chunks, size);
 }
 
+async function readErrorBodyBounded(ownerRecord, incoming, limitBytes = 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  let truncated = false;
+  for await (const rawChunk of incoming) {
+    if (ownerRecord.controller.signal.aborted) throw signalError(ownerRecord.controller.signal);
+    const chunk = Buffer.from(rawChunk);
+    if (total + chunk.length > limitBytes) {
+      chunks.push(chunk.subarray(0, limitBytes - total));
+      truncated = true;
+      break;
+    }
+    chunks.push(chunk);
+    total += chunk.length;
+  }
+  if (truncated && !incoming.destroyed) incoming.destroy();
+  return Buffer.concat(chunks);
+}
+
+async function awaitWithSignal(promise, signal) {
+  if (signal.aborted) throw signalError(signal);
+  let listener;
+  const aborted = new Promise((_, reject) => {
+    listener = () => reject(signalError(signal));
+    signal.addEventListener('abort', listener, { once: true });
+  });
+  try { return await Promise.race([promise, aborted]); }
+  finally { signal.removeEventListener('abort', listener); }
+}
+
 async function manifestText(record, incoming) {
   let bytes = await readBody(record, incoming, 8 * 1024 * 1024);
   const encoding = String(incoming.headers['content-encoding'] ?? '').trim().toLowerCase();
@@ -349,7 +379,7 @@ function sendDocument(request, response, bytes, headers) {
 function createOwner(input) {
   return { ...input, id: randomBytes(24).toString('base64url'), resources: new Map(), routes: new Map(),
     operations: new Set(), controller: new AbortController(), tracksByRoute: new Map(),
-    revoked: false, revoking: null };
+    revoked: false, revoking: null, progressiveStream: null };
 }
 
 export function createStreamCleaner({ debug } = {}) {
@@ -523,10 +553,55 @@ export function createStreamCleaner({ debug } = {}) {
     return result;
   }
 
+  function loadProgressiveStream(owner, resource) {
+    if (owner.progressiveStream) return owner.progressiveStream;
+    const ownerRecord = { ...owner, owner, controller: owner.controller };
+    const promise = (async () => {
+      const { incoming } = await upstream(ownerRecord, resource.url, 'GET', {});
+      if (incoming.statusCode < 200 || incoming.statusCode >= 300) {
+        if (owner.progressiveStream === promise) owner.progressiveStream = null;
+        const errorBody = await readErrorBodyBounded(ownerRecord, incoming);
+        return { statusCode: incoming.statusCode,
+          headers: { ...responseValues(incoming, true), 'content-length': String(errorBody.length) }, errorBody };
+      }
+      const bytes = await readBody(ownerRecord, incoming);
+      const atomList = importBoxes(bytes);
+      const hasMoov = atomList.some(box => box.type === 'moov');
+      const hasFtyp = atomList.some(box => box.type === 'ftyp');
+      const hasMdat = atomList.some(box => box.type === 'mdat');
+      const hasMoof = atomList.some(box => box.type === 'moof');
+      if (hasFtyp && hasMoov && hasMdat && !hasMoof) {
+        return { statusCode: 200, type: 'video/mp4',
+          bytes: await decryptProgressiveCencMp4(bytes, owner.clearKeys,
+            { signal: ownerRecord.controller.signal, inPlace: true }) };
+      }
+      const transformed = transformCencInitSegment(bytes);
+      const trexSizes = cencTrexSampleSizes(bytes);
+      return { statusCode: 200, type: 'video/mp4',
+        bytes: decryptCencMediaSegment(transformed.bytes, transformed.tracks, owner.clearKeys,
+          { signal: ownerRecord.controller.signal, trexSizes }) };
+    })();
+    owner.progressiveStream = promise;
+    promise.catch(() => { if (owner.progressiveStream === promise) owner.progressiveStream = null; });
+    return promise;
+  }
+
   async function serveResource(owner, work, request, response, resource) {
     refresh(owner);
     if (resource.route === 'seg') {
       await writeHlsSegment(work, request, response, resource);
+      return;
+    }
+    if (resource.kind === 'cenc' && resource.route === 'stream') {
+      if (work.controller.signal.aborted) throw signalError(work.controller.signal);
+      const cached = await awaitWithSignal(loadProgressiveStream(owner, resource), work.controller.signal);
+      if (cached.statusCode < 200 || cached.statusCode >= 300) {
+        response.writeHead(cached.statusCode, cached.headers);
+        if (request.method === 'HEAD') response.end();
+        else response.end(cached.errorBody);
+        return;
+      }
+      sendBuffer(request, response, cached.bytes, cached.type);
       return;
     }
     if (resource.kind === 'cenc') {
@@ -612,6 +687,8 @@ export function createStreamCleaner({ debug } = {}) {
   async function revoke(owner) {
     if (!owner.revoking) {
       owner.revoked = true;
+      const streamWork = owner.progressiveStream;
+      owner.progressiveStream = null;
       owner.controller.abort(failure('MEDIA_CANCELLED'));
       for (const operation of owner.operations) {
         operation.controller.abort(failure('MEDIA_CANCELLED'));
@@ -619,6 +696,7 @@ export function createStreamCleaner({ debug } = {}) {
       }
       owner.revoking = (async () => {
         await Promise.all([...owner.operations].map(operation => operation.done));
+        await streamWork?.catch(() => {});
         owners.delete(owner.id);
       })();
     }

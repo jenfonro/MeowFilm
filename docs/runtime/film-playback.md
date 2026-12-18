@@ -105,12 +105,14 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 清洗 HTTP 还使用 `MEDIA_METHOD_NOT_ALLOWED/MEDIA_NOT_FOUND/MEDIA_CLOSED/MEDIA_CANCELLED` 表达方法、路由及生命周期状态。原生解码／输出错误在客户端呈现；智能模式媒体失败通过准确 failedCandidateId 请求 switch，首帧后用户 seek 失败保持确认位置，详见[共同故障边界](../common/film/playback.md#首帧前后故障边界)。
 
+`failedCandidateId` 命中当前 `playback.current` 的候选时，先摘取 `actionCurrent` 与 `lastFailed`，释放旧播放并清除 `playback.current`；`unavailable`／`error` 结果仅在当前播放意图与目标意图不一致时同样释放并清除，保留同目标健康在播源。
+
 ## 停止、撤权与本地流
 
 普通停页撤销旧 UI 发布与后续调度，`canSchedule` 仅阻止下一步上游调用，不中断已接纳的有限 producer；SSE 与媒体长连接立即关闭。账号／来源撤权和模块 close 中断对应资源并等待物理排空。`session.release({keepMedia:true})` 可为真实 PiP／系统 owner 保留业务会话，原生资源仍由原生 owner 管理。
 
 当前 streamCleaner 对 `header` 再 `headers` 按大小写无关名称归一化，**后者按大小写无关名称覆盖前者**，包括同一对象内的大小写重复键。这与[共同请求头策略](../common/film/playback.md#单往返起播与本地流生命周期)及原生直连的按序覆盖存在实现差异。
 
-普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 先完整读入内存并解密，随后支持本地 Range；分片 CENC 按 init／媒体分片规整，不转码。
+普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 以 owner 为作用域单飞缓存一次完整读取并解密的内存明文，后续 GET／HEAD 与 Range 直接复用；撤销时中断在途读取并等待排空后释放。分片 CENC 按 init／媒体分片规整，不转码。
 
 清洗器没有路由空闲超时。路由只随候选替换、session release、来源／账号 invalidate 或运行器关闭撤销，主动关闭在途响应并等待结算；单客户端断开关闭该次请求。新请求不能复活已撤销路由或密钥。模块先关闭会话、搜索、清洗器与规则，再排空 data／缓存及状态通知，最后关闭资料库和来源注册表。

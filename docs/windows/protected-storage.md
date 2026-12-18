@@ -29,7 +29,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 | 数据 | 目标库 | 写入 owner |
 | --- | --- | --- |
-| Windows 外观、窗口、关闭、媒体控制、字幕、语言、图片缓存容量上限（`app_cache_settings`）等 App 设置 | `data` | 对应原生 AppHost owner，写永久库 |
+| Windows 外观、窗口、关闭、媒体控制、全局搜索历史（`windows_app_search_history`）、字幕、语言、图片缓存容量上限（`app_cache_settings`）等 App 设置 | `data` | 对应原生 AppHost owner，写永久库 |
 | 影视规则、来源意图、TMDB／豆瓣设置、小说来源配置、网盘凭据 | `data` | 原生领域 owner 写 typed rows；Node 只获得 capability 指定的读取或 provider 行回写 |
 | TMDB／豆瓣 runtime metadata cache | `cache` | Node metadata cache owner 写缓存库 `metadata_cache_*` |
 | 音乐账号与凭据、曲库、队列、历史、收藏、排除、同步、手工本地歌词、播放反馈设置与出站箱、FM 偏好 | `data` | Windows 原生音乐 owner 写永久库；Node 执行协议请求但不另存账号、曲库或第二事实源 |
@@ -54,7 +54,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 `NativeDatabase` 与 `storage_native.node` 使用同名角色锁文件及 Win32 `LockFileEx`，锁定字节区间 `[0, 1)`，以共享读写／删除及 overlapped 句柄协调跨进程初始化和维护。非等待获取发生冲突立即返回忙碌；有界等待使用事件及 `WaitForSingleObject`，超时取消并结算锁请求后释放句柄，不使用 `Thread.Sleep` 或定时轮询。数据库公开读取入口为 `ReadAsync`／`ReadSnapshotAsync`，写入为 `WriteAsync`；调用方不通过同步读取或阻塞等待跨越数据库通道。
 
-缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始资源 bytes 使用文件目录，用户阅读背景图作为设置写共享 BLOB（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，并仅排空已入队受理的 SQLite 写事务后关闭双库句柄（不等待业务模块排空，不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
+缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始资源 bytes 使用文件目录，用户阅读背景图作为设置写共享 BLOB（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，随后先串行排空各模块 `PrepareShutdownAsync` 与 `AppSearchHistory`，再关闭双库句柄（不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
 
 JSON 的外部交换及脚本私有卷边界遵循[共享 SQLite 契约](../common/settings-storage.md)。
 

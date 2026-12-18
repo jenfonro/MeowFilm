@@ -953,11 +953,6 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
     private async Task<object> HandleSettingActionAsync(JsonElement? parameters, CancellationToken cancellationToken)
     {
         var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
-        if (cmd == "clear_search_history")
-        {
-            await capability.Settings.ClearSearchHistoryAsync();
-            return new { executed = true, command = cmd };
-        }
         if (cmd == "clear_cache")
         {
             await capability.ClearAllMusicCachesAsync(cancellationToken);

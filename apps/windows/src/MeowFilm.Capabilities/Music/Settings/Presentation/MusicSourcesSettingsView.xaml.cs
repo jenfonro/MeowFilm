@@ -50,11 +50,24 @@ public sealed partial class MusicSourcesSettingsView : UserControl
         bool next = e.NewSize.Width < 1000, nextNarrow = e.NewSize.Width < 720;
         if (compact == next && narrow == nextNarrow) return; compact = next; narrow = nextNarrow; SetColumns();
         foreach (var grid in rowGrids) UpdateRowColumns(grid);
-        foreach (var list in compactLists) list.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var list in compactLists) list.Visibility = compact && (list.DataContext as MusicSourceRow)?.HasPlatforms == true ? Visibility.Visible : Visibility.Collapsed;
     }
     private void CompactPlatforms_Loaded(object sender, RoutedEventArgs e)
-    { if (sender is FrameworkElement element) { element.Unloaded -= CompactPlatforms_Unloaded; element.Unloaded += CompactPlatforms_Unloaded; compactLists.Add(element); element.Visibility = compact ? Visibility.Visible : Visibility.Collapsed; } }
-    private void CompactPlatforms_Unloaded(object sender, RoutedEventArgs e) { if (sender is FrameworkElement element && !element.IsLoaded) compactLists.Remove(element); }
+    {
+        if (sender is not FrameworkElement element) return;
+        element.Unloaded -= CompactPlatforms_Unloaded; element.Unloaded += CompactPlatforms_Unloaded;
+        element.DataContextChanged -= CompactPlatforms_DataContextChanged; element.DataContextChanged += CompactPlatforms_DataContextChanged;
+        compactLists.Add(element);
+        element.Visibility = compact && (element.DataContext as MusicSourceRow)?.HasPlatforms == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void CompactPlatforms_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.IsLoaded) return;
+        element.DataContextChanged -= CompactPlatforms_DataContextChanged;
+        compactLists.Remove(element);
+    }
+    private void CompactPlatforms_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args) =>
+        sender.Visibility = compact && args.NewValue is MusicSourceRow { HasPlatforms: true } ? Visibility.Visible : Visibility.Collapsed;
     private void SourceRow_Loaded(object sender, RoutedEventArgs e) { if (sender is Grid grid) { grid.Unloaded -= SourceRow_Unloaded; grid.Unloaded += SourceRow_Unloaded; rowGrids.Add(grid); UpdateRowColumns(grid); } }
     private void SourceRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) rowGrids.Remove(grid); }
     private void UpdateRowColumns(Grid grid)

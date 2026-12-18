@@ -31,7 +31,6 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
     public event Action<MusicSearchPolicyRecord>? SearchPolicyChanged;
     public event Action<MusicDeviceSettingsRecord>? DeviceSettingsChanged;
     public event Action<MusicOnlineSettingsRecord>? OnlineSettingsChanged;
-    public event Action<MusicSearchHistoryRecord>? SearchHistoryChanged;
     public event Action<MusicFeedbackSettings>? FeedbackSettingsChanged;
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
     private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null)
@@ -41,7 +40,6 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         {
             onCommitted?.Invoke();
             if (saved.Result is MusicDeviceSettingsRecord device) DeviceSettingsChanged?.Invoke(device);
-            if (saved.Result is MusicSearchHistoryRecord history) SearchHistoryChanged?.Invoke(history);
         }
         return saved.Result;
     }
@@ -269,20 +267,9 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         new(SearchPlatforms, SearchPlatforms, 1, 1, 60);
     private static readonly MusicSearchPolicyRecord DefaultSearchPolicy =
         new(0, DefaultSearchKind, DefaultSearchKind);
-    private static readonly MusicSearchHistoryRecord DefaultSearchHistory = new(0, []);
 
     private MusicSearchPolicyRecord SearchPolicy(DatabaseSession doc) =>
         MusicSettingsStore.ReadSearchPolicy(doc, scope) ?? DefaultSearchPolicy;
-
-    private MusicSearchHistoryRecord SearchHistory(DatabaseSession doc) =>
-        MusicSettingsStore.ReadSearchHistory(doc, scope) ?? DefaultSearchHistory;
-
-    private static string ValidateSearchText(string raw)
-    {
-        string text = raw.Trim();
-        MusicRules.Require(text.Length > 0 && !text.Any(char.IsControl));
-        return text;
-    }
 
     private static void ValidateSearchKind(MusicSearchKindRecord value)
     {
@@ -329,42 +316,6 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         if (mutated) InvokeSafe(SearchPolicyChanged, saved);
         return saved;
     }
-
-    public Task<MusicSearchHistoryRecord> GetSearchHistoryAsync(CancellationToken cancellationToken = default) =>
-        ReadAsync(SearchHistory, cancellationToken);
-
-    public Task<MusicSearchHistoryRecord> RecordSearchHistoryAsync(
-        string text,
-        string kind,
-        CancellationToken cancellationToken = default) =>
-        WriteAsync(doc =>
-        {
-            var history = SearchHistory(doc);
-            string normalized = ValidateSearchText(text);
-            MusicRules.Require(kind is "local" or "songs" or "playlists");
-            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var nextItems = new List<MusicSearchHistoryItemRecord> { new(normalized, kind, now) };
-            foreach (var old in history.Items)
-                if (old.Text != normalized)
-                    nextItems.Add(old);
-            var nextHistory = new MusicSearchHistoryRecord(checked(history.Revision + 1), nextItems.ToArray());
-            MusicSettingsStore.WriteSearchHistory(doc, scope, history, nextHistory);
-            return (nextHistory, true);
-        }, cancellationToken);
-
-    public Task<MusicSearchHistoryRecord> ClearSearchHistoryAsync(
-        long ifRevision,
-        bool confirm,
-        CancellationToken cancellationToken = default) =>
-        WriteAsync(doc =>
-        {
-            var history = SearchHistory(doc);
-            MusicRules.Require(ifRevision == history.Revision, "REVISION_CONFLICT");
-            MusicRules.Require(confirm, "CONFIRMATION_REQUIRED");
-            var nextHistory = new MusicSearchHistoryRecord(checked(history.Revision + 1), []);
-            MusicSettingsStore.WriteSearchHistory(doc, scope, history, nextHistory);
-            return (nextHistory, true);
-        }, cancellationToken);
 
     public static readonly string[] OfficialSourcePlatforms = ["wy", "tx", "kg"];
     private static readonly MusicOfficialSourcesRecord DefaultOfficialSources =

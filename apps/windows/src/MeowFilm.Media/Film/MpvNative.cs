@@ -272,11 +272,13 @@ internal static class MpvNative
 
     internal static string MapError(int result) => result switch
     {
-        -1 => PlaybackError.InvalidRequest,
-        -2 => PlaybackError.NativeUnavailable,
-        -3 => PlaybackError.InvalidRequest,
-        -4 => PlaybackError.UnsupportedUri,
-        -6 => PlaybackError.CommandFailed,
+        -2 or -3 => PlaybackError.NativeUnavailable,
+        -4 or -5 or -6 or -7 or -8 or -9 => PlaybackError.InvalidRequest,
+        -10 or -11 or -12 => PlaybackError.CommandFailed,
+        -13 or -16 => PlaybackError.OpenFailed,
+        -14 => PlaybackError.FilmAudioFailed,
+        -15 => PlaybackError.FilmRenderFailed,
+        -17 or -18 => PlaybackError.FilmFormatUnsupported,
         _ => PlaybackError.PlaybackFailed
     };
 }

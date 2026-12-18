@@ -1242,6 +1242,13 @@ CREATE TABLE windows_file_grants (
 
 CREATE INDEX idx_windows_file_grants_order ON windows_file_grants(position, grant_id);
 
+CREATE TABLE windows_app_search_history (
+    query_text TEXT PRIMARY KEY NOT NULL,
+    used_at_ms INTEGER NOT NULL CHECK (used_at_ms >= 0)
+) STRICT;
+
+CREATE INDEX idx_windows_app_search_history_recent ON windows_app_search_history(used_at_ms DESC, query_text);
+
 -- module: data/windows/41_windows_novel_sources.sql
 -- Windows-specific novel bookshelf ordering and chapter metadata.
 CREATE TABLE windows_novel_book_extras (
@@ -1415,17 +1422,6 @@ CREATE TABLE windows_music_history_playlist_source_kind (
     PRIMARY KEY (scope, playlist_id),
     FOREIGN KEY (scope, playlist_id) REFERENCES music_history_playlists(scope, playlist_id) ON DELETE CASCADE
 ) STRICT;
-
-CREATE TABLE windows_music_search_history (
-    scope TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    query_text TEXT NOT NULL,
-    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
-    used_at_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (scope, kind, query_text)
-) STRICT;
-
-CREATE INDEX idx_windows_music_search_history_order ON windows_music_search_history(scope, position);
 
 CREATE TABLE windows_music_local_lyrics (
     scope TEXT NOT NULL,

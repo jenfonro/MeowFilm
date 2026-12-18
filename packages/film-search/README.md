@@ -5,7 +5,7 @@
 | operation | input | output |
 | --- | --- | --- |
 | `site` | `query,aggregateRules,seasonRules,site,page,payload` | Complete mapped page, relevance, season hints and pagination metadata |
-| `tmdb` | `query,payload` | Deduplicated movie/TV items and `pinTmdbFirst` |
+| `tmdb` | `query,payload` | Deduplicated movie/TV items |
 | `fallback` | `query` | `{query}` with trailing digits removed, or an empty query |
 | `detail` | `item,payload,today?` | Enriched item retaining the search poster and upstream identity |
 | `display` | `siteItems,tmdbItems,siteOrder,searchCoverSite,previousOrder,previousRawOrder` | `{cards,rawCards}` from one deterministic grouping and association pass |

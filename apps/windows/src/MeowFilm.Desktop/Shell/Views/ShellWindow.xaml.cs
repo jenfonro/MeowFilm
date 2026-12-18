@@ -22,6 +22,8 @@ public sealed partial class ShellWindow : DesktopWindow
     private readonly RectangleGeometry _presentationClip = new();
     private readonly CloseWindowDialog _closeDialog = new();
     private readonly UserDataResetDialog _resetDialog = new();
+    private readonly PointerEventHandler _searchPointerHandler;
+    private readonly PointerEventHandler _rootPointerHandler;
     private ShellDebugAdapter? _debugAdapter;
     private NativeCaption? _nativeCaption;
     internal Artwork.ArtworkService? ArtworkLoader { get; }
@@ -32,7 +34,7 @@ public sealed partial class ShellWindow : DesktopWindow
         IDesktopAppearance? appearance = null, IDesktopClosePreferences? closePreferences = null,
         IDesktopMediaControlSettings? mediaControls = null, Func<Task>? resetUserData = null,
         IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null,
-        Artwork.ArtworkService? artwork = null)
+        Artwork.ArtworkService? artwork = null, IDesktopSearchHistory? searchHistory = null)
     {
         ArgumentNullException.ThrowIfNull(modules);
         ArgumentNullException.ThrowIfNull(pages);
@@ -52,6 +54,7 @@ public sealed partial class ShellWindow : DesktopWindow
         ArtworkLoader = artwork;
         MediaControls = mediaControls;
         CachePreferences = cachePreferences;
+        SearchHistory = searchHistory;
         InitializeComponent();
         Bindings?.Initialize();
         AttachRoot();
@@ -59,7 +62,13 @@ public sealed partial class ShellWindow : DesktopWindow
         _surfaces = new ShellSurfaceCoordinator(this, PlayerDetailSurface, PlayerDetailHost, PlayerDetailTransform, QueueSurface, QueueHost, QueueTransform, QueueDismissSurface);
         _sidebar = new ShellSidebarCoordinator(this);
         _input = new ShellInputCoordinator(this);
-        _search = new ShellSearchCoordinator(SearchBox, SearchTargetPicker, SearchInput, SearchDivider, () => _modules.CurrentPage, () => _modules.ActiveRequest);
+        _search = new ShellSearchCoordinator(this, SearchBox, SearchTargetPicker, SearchInput, SearchDivider,
+            SearchHistorySurface, PresentationSurface, searchHistory, () => _modules.CurrentPage, () => _modules.ActiveRequest);
+        SearchHistoryList.ItemsSource = _search.HistoryRows;
+        _searchPointerHandler = OnSearchBoxPointerPressed;
+        _rootPointerHandler = OnRootPointerPressed;
+        SearchBox.AddHandler(UIElement.PointerPressedEvent, _searchPointerHandler, true);
+        Root.AddHandler(UIElement.PointerPressedEvent, _rootPointerHandler, true);
         _closeCoordinator = new ShellCloseCoordinator(this, shutdown, closePreferences);
         SessionEnding += (_, _) => PrepareForSessionEnding();
         Root.Loading += (_, _) => RegisterArtwork();
@@ -78,12 +87,17 @@ public sealed partial class ShellWindow : DesktopWindow
             () => _surfaces.Detail.IsOpen,
             () => IsAnyModalOpen,
             [BackButton, ForwardButton, SearchInput, PageHeaderHost, CaptionBar],
-            [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay]);
+            [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay, SearchHistorySurface]);
         _closeCoordinator.InitializeTrayIcon();
         ModalHost.Attach(this);
-        ModalHost.OpenStateChanged += (_, _) => { _nativeCaption?.RefreshImmediate(); ApplyPresentationVisibility(); };
+        ModalHost.OpenStateChanged += OnModalOpenStateChanged;
         Activated += (_, _) => UpdateCaption();
-        Root.ActualThemeChanged += (_, _) => UpdateCaption();
+        Root.ActualThemeChanged += OnRootActualThemeChanged;
+        Deactivated += OnWindowDeactivated;
+        NativeMessage += OnShellNativeMessage;
+        SearchTargetPicker.Opened += OnSearchTargetPickerOpened;
+        SearchInput.SizeChanged += OnSearchLayoutChanged;
+        PresentationSurface.SizeChanged += OnSearchLayoutChanged;
         _modules.InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences);
         _closeDialog.ChoiceRequested += _closeCoordinator.OnCloseChoiceRequested;
         _closeDialog.CancelRequested += _closeCoordinator.CancelCloseChoice;
@@ -105,6 +119,7 @@ public sealed partial class ShellWindow : DesktopWindow
     public Task OpenSearchAsync(string query, string target) => _modules.OpenSearchAsync(query, target);
     public Task ShutdownCompletion => _closeCoordinator.ShutdownCompletion;
     public IDesktopMediaControlSettings? MediaControls { get; }
+    public IDesktopSearchHistory? SearchHistory { get; }
     internal IDesktopCachePreferences? CachePreferences { get; }
     internal event EventHandler? PresentationChanged;
     public Func<string?>? ActivePlaybackOwnerProvider { get; set; }
@@ -122,12 +137,14 @@ public sealed partial class ShellWindow : DesktopWindow
     internal ShellModuleCoordinator Modules => _modules;
     internal ShellSurfaceCoordinator Surfaces => _surfaces;
     internal ShellSidebarCoordinator Sidebar => _sidebar;
+    internal ShellInputCoordinator Input => _input;
     internal ShellSearchCoordinator SearchCoordinator => _search;
     internal ShellCloseCoordinator CloseCoordinator => _closeCoordinator;
     internal bool IsLoaded => _loaded;
     internal bool IsClosing => _isClosing;
     internal bool IsClosed => _isClosed;
     internal bool IsRequestBusy => _state.IsBusy || _modules.ActiveRequest is not null;
+    internal bool IsContentVisible => IsWindowContentVisible && !IsAnyModalOpen && !_surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen;
     internal DesktopModalHost? ActiveModalHost => ModalHost.IsOpen ? ModalHost : null;
     internal bool IsSystemModalOpen => ModalHost.IsOpen &&
         (ReferenceEquals(ModalHost.ActiveContent, _closeDialog) || ReferenceEquals(ModalHost.ActiveContent, _resetDialog));
@@ -192,9 +209,8 @@ public sealed partial class ShellWindow : DesktopWindow
 
     private void ApplyPresentationVisibility()
     {
-        bool visible = _loaded && !_isClosing && Root.IsLoaded && IsVisible &&
-            WindowState != DesktopWindowState.Minimized && Root.XamlRoot?.IsHostVisible == true;
-        bool contentVisible = visible && !IsAnyModalOpen && !_surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen;
+        bool visible = IsWindowContentVisible;
+        bool contentVisible = IsContentVisible;
         foreach (var session in _modules.Sessions.Where(session => session.Mounted))
         {
             bool selected = ReferenceEquals(session, _modules.CurrentSession) && _modules.CurrentPage is null;
@@ -218,7 +234,11 @@ public sealed partial class ShellWindow : DesktopWindow
             DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _surfaces.Detail.IsOpen);
         if (QueueHost.Content is FrameworkElement queue)
             DesktopPresentation.SetIsVisible(queue, visible && !IsAnyModalOpen && _surfaces.Queue.IsOpen);
+        if (!contentVisible) _search.CloseHistory();
     }
+
+    private bool IsWindowContentVisible => _loaded && !_isClosing && Root.IsLoaded && IsVisible &&
+        WindowState != DesktopWindowState.Minimized && Root.XamlRoot?.IsHostVisible == true;
 
     internal void SetStatus(string message = "", bool busy = false, bool error = false, bool retry = false)
     {
@@ -264,10 +284,56 @@ public sealed partial class ShellWindow : DesktopWindow
     private void OnSearchCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args) => _search.OnCompositionEnded();
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e) => _search.OnTextChanged();
     private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e) => _input.OnSearchKeyDown(e);
+    private void OnSearchGotFocus(object sender, RoutedEventArgs e) => _search.OpenHistory();
+    private void OnSearchLostFocus(object sender, RoutedEventArgs e) => _search.CloseHistory();
+    private void OnSearchHistoryItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string query }) _search.SelectHistory(query);
+    }
+    private void OnSearchHistoryRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string query }) _ = ShellTasks.ObserveAsync(_search.RemoveHistoryAsync(query));
+    }
+    private void OnSearchHistoryClearClick(object sender, RoutedEventArgs e) =>
+        _ = ShellTasks.ObserveAsync(_search.ClearHistoryAsync());
+
+    private void OnSearchBoxPointerPressed(object sender, PointerRoutedEventArgs e) => _search.OpenHistory();
+
+    private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_search.IsHistoryOpen || e.OriginalSource is not DependencyObject source) return;
+        if (DesktopVisual.Contains(SearchBox, source) || DesktopVisual.Contains(SearchHistorySurface, source)) return;
+        _search.CloseHistory();
+    }
+
+    private void OnModalOpenStateChanged(object? sender, EventArgs args)
+    {
+        _search.CloseHistory();
+        _nativeCaption?.RefreshImmediate();
+        ApplyPresentationVisibility();
+    }
+
+    private void OnRootActualThemeChanged(FrameworkElement sender, object args)
+    {
+        UpdateCaption();
+        _search.RefreshAppearance();
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs args) => _search.CloseHistory();
+
+    private nint OnShellNativeMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == 0x00A1) _search.CloseHistory();
+        return 0;
+    }
+
+    private void OnSearchTargetPickerOpened(object? sender, EventArgs args) => _search.CloseHistory();
+
+    private void OnSearchLayoutChanged(object sender, SizeChangedEventArgs args) => _search.RefreshLayout();
 
     private void RetryFromNotice() => RunUiAction(_modules.RetryAsync);
 
-    private void OnSystemAppearanceChanged(object? sender, EventArgs args) => QueueUi(() => { ApplyAccessibilityPresentation(); _modules.ApplyPresentation(); });
+    private void OnSystemAppearanceChanged(object? sender, EventArgs args) => QueueUi(() => { ApplyAccessibilityPresentation(); _modules.ApplyPresentation(); _search.RefreshAppearance(); });
 
     protected override void OnClosing(CancelEventArgs e)
     {
@@ -285,6 +351,7 @@ public sealed partial class ShellWindow : DesktopWindow
             (_resetDialog.IsOpen && !_closeCoordinator.IsSessionEnding)) return;
         if (_closeCoordinator.IsSessionEnding) DismissSystemModal(_resetDialog, restoreFocus: false);
         _closeCoordinator.DismissCloseChoice(restoreFocus: false);
+        _search.CloseHistory();
         _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false; _modules.RetryPlan = null;
         RetireHeaderPresentation(); _modules.CancelActive(); _modules.CancelPageActivation();
         _modules.CancelAllRequests();
@@ -302,6 +369,17 @@ public sealed partial class ShellWindow : DesktopWindow
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true; _isClosing = true;
+        _search.CloseHistory();
+        _search.Dispose();
+        NativeMessage -= OnShellNativeMessage;
+        Deactivated -= OnWindowDeactivated;
+        ModalHost.OpenStateChanged -= OnModalOpenStateChanged;
+        SearchTargetPicker.Opened -= OnSearchTargetPickerOpened;
+        SearchInput.SizeChanged -= OnSearchLayoutChanged;
+        PresentationSurface.SizeChanged -= OnSearchLayoutChanged;
+        Root.ActualThemeChanged -= OnRootActualThemeChanged;
+        SearchBox.RemoveHandler(UIElement.PointerPressedEvent, _searchPointerHandler);
+        Root.RemoveHandler(UIElement.PointerPressedEvent, _rootPointerHandler);
         _closeCoordinator.Dispose();
         _modules.CancelActive(); _modules.CancelPageActivation(); _modules.CancelAllRequests();
         SystemAppearance.Changed -= OnSystemAppearanceChanged;

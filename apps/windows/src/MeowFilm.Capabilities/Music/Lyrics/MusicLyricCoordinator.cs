@@ -82,14 +82,18 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public bool CanToggleDesktopLyrics => Desktop?.CanToggle == true;
     public bool IsDesktopLyricsOpen => Desktop?.IsOpen == true;
     public string DesktopLyricsLabel => IsDesktopLyricsOpen ? "关闭桌面歌词" : "打开桌面歌词";
-    public string DesktopLyricText => !playback.HasCurrent ? "未在播放" : ActiveLyricIndex is >= 0 and var index ? Lyrics[index].Text : IsLoadingLyrics ? "" : Lyrics.Count > 0 ? "前奏" : "暂无歌词";
-    public string DesktopLyricTranslation => translation && ActiveLyricIndex is >= 0 and var index ? Lyrics[index].Translation : "";
+    public string DesktopLyricText =>
+        !playback.HasCurrent ? "未在播放" :
+        !LyricsEnabled ? "歌词已关闭" :
+        IsLoadingLyrics ? "加载中" :
+        Lyrics.Count > 0 ? Lyrics[Math.Max(0, ActiveLyricIndex)].Text : "暂无歌词";
+    public string DesktopLyricTranslation => translation && Lyrics.Count > 0 ? Lyrics[Math.Max(0, ActiveLyricIndex)].Translation : "";
     public MusicLyricRow? DesktopLyricTopRow => DesktopRow(false);
     public MusicLyricRow? DesktopLyricBottomRow => DesktopRow(true);
     private MusicLyricRow? DesktopRow(bool bottom)
     {
-        int index = ActiveLyricIndex;
-        if (index < 0) return null;
+        if (!LyricsEnabled || Lyrics.Count == 0) return null;
+        int index = Math.Max(0, ActiveLyricIndex);
         if (Desktop?.DesktopLyricLayout != "double") return bottom ? null : Lyrics[index];
         int target = (index & 1) == (bottom ? 1 : 0) ? index : index + 1;
         return target < Lyrics.Count ? Lyrics[target] : null;
@@ -197,7 +201,8 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     {
         selected = null; selectedSource = null; preview = null; offset = 0; Lyrics.Clear(); LyricSources.Clear();
         if (playback.CurrentSong is { } song) foreach (var row in song.Record.Sources) LyricSources.Add(new(row.SourceKey, MusicSourceRow.PlatformName(row.Platform)));
-        Publish(); Observe(RestoreLyricsAsync());
+        if (!closed && (detailOpen || IsDesktopLyricsOpen) && playback.CurrentSong is not null) Observe(RestoreLyricsAsync());
+        else Publish();
     }
     private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is null or "" or nameof(MusicPlaybackClock.PositionSeconds)) RefreshLyricPosition(); else if (args.PropertyName == nameof(MusicPlaybackClock.DurationSeconds)) RefreshTimingProperties(); }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => RefreshTimingProperties();
