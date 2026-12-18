@@ -34,7 +34,7 @@ public sealed class MusicLyricWordView : Grid
     private readonly TextBlock normal = new() { FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
     private readonly TextBlock highlighted = new() { FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
     private readonly Visual normalVisual, highlightVisual;
-    private CompositionRectangleClip? normalClip, highlightClip;
+    private RectangleClip? normalClip, highlightClip;
     private ExpressionAnimation? normalSplitExpression, highlightSplitExpression;
     private ExpressionAnimation? normalFullExpression, highlightFullExpression;
     private ExpressionAnimation? normalBottomExpression, highlightBottomExpression;
@@ -305,7 +305,7 @@ public sealed class MusicLyricWordView : Grid
         return animation;
     }
 
-    private void StopClipAnimations(CompositionRectangleClip clip)
+    private void StopClipAnimations(RectangleClip clip)
     {
         clip.StopAnimation("Left");
         clip.StopAnimation("Right");
