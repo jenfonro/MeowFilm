@@ -48,8 +48,8 @@ final class MusicColorSettingsViewController: SettingsListViewController {
     }
     func render() {
         let value = store.preferences
-        let menu = UIMenu(options: .singleSelection, children: MusicColorMode.allCases.map { mode in
-            UIAction(title: mode.title, state: value.colorMode == mode ? .on : .off) { [weak self, weak store] _ in
+        let menu = PageMenu(items: MusicColorMode.allCases.map { mode in
+            PageMenuItem(title: mode.title, id: mode.rawValue, isSelected: value.colorMode == mode) { [weak self, weak store] in
                 Task { [weak self, weak store] in guard let store else { return }; if await !store.set(\.colorMode, mode) { self?.render() } }
             }
         })

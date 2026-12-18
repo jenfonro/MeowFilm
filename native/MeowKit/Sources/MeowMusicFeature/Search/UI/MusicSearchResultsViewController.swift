@@ -47,6 +47,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     var songRows: [Data: (song: MusicSearchSong, index: Int)] = [:]
     var actionTask: Task<Void, Never>?
     private var loadingPlaylistID: String?
+    private var emptyStateLabels: [Kind: UILabel] = [:]
     var busy: Bool { actionTask != nil || library.isChangingLibrary || queue.isChangingQueue }
     var kinds: [Kind] {
         (results.preferences.searchPlaylists || !additionalCategories.isEmpty ? Kind.music : [.songs])
@@ -194,6 +195,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         guard isViewLoaded else { return }
         categories.applyTheme(theme)
         for content in additionalContents.values { content.applyTheme(theme) }
+        for label in emptyStateLabels.values { label.textColor = UIColor(theme.muted) }
+        render()
         for page in pages.values {
             for path in page.table.indexPathsForVisibleRows ?? [] {
                 guard let id = page.dataSource.itemIdentifier(for: path) else { continue }
@@ -271,6 +274,31 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         categories.selectedSegmentIndex = kinds.firstIndex(of: selected)!
         songRows = Dictionary(uniqueKeysWithValues: results.songs.enumerated().map { (Data($0.element.id.utf8), ($0.element, $0.offset)) })
         for (kind, page) in pages {
+            let centeredMessage = emptyStateMessage(kind)
+            if let centeredMessage {
+                let label = emptyStateLabels[kind] ?? UILabel()
+                emptyStateLabels[kind] = label
+                label.text = centeredMessage
+                label.textColor = UIColor(theme.muted)
+                label.font = .systemFont(ofSize: 15, weight: .regular)
+                label.textAlignment = .center
+                label.numberOfLines = 0
+                let background = UIView(frame: page.table.bounds)
+                background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                background.addSubview(label)
+                label.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 24),
+                    label.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -24),
+                    label.centerYAnchor.constraint(equalTo: background.centerYAnchor),
+                    label.topAnchor.constraint(greaterThanOrEqualTo: background.topAnchor, constant: 24),
+                    label.bottomAnchor.constraint(lessThanOrEqualTo: background.bottomAnchor, constant: -24)
+                ])
+                page.table.backgroundView = background
+                page.dataSource.applyIfNeeded(page.projection.update(sections: [], id: \.id), animatingDifferences: false)
+                continue
+            }
+            page.table.backgroundView = nil
             let columns = playlistColumns(page.table)
             var sections: [(id: Int, items: [MusicSearchTableController.RowProjection])] = []
             for section in 0...1 where section == 0 ? kind != .playlists : kind != .songs {
@@ -308,6 +336,31 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         showSearchFailure()
     }
 
+    private func emptyStateMessage(_ kind: Kind) -> String? {
+        let songsEmpty = results.songs.isEmpty
+        let playlistsEmpty = results.playlists.isEmpty
+        if kind == .all {
+            guard songsEmpty, playlistsEmpty, !results.songsLoading, !results.playlistsLoading else { return nil }
+            if results.songPlatformsEmpty && results.playlistPlatformsEmpty { return "尚未启用搜索平台" }
+            if !results.songFailures.isEmpty || !results.playlistFailures.isEmpty {
+                return (results.songFailures.first ?? results.playlistFailures.first)?.error.localizedDescription ?? "搜索暂不可用"
+            }
+            guard results.songsLoaded && results.playlistsLoaded else { return nil }
+            return "未找到内容"
+        }
+        let isSongs = kind == .songs
+        let empty = isSongs ? songsEmpty : playlistsEmpty
+        let loading = isSongs ? results.songsLoading : results.playlistsLoading
+        let failures = isSongs ? results.songFailures : results.playlistFailures
+        let noPlatforms = isSongs ? results.songPlatformsEmpty : results.playlistPlatformsEmpty
+        let loaded = isSongs ? results.songsLoaded : results.playlistsLoaded
+        guard empty, !loading else { return nil }
+        if noPlatforms { return "尚未启用搜索平台" }
+        if let failure = failures.first { return failure.error.localizedDescription }
+        guard loaded else { return nil }
+        return isSongs ? "未找到歌曲" : "未找到歌单"
+    }
+
     private func cell(in table: UITableView, at path: IndexPath, id: MusicSearchResultRowID) -> UITableViewCell {
         let identifier: String
         switch id {
@@ -324,7 +377,11 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let kind = Kind.music[page.table.tag]
         let request = results.query
         switch id {
-        case .song(let key): configure(cell as! MusicSearchSongCell, song: songRows[key]!.song)
+        case .song(let key):
+            let songCell = cell as! MusicSearchSongCell
+            let song = songRows[key]!.song
+            configure(songCell, song: song)
+            songCell.setPageLongPressMenu { [weak self] _ in self?.songMenu(song) }
         case .playlists(let key):
             (cell as! MusicSearchPlaylistCell).configure(page.playlistRows[key]!, columns: page.columns,
                 displayVisible: isPageVisible && selected == kind, theme: theme, images: artworkImages,
@@ -461,37 +518,37 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             try await self.queue.append([track])
         }
     }
-    private func songMenu(_ song: MusicSearchSong) -> UIMenu {
+    private func songMenu(_ song: MusicSearchSong) -> PageMenu {
         let request = results.query
-        var items: [UIMenuElement] = [
-            UIAction(title: library.isFavorite(song.track) ? "取消收藏" : "收藏") { [weak self] _ in
+        var items: [PageMenuItem] = [
+            PageMenuItem(title: library.isFavorite(song.track) ? "取消收藏" : "收藏") { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }; self.toggleFavorite(song)
             }
         ]
-        if let wyID = song.track.neteaseSongID { items.append(UIAction(title: "相似歌曲") { [weak self] _ in
+        if let wyID = song.track.neteaseSongID { items.append(PageMenuItem(title: "相似歌曲") { [weak self] in
             guard let self, self.results.isCurrentQuery(request) else { return }
             self.perform { let track = try await self.results.refreshTrack(song); let id = track.neteaseSongID ?? wyID; try await self.queue.startSimilarMode(.songRoaming(sourceIDs: [id], sourceName: track.title)) }
         }) }
-        if let album = song.track.neteaseAlbumCollection { items.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
+        if let album = song.track.neteaseAlbumCollection { items.append(PageMenuItem(title: "专辑") { [weak self] in self?.router?.showPublicCollection(album) }) }
         items += [
-            UIAction(title: "下一首播放") { [weak self] _ in
+            PageMenuItem(title: "下一首播放") { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.perform {
                     let track = try await self.results.refreshTrack(song)
                     try await self.queue.insertNext([track])
                 }
             },
-            UIAction(title: "添加到播放队列") { [weak self] _ in
+            PageMenuItem(title: "添加到播放队列") { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.append(song)
             },
-            UIAction(title: "音源") { [weak self] _ in
+            PageMenuItem(title: "音源") { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.showSources(song)
             }
         ]
         let collections = library.collections.filter { $0.canEdit && $0.kind == "playlist" }.map { collection in
-            UIAction(title: collection.title) { [weak self] _ in
+            PageMenuItem(title: collection.title) { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.perform {
                     let track = try await self.results.refreshTrack(song)
@@ -499,8 +556,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 }
             }
         }
-        if !collections.isEmpty { items.append(UIMenu(title: "添加到歌单", children: collections)) }
-        return UIMenu(children: items)
+        if !collections.isEmpty { items.append(PageMenuItem(title: "添加到歌单", submenu: PageMenu(title: "添加到歌单", items: collections))) }
+        return PageMenu(items: items)
     }
     func showSources(_ song: MusicSearchSong) {
         guard results.songs.contains(where: { $0.id == song.id }), canPresentPageAlert else { return }
@@ -541,10 +598,13 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         action.backgroundColor = UIColor(theme.accent)
         return UISwipeActionsConfiguration(actions: [action])
     }
-    public func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard case .song(let key)? = pages[Kind.music[tableView.tag]]?.dataSource.itemIdentifier(for: indexPath),
-              let song = songRows[key]?.song else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in self?.songMenu(song) }
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard let kind = pages.first(where: { $0.value.table === scrollView })?.key,
+              isPageVisible, selected == kind, kind != .all,
+              scrollView.contentSize.height > 0,
+              scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.height < 260 else { return }
+        if kind == .songs { results.more(.songs, automatic: true) }
+        if kind == .playlists { results.more(.playlists, automatic: true) }
     }
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard scrollView === pages[selected]?.table else { return }
@@ -557,10 +617,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let kind = Kind.music[tableView.tag]
         (cell as? MusicSearchPlaylistCell)?.setDisplayVisible(isPageVisible && selected == kind)
         guard isPageVisible, selected == kind, kind != .all else { return }
-        switch pages[kind]?.dataSource.itemIdentifier(for: indexPath) {
-        case .song where indexPath.row >= results.songs.count - 3: results.more(.songs, automatic: true)
-        case .playlists where indexPath.row >= results.playlists.count - 3: results.more(.playlists, automatic: true)
-        default: break
+        let rowCount = tableView.numberOfRows(inSection: indexPath.section)
+        if rowCount > 0, indexPath.row >= max(0, rowCount - 3),
+           (kind == .songs ? results.moreSongs : results.morePlaylists) {
+            results.more(kind == .songs ? .songs : .playlists, automatic: true)
         }
     }
     public func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -589,11 +649,18 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             let sourceKey = "search.\(section)"
             let failures = section == 0 ? results.songFailures : results.playlistFailures
             guard !failures.isEmpty else { continue }
+            let hasItems = section == 0 ? !results.songs.isEmpty : !results.playlists.isEmpty
+            let isLoading = section == 0 ? results.songsLoading : results.playlistsLoading
+            if (hasItems || isLoading) && !force {
+                clearErrorSource(sourceKey)
+                continue
+            }
             let message = failures.map { $0.error.message(operation: section == 0 ? "单曲搜索" : "歌单搜索",
                 platform: $0.platform.title, diagnosticID: $0.diagnosticID) }.joined(separator: "；")
             let request = results.query
             if force { clearErrorSource(sourceKey) }
-            syncErrorSource(sourceKey, message: message, token: "\(request)|\(message)")
+            let token = failures.map { "\($0.platform.rawValue)|\($0.error.rawValue)" }.joined(separator: ",")
+            syncErrorSource(sourceKey, message: message, token: "\(request)|\(section)|\(token)")
             return
         }
     }
@@ -622,7 +689,14 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             text.textAlignment = .center
             footer.addArrangedSubview(text)
         }
-        if let label = state.label, let action = state.action {
+        if state.label == "加载中" {
+            let text = UILabel()
+            text.text = state.label
+            text.textColor = UIColor(theme.muted)
+            text.font = .systemFont(ofSize: 14, weight: .regular)
+            text.textAlignment = .center
+            footer.addArrangedSubview(text)
+        } else if let label = state.label, let action = state.action {
             let button = UIButton(type: .system)
             button.setTitle(label, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 14)
@@ -648,7 +722,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         guard section == 0 ? kind != .playlists : kind != .songs else { return nil }
         let loading = section == 0 ? results.songsLoading : results.playlistsLoading
         let failures = section == 0 ? results.songFailures : results.playlistFailures
-        let cancelled = section == 0 ? results.songsCancelled : results.playlistsCancelled
         let noPlatforms = section == 0 ? results.songPlatformsEmpty : results.playlistPlatformsEmpty
         let loaded = section == 0 ? results.songsLoaded : results.playlistsLoaded
         let empty = section == 0 ? results.songs.isEmpty : results.playlists.isEmpty
@@ -659,18 +732,12 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         if noPlatforms { message = "尚未启用搜索平台" }
         else if !failures.isEmpty {
             // Failures and retry are surfaced via unified PageViewController alert overlays.
-        } else if cancelled {
-            message = "已取消"
         } else if loading {
-            label = "取消"
-            action = .cancel
+            label = "加载中"
         } else if loaded && empty { message = section == 0 ? "未找到歌曲" : "未找到歌单" }
         else if kind == .all, (section == 0 ? results.songs.count : results.playlists.count) > 5 {
             label = "查看更多"
             action = .category
-        } else if section == 0 ? results.moreSongs : results.morePlaylists {
-            label = "加载更多"
-            action = .more
         }
         guard message != nil || label != nil else { return nil }
         return .init(message: message, label: label, action: action, showsSkeleton: showsSkeleton, query: results.query)

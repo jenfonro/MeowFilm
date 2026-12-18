@@ -45,15 +45,16 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         if currentLimit > 0, !options.contains(currentLimit) {
             options.append(currentLimit)
         }
-        let actions = options.map { mb in
-            UIAction(
+        let items = options.map { mb in
+            PageMenuItem(
                 title: AppCachePreferencesStore.displayTitle(for: mb),
-                state: mb == currentLimit ? .on : .off
-            ) { [weak self] _ in
+                id: "imageLimit.\(mb)",
+                isSelected: mb == currentLimit
+            ) { [weak self] in
                 self?.saveImageCacheLimitMb(mb)
             }
         }
-        let imageMenu = UIMenu(options: .singleSelection, children: actions)
+        let imageMenu = PageMenu(items: items)
 
         var sections: [SettingsListSection] = [
             SettingsListSection(

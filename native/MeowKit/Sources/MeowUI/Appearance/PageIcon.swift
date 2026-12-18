@@ -9,7 +9,7 @@ public enum PageIcon {
         case home, channels, film, novel, person, menu, search, recognize, plus, append, more, play, pause, queue, down
         case playerDown, playerPlay, playerPause, lyricPlay, previous, next
         case heart, translation, image, remove, playing, miniResume, reorder, multiSelect
-        case back, close, list, grid
+        case back, close, list, grid, settings
     }
     private struct CacheKey: Hashable {
         let kind: Kind
@@ -170,6 +170,29 @@ public enum PageIcon {
             line([(15,5),(8,12),(15,19)])
         case .close:
             line([(6,6),(18,18)]); line([(18,6),(6,18)])
+        case .settings:
+            // Clean 6-tooth gear outline on the 24x24 grid matching PageIcon stroke weight.
+            p.addEllipse(in: .init(x: 9, y: 9, width: 6, height: 6))
+            let outerR: CGFloat = 9.2
+            let innerR: CGFloat = 7.0
+            let teeth = 8
+            for i in 0..<teeth {
+                let base = CGFloat(i) * (.pi * 2 / CGFloat(teeth))
+                let a0 = base - 0.17
+                let a1 = base + 0.17
+                let a2 = base + (.pi * 2 / CGFloat(teeth)) - 0.22
+                let pt0 = CGPoint(x: 12 + cos(a0) * innerR, y: 12 + sin(a0) * innerR)
+                let pt1 = CGPoint(x: 12 + cos(a0) * outerR, y: 12 + sin(a0) * outerR)
+                let pt2 = CGPoint(x: 12 + cos(a1) * outerR, y: 12 + sin(a1) * outerR)
+                let pt3 = CGPoint(x: 12 + cos(a1) * innerR, y: 12 + sin(a1) * innerR)
+                let pt4 = CGPoint(x: 12 + cos(a2) * innerR, y: 12 + sin(a2) * innerR)
+                if i == 0 { p.move(to: pt0) } else { p.addLine(to: pt0) }
+                p.addLine(to: pt1)
+                p.addLine(to: pt2)
+                p.addLine(to: pt3)
+                p.addLine(to: pt4)
+            }
+            p.closeSubpath()
         }
         return p
     }

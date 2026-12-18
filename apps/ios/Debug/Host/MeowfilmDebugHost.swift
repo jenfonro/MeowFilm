@@ -115,7 +115,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
             "history", "history.film", "history.novel", "settings.media-controls"
         ]
         let actions = [
-            "sidebar.open", "sidebar.close", "section.item.invoke", "section.more", "tab.select",
+            "menu.open", "menu.action", "menu.reorder", "menu.close", "section.item.invoke", "section.more", "tab.select",
             "list.item.invoke", "list.load_more", "search.submit",
             "dialog.action", "setting.set", "setting.action", "app.quit"
         ]

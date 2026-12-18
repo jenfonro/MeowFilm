@@ -13,8 +13,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     private let noticeBanner = PageNoticeBannerView()
     private(set) var dock: MeowfilmDockView?
     var onSelectPage: ((MeowfilmPrimaryPage) -> Void)?
-    private var sidebar: MeowfilmSidebarView?
-    var isSidebarVisible: Bool { sidebar != nil }
     private var keyboardHeight: CGFloat = 0
     private var keyboardObservers: [NSObjectProtocol] = []
     private var dockHidden = false
@@ -27,7 +25,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     private let fadeMask = CAGradientLayer()
     private var backdropHeight: NSLayoutConstraint?
     private static let bottomFadeHeight: CGFloat = 58
-    var onOpenSettings: (() -> Void)?
 
     init(navigation: PageNavigationController, themeProvider: any PageThemeProviding) {
         self.navigation = navigation
@@ -173,7 +170,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
             NSNumber(value: Double((PageLayoutMetrics.dockTop + Self.bottomFadeHeight) / height)),
         ]
         CATransaction.commit()
-        if let sidebar { view.bringSubviewToFront(sidebar) }
         if let window = view.window {
             let availableWidth = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
             noticeBanner.updatePreferredMaxLayoutWidth(availableContainerWidth: availableWidth)
@@ -208,8 +204,8 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         if animated, let transition = navigation.transitionCoordinator {
             transition.animate(alongsideTransition: { [weak self] _ in
                 self?.updateBottomBackdrop()
-                self?.view.setNeedsLayout()
-                self?.view.layoutIfNeeded()
+                self?.bottomBackdrop.layoutIfNeeded()
+                self?.dock?.layoutIfNeeded()
             })
         } else {
             updateBottomBackdrop()
@@ -253,57 +249,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         backdropHeight?.constant = fixedBackdropHeight
         bottomBackdrop.isHidden = dock == nil || dockHidden || (!rootVisible && miniPlayerHidden)
         opaqueBackdrop.alpha = rootVisible && selectedPage == .recommend ? 0 : 1
-    }
-
-    func showSidebar(content: MeowfilmSidebarContent, completion: (() -> Void)? = nil) {
-        guard sidebar == nil else { completion?(); return }
-        let sidebar = MeowfilmSidebarView(content: content, themeProvider: themeProvider)
-        sidebar.onDismiss = { [weak self] in self?.dismissSidebar() }
-        sidebar.onSettings = { [weak self] in
-            self?.dismissSidebar { [weak self] in self?.onOpenSettings?() }
-        }
-        sidebar.onSelectPage = { [weak self] page in
-            self?.dismissSidebar { [weak self] in self?.onSelectPage?(page) }
-        }
-        sidebar.onClosed = { [weak self, weak sidebar] in
-            guard let self, self.sidebar === sidebar else { return }
-            sidebar?.removeFromSuperview()
-            self.sidebar = nil
-        }
-        view.addSubview(sidebar)
-        sidebar.pinEdges(to: view)
-        self.sidebar = sidebar
-        view.layoutIfNeeded()
-        sidebar.show(completion: completion)
-    }
-
-    func closeSidebar(completion: (() -> Void)? = nil) {
-        guard sidebar != nil else { completion?(); return }
-        dismissSidebar(completion: completion)
-    }
-
-    override func pageDidBecomeHidden() {
-        dismissSidebarImmediately()
-    }
-
-    override func pageDidBecomeInactive() {
-        dismissSidebarImmediately()
-    }
-
-    private func dismissSidebar(completion: (() -> Void)? = nil) {
-        guard let sidebar else { return }
-        sidebar.hide { [weak self, weak sidebar] in
-            guard let self, self.sidebar === sidebar else { return }
-            sidebar?.removeFromSuperview()
-            self.sidebar = nil
-            if self.isPageActive { completion?() }
-        }
-    }
-
-    func dismissSidebarImmediately() {
-        guard let sidebar else { return }
-        sidebar.removeFromSuperview()
-        self.sidebar = nil
     }
 
     nonisolated deinit {

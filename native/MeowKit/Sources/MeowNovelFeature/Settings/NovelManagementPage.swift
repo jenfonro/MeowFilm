@@ -25,8 +25,8 @@ class NovelManagementPage: ManagementPageViewController {
             try await operation()
         }
     }
-    func action(_ title: String, destructive: Bool = false, selected: Bool = false, body: @escaping () -> Void) -> UIAction {
-        UIAction(title: title, attributes: destructive ? .destructive : [], state: selected ? .on : .off) { _ in body() }
+    func action(_ title: String, destructive: Bool = false, selected: Bool = false, body: @escaping @MainActor () -> Void) -> PageMenuItem {
+        PageMenuItem(title: title, isSelected: selected, isDestructive: destructive, action: body)
     }
     func confirmDelete(_ count: Int, operation: @escaping @MainActor () async throws -> Void) {
         guard count > 0 else { return }

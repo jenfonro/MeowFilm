@@ -231,13 +231,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
             self.pendingLoad = nil
             guard let image else { self.lastLoadFailed = true; return }
             self.displayedArtworkID = expectedID
-            if self.imageView.image == nil {
-                self.imageView.image = image
-            } else {
-                UIView.transition(with: self.imageView, duration: 0.2, options: .transitionCrossDissolve) {
-                    self.imageView.image = image
-                }
-            }
+            self.imageView.image = image
             self.placeholder.isHidden = true
         }
     }

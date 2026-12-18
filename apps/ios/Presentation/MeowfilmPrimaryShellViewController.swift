@@ -20,7 +20,8 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
             { [weak self] in self?.makePage(page, content: factory()) ?? UIViewController() }
         }
     )
-    private let openMenu: () -> Void
+    private let leadingAction: @MainActor (MeowfilmPrimaryPage) -> (icon: PageIcon.Kind, accessibilityID: String, accessibilityLabel: String, handler: @MainActor (UIView) -> Void)?
+    private var leadingButtons: [MeowfilmPrimaryPage: PageHeaderButton] = [:]
     private let openSearch: () -> Void
     private let channelBackGesture = UIScreenEdgePanGestureRecognizer()
 
@@ -28,12 +29,12 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
         pageFactories: [@MainActor () -> UIViewController],
         headerDescriptor: @escaping (MeowfilmPrimaryPage) -> PageHeaderDescriptor,
         themeProvider: any PageThemeProviding,
-        openMenu: @escaping () -> Void,
+        leadingAction: @escaping @MainActor (MeowfilmPrimaryPage) -> (icon: PageIcon.Kind, accessibilityID: String, accessibilityLabel: String, handler: @MainActor (UIView) -> Void)?,
         openSearch: @escaping () -> Void
     ) {
         self.pageFactories = pageFactories
         self.headerDescriptor = headerDescriptor
-        self.openMenu = openMenu
+        self.leadingAction = leadingAction
         self.openSearch = openSearch
         super.init(themeProvider: themeProvider)
     }
@@ -83,6 +84,12 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
         pages.select(index, animated: animated)
     }
 
+    func triggerLeadingAction(for page: MeowfilmPrimaryPage) -> Bool {
+        guard let button = leadingButtons[page], button.window != nil else { return false }
+        button.sendActions(for: .touchUpInside)
+        return true
+    }
+
     private func prepareSelectedPage() {
         channelBackGesture.isEnabled = selectedPage == .channels
     }
@@ -93,17 +100,19 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
         let primary = MeowfilmPrimaryPageViewController(page: page, content: content, themeProvider: themeProvider)
         primary.noticeHost = noticeHost
         let header = primary.pageHeader
-        let menu = PageHeaderButton(image: PageIcon.image(.menu), accessibilityLabel: "菜单") { [weak self] in
-            self?.openMenu()
-        }
-        menu.accessibilityIdentifier = "app.menu"
-        header.setLeading(menu)
         if let configurable = content as? any PrimaryPageHeaderConfiguring {
             primary.themeHeader = configurable.configurePrimaryHeader(
                 header, title: page.title, host: primary, openSearch: openSearch
             )
             return primary
         }
+        if let leading = leadingAction(page) {
+            let button = PageHeaderButton(image: PageIcon.image(leading.icon), accessibilityLabel: leading.accessibilityLabel) {}
+            button.addAction(UIAction { [weak button] _ in if let button { leading.handler(button) } }, for: .touchUpInside)
+            button.accessibilityIdentifier = leading.accessibilityID
+            leadingButtons[page] = button
+            header.setLeading(button)
+        } else { header.setLeading(nil) }
         let descriptor = headerDescriptor(page)
         if let titleView = descriptor.titleView {
             header.setTitleView(titleView)

@@ -12,7 +12,9 @@ public actor MusicSongMatcher {
     private let scope: String
     private var order: UInt64 = 0
     private var pending: [String: Task<MusicSongPage, Error>] = [:]
+    private var rateLimitedUntil: [MusicPlatformID: Date] = [:]
     private var closed = false
+    private static let rateLimitCooldown: TimeInterval = 30
     public init(cacheDatabase: SQLiteDatabase, songs: MusicSongService, preferences: MusicPreferencesService,
                 catalog: MusicPlatformCatalog, scope: String = "device") {
         self.cacheDatabase = cacheDatabase
@@ -27,6 +29,7 @@ public actor MusicSongMatcher {
         guard let key = song.recording.lookupKey, song.recording.duration != nil else { return [] }
         var result: [MusicSong] = []
         for platform in platforms where force || !song.sources.contains(where: { $0.platform == platform.rawValue }) {
+            if !force, let until = rateLimitedUntil[platform], until > Date() { continue }
             let query = MusicRecordingIdentity.normalize(song.title + " " + song.artistText)
             let previous = try cacheDatabase.readSync { try MusicSongMatchStore.observations($0, songID: song.songID) }
             if !force, previous.contains(where: {
@@ -38,6 +41,9 @@ public actor MusicSongMatcher {
             do { page = try await search(platform: platform, query: query) }
             catch {
                 let failure = MusicServiceError.sanitized(error)
+                if failure == .rateLimited {
+                    rateLimitedUntil[platform] = Date().addingTimeInterval(Self.rateLimitCooldown)
+                }
                 let failed = observation.result(.failed, checkedAt: Date().timeIntervalSince1970 * 1000, failure: failure)
                 try cacheDatabase.transactionSync { try MusicSongMatchStore.record($0, songID: song.songID, observation: failed, sourceKeys: []) }
                 if MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || failure == .verificationRequired || failure.isAuthenticationFailure {

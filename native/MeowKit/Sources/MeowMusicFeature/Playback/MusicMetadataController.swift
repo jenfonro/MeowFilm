@@ -76,6 +76,7 @@ public final class MusicMetadataController: ObservableObject {
             projection.observe([])
             return
         }
+        lyricState = queue.preferences.lyricsEnabled ? "loading" : "disabled"
         if var song = queue.tracksByID[entry.songID] {
             song.occurrenceID = entry.id
             track = song
@@ -146,7 +147,8 @@ public final class MusicMetadataController: ObservableObject {
     }
 
     var currentLyricIndex: Int? {
-        MusicLyricTimeline.activeIndex(lines: lyricLines, at: playback.clock.position)
+        let lead = playback.phase == .playing ? 0.10 : 0
+        return MusicLyricTimeline.activeIndex(lines: lyricLines, at: playback.clock.position, lead: lead)
     }
 
     var artworkImages: MusicArtworkImages { images }

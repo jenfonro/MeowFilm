@@ -43,6 +43,7 @@ public final class PageNavigationController: UINavigationController,
 
     public override func pushViewController(_ viewController: UIViewController, animated: Bool) {
         guard transitionCoordinator == nil else { return }
+        PagePopupMenu.dismissActive(animated: false)
         (viewController as? PageViewController)?.noticeHost = noticeHost
         super.pushViewController(viewController, animated: animated)
         disableSystemPopGestures()
@@ -50,6 +51,7 @@ public final class PageNavigationController: UINavigationController,
 
     public override func popViewController(animated: Bool) -> UIViewController? {
         guard transitionCoordinator == nil else { return nil }
+        PagePopupMenu.dismissActive(animated: false)
         return super.popViewController(animated: animated)
     }
 
@@ -127,9 +129,20 @@ public final class PageNavigationController: UINavigationController,
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        guard gestureRecognizer === interactiveBackGesture || otherGestureRecognizer === interactiveBackGesture else { return false }
-        let other = gestureRecognizer === interactiveBackGesture ? otherGestureRecognizer : gestureRecognizer
-        if other.view is UIControl || other.view is any UITextInput { return false }
+        false
+    }
+
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === interactiveBackGesture else { return false }
+        guard let scroll = otherGestureRecognizer.view as? UIScrollView,
+              otherGestureRecognizer === scroll.panGestureRecognizer else { return false }
+        if scroll.contentSize.width > scroll.bounds.width + 1,
+           scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1 {
+            return false
+        }
         return true
     }
 
@@ -165,6 +178,7 @@ public final class PageNavigationController: UINavigationController,
         let translation = pan.translation(in: host).x
         switch pan.state {
         case .began:
+            PagePopupMenu.dismissActive(animated: false)
             backTransition = .idle
             if let page = topViewController as? PageViewController,
                page.requestsBackConfirmationForNavigationPop() {
@@ -257,18 +271,24 @@ private final class PageStackAnimator: NSObject, UIViewControllerAnimatedTransit
             return value
         }
         let width = container.bounds.width
-        to.transform = .identity
-        to.frame = context.finalFrame(for: toController)
-        if operation == .push {
-            container.addSubview(to)
-            to.transform = CGAffineTransform(translationX: width, y: 0)
-            to.setNeedsLayout()
-        } else {
-            if to.superview == nil { container.insertSubview(to, belowSubview: from) }
-            from.transform = .identity
+        let finalFrame = context.finalFrame(for: toController)
+        UIView.performWithoutAnimation {
+            to.transform = .identity
+            to.frame = finalFrame
+            if operation == .push {
+                container.addSubview(to)
+                to.setNeedsLayout()
+                to.layoutIfNeeded()
+                to.transform = CGAffineTransform(translationX: width, y: 0)
+            } else {
+                if to.superview == nil { container.insertSubview(to, belowSubview: from) }
+                to.setNeedsLayout()
+                to.layoutIfNeeded()
+                from.transform = .identity
+            }
+            // The previous page is stationary: no parallax, dimming or shadow.
+            to.alpha = 1
         }
-        // The previous page is stationary: no parallax, dimming or shadow.
-        to.alpha = 1
         let value = UIViewPropertyAnimator(
             duration: transitionDuration(using: context), curve: .easeOut
         ) {

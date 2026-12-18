@@ -38,9 +38,9 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
             state.selected = manager.selected
         }
         manager.onDelete = { [weak self] in self?.confirmRemoveSelected() }
-        let add = PageHeaderButton(image: PageIcon.image(.plus), accessibilityLabel: "添加音源", menu: UIMenu(children: [
-            UIAction(title: "本地导入", image: UIImage(systemName: "doc")) { [weak self] _ in self?.openFiles() },
-            UIAction(title: "网络导入", image: UIImage(systemName: "link")) { [weak self] _ in self?.openURL() }
+        let add = PageHeaderButton(image: PageIcon.image(.plus), accessibilityLabel: "添加音源", pageMenu: PageMenu(items: [
+            PageMenuItem(title: "本地导入", icon: UIImage(systemName: "doc")) { [weak self] in self?.openFiles() },
+            PageMenuItem(title: "网络导入", icon: UIImage(systemName: "link")) { [weak self] in self?.openURL() }
         ]))
         add.accessibilityIdentifier = "music.sources.add"
         setManagementActions([add])
@@ -69,7 +69,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
                 enabled: state.officialEnabled(platform), failed: state.officialChecks[platform] == false,
                 controlsEnabled: state.isActive, toggleEnabled: !state.savingOfficial,
                 toggle: { [weak state] in state?.setOfficial(platform, enabled: $0) },
-                menu: UIMenu(children: [UIAction(title: "检测") { [weak state] _ in state?.checkOfficial(platform) }]))
+                menu: PageMenu(items: [PageMenuItem(title: "检测") { [weak state] in state?.checkOfficial(platform) }]))
         } + state.scripts.map { item in
             ManagementListView.Row(id: item.id, title: item.name,
                 detail: MusicScriptSourceDetailViewController.status(item.state) + " · " + Self.healthName(item.check?.summary),
@@ -78,9 +78,9 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
                 edit: { [weak self] in self?.edit(item.id) },
                 open: { [weak self] in self?.openScript(item.id) },
                 toggle: { [weak state] in state?.setScript(item.id, enabled: $0) },
-                menu: UIMenu(children: [
-                    UIAction(title: "检测", attributes: state.isPending(item.id) ? .disabled : []) { [weak state] _ in state?.checkScript(item.id) },
-                    UIAction(title: "更新", attributes: state.isPending(item.id) ? .disabled : []) { [weak self] _ in self?.update(item.id) }
+                menu: PageMenu(items: [
+                    PageMenuItem(title: "检测", isEnabled: !state.isPending(item.id)) { [weak state] in state?.checkScript(item.id) },
+                    PageMenuItem(title: "更新", isEnabled: !state.isPending(item.id)) { [weak self] in self?.update(item.id) }
                 ]))
         }
         applyFilteredRows()
@@ -98,7 +98,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         let selected = state.scripts.filter { state.selected.contains($0.id) }
         manager.deleteButton.isEnabled = state.isActive && !selected.isEmpty && !selected.contains { state.isPending($0.id) }
         manager.footerMore.isEnabled = state.isActive && !state.selected.isEmpty
-        manager.footerMore.menu = UIMenu(children: [UIAction(title: "检测") { [weak state] _ in state?.checkSelected() }])
+        manager.footerMore.setPageMenu(PageMenu(items: [PageMenuItem(title: "检测") { [weak state] in state?.checkSelected() }]))
     }
     func openFiles(updating id: String? = nil) {
         guard isPageActive, !state.importing else { return }

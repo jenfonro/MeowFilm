@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Anonymous client recipes from the pinned QQMusicApi / KuGouMusicApi sources.
-import { constants, publicEncrypt, randomInt, randomUUID } from 'node:crypto';
+import { constants, createHash, publicEncrypt, randomInt, randomUUID } from 'node:crypto';
 import { anonymousClient, createAnonymousClientStore } from './client-store.mjs';
-import { aes, decrypt, hex, kgPublicKey, kgRequest, kgSuccess, md5, responseCookies, txRequest, txSuccess } from './protocols.mjs';
+import { aes, decrypt, hex, kgPublicKey, kgRequest, kgSuccess, md5, responseCookies, txRequest, txSuccess, wyRequest, wySuccess } from './protocols.mjs';
 import { decodeJSON, object, required } from './model.mjs';
 import { fail, MusicPlatformError } from './errors.mjs';
 import { waitForFlight } from './flight.mjs';
@@ -64,6 +64,15 @@ function kgRegistration(seed) {
   }
   return data;
 }
+function wyAnonymousUsername(deviceId) {
+  const key = '3go8&$8*3*3h0k(2)2';
+  let xored = '';
+  for (let index = 0; index < deviceId.length; index++) {
+    xored += String.fromCharCode(deviceId.charCodeAt(index) ^ key.charCodeAt(index % key.length));
+  }
+  const digest = createHash('md5').update(xored).digest('base64').replace(/\//g, '_').replace(/\+/g, '-');
+  return Buffer.from(`${deviceId} ${digest}`).toString('base64');
+}
 const chinaDay = time => Math.floor((time + 8 * 3600000) / 86400000);
 /** Credentials are native-owned; only anonymous protocol state is durable here. */
 export function createClientContexts({ dataRoot, openDatabase, transport }) {
@@ -121,6 +130,26 @@ export function createClientContexts({ dataRoot, openDatabase, transport }) {
   }
   async function prepare(platform, signal) {
     let client = get(platform);
+    if (platform === 'wy') {
+      if (client.cookies.MUSIC_A) return client;
+      const recipe = wyRequest('/api/register/anonimous', {
+        username: wyAnonymousUsername(client.cookies.deviceId),
+      }, client, null, true);
+      const reply = await transport({ ...recipe, signal });
+      wySuccess(reply.value);
+      signal.throwIfAborted();
+      const received = responseCookies(reply.cookies,
+        ['deviceId', '_ntes_nuid', '_ntes_nnid', 'WNMCID', 'NMTID', 'MUSIC_A'],
+        client.cookies, new URL(recipe.url).hostname);
+      const cookies = { ...received, deviceId: client.cookies.deviceId };
+      for (const key of requiredWyCookies) {
+        if (!cookies[key]) cookies[key] = client.cookies[key];
+      }
+      if (JSON.stringify(cookies) !== JSON.stringify(client.cookies)) {
+        client = await save('wy', { ...client, cookies });
+      }
+      return client;
+    }
     if (platform !== 'tx') return client;
     const now = Date.now();
     if (!client.qimei || client.qimei.savedAt > now || now - client.qimei.savedAt >= 86400000) {

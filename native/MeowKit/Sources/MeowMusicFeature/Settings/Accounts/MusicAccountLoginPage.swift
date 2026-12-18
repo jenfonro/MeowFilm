@@ -135,7 +135,6 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         configure(codeField, label: "验证码", identifier: "code", contentType: .oneTimeCode) { [weak self] text in
             self?.model.code = String(text.prefix(8))
         }
-        regionButton.showsMenuAsPrimaryAction = true
         regionButton.accessibilityLabel = "区号"
         regionButton.isEnabled = platform != .kugou
         regionButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -209,11 +208,11 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         regionButton.setTitle("+" + model.countryCode, for: .normal)
         if renderedCountryCode != model.countryCode {
             renderedCountryCode = model.countryCode
-            regionButton.menu = UIMenu(children: regions.map { name, code in
-                UIAction(title: name + " +" + code, state: model.countryCode == code ? .on : .off) { [weak self] _ in
+            regionButton.setPageMenu(PageMenu(items: regions.map { name, code in
+                PageMenuItem(title: name + " +" + code, id: code, isSelected: model.countryCode == code) { [weak self] in
                     self?.model.countryCode = code
                 }
-            })
+            }))
         }
         let seconds = model.retryAt.map { max(0, Int(ceil($0.timeIntervalSinceNow))) } ?? 0
         sendCodeButton.setTitle(seconds > 0 ? "\(seconds) 秒后重发" : model.retryAt == nil ? "获取验证码" : "重新获取", for: .normal)

@@ -322,6 +322,21 @@ public protocol DebugDialogControllable: AnyObject {
     func debugDialogSnapshot() -> DebugDialogSnapshot
     func debugInvokeDialogAction(kind: String?, index: Int?, label: String?) throws -> String
 }
+
+/// Public debug hook for custom anchored popup menus (`PagePopupMenu`).
+@MainActor
+public protocol DebugPopupMenuControllable: AnyObject {
+    func debugMenuSnapshot() -> DebugJSONValue
+    func debugInvokeMenuItem(id: String?, title: String?, index: Int?) throws -> DebugJSONValue
+    func debugReorderMenu(orderedIDs: [String]) throws -> DebugJSONValue
+    func debugDismissMenu()
+}
+
+@MainActor
+public final class DebugPopupMenuRegistry {
+    public static let shared = DebugPopupMenuRegistry()
+    public weak var active: (any DebugPopupMenuControllable)?
+}
 #endif
 
 /// Lightweight debug-only UI render/cache counters (no-op when DebugRuntime is disabled).

@@ -15,8 +15,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     public var filmPlaybackModel: FilmPlaybackModel? { model }
     public var debugActivePanel: String { isViewLoaded && !settingsPanel.isHidden ? "settings" : isViewLoaded && !infoPanel.isHidden ? "info" : "none" }
     public var debugControlsVisible: Bool { isViewLoaded && top.alpha > 0.01 && !top.isHidden }
-    public var debugPanOptionTitles: [String] { pan.menu?.children.compactMap { ($0 as? UIAction)?.title } ?? [] }
-    public var debugQualityOptionTitles: [String] { quality.menu?.children.compactMap { ($0 as? UIAction)?.title } ?? [] }
+    public var debugPanOptionTitles: [String] { pan.optionValues.map(\.1) }
+    public var debugQualityOptionTitles: [String] { quality.optionValues.map(\.1) }
     public func debugSetPanel(_ panel: String, open: Bool?) -> Bool {
         guard isViewLoaded else { return false }
         if open == false {
@@ -147,6 +147,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         infoPanel.isHidden = true
         settings.isSelected = false
         infoButton.isSelected = false
+        PagePopupMenu.dismissActive(animated: false)
         openMenus.removeAll()
     }
 
@@ -692,25 +693,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                UIColor(red: 99/255, green: 102/255, blue: 241/255, alpha: 1).cgColor]
         stateProgressWidth.constant = stateProgress.bounds.width * stageProgress(for: model.playbackStatus)
         stateProgressGradient.frame = stateProgressFill.bounds
-        let suppress = { (err: FilmPlaybackError?) -> FilmPlaybackError? in
-            guard let err else { return nil }
-            if err.code == "NO_VIDEO_SOURCES" { return nil }
-            if err.code == "NOT_CONFIGURED", snapshot?.noSources == true { return nil }
-            return err
-        }
-        let reported = suppress(snapshot?.reportError.map { FilmPlaybackError(code: $0) })
-        let session = suppress(snapshot?.error.map { FilmPlaybackError(code: $0) })
-        let actionErr = suppress(model.actionError)
-        if let error = actionErr ?? model.observationError ?? reported ?? session {
-            let token = AnyHashable(String(describing: error))
-            if actionErr == nil, model.observationError != nil {
-                syncErrorSource("playback", message: error.localizedDescription, token: token)
-            } else {
-                syncErrorSource("playback", message: error.localizedDescription, token: token, acknowledged: { [weak self, weak model] in
-                    self?.clearErrorSource("playback")
-                    model?.acknowledgeError()
-                })
-            }
+        if let notice = model.currentErrorNotice {
+            syncErrorSource("playback", message: notice.message, token: AnyHashable(notice.token), acknowledged: { [weak self, weak model] in
+                self?.clearErrorSource("playback")
+                model?.acknowledgeError(token: notice.token)
+            })
         } else {
             clearErrorSource("playback")
         }
@@ -771,12 +758,35 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
     }
 
-    private func applyOptionMenu(_ button: UIButton, title: String, values: [(String, String)], command: String, parameter: String) {
-        button.menu = UIMenu(title: title, children: values.map { value, label in
-            UIAction(title: label, identifier: .init(value)) { [weak model] _ in
-                model?.command(command, parameters: [parameter: .string(value)])
-            }
-        })
+    private func applyOptionMenu(_ button: FilmPlayerMenuButton, title: String, values: [(String, String)], command: String, parameter: String) {
+        button.menuTitle = title
+        button.optionValues = values
+        button.setPageMenu(options: { [weak self, weak button] in
+            PagePopupMenu.PresentationOptions(
+                preferredAnchorEdge: .above,
+                onWillOpen: { [weak self, weak button] in
+                    guard let self, let button else { return }
+                    self.openMenus.insert(ObjectIdentifier(button))
+                    button.isSelected = true
+                    button.setNeedsUpdateConfiguration()
+                    self.showControls()
+                },
+                onDidClose: { [weak self, weak button] in
+                    guard let self, let button else { return }
+                    self.openMenus.remove(ObjectIdentifier(button))
+                    button.isSelected = false
+                    button.setNeedsUpdateConfiguration()
+                    self.showControls()
+                }
+            )
+        }) { [weak model, weak button] in
+            let current = button?.selectedValue
+            return PageMenu(title: title, items: values.map { value, label in
+                PageMenuItem(title: label, id: value, isSelected: current == value) {
+                    model?.command(command, parameters: [parameter: .string(value)])
+                }
+            })
+        }
     }
 
     private func applyOptionPanel<Value>(_ values: [Value], buttons: inout [UIButton], rows: [UIStackView],
@@ -973,11 +983,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
     }
 
-    private func selectMenu(_ button: UIButton, value: String?) {
-        for case let action as UIAction in button.menu?.children ?? [] {
-            let next: UIMenuElement.State = action.identifier.rawValue == value ? .on : .off
-            if action.state != next { action.state = next }
-        }
+    private func selectMenu(_ button: FilmPlayerMenuButton, value: String?) {
+        button.selectedValue = value
     }
 
     private func configure(_ button: UIButton, title: String, id: String, symbol: String?, action: @escaping () -> Void) {
@@ -1021,17 +1028,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         button.addAction(UIAction { [weak self] _ in
             action(); self?.showControls()
         }, for: .touchUpInside)
-        if let menu = button as? FilmPlayerMenuButton {
-            menu.showsMenuAsPrimaryAction = true
-            menu.onMenuVisibility = { [weak self, weak menu] visible in
-                guard let self, let menu else { return }
-                if visible { openMenus.insert(ObjectIdentifier(menu)) }
-                else { openMenus.remove(ObjectIdentifier(menu)) }
-                menu.isSelected = visible
-                menu.setNeedsUpdateConfiguration()
-                showControls()
-            }
-        }
     }
 }
 
@@ -1048,24 +1044,11 @@ private final class FilmProgressSlider: UISlider {
     }
 }
 
-/// Native menus remain open independently of the video overlay's idle timer.
+/// Custom popup menu trigger button tracking selection metadata for video overlay controls.
 @MainActor
 private final class FilmPlayerMenuButton: FilmPlayerButton {
-    var onMenuVisibility: ((Bool) -> Void)?
-
-    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                        willDisplayMenuFor configuration: UIContextMenuConfiguration,
-                                        animator: (any UIContextMenuInteractionAnimating)?) {
-        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
-        onMenuVisibility?(true)
-    }
-
-    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                        willEndFor configuration: UIContextMenuConfiguration,
-                                        animator: (any UIContextMenuInteractionAnimating)?) {
-        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
-        animator?.addCompletion { [weak self] in self?.onMenuVisibility?(false) }
-        if animator == nil { onMenuVisibility?(false) }
-    }
+    var menuTitle: String = ""
+    var optionValues: [(String, String)] = []
+    var selectedValue: String?
 }
 #endif

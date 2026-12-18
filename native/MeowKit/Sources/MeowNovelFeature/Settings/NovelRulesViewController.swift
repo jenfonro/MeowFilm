@@ -22,7 +22,6 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.rules"; manager.search.placeholder = "搜索替换规则"
         manager.onSearch = { [weak self] in self?.query = $0; self?.render() }
         let buttons = [groupButton, moreButton]
-        for button in buttons { button.showsMenuAsPrimaryAction = true }
         manager.configureToolbar(showsSearch: true, buttons: buttons)
         manager.onSelection = { [weak self] in self?.menus() }
         manager.onDelete = { [weak self] in guard let self else { return }; remove(feature.local.rules.filter { self.manager.selected.contains($0.id) }) }
@@ -32,13 +31,13 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
         manager.setRows(visible.map { rule in .init(id: rule.id, title: rule.name.isEmpty ? rule.pattern : rule.name, detail: rule.group,
             enabled: rule.isEnabled, edit: { [weak self] in self?.edit(rule) }, toggle: { [weak self] enabled in
                 guard let self else { return }; var next = rule; next.isEnabled = enabled; save(next)
-            }, menu: UIMenu(children: [action("置顶") { [weak self] in self?.move(rule, top: true) }, action("置底") { [weak self] in self?.move(rule, top: false) }, action("删除", destructive: true) { [weak self] in self?.remove([rule]) }])) }, total: feature.local.rules.count, validIDs: Set(feature.local.rules.map(\.id)), emptyMessage: feature.local.rules.isEmpty ? "暂无替换规则" : "没有匹配的替换规则")
+            }, menu: PageMenu(items: [action("置顶") { [weak self] in self?.move(rule, top: true) }, action("置底") { [weak self] in self?.move(rule, top: false) }, action("删除", destructive: true) { [weak self] in self?.remove([rule]) }])) }, total: feature.local.rules.count, validIDs: Set(feature.local.rules.map(\.id)), emptyMessage: feature.local.rules.isEmpty ? "暂无替换规则" : "没有匹配的替换规则")
         menus()
     }
     private func menus() {
-        groupButton.menu = UIMenu(children: [action("分组管理") { [weak self] in self?.manageGroups() }, action("全部分组", selected: group == nil && !noGroup) { [weak self] in self?.group = nil; self?.noGroup = false; self?.render() }, action("无分组", selected: noGroup) { [weak self] in self?.group = nil; self?.noGroup = true; self?.render() }] + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.noGroup = false; self?.render() } })
-        moreButton.menu = UIMenu(children: [action("新建替换") { [weak self] in var rule = NovelRule(); rule.isRegex = true; self?.edit(rule) }, action("本地导入") { [weak self] in self?.fileImport(qr: false) }, action("网络导入") { [weak self] in self?.networkImport() }, action("二维码导入") { [weak self] in self?.fileImport(qr: true) }, action("导出替换规则") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; try presentNovelExport(NovelRuleImport.encode(feature.local.rules), name: "replace-rules.json", tempRoot: tempRoot) } }])
-        manager.footerMore.menu = UIMenu(children: [action("导出选中规则") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; try presentNovelExport(NovelRuleImport.encode(feature.local.rules.filter { self.manager.selected.contains($0.id) }), name: "replace-rules.json", tempRoot: tempRoot) } }])
+        groupButton.setPageMenu(PageMenu(items: [action("分组管理") { [weak self] in self?.manageGroups() }, action("全部分组", selected: group == nil && !noGroup) { [weak self] in self?.group = nil; self?.noGroup = false; self?.render() }, action("无分组", selected: noGroup) { [weak self] in self?.group = nil; self?.noGroup = true; self?.render() }] + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.noGroup = false; self?.render() } }))
+        moreButton.setPageMenu(PageMenu(items: [action("新建替换") { [weak self] in var rule = NovelRule(); rule.isRegex = true; self?.edit(rule) }, action("本地导入") { [weak self] in self?.fileImport(qr: false) }, action("网络导入") { [weak self] in self?.networkImport() }, action("二维码导入") { [weak self] in self?.fileImport(qr: true) }, action("导出替换规则") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; try presentNovelExport(NovelRuleImport.encode(feature.local.rules), name: "replace-rules.json", tempRoot: tempRoot) } }]))
+        manager.footerMore.setPageMenu(PageMenu(items: [action("导出选中规则") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; try presentNovelExport(NovelRuleImport.encode(feature.local.rules.filter { self.manager.selected.contains($0.id) }), name: "replace-rules.json", tempRoot: tempRoot) } }]))
     }
     private func save(_ rule: NovelRule) {
         perform { [feature] in var next = feature.local.rules; if let index = next.firstIndex(where: { $0.id == rule.id }) { next[index] = rule } else { next.append(rule) }; try await feature.saveRules(next) }

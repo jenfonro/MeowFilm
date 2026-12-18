@@ -118,4 +118,21 @@ enum MusicSongStore {
             }
         }
     }
+
+    /// Removes durable `music_songs` rows no longer referenced by any collection, queue, history, or exclusion table.
+    static func pruneOrphans(_ db: SQLiteConnection) throws {
+        try db.execute(
+            "DELETE FROM music_songs " +
+            "WHERE NOT EXISTS (SELECT 1 FROM music_collection_songs WHERE song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM music_collection_binding_map WHERE song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM music_queue_entries WHERE song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM music_history_playlist_entries WHERE song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM music_history_day_songs WHERE song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM ios_music_play_context_extras WHERE similar_based_on_song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM ios_music_queue_similar_state WHERE seed_song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM ios_music_queue_similar_return_entries WHERE song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM ios_music_queue_similar_batches WHERE based_on_song_id=music_songs.song_id) " +
+            "AND NOT EXISTS (SELECT 1 FROM music_source_exclusions WHERE song_id=music_songs.song_id)"
+        )
+    }
 }

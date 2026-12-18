@@ -203,7 +203,6 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
         playPause.addAction(UIAction { [weak self] _ in self?.playbackAction?() }, for: .touchUpInside)
         favorite.addAction(UIAction { [weak self] _ in self?.onFavorite?() }, for: .touchUpInside)
         append.addAction(UIAction { [weak self] _ in self?.onAppend?() }, for: .touchUpInside)
-        more.showsMenuAsPrimaryAction = true
         for view in [info, playPause, favorite, append, more] { contentView.addSubview(view) }
     }
     @available(*, unavailable)
@@ -212,7 +211,7 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
     func configure(song: MusicSearchSong, active: Bool, favorite: Bool, enabled: Bool, theme: PageTheme,
                    playing: Bool = false, playbackAction: @escaping () -> Void = {},
                    onPlay: @escaping () -> Void, onFavorite: @escaping () -> Void,
-                   onAppend: @escaping () -> Void, menu: UIMenu) {
+                   onAppend: @escaping () -> Void, menu: PageMenu) {
         self.song = song
         self.active = active
         self.isPlaying = playing
@@ -222,7 +221,7 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
         self.onPlay = onPlay
         self.onFavorite = onFavorite
         self.onAppend = onAppend
-        more.menu = menu
+        more.setPageMenu(menu)
         let suffix = Data(song.id.utf8).base64EncodedString()
         accessibilityIdentifier = "music.search.song.\(suffix)"
         for (button, name) in [(info, "info"), (self.favorite, "favorite"), (append, "append"), (more, "more")] {
@@ -282,6 +281,7 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
         super.prepareForReuse()
         active = false; isPlaying = false; playPause.isHidden = true
         playbackAction = nil
+        more.setPageMenu(nil)
     }
 }
 

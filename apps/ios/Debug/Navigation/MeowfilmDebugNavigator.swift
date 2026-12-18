@@ -13,7 +13,7 @@ import MeowNovelFeature
 @MainActor
 extension MeowfilmDebugHost {
     func drainForQuit() async -> (lastError: String?, state: DebugJSONValue) {
-        await dismissAllModalsAndSidebar()
+        await dismissAllModals()
         let lastError = await appDelegate?.drainForDebugQuit()
         return (lastError, debugUIState())
     }
@@ -99,9 +99,10 @@ extension MeowfilmDebugHost {
         )
     }
 
-    func dismissAllModalsAndSidebar() async {
+    func dismissAllModals() async {
         guard let coordinator else { return }
-        coordinator.root.dismissSidebarImmediately()
+        DebugPopupMenuRegistry.shared.active?.debugDismissMenu()
+        PagePopupMenu.dismissActive(animated: false)
         coordinator.surface?.collapse()
         guard coordinator.root.presentedViewController != nil else { return }
         await dismissImmediate(coordinator.root)
@@ -123,7 +124,7 @@ extension MeowfilmDebugHost {
 
     private func resetToPrimaryRoot(_ page: MeowfilmPrimaryPage) async throws -> MeowfilmPrimaryShellViewController {
         let coordinator = try requireCoordinator()
-        await dismissAllModalsAndSidebar()
+        await dismissAllModals()
         guard let main = coordinator.main else {
             throw DebugAPIError.invalidState("Primary shell is not initialized yet (music service still loading)")
         }
@@ -223,7 +224,7 @@ extension MeowfilmDebugHost {
                 throw DebugAPIError.invalidState("Music service is not ready")
             }
             if params["picker"]?.boolValue == true {
-                await dismissAllModalsAndSidebar()
+                await dismissAllModals()
                 let page = coordinator.makeMusicFMSettingsViewController(model: music)
                 await presentImmediate(page, from: coordinator.presenter())
             } else if params["settings"]?.boolValue == true {
@@ -325,7 +326,8 @@ extension MeowfilmDebugHost {
             let main = try await resetToPrimaryRoot(.film)
             if let filmHome = main.contentViewController(for: .film) as? FilmHomeViewController,
                let found = filmHome.debugFindItem(id: id) {
-                let kind: FilmPlaybackKind = (found.category == .movie || found.item.kind == .movie) ? .movie : .tv
+                let kind: FilmPlaybackKind? = found.category.map { $0 == .movie ? .movie : .tv }
+                    ?? (found.item.entry?.siteEntry != nil ? nil : found.item.kind.map { $0 == .movie ? .movie : .tv })
                 coordinator.showFilm(found.item, kind: kind, animated: false)
             } else if let item = (coordinator.assembly.filmLibrary.favoriteItems + (coordinator.assembly.filmHistory?.items ?? []))
                 .first(where: { $0.id == id || $0.targetID == id || $0.title == id }) {
@@ -341,7 +343,7 @@ extension MeowfilmDebugHost {
             guard let model = coordinator.assembly.filmMediaPlayback ?? coordinator.assembly.filmPlayback else {
                 throw DebugAPIError.invalidState("No active film playback session")
             }
-            await dismissAllModalsAndSidebar()
+            await dismissAllModals()
             let restoring = coordinator.assembly.filmPlayback !== model
             if restoring, let sessionID = model.sessionID, let restore = coordinator.assembly.restoreFilmPlaybackUI {
                 let ok = await restore(sessionID)
@@ -418,7 +420,7 @@ extension MeowfilmDebugHost {
             } else {
                 throw DebugAPIError.invalidState("No book available for novel.reader; provide 'bookId'")
             }
-            await dismissAllModalsAndSidebar()
+            await dismissAllModals()
             let session = novel.makeReader(book: book)
             coordinator.navigation.pushViewController(
                 coordinator.makeNovelReaderViewController(session: session), animated: false
@@ -427,7 +429,7 @@ extension MeowfilmDebugHost {
         // --- Search ---
         case "search":
             let coordinator = try requireCoordinator()
-            await dismissAllModalsAndSidebar()
+            await dismissAllModals()
             let targetID = params["target"]?.stringValue
             let query = params["query"]?.stringValue
             let tab = params["tab"]?.stringValue
@@ -477,8 +479,8 @@ extension MeowfilmDebugHost {
     func debugNavBack() async throws -> DebugJSONValue {
         await waitForNavigationTransitionIfNeeded()
         let coordinator = try requireCoordinator()
-        if coordinator.root.isSidebarVisible {
-            coordinator.root.dismissSidebarImmediately()
+        if let activeMenu = DebugPopupMenuRegistry.shared.active {
+            activeMenu.debugDismissMenu()
             return debugUIState()
         }
         let modals = presentedModalChain()
@@ -517,7 +519,7 @@ extension MeowfilmDebugHost {
             throw DebugAPIError.unsupported("settings.general section '\(section)' is Windows-only")
         }
         let coordinator = try requireCoordinator()
-        await dismissAllModalsAndSidebar()
+        await dismissAllModals()
         if coordinator.navigation.viewControllers.contains(where: { ($0 as? any FilmPlaybackPage)?.filmPlaybackModel != nil }) {
             try await assembly?.leaveFilm()
         }
@@ -600,7 +602,7 @@ extension MeowfilmDebugHost {
             throw DebugAPIError.invalidState("No active music track to display in player")
         }
         if coordinator.player != nil { return }
-        await dismissAllModalsAndSidebar()
+        await dismissAllModals()
         coordinator.showPlayer(.player)
         if let player = coordinator.player {
             try await waitForTransitionIfNeeded(of: player)
@@ -622,7 +624,7 @@ extension MeowfilmDebugHost {
         if let existing = presentedModalChain().compactMap({ $0 as? MusicQueueViewController }).last {
             return existing
         }
-        await dismissAllModalsAndSidebar()
+        await dismissAllModals()
         let queueVC = coordinator.makeMusicQueueViewController(model: music)
         await presentImmediate(queueVC, from: coordinator.presenter())
         return queueVC

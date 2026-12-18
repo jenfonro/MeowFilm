@@ -41,40 +41,48 @@ extension MusicCollectionViewController {
         if let page = localPage { page.playFiltered(at: row.filteredIndex) }
         else if let page = remotePage { playRemote(row.track, page: page) }
     }
-    func trackMenu(_ row: Row) -> UIMenu {
+    func trackMenu(_ row: Row) -> PageMenu {
         let song = row.track
-        var elements: [UIMenuElement] = [
-            UIAction(title: "下一首播放", image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { [weak self] _ in
+        var items: [PageMenuItem] = [
+            PageMenuItem(title: "下一首播放", icon: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { [weak self] in
                 self?.performTrack(row) { [weak self] in try await self?.model.queue.insertNext([song]) }
             },
-            UIAction(title: "音源", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.showSources(song) },
-            UIAction(title: "添加到播放队列", image: PageIcon.image(.append)) { [weak self] _ in
+            PageMenuItem(title: "音源", icon: UIImage(systemName: "slider.horizontal.3")) { [weak self] in self?.showSources(song) },
+            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append)) { [weak self] in
                 self?.performTrack(row) { [weak self] in try await self?.model.queue.append([song]) }
             },
-            UIAction(title: model.library.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] _ in
+            PageMenuItem(title: model.library.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] in
                 self?.performTrack(row) { [weak self] in try await self?.model.library.toggleFavorite(song) }
             }
         ]
-        if let wyID = song.neteaseSongID { elements.append(UIAction(title: "相似歌曲") { [weak self] _ in
-            self?.performTrack(row) { [weak self] in try await self?.model.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: song.title)) }
-        }) }
-        if let album = song.neteaseAlbumCollection { elements.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
+        if let wyID = song.neteaseSongID {
+            items.append(PageMenuItem(title: "相似歌曲") { [weak self] in
+                self?.performTrack(row) { [weak self] in try await self?.model.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: song.title)) }
+            })
+        }
+        if let album = song.neteaseAlbumCollection {
+            items.append(PageMenuItem(title: "专辑") { [weak self] in self?.router?.showPublicCollection(album) })
+        }
         let targets = model.library.collections.filter {
             ["playlist", "favorites"].contains($0.kind) && $0.id != localPage?.collectionID
         }
         if !targets.isEmpty {
-            elements.append(UIMenu(title: "添加到歌单", image: UIImage(systemName: "folder"), children: targets.map { target in
-                UIAction(title: target.title) { [weak self] _ in
-                    self?.performTrack(row) { [weak self] in try await self?.model.library.add(song, to: target) }
-                }
-            }))
+            items.append(PageMenuItem(
+                title: "添加到歌单",
+                icon: UIImage(systemName: "folder"),
+                submenu: PageMenu(title: "添加到歌单", items: targets.map { target in
+                    PageMenuItem(title: target.title, id: target.id) { [weak self] in
+                        self?.performTrack(row) { [weak self] in try await self?.model.library.add(song, to: target) }
+                    }
+                })
+            ))
         }
         if let page = localPage, page.canEdit, let index = row.originalIndex {
-            elements.append(UIAction(title: "从歌单移除", image: PageIcon.image(.remove), attributes: .destructive) { [weak self] _ in
+            items.append(PageMenuItem(title: "从歌单移除", icon: PageIcon.image(.remove), isDestructive: true) { [weak self] in
                 self?.confirmLocalRemoval(track: song, index: index, page: page)
             })
         }
-        return UIMenu(children: elements)
+        return PageMenu(items: items)
     }
     func performTrack(_ row: Row, _ action: @escaping @MainActor () async throws -> Void) {
         guard orderedRows.contains(where: { $0.row == row }) else { return }

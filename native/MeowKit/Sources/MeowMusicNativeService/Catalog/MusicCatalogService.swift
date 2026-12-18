@@ -87,7 +87,7 @@ public actor MusicCatalogService {
         let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
         if refresh { try await platformCatalog.client.clear(platform: platform.rawValue) }
         if !refresh, cursor == nil, let home, home.selection == selection, home.account == account, home.expires > Date() { return home.page }
-        let page = try await browse(.home, platform: selection.selected, cursor: cursor)
+        let page = try await browse(.home, platform: selection.selected, cursor: cursor, refresh: refresh)
         guard try preferences.homeSourceSelectionSync() == selection else { throw MusicServiceError.staleResult }
         try await accountSessions.check(account)
         if cursor == nil {
@@ -113,10 +113,10 @@ public actor MusicCatalogService {
     }
 
     private func browse(_ destination: MusicPublicBrowseDestination, platform: MusicPlatformID,
-                        cursor: MusicBrowseCursor?) async throws -> MusicPublicBrowsePage {
+                        cursor: MusicBrowseCursor?, refresh: Bool = false) async throws -> MusicPublicBrowsePage {
         guard !closed else { throw MusicServiceError.closed }
         let key = BrowseRequest(destination: destination, platform: platform, cursor: cursor)
-        if let task = pending[key] { return try await task.value }
+        if !refresh, let task = pending[key] { return try await task.value }
         let catalog = platformCatalog
         let account = platform.accountPlatform
         let sessions = accountSessions
@@ -124,13 +124,13 @@ public actor MusicCatalogService {
             if let account {
                 let snapshot = try await sessions.acquireSession(platform: account, authenticated: false)
                 return try await sessions.perform(account: snapshot) {
-                    try await catalog.browse(destination, platform: platform, continuation: cursor)
+                    try await catalog.browse(destination, platform: platform, continuation: cursor, refresh: refresh)
                 }
             }
-            return try await catalog.browse(destination, platform: platform, continuation: cursor)
+            return try await catalog.browse(destination, platform: platform, continuation: cursor, refresh: refresh)
         }
-        pending[key] = task
-        defer { pending.removeValue(forKey: key) }
+        if !refresh { pending[key] = task }
+        defer { if !refresh { pending.removeValue(forKey: key) } }
         let page = try await task.value
         return try adopt(page)
     }

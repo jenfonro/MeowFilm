@@ -99,7 +99,7 @@ function entryCard(card, c, { key, home = false } = {}) {
   };
 }
 
-export function discoveryCard(r, { banner = false } = {}) {
+export function discoveryCard(r, { banner = false, blockCode = '' } = {}) {
   if (!r || typeof r !== 'object') return null;
   const ext = r.resourceExtInfo ?? {}, play = nested(r.playBtnData);
   const kind = text(first(r.resourceType, r.targetType, r.type, r.creativeType)).toLowerCase();
@@ -113,6 +113,10 @@ export function discoveryCard(r, { banner = false } = {}) {
       cardSubtitle || cardTitle;
     contextText = context === cardTitle ? '' : context;
     cardSubtitle = r.singleLineTitle;
+  } else if ((blockCode === 'PAGE_RECOMMEND_COMBINATION' || blockCode === 'PAGE_RECOMMEND_RADAR') && cardSubtitle) {
+    const promo = cardTitle;
+    cardTitle = cardSubtitle;
+    cardSubtitle = promo === cardTitle ? '' : promo;
   }
   const base = {
     id, title: cardTitle, subtitle: cardSubtitle, contextText, cover: cover(r, banner),
@@ -182,12 +186,14 @@ export function discoveryCard(r, { banner = false } = {}) {
       }), isToplist);
     }
     let cardCover = base.cover, decoration = '';
-    if (!banner && r.coverType === 'ALBUM_LOGO') {
+    if (!banner && (r.coverType === 'ALBUM_LOGO' || !cardCover)) {
       for (const value of [r.action, r.url, play?.detailUrl]) {
         try {
           const url = new URL(value), supplied = image(url.searchParams.get('coverUrl'));
           if (url.protocol === 'orpheus:' && url.hostname === 'playlist' && supplied && supplied !== cardCover) {
-            decoration = cardCover; cardCover = supplied; break;
+            if (r.coverType === 'ALBUM_LOGO') decoration = cardCover;
+            cardCover = supplied;
+            break;
           }
         } catch { /* No optional cover decoration. */ }
       }
@@ -270,7 +276,7 @@ export function contentPage(raw, target, c, cursor = '') {
           creative.resources.flatMap(value => value == null ? [] : [{ ...creative, ...value, creativeType: creative.creativeType }]) :
           [{ ...creative, resourceId: creative.creativeId }]);
       const banner = /BANNER|CAROUSEL/i.test(text(block.showType));
-      const items = native.map(value => discoveryCard(value, { banner })).filter(Boolean);
+      const items = native.map(value => discoveryCard(value, { banner, blockCode: code })).filter(Boolean);
       const entrance = items.some(item => ['daily', 'heartbeat', 'fm', 'similar'].includes(item.card.action?.type)) ||
         native.some(value => value.resourceType === 'dragon_ball') ||
         nested(block.dslData)?.dslShowTitle === false && !text(block.showType).startsWith('PLAYLIST_SQUARE_');

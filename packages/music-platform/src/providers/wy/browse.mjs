@@ -16,7 +16,7 @@ const descriptor = row => channelDescriptor({ id: row.id, name: row.name, pageCo
 async function content(c, params, kind, target) {
   const prev = params.continuation ?? {}, cursor = scalar(prev.cursor) || '0';
   const body = { pageCode: kind === 'home' ? 'HOME_RECOMMEND_PAGE' : 'HOME_DISCOVERY_PAGE',
-    cursor: protocolInteger(cursor), isFirstScreen: cursor === '0', pageStyleType: 'noCutBlock', refresh: false };
+    cursor: protocolInteger(cursor), isFirstScreen: cursor === '0', pageStyleType: 'noCutBlock', refresh: Boolean(params.refresh) };
   for (const key of ['blockCodeOrderList', 'loadedPositionCodes']) if (text(prev[key])) body[key] = prev[key];
   const result = contentPage(await c.wy('/api/link/page/rcmd/resource/show', body, false, { dataStatus: true }), target, c, cursor);
   if (result.continuation) {
@@ -50,8 +50,9 @@ export const wyHome = (c, params) => {
   const continuation = { cursor: previous.cursor ?? '0',
     blockCodeOrderList: previous.blockCodeOrderList ?? '',
     loadedPositionCodes: previous.loadedPositionCodes ?? '' };
+  const refresh = Boolean(params.refresh);
   return c.cached(['home', Boolean(params.featured), continuation],
-    fc => content(fc, { continuation }, params.featured ? 'featured' : 'home',
+    fc => content(fc, { continuation, refresh }, params.featured ? 'featured' : 'home',
       params.featured ? 'wy:featured' : 'wy:home'));
 };
 

@@ -46,6 +46,12 @@ final class MeowfilmLibraryViewController: PageViewController,
     )
     private let wrappedFactories: [@MainActor () -> UIViewController]
     private let tabsView = MeowfilmLibraryTabsView()
+    private let onOpenSettings: (@MainActor () -> Void)?
+    private lazy var settingsButton: PageHeaderButton = {
+        let button = PageHeaderButton(image: PageIcon.image(.settings), accessibilityLabel: "设置") { [weak self] in self?.onOpenSettings?() }
+        button.accessibilityIdentifier = "app.settings"
+        return button
+    }()
     private weak var headerRef: PageHeaderView?
     private weak var headerHost: PageViewController?
     private var trailingButtonsByTab: [Tab: [UIView]] = [:]
@@ -59,10 +65,12 @@ final class MeowfilmLibraryViewController: PageViewController,
     init(
         pageFactories: [@MainActor () -> UIViewController],
         trailingButtonsProvider: (@MainActor (Tab, UIViewController, PageViewController) -> [UIView])? = nil,
+        onOpenSettings: (@MainActor () -> Void)? = nil,
         themeProvider: any PageThemeProviding
     ) {
         precondition(pageFactories.count == Tab.allCases.count)
         self.trailingButtonsProvider = trailingButtonsProvider
+        self.onOpenSettings = onOpenSettings
         final class WeakOwnerBox { weak var value: MeowfilmLibraryViewController? }
         let ownerBox = WeakOwnerBox()
         self.wrappedFactories = pageFactories.map { factory in
@@ -145,6 +153,7 @@ final class MeowfilmLibraryViewController: PageViewController,
     ) -> ((PageTheme) -> Void)? {
         headerRef = header
         headerHost = host
+        header.setLeading(nil)
         header.setTitleView(tabsView)
         updateHeaderTrailing()
         return { [weak self] theme in
@@ -166,18 +175,18 @@ final class MeowfilmLibraryViewController: PageViewController,
     private func updateHeaderTrailing() {
         guard let headerRef else { return }
         if let cached = trailingButtonsByTab[selectedTab] {
-            headerRef.setTrailing(cached)
+            headerRef.setTrailing(cached + (cached.contains(where: { $0 === settingsButton }) ? [] : [settingsButton]))
             return
         }
         if let provider = trailingButtonsProvider,
            let host = headerHost,
            let child = pages.page(at: selectedTab.rawValue) {
-            let buttons = provider(selectedTab, child, host)
+            let buttons = provider(selectedTab, child, host) + [settingsButton]
             trailingButtonsByTab[selectedTab] = buttons
             headerRef.setTrailing(buttons)
             return
         }
-        headerRef.setTrailing([])
+        headerRef.setTrailing([settingsButton])
     }
 
     nonisolated deinit {

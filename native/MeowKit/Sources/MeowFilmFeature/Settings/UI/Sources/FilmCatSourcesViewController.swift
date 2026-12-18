@@ -8,14 +8,15 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
     private var selected = Set<String>()
     private var query = ""
     private lazy var addButton = PageHeaderButton(image: UIImage(systemName: "plus")!,
-        accessibilityLabel: "导入猫源", menu: UIMenu(children: [
-            UIAction(title: "本地导入") { [weak self] _ in self?.importSource(local: true) },
-            UIAction(title: "网络导入") { [weak self] _ in self?.importSource(local: false) },
+        accessibilityLabel: "导入猫源", pageMenu: PageMenu(items: [
+            PageMenuItem(title: "本地导入") { [weak self] in self?.importSource(local: true) },
+            PageMenuItem(title: "网络导入") { [weak self] in self?.importSource(local: false) },
         ]))
 
     override func viewDidLoad() {
         pageTitle = "猫源"
         view.accessibilityIdentifier = "film.cats"
+        addButton.accessibilityIdentifier = "film.cats.add"
         manager.accessibilityIdentifier = "film.cats.managementList"
         manager.search.placeholder = "搜索猫源"
         manager.onSearch = { [weak self] in self?.query = $0; self?.render() }
@@ -51,9 +52,9 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
                 }, toggle: { [weak self] enabled in
                     guard let self, !busy else { return }
                     perform({ [service] in _ = try await service.enableCat(cat.installationId, enabled: enabled) })
-                }, menu: UIMenu(children: [
-                    UIAction(title: "更新") { [weak self] _ in self?.update([cat]) },
-                    UIAction(title: "重启", attributes: cat.canRestart ? [] : .disabled) { [weak self] _ in
+                }, menu: PageMenu(items: [
+                    PageMenuItem(title: "更新") { [weak self] in self?.update([cat]) },
+                    PageMenuItem(title: "重启", isEnabled: cat.canRestart) { [weak self] in
                         guard let self else { return }
                         perform({ [service] in _ = try await service.restartCat(cat.installationId) }, success: "已重启")
                     },
@@ -174,12 +175,12 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         let values = (snapshot?.cats ?? []).filter { selected.contains(rowID($0.installationId)) }
         manager.deleteButton.isEnabled = !busy && !values.isEmpty
         manager.footerMore.isEnabled = !busy && !values.isEmpty
-        manager.footerMore.menu = UIMenu(children: [
-            UIAction(title: "启用所选", attributes: values.isEmpty || busy ? .disabled : []) { [weak self] _ in self?.batch(0) },
-            UIAction(title: "停用所选", attributes: values.isEmpty || busy ? .disabled : []) { [weak self] _ in self?.batch(1) },
-            UIAction(title: "更新所选", attributes: values.isEmpty || busy ? .disabled : []) { [weak self] _ in self?.batch(2) },
-            UIAction(title: "重启所选", attributes: values.isEmpty || busy ? .disabled : []) { [weak self] _ in self?.batch(3) },
-        ])
+        manager.footerMore.setPageMenu(PageMenu(items: [
+            PageMenuItem(title: "启用所选", isEnabled: !values.isEmpty && !busy) { [weak self] in self?.batch(0) },
+            PageMenuItem(title: "停用所选", isEnabled: !values.isEmpty && !busy) { [weak self] in self?.batch(1) },
+            PageMenuItem(title: "更新所选", isEnabled: !values.isEmpty && !busy) { [weak self] in self?.batch(2) },
+            PageMenuItem(title: "重启所选", isEnabled: !values.isEmpty && !busy) { [weak self] in self?.batch(3) },
+        ]))
     }
 
     private func update(_ cats: [FilmCatSource]) {

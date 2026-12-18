@@ -257,6 +257,52 @@ public final class MusicSongService: @unchecked Sendable {
         }
     }
 
+    /// Backfills missing/zero track duration from decoded playback media and propagates to observers.
+    public func recordMeasuredDuration(songID: String, durationSeconds: Double) async throws {
+        guard durationSeconds.isFinite, durationSeconds > 0 else { return }
+        try await dataDatabase.write { [self] db in
+            guard !closed else { throw MusicServiceError.closed }
+            guard var song = try MusicSongStore.read(db, id: songID) ?? temporary[songID] else { return }
+            guard song.durationSeconds <= 0 else { return }
+            song.durationSeconds = durationSeconds
+            if song.baselineDuration == nil { song.baselineDuration = durationSeconds }
+            if temporary[songID] != nil {
+                temporary[songID] = song
+            } else {
+                try SQLiteDatabase.transaction(db, commit: { try $0() }) {
+                    try MusicSongStore.upsert($0, song: song)
+                }
+            }
+            notifyObservers([songID])
+        }
+    }
+
+    /// Promotes any in-memory temporary songs referenced by `ids` into durable `music_songs` inside an open write lane.
+    func persistTemporaryInTransaction(_ db: SQLiteConnection, ids: Set<String>) throws {
+        guard !closed else { throw MusicServiceError.closed }
+        guard db.isInTransaction else { throw MusicServiceError.storageConflict }
+        let targets = ids.compactMap { temporary[$0] }
+        guard !targets.isEmpty else { return }
+        for song in targets {
+            try MusicSongStore.upsert(db, song: song)
+        }
+    }
+
+    func persistTemporarySync(ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
+        try dataDatabase.writeSync { db in
+            guard !closed else { throw MusicServiceError.closed }
+            let targets = ids.compactMap { temporary[$0] }
+            guard !targets.isEmpty else { return }
+            try SQLiteDatabase.transaction(db, commit: { try $0() }) { tx in
+                for song in targets {
+                    try MusicSongStore.upsert(tx, song: song)
+                }
+            }
+            try didCommit(db, ids: Set(targets.map(\.songID)))
+        }
+    }
+
     private func saveArtwork(_ db: SQLiteConnection, song: MusicSong) throws {
         if temporary[song.songID] != nil { temporary[song.songID] = song }
         else { try SQLiteDatabase.transaction(db, commit: { try $0() }) { try MusicSongStore.upsert($0, song: song) } }

@@ -78,10 +78,7 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
                 let (value, data) = try await images.read(url, cachedData: cachedData)
                 try Task.checkCancellation()
                 guard let self, self.representedURL == url else { return }
-                if self.image == nil { self.image = value }
-                else {
-                    UIView.transition(with: self, duration: 0.2, options: .transitionCrossDissolve) { self.image = value }
-                }
+                self.image = value
                 self.task = nil
                 self.completed = true
                 self.failure = nil

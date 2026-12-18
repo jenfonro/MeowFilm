@@ -33,7 +33,7 @@ public actor MusicPlaybackSessionService {
     }
     private struct Prepared: Sendable {
         let source: MusicPlaybackCandidate
-        let song: MusicSong
+        var song: MusicSong
         let queueRevision: Int
         let settings: MusicPlaybackPreferences
         let authorization: MusicQueueAuthorization
@@ -262,6 +262,14 @@ public actor MusicPlaybackSessionService {
                 try await cache.touch(file.identity, version: file.version, confirmedAt: Date(), authorization: active.authorization)
             }
         }
+        if [.ready, .playing].contains(fact.kind),
+           let measured = fact.duration, measured.isFinite, measured > 0,
+           active.song.durationSeconds <= 0 {
+            if let _ = try? await songs.recordMeasuredDuration(songID: attempt.songID, durationSeconds: measured),
+               self.active?.source.attemptId == attempt.id {
+                self.active?.song.durationSeconds = measured
+            }
+        }
         guard self.attempt?.id == attempt.id else { throw MusicServiceError.targetChanged }
         // No database operation is reachable from the progress-only path.
         if [.paused, .stopped, .ended, .seek].contains(fact.kind) {
@@ -274,8 +282,12 @@ public actor MusicPlaybackSessionService {
         if [.ended, .stopped, .failed].contains(fact.kind) { attempt.ended = true }
         self.attempt = attempt
         if fact.kind == .stopped, let currentActive = self.active { self.active = nil; release(currentActive) }
-        if fact.kind == .playing || fact.kind == .ended { try await recommendations.record(fact) }
+        if fact.kind == .playing || fact.kind == .ended || fact.kind == .failed { try await recommendations.record(fact) }
         return true
+    }
+    public func recordSourceFailure(occurrenceID: String) async throws {
+        guard !closed else { return }
+        try await recommendations.recordPlaybackFailure(occurrenceID: occurrenceID)
     }
     public func recoverPlayback(attemptID: String, position: Double) async throws -> MusicPlaybackCandidate {
         guard let current = attempt, current.id == attemptID, let active,

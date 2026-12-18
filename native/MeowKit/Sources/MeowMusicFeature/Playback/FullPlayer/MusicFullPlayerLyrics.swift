@@ -51,14 +51,16 @@ extension MusicFullPlayerView {
 
     func updateLyrics() {
         let next = presentation.metadata.lyricLines
-        if next.isEmpty, presentation.metadata.lyricState == "loading" {
-            lyricStatus.text = nil
-            lyricLoading.startAnimating()
-            lyricTable.backgroundView = lyricLoading
+        if next.isEmpty {
+            switch presentation.metadata.lyricState {
+            case "loading": lyricStatus.text = "加载中"
+            case "disabled": lyricStatus.text = "歌词已关闭"
+            default: lyricStatus.text = "暂无歌词"
+            }
+            lyricTable.backgroundView = lyricStatus
         } else {
-            lyricLoading.stopAnimating()
-            lyricStatus.text = next.isEmpty ? (presentation.metadata.lyricState == "disabled" ? "歌词已关闭" : "暂无歌词") : nil
-            lyricTable.backgroundView = lyricStatus.text == nil ? nil : lyricStatus
+            lyricStatus.text = nil
+            lyricTable.backgroundView = nil
         }
         let update = lyricProjection.update(section: 0, items: next, id: \.id)
         guard update.hasChanges else {
@@ -167,8 +169,21 @@ extension MusicFullPlayerView {
               let index = lyricDataSource.indexPath(for: id) else { return }
         let point = CGPoint(x: lyricTable.contentOffset.x, y: centeredOffset(for: index))
         lyricsPositioned = true
+        lyricScrollAnimator?.stopAnimation(true)
+        lyricScrollAnimator = nil
         guard lyricTable.contentOffset != point else { return }
-        lyricTable.setContentOffset(point, animated: animated)
+        if animated {
+            let animator = UIViewPropertyAnimator(duration: 0.20, curve: .easeOut) { [weak self] in
+                self?.lyricTable.contentOffset = point
+            }
+            animator.addCompletion { [weak self] _ in
+                if self?.lyricScrollAnimator === animator { self?.lyricScrollAnimator = nil }
+            }
+            lyricScrollAnimator = animator
+            animator.startAnimation()
+        } else {
+            lyricTable.setContentOffset(point, animated: false)
+        }
     }
 
     func updateLyricInsets() {

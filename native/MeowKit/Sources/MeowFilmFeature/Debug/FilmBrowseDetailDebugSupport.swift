@@ -290,10 +290,10 @@ public extension FilmPlaybackModel {
 // MARK: - FilmHomeViewController
 
 extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
-    public func debugFindItem(id: String) -> (item: FilmItem, category: FilmCategory)? {
+    public func debugFindItem(id: String) -> (item: FilmItem, category: FilmCategory?)? {
         for sec in sections {
             if let found = sec.items.first(where: { $0.id == id || $0.targetID == id }) {
-                let cat = model.categoryModel(sectionID: sec.id)?.category ?? .movie
+                let cat = model.categoryModel(sectionID: sec.id)?.category
                 return (found, cat)
             }
         }
@@ -328,7 +328,8 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
             kind: sections.isEmpty ? "empty" : "sections",
             loading: model.isLoading,
             error: model.error?.localizedDescription,
-            sections: projectedSections
+            sections: projectedSections,
+            extra: ["selectedSourceId": .optional(model.selectedSourceID), "sourcesCount": .int(model.sources.count)]
         )
     }
 
@@ -346,7 +347,7 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
                 throw DebugAPIError.invalidState("Section does not have a category view")
             }
             onSelectCategory?(catModel)
-            return .object(["openedCategory": .string(catModel.category.rawValue)])
+            return .object(["openedCategory": .string(catModel.id)])
         default:
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmHomeViewController")
         }
@@ -385,8 +386,8 @@ extension FilmCategoryViewController: DebugPageInspectable, DebugPageActionable,
         DebugPageStatus(
             target: "film.data",
             moduleId: "film",
-            route: "film/data/\(model.category.rawValue)",
-            title: model.category.title,
+            route: "film/data/\(model.id)",
+            title: model.title,
             isBusy: model.isLoading,
             isError: model.error != nil,
             errorText: model.error?.localizedDescription
@@ -421,8 +422,8 @@ extension FilmCategoryViewController: DebugPageInspectable, DebugPageActionable,
         }
         let sec = DebugContentSection(
             index: 0,
-            id: model.category.rawValue,
-            title: model.category.title,
+            id: model.id,
+            title: model.title,
             kind: "film",
             layout: "grid",
             hasMore: model.hasMore,

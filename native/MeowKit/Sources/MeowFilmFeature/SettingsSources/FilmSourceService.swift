@@ -166,6 +166,23 @@ public actor FilmSourceService {
         observeStartedRuntime()
     }
 
+    public func reorderVideos(_ orderedKeys: [FilmSourceKey]) async throws {
+        try await runMutation { try await self.reorderVideosCore(orderedKeys) }
+    }
+
+    private func reorderVideosCore(_ orderedKeys: [FilmSourceKey]) async throws {
+        let current = snapshot.videos
+        let visibleKeys = Set(snapshot.homeVideos.map(\.key))
+        var remaining = Dictionary(uniqueKeysWithValues: snapshot.homeVideos.map { ($0.key, $0) })
+        var ordered = orderedKeys.compactMap { remaining.removeValue(forKey: $0) }
+        ordered.append(contentsOf: snapshot.homeVideos.compactMap { remaining.removeValue(forKey: $0.key) })
+        var reordered = current
+        let slots = current.indices.filter { visibleKeys.contains(current[$0].key) }
+        for (slot, video) in zip(slots, ordered) { reordered[slot] = video }
+        for index in reordered.indices { reordered[index].order = index }
+        try await commit(cats: snapshot.cats, videos: reordered, deleted: Set(document.deleted), videoAction: "reorder")
+    }
+
     public func importLocal(name: String, fileURL: URL) async throws -> FilmCatSource {
         try await runMutation {
             let source = try await Self.readSource(fileURL)

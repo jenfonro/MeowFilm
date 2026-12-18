@@ -101,11 +101,11 @@ open class SearchPageViewController: PageViewController {
         guard let selected = searchTargets.first(where: { $0.id == searchTargetID }) ?? searchTargets.first else { return }
         input.target.setTitle(selected.title + "⌄", for: .normal)
         searchField.placeholder = selected.placeholder
-        input.target.menu = UIMenu(children: searchTargets.map { option in
-            UIAction(title: option.title, state: option.id == selected.id ? .on : .off) { [weak self] _ in
+        input.target.setPageMenu(PageMenu(items: searchTargets.map { option in
+            PageMenuItem(title: option.title, isSelected: option.id == selected.id) { [weak self] in
                 self?.searchTargetID = option.id
             }
-        })
+        }))
     }
 
     @objc private func submitQuery() {
@@ -163,7 +163,6 @@ private final class SearchInputView: UIView {
         submit.setContentCompressionResistancePriority(.required, for: .horizontal)
         target.isHidden = true
         dividers[0].isHidden = true
-        target.showsMenuAsPrimaryAction = true
         target.titleLabel?.font = .systemFont(ofSize: 13)
         target.accessibilityIdentifier = "search.target"
         target.setContentHuggingPriority(.required, for: .horizontal)

@@ -135,8 +135,9 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         let search = PageHeaderButton(image: PageIcon.image(.search, size: 22), accessibilityLabel: "搜索", action: openSearch)
         search.layer.cornerRadius = 22
         search.accessibilityIdentifier = "search.open"
+        header.setLeading(picker)
         header.setTitleView(channelTabs)
-        header.setTrailing([picker, search])
+        header.setTrailing([search])
         return { theme in search.backgroundColor = UIColor(theme.control) }
     }
 

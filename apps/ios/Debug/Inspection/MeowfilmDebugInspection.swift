@@ -34,7 +34,7 @@ extension MeowfilmDebugHost {
         } ?? false)
             || status.settingsDomain != nil
 
-        let canGoBack = (coordinator?.root.isSidebarVisible == true)
+        let canGoBack = (DebugPopupMenuRegistry.shared.active != nil)
             || !presentedModalChain().isEmpty
             || ((coordinator?.navigation.viewControllers.count ?? 0) > 1)
 
@@ -76,8 +76,7 @@ extension MeowfilmDebugHost {
         let scale = window?.windowScene?.screen.scale ?? window?.traitCollection.displayScale ?? 3
         let windowJSON: DebugJSONValue = .object([ "visible": .bool(window != nil && window?.isHidden == false),
             "active": .bool(UIApplication.shared.applicationState == .active), "width": .number(Double(bounds.width)),
-            "height": .number(Double(bounds.height)), "scale": .number(Double(scale)),
-            "sidebarVisible": .bool(coordinator?.root.isSidebarVisible ?? false)
+            "height": .number(Double(bounds.height)), "scale": .number(Double(scale))
         ])
 
         return .object([ "target": .string(status.target), "moduleId": .string(status.moduleId),
@@ -86,7 +85,8 @@ extension MeowfilmDebugHost {
             "navigationStack": .array(navStack), "canGoBack": .bool(canGoBack), "canGoForward": .bool(false),
             "isBusy": .bool(status.isBusy), "statusText": .optional(status.statusText), "isError": .bool(status.isError),
             "errorText": .optional(status.errorText), "activeDialog": activeDialogJSON, "notices": .array(notices),
-            "window": windowJSON
+            "window": windowJSON,
+            "activeMenu": DebugPopupMenuRegistry.shared.active?.debugMenuSnapshot() ?? .null
         ])
     }
 

@@ -23,17 +23,27 @@ public final class PageHeaderButton: UIButton {
         set {}
     }
 
+    public var pageMenu: PageMenu? {
+        didSet { setPageMenu(pageMenu) }
+    }
+
     public init(image: UIImage, accessibilityLabel: String, action: (@MainActor () -> Void)? = nil) {
         super.init(frame: .zero)
         configureChrome(image: image, accessibilityLabel: accessibilityLabel)
         if let action { addAction(UIAction { _ in action() }, for: .touchUpInside) }
     }
 
-    public init(image: UIImage, accessibilityLabel: String, menu: UIMenu?) {
+    public init(image: UIImage, accessibilityLabel: String, pageMenu: PageMenu?) {
         super.init(frame: .zero)
         configureChrome(image: image, accessibilityLabel: accessibilityLabel)
-        self.menu = menu
-        showsMenuAsPrimaryAction = true
+        self.pageMenu = pageMenu
+        setPageMenu(pageMenu)
+    }
+
+    public init(image: UIImage, accessibilityLabel: String, pageMenuProvider: @escaping @MainActor () -> PageMenu?) {
+        super.init(frame: .zero)
+        configureChrome(image: image, accessibilityLabel: accessibilityLabel)
+        setPageMenu(pageMenuProvider)
     }
 
     private func configureChrome(image: UIImage, accessibilityLabel: String) {
@@ -99,6 +109,7 @@ public final class PageHeaderView: UIView {
         didSet {
             guard statusBarHeight != oldValue else { return }
             rowTop.constant = statusBarHeight
+            background.setNeedsLayout()
         }
     }
     public var title: String? {
@@ -127,6 +138,7 @@ public final class PageHeaderView: UIView {
     private var rowTop: NSLayoutConstraint!
     private var leadingPosition: NSLayoutConstraint?
     private var trailingPosition: NSLayoutConstraint?
+    private var emptyLeadingWidth: NSLayoutConstraint!
     private var emptyTrailingWidth: NSLayoutConstraint!
     private var leading: UIView?
     private var titleContent: UIView?
@@ -146,6 +158,7 @@ public final class PageHeaderView: UIView {
         addSubview(row)
         row.translatesAutoresizingMaskIntoConstraints = false
         rowTop = row.topAnchor.constraint(equalTo: topAnchor)
+        emptyLeadingWidth = leadingStack.widthAnchor.constraint(equalToConstant: 0)
         emptyTrailingWidth = trailingStack.widthAnchor.constraint(equalToConstant: 0)
         leadingStack.axis = .horizontal
         leadingStack.alignment = .center
@@ -181,7 +194,7 @@ public final class PageHeaderView: UIView {
             leadingPosition,
             leadingStack.centerYAnchor.constraint(equalTo: row.centerYAnchor),
             leadingStack.heightAnchor.constraint(equalToConstant: 44),
-            leadingStack.widthAnchor.constraint(equalToConstant: 44),
+            emptyLeadingWidth,
             trailingPosition,
             trailingStack.centerYAnchor.constraint(equalTo: row.centerYAnchor),
             trailingStack.heightAnchor.constraint(equalToConstant: 44),
@@ -208,6 +221,7 @@ public final class PageHeaderView: UIView {
         }
         leading?.removeFromSuperview()
         leading = view
+        emptyLeadingWidth.isActive = view == nil
         setNeedsLayout()
         guard let view else { return }
         view.translatesAutoresizingMaskIntoConstraints = false

@@ -12,9 +12,9 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     public let session: NovelSearchSession
     private let table = UITableView(frame: .zero, style: .plain)
     private var dataSource: UITableViewDiffableDataSource<Int, String>!
-    private let more = UIButton(type: .system), cancelButton = UIButton(type: .system), sources = UIButton(type: .system)
+    private let sources = UIButton(type: .system)
+    private let loadingLabel = UILabel()
     private let emptyLabel = UILabel()
-    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private var subscription: AnyCancellable?
     private var active = false
     private var renderedStates: [NovelSearchSourceState]?
@@ -42,16 +42,19 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             return cell
         }
         dataSource.defaultRowAnimation = .none
-        more.setTitle("加载更多", for: .normal); more.accessibilityIdentifier = "novel.search.more"
-        cancelButton.setTitle("取消", for: .normal); sources.setTitle("书源", for: .normal); sources.showsMenuAsPrimaryAction = true
-        more.addAction(UIAction { [weak self] _ in self?.active = true; self?.session.loadMore() }, for: .touchUpInside)
-        cancelButton.addAction(UIAction { [weak self] _ in self?.cancel() }, for: .touchUpInside)
+        sources.setTitle("书源", for: .normal)
         emptyLabel.textAlignment = .center
-        loadingIndicator.hidesWhenStopped = true
-        let footer = UIStackView(arrangedSubviews: [sources, cancelButton, more]); footer.distribution = .fillEqually
-        let stack = UIStackView(arrangedSubviews: [table, footer]); stack.axis = .vertical
-        view.addSubview(stack); stack.pinEdges(to: view)
-        footer.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        loadingLabel.text = "加载中"; loadingLabel.textAlignment = .center
+        view.addSubview(table); table.pinEdges(to: view)
+        view.addSubview(sources); sources.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([sources.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16), sources.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)])
+        table.setPageLongPressMenu { [weak self] point in
+            guard let self, let indexPath = table.indexPathForRow(at: point), let rowID = dataSource.itemIdentifier(for: indexPath),
+                  let row = rowProjection[rowID], row.candidates.count > 1 else { return nil }
+            return PageMenu(items: row.candidates.map { candidate in
+                PageMenuItem(title: self.session.feature.sources.first { $0.id == candidate.installationId }?.name ?? candidate.installationId) { [weak self] in self?.onSelect?(candidate) }
+            })
+        }
         let sessionChanges = Publishers.MergeMany([
             session.$books.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             session.$states.dropFirst().removeDuplicates().map { _ -> Void in }.eraseToAnyPublisher(),
@@ -89,36 +92,32 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     public func applyTheme(_ theme: PageTheme) {
         guard isViewLoaded else { return }
         emptyLabel.textColor = UIColor(theme.muted)
-        loadingIndicator.color = UIColor(theme.muted)
-        for button in [sources, cancelButton, more] { button.tintColor = UIColor(theme.ink) }
+        loadingLabel.textColor = UIColor(theme.muted)
+        sources.tintColor = UIColor(theme.ink)
         for cell in table.visibleCells { (cell as? NovelBookCell)?.applyTheme(theme) }
     }
     private func render() {
         applyRowsSnapshot(rows)
-        more.isEnabled = !session.loading && session.canLoadMore; more.isHidden = !session.canLoadMore
-        cancelButton.isHidden = !session.loading
+        loadingLabel.isHidden = !session.loading
         sources.isEnabled = !session.states.isEmpty
         if renderedStates != session.states {
             renderedStates = session.states
-            sources.menu = session.states.isEmpty ? nil : UIMenu(children: session.states.map { item in
+            sources.setPageMenu(session.states.isEmpty ? nil : PageMenu(items: session.states.map { item in
                 let status: String
                 switch item.status { case .idle: status = "未开始"; case .loading: status = "加载中"; case .loaded: status = "第\(item.page)页";
                 case .exhausted: status = "已加载全部"; case .cancelled: status = "已取消"; case .failed(let error): status = error }
-                return UIAction(title: item.source.name, subtitle: status) { [weak self] _ in self?.active = true; self?.session.loadMore() }
-            })
+                return PageMenuItem(title: item.source.name, subtitle: status) { [weak self] in self?.active = true; self?.session.loadMore() }
+            }))
         }
         if rows.isEmpty, session.loading {
-            loadingIndicator.color = UIColor(theme.muted)
-            loadingIndicator.startAnimating()
-            table.backgroundView = loadingIndicator
+            loadingLabel.text = "加载中"
+            table.backgroundView = loadingLabel
         } else if rows.isEmpty {
-            loadingIndicator.stopAnimating()
             emptyLabel.text = session.states.isEmpty ? "没有可搜索书源" :
                 session.allSourcesFailed ? "搜索失败" :
                 session.allSourcesCancelled ? "搜索已取消" : "未找到书籍"
             table.backgroundView = emptyLabel
         } else {
-            loadingIndicator.stopAnimating()
             table.backgroundView = nil
         }
         if let error = session.error, presentError(error) { session.error = nil }
@@ -155,14 +154,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
         guard let rowID = dataSource.itemIdentifier(for: indexPath), let row = rowProjection[rowID] else { return }
         onSelect?(row.book)
     }
-    public func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let rowID = dataSource.itemIdentifier(for: indexPath), let row = rowProjection[rowID], row.candidates.count > 1 else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            UIMenu(children: row.candidates.map { candidate in
-                UIAction(title: self?.session.feature.sources.first { $0.id == candidate.installationId }?.name ?? candidate.installationId) { [weak self] _ in self?.onSelect?(candidate) }
-            })
-        }
-    }
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { guard !rows.isEmpty, scrollView.contentSize.height > 0, scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 240, !session.loading, session.canLoadMore else { return }; active = true; session.loadMore() }
     public func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
     }
     deinit { let session = session; Task { await session.close() } }

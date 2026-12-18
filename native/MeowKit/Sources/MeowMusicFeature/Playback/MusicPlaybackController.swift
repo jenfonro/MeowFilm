@@ -96,7 +96,7 @@ public final class MusicPlaybackController: ObservableObject {
     public var activeResourceID: String? { candidate?.resourceId }
     public var activeOccurrenceID: String? { candidate?.occurrenceId }
     public var activeNativeAttemptID: UUID? { nativeAttempt?.id }
-    public var canNext: Bool { canNavigate && queue.previewID(.next) != nil }
+    public var canNext: Bool { canNavigate && (queue.previewID(.next) != nil || queue.canExtendRecommendationTail) }
     public var canPrevious: Bool { canNavigate && queue.previewID(.previous) != nil }
     var canNavigate: Bool {
         !isClosed && !isClosing && !queue.isChangingQueue
@@ -364,6 +364,13 @@ public final class MusicPlaybackController: ObservableObject {
     func sourceFailed(_ error: Error) {
         phase = .failed
         report(error)
+        if let occurrence = selectionIdentity, queue.canExtendRecommendationTail {
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.services.playbackSession.recordSourceFailure(occurrenceID: occurrence)
+                _ = try? await self.queue.refreshRecommendations()
+            }
+        }
     }
     func report(_ error: Error) {
         if let error = error as? PlaybackNetworkError { lastError = error.localizedDescription; return }

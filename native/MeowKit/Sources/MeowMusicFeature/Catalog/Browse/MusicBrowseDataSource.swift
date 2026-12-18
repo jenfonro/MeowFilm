@@ -159,55 +159,55 @@ extension MusicBrowseViewController {
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBrowseCell }) { cell.resetPressFeedback() }
     }
 
-    public func collectionView(_ collectionView: UICollectionView,
-                               contextMenuConfigurationForItemAt indexPath: IndexPath,
-                               point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let page, let row = row(at: indexPath), case .track(let track) = row.item.content else { return nil }
+    func trackLongPressMenu(at point: CGPoint) -> PageMenu? {
+        guard let indexPath = collection.indexPathForItem(at: point),
+              let page, let row = row(at: indexPath), case .track(let track) = row.item.content else { return nil }
         let request = page.actionPageID
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            guard let self, let page = self.page, page.actionPageID == request else { return nil }
-            var actions: [UIMenuElement] = [
-                UIAction(title: "下一首播放", image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) {
-                    [weak self] _ in
-                    guard page.actionPageID == request else { return }
-                    self?.perform(operation: "下一首播放", kind: .queue) {
-                        try await self?.queue.insertNext([track])
-                    }
-                },
-                UIAction(title: "音源", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
-                    guard page.actionPageID == request else { return }
-                    self?.showSources(track)
-                },
-                UIAction(title: "添加到播放队列", image: UIImage(systemName: "text.badge.plus")) {
-                    [weak self] _ in
-                    guard page.actionPageID == request else { return }
-                    self?.perform(operation: "添加到播放队列", kind: .queue) {
-                        try await self?.queue.append([track])
-                    }
-                },
-            ]
-            let collections = self.library.collections.filter {
-                ["playlist", "favorites"].contains($0.kind)
-            }.map { target in
-                UIAction(title: target.title) { [weak self] _ in
-                    guard page.actionPageID == request else { return }
-                    self?.perform(operation: "添加到歌单", kind: .library) {
-                        try await self?.library.add(track, to: target)
-                    }
+        var items: [PageMenuItem] = [
+            PageMenuItem(title: "下一首播放", icon: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) {
+                [weak self] in
+                guard self?.page?.actionPageID == request else { return }
+                self?.perform(operation: "下一首播放", kind: .queue) {
+                    try await self?.queue.insertNext([track])
+                }
+            },
+            PageMenuItem(title: "音源", icon: UIImage(systemName: "slider.horizontal.3")) { [weak self] in
+                guard self?.page?.actionPageID == request else { return }
+                self?.showSources(track)
+            },
+            PageMenuItem(title: "添加到播放队列", icon: UIImage(systemName: "text.badge.plus")) {
+                [weak self] in
+                guard self?.page?.actionPageID == request else { return }
+                self?.perform(operation: "添加到播放队列", kind: .queue) {
+                    try await self?.queue.append([track])
+                }
+            },
+        ]
+        let collections = library.collections.filter {
+            ["playlist", "favorites"].contains($0.kind)
+        }.map { target in
+            PageMenuItem(title: target.title, id: target.id) { [weak self] in
+                guard self?.page?.actionPageID == request else { return }
+                self?.perform(operation: "添加到歌单", kind: .library) {
+                    try await self?.library.add(track, to: target)
                 }
             }
-            actions.append(UIAction(title: self.library.isFavorite(track) ? "取消收藏" : "收藏") { [weak self] _ in
-                self?.perform(operation: "歌曲操作", kind: .library) { try await self?.library.toggleFavorite(track) }
-            })
-            if let wyID = track.neteaseSongID { actions.append(UIAction(title: "相似歌曲") { [weak self] _ in
-                self?.perform(operation: "相似歌曲", kind: .queue) { try await self?.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: track.title)) }
-            }) }
-            if let album = track.neteaseAlbumCollection { actions.append(UIAction(title: "专辑") { [weak self] _ in self?.router?.showPublicCollection(album) }) }
-            if !collections.isEmpty {
-                actions.append(UIMenu(title: "添加到歌单", children: collections))
-            }
-            return UIMenu(children: actions)
         }
+        items.append(PageMenuItem(title: library.isFavorite(track) ? "取消收藏" : "收藏") { [weak self] in
+            self?.perform(operation: "歌曲操作", kind: .library) { try await self?.library.toggleFavorite(track) }
+        })
+        if let wyID = track.neteaseSongID {
+            items.append(PageMenuItem(title: "相似歌曲") { [weak self] in
+                self?.perform(operation: "相似歌曲", kind: .queue) { try await self?.queue.startSimilarMode(.songRoaming(sourceIDs: [wyID], sourceName: track.title)) }
+            })
+        }
+        if let album = track.neteaseAlbumCollection {
+            items.append(PageMenuItem(title: "专辑") { [weak self] in self?.router?.showPublicCollection(album) })
+        }
+        if !collections.isEmpty {
+            items.append(PageMenuItem(title: "添加到歌单", submenu: PageMenu(title: "添加到歌单", items: collections)))
+        }
+        return PageMenu(items: items)
     }
 
     func makeLayout() -> UICollectionViewLayout {

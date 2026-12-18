@@ -66,7 +66,8 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
         )
         guard let selected, ownsSelection, selected.directory.error == nil, !selected.directory.rawItems.isEmpty else {
             let loading = selected?.directory.loading == true
-            let state = loading ? "loading" : "暂无可用视频源"
+            let state = loading ? "loading" : selected?.noSources == true ? "暂无可用视频源"
+                : selected?.directory.error.map { FilmPlaybackError(code: $0).localizedDescription } ?? "暂无目录内容"
             if displayedEntries != nil || displayedState != state {
                 displayedEntries = nil
                 displayedState = state
@@ -117,7 +118,7 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
         }
         applySections([SettingsListSection(
             id: "directory",
-            rows: rows.isEmpty ? [SettingsListRow(id: "film.directory.empty", title: "暂无可用视频源", enabled: false)] : rows
+            rows: rows.isEmpty ? [SettingsListRow(id: "film.directory.empty", title: selected.noSources ? "暂无可用视频源" : "暂无目录内容", enabled: false)] : rows
         )])
     }
 }

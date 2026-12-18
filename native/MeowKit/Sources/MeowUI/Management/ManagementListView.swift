@@ -134,12 +134,12 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         public let enabled: Bool, failed: Bool, controlsEnabled: Bool, toggleEnabled: Bool
         public let showsSelection: Bool, showsToggle: Bool
         public let edit: (() -> Void)?, open: (() -> Void)?, toggle: (Bool) -> Void
-        public let menu: UIMenu
+        public let menu: PageMenu
         public init(id: String, title: String, detail: String = "", enabled: Bool, failed: Bool = false,
                     controlsEnabled: Bool = true, toggleEnabled: Bool = true,
                     showsSelection: Bool = true, showsToggle: Bool = true,
                     edit: (() -> Void)? = nil, open: (() -> Void)? = nil,
-                    toggle: @escaping (Bool) -> Void, menu: UIMenu) {
+                    toggle: @escaping (Bool) -> Void, menu: PageMenu) {
             self.id = id; self.title = title; self.detail = detail; self.enabled = enabled
             self.failed = failed; self.controlsEnabled = controlsEnabled
             self.toggleEnabled = toggleEnabled; self.showsSelection = showsSelection
@@ -161,14 +161,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             let menuItems: [String]
         }
 
-        var displaySignature: DisplaySignature {
-            let menuItems = menu.children.map { element -> String in
-                if let action = element as? UIAction {
-                    return "\(action.title):\(action.state.rawValue):\(action.attributes.rawValue)"
-                }
-                return element.title
-            }
-            return DisplaySignature(
+        @MainActor var displaySignature: DisplaySignature {
+            DisplaySignature(
                 title: title,
                 detail: detail,
                 enabled: enabled,
@@ -179,7 +173,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
                 showsToggle: showsToggle,
                 hasEdit: edit != nil,
                 hasOpen: open != nil,
-                menuItems: menuItems
+                menuItems: menu.signature
             )
         }
     }
@@ -287,7 +281,6 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         deleteButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
         deleteButton.accessibilityIdentifier = "management.delete"
         footerMore.setImage(UIImage(systemName: "ellipsis"), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
-        footerMore.showsMenuAsPrimaryAction = true
         batchActions.axis = .horizontal; batchActions.alignment = .center; batchActions.spacing = 10
         for button in [inverse, deleteButton, footerMore] { batchActions.addArrangedSubview(button) }
         for child in [count, batchActions] { footer.addArrangedSubview(child) }
@@ -559,7 +552,6 @@ private final class ManagementRowCell: UITableViewCell {
         toggleSwitch.changed = { [weak self] isOn in self?.row?.toggle(isOn) }
         edit.backgroundColor = .clear; more.backgroundColor = .clear
         edit.addAction(UIAction { [weak self] _ in self?.row?.edit?() }, for: .touchUpInside)
-        more.showsMenuAsPrimaryAction = true
         let line = UIStackView(arrangedSubviews: [select, labels, edit, more, toggleSwitch])
         line.alignment = .center; line.spacing = 4
         contentView.addSubview(line); line.translatesAutoresizingMaskIntoConstraints = false
@@ -578,13 +570,13 @@ private final class ManagementRowCell: UITableViewCell {
         super.prepareForReuse()
         row = nil
         selection = nil
-        more.menu = nil
+        more.setPageMenu(nil)
         accessibilityIdentifier = nil
     }
 
     func refreshHandlers(_ row: ManagementListView.Row) {
         self.row = row
-        more.menu = row.menu
+        more.setPageMenu(row.menu)
     }
 
     func configure(_ row: ManagementListView.Row, selected: Bool, theme: PageTheme, selection: @escaping () -> Void) {
@@ -620,8 +612,8 @@ private final class ManagementRowCell: UITableViewCell {
         edit.tintColor = UIColor(settings.accent); edit.isEnabled = row.controlsEnabled
         edit.isHidden = row.edit == nil
         more.accessibilityLabel = "\(row.title)更多操作"; more.accessibilityIdentifier = "management.more.\(row.id)"
-        more.menu = row.menu; more.tintColor = UIColor(settings.accent); more.isEnabled = row.controlsEnabled
-        more.isHidden = row.menu.children.isEmpty
+        more.setPageMenu(row.menu); more.tintColor = UIColor(settings.accent); more.isEnabled = row.controlsEnabled
+        more.isHidden = row.menu.isEmpty
     }
 }
 #endif

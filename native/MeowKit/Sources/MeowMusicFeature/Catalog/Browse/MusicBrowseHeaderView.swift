@@ -43,7 +43,6 @@ final class MusicBrowseHeader: UICollectionReusableView {
         play.accessibilityLabel = "播放全部"
         play.addAction(UIAction { [weak self] _ in self?.playAction?() }, for: .touchUpInside)
         choices.setImage(UIImage(systemName: "chevron.down"), for: .normal)
-        choices.showsMenuAsPrimaryAction = true
         choices.accessibilityLabel = "选择栏目"
         channelButton.addAction(UIAction { [weak self] _ in self?.channelAction?() }, for: .touchUpInside)
         channelArrow.contentMode = .scaleAspectFit
@@ -59,7 +58,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
         playAction = nil
         channelAction = nil
         choiceAction = nil
-        choices.menu = nil
+        choices.setPageMenu(nil)
         tabIDs.removeAll()
         isPlaying = false
         setPlaying(false)
@@ -91,13 +90,13 @@ final class MusicBrowseHeader: UICollectionReusableView {
             if !avatar.isHidden { avatar.load(section.avatars[index], images: images); avatar.layer.cornerRadius = 12.5 }
         }
         play.tintColor = UIColor(theme.ink); choices.tintColor = UIColor(theme.ink)
-        let actions: [UIMenuElement] = section.filters.map { filter in
-            UIAction(title: filter.title, state: filter.id == section.selectedFilter ? .on : .off) {
-                _ in onChoice(filter.id)
+        let items = section.filters.map { filter in
+            PageMenuItem(title: filter.title, id: filter.id, isSelected: filter.id == section.selectedFilter) {
+                onChoice(filter.id)
             }
         }
-        choices.menu = UIMenu(children: actions)
-        choices.isHidden = actions.isEmpty
+        choices.setPageMenu(items.isEmpty ? nil : PageMenu(items: items))
+        choices.isHidden = items.isEmpty
         choiceAction = onChoice
         tabIDs = section.tabs.map(\.id)
         while tabButtons.count < section.tabs.count {

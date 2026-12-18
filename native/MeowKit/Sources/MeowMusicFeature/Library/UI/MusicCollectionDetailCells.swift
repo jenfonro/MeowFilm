@@ -92,6 +92,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     private var configuredTrack: MusicSong?
     private var configuredRow: MusicCollectionViewController.Row?
     private var configuredActionRevision: MusicCollectionViewController.RowActionsIdentity?
+    private var hasMenu = false
 
     var onPlay: (() -> Void)?
     var onFavorite: (() -> Void)?
@@ -115,7 +116,6 @@ final class MusicCollectionTrackCell: UITableViewCell {
         more.setImage(PageIcon.image(.more, size: 20), for: .normal)
         favorite.addAction(UIAction { [weak self] _ in self?.onFavorite?() }, for: .touchUpInside)
         append.addAction(UIAction { [weak self] _ in self?.onAppend?() }, for: .touchUpInside)
-        more.showsMenuAsPrimaryAction = true
         for button in [favorite, append, more] { contentView.addSubview(button) }
     }
 
@@ -133,7 +133,8 @@ final class MusicCollectionTrackCell: UITableViewCell {
         onPlay = nil
         onFavorite = nil
         onAppend = nil
-        more.menu = nil
+        hasMenu = false
+        more.setPageMenu(nil)
     }
 
 
@@ -146,7 +147,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         theme: PageTheme,
         images: MusicArtworkImages,
         actionRevision: MusicCollectionViewController.RowActionsIdentity,
-        menu: @autoclosure () -> UIMenu?,
+        menu: @autoclosure () -> PageMenu?,
         row: MusicCollectionViewController.Row,
         onPlay: @escaping () -> Void,
         onFavorite: @escaping () -> Void,
@@ -179,7 +180,9 @@ final class MusicCollectionTrackCell: UITableViewCell {
         if actionsChanged {
             configuredRow = row
             configuredActionRevision = actionRevision
-            more.menu = menu()
+            let resolved = menu()
+            hasMenu = resolved != nil && resolved?.isEmpty == false
+            more.setPageMenu(resolved)
         }
         favoriteSelected = isFavorite
 
@@ -193,7 +196,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         favorite.alpha = favoriteEnabled ? 1 : 0.38
         append.isEnabled = actionsEnabled
         append.alpha = actionsEnabled ? 1 : 0.38
-        more.isEnabled = actionsEnabled && more.menu != nil
+        more.isEnabled = actionsEnabled && hasMenu
         more.alpha = more.isEnabled ? 1 : 0.38
 
         applyTheme(theme, active: active)

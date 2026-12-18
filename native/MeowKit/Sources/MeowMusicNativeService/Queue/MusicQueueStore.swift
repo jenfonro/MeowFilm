@@ -81,6 +81,7 @@ enum MusicQueueStore {
         try db.execute("DELETE FROM ios_music_queue_similar_state WHERE scope=?", [.text(scope)])
         if let similar = next.similar { try writeSimilar(db, scope: scope, similar: similar) }
         try MusicPlayContextStore.pruneOrphans(db)
+        try MusicSongStore.pruneOrphans(db)
     }
 
     private static func writeEntries(_ db: SQLiteConnection, table: String, scope: String, entries: [MusicQueueEntry]) throws {

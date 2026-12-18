@@ -67,7 +67,8 @@ public actor MusicQueueService {
                         expectedRevision: Int, intent: MusicQueueAuthorization) throws -> MusicQueueState {
         try intent.check()
         guard try state().revision == expectedRevision else { throw MusicServiceError.staleRevision }
-        let adopted = try songs.adoptSongsSync(input, metadataPolicy: preferences.metadataPreferencesSync())
+        let durable = context.sourceType != "fm"
+        let adopted = try songs.adoptSongsSync(input, durable: durable, metadataPolicy: preferences.metadataPreferencesSync())
         let old = try state()
         let entries = adopted.enumerated().map {
             MusicQueueEntry(id: "entry-\(old.serial + $0.offset + 1)", songID: $0.element.songID, context: context)
@@ -142,7 +143,8 @@ public actor MusicQueueService {
         try intent.check()
         var value = try state()
         guard value.revision == expectedRevision else { throw MusicServiceError.staleRevision }
-        let rows = try songs.adoptSongsSync(input, metadataPolicy: preferences.metadataPreferencesSync())
+        let durable = value.source?.sourceType != "fm" && context.sourceType != "fm"
+        let rows = try songs.adoptSongsSync(input, durable: durable, metadataPolicy: preferences.metadataPreferencesSync())
         let entries = rows.enumerated().map {
             MusicQueueEntry(id: "entry-\(value.serial + $0.offset + 1)", songID: $0.element.songID, context: context)
         }
