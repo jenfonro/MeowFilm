@@ -99,7 +99,7 @@ public sealed partial class MusicCapability
     Task IMusicContentActions.PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context,
         MusicQueueSourceRecord? source, bool searchDirect) => play.PlayAsync(songs, index, context, source);
     MusicCatalogPlaybackState IMusicContentActions.CatalogPlayback => CatalogPlayback;
-    Task IMusicContentActions.AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context) => play.EnqueueAsync(songs, true, context);
+    Task IMusicContentActions.AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context, bool next) => play.EnqueueAsync(songs, next, context);
     async Task IMusicContentActions.RestoreQueueAsync(MusicHistoryPlaylistRecord archive)
     {
         var current = await Application.Queue.ReadQueueAsync();

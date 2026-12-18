@@ -302,7 +302,7 @@ public struct FilmPlaybackPreferences: Equatable, Sendable {
 
     public static let defaults = Self(ruleOrder: [.quality, .pan, .keyword],
         panOrder: [.yidong, .tianyi, .quark, .uc, .baidu], keywords: [],
-        siteCleanKeywords: ["直播", "体育", "短剧", "听书", "舞曲", "哔哩"], iosAutoPrepare: true)
+        siteCleanKeywords: ["直播", "体育", "听书", "舞曲", "哔哩"], iosAutoPrepare: true)
 
     public init(ruleOrder: [FilmPreferenceDimension], panOrder: [FilmPanProvider],
                 keywords: [String], siteCleanKeywords: [String], iosAutoPrepare: Bool,

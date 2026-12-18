@@ -12,13 +12,15 @@
   </ResourceDictionary.ThemeDictionaries>
   <SolidColorBrush x:Key="Player.TranslationActiveBg" Color="#18FFFFFF"/>
   <Style TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource Player.DetailText}"/></Style>
-  <Style x:Key="Player.LyricAdjust" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="MinWidth" Value="36"/><Setter Property="MinHeight" Value="36"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="#30FFFFFF"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#EBEAED"/><Setter Property="CornerRadius" Value="18"/></Style>
+  <Style x:Key="Player.LyricAdjust" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/><Setter Property="MinWidth" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="#30FFFFFF"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#EBEAED"/><Setter Property="CornerRadius" Value="15"/></Style>
   <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Foreground" Value="#EBEAED"/><Setter Property="CornerRadius" Value="12"/></Style>
  </ResourceDictionary></UserControl.Resources>
  <Grid Background="Transparent">
   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <Border x:Name="PageBackdropPrevious" Grid.RowSpan="2" IsHitTestVisible="False"/>
-  <Border x:Name="PageBackdrop" Grid.RowSpan="2"/>
+  <Grid x:Name="PageBackdropHost" Grid.RowSpan="2">
+   <Border x:Name="PageBackdropPrevious"/>
+   <Border x:Name="PageBackdrop"/>
+  </Grid>
  <Grid MaxWidth="1240" Margin="0,88,0,0">
   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
   <Viewbox Margin="12,0,0,0" MaxWidth="500" MaxHeight="560" Stretch="Uniform" VerticalAlignment="Center">
@@ -66,29 +68,22 @@
      <ListView.ItemContainerStyle><Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ContentListItem}"><Setter Property="IsHitTestVisible" Value="False"/></Style></ListView.ItemContainerStyle>
      <ListView.ItemTemplate><DataTemplate x:DataType="local:MusicLyricRow"><local:MusicLyricRowView/></DataTemplate></ListView.ItemTemplate>
     </local:MusicLyricList>
-    <local:MusicArtworkFade x:Name="LyricEdgeFade" Source="{x:Bind PageBackdrop}"/>
+    <local:MusicArtworkFade x:Name="LyricEdgeFade" Source="{x:Bind PageBackdropHost}"/>
     </Grid>
    <Grid x:Name="LyricPreviewFrame" VerticalAlignment="Center" MinHeight="47" Visibility="{x:Bind Lyrics.HasLyricPreview,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><Border CornerRadius="12" Background="#12FFFFFF" BorderBrush="#48FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
     <Button x:Name="ConfirmLyric" Padding="8,3" MinHeight="0" Height="24" MinWidth="0" CornerRadius="12" Background="#2AFFFFFF" Click="PlayLyric_Click" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsEnabled="{x:Bind Lyrics.CanConfirmLyricPreview,Mode=OneWay}" AutomationProperties.Name="播放此处">
      <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE768;" FontSize="9"/><TextBlock Text="{x:Bind Lyrics.LyricPreviewTime,Mode=OneWay}" FontSize="12" Typography.NumeralAlignment="Tabular"/></StackPanel>
      </Button>
     </Grid>
-   <ProgressRing x:Name="LyricLoadingRing" x:Load="{x:Bind Lyrics.IsLoadingLyrics,Mode=OneWay}" Margin="76,0,16,0" IsActive="True" AutomationProperties.Name="正在加载歌词"/>
-   <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="76,0,16,0" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"/>
+   <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="76,0,16,0" HorizontalAlignment="Left" VerticalAlignment="Center" TextWrapping="Wrap"/>
    </Grid>
    <StackPanel x:Name="LyricControlRail" Grid.Column="1" Grid.Row="2" Margin="12,16,0,0" VerticalAlignment="Top">
     <StackPanel x:Name="LyricTimingRail">
     <Button x:Name="DelayLyricButton" Click="DelayLyric_Click" Style="{StaticResource Player.LyricAdjust}" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词延后 0.5 秒">
-      <Grid Width="26" Height="26" IsHitTestVisible="False">
-       <Path Data="M4,9 A9.85,9.85 0 1 1 4,17 M4,4.5 L4,9 8.5,9" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind DelayLyricButton.Foreground,Mode=OneWay}"/>
-       <TextBlock Text="5" FontSize="10" Margin="0,1,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Bind DelayLyricButton.Foreground,Mode=OneWay}"/>
-      </Grid>
+      <local:MusicPlaybackIcon Key="lyric-delay" Width="20" Height="20"/>
      </Button>
     <Button x:Name="AdvanceLyricButton" Click="AdvanceLyric_Click" Style="{StaticResource Player.LyricAdjust}" IsEnabled="{x:Bind Lyrics.CanAdjustLyricOffset,Mode=OneWay}" AutomationProperties.Name="歌词提前 0.5 秒">
-      <Grid Width="26" Height="26" IsHitTestVisible="False">
-       <Path Data="M22,9 A9.85,9.85 0 1 0 22,17 M22,4.5 L22,9 17.5,9" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind AdvanceLyricButton.Foreground,Mode=OneWay}"/>
-       <TextBlock Text="5" FontSize="10" Margin="0,1,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Bind AdvanceLyricButton.Foreground,Mode=OneWay}"/>
-      </Grid>
+      <local:MusicPlaybackIcon Key="lyric-advance" Width="20" Height="20"/>
      </Button>
     </StackPanel>
     <Border Height="1" Margin="9,2,9,0" Background="#30FFFFFF"/>

@@ -24,10 +24,18 @@ public sealed partial class ManagementRowView : Grid
 
     private void SyncColumns()
     {
-        owner?.ApplyColumns(this);
         UpdateRowCheckStyle();
-        if (templatePresenter is not null)
-            SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
+        if (templatePresenter is not null) ApplyTemplateColumns();
+        else owner?.ApplyColumns(this);
+    }
+
+    private void ApplyTemplateColumns()
+    {
+        while (ColumnDefinitions.Count > 2) ColumnDefinitions.RemoveAt(ColumnDefinitions.Count - 1);
+        if (ColumnDefinitions.Count == 0) ColumnDefinitions.Add(new() { Width = new(48) });
+        else { ColumnDefinitions[0].Width = new(48); ColumnDefinitions[0].MinWidth = 0; ColumnDefinitions[0].MaxWidth = double.PositiveInfinity; }
+        if (ColumnDefinitions.Count < 2) ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        else { ColumnDefinitions[1].Width = new(1, GridUnitType.Star); ColumnDefinitions[1].MinWidth = 0; ColumnDefinitions[1].MaxWidth = double.PositiveInfinity; }
     }
 
     private void StopObserving()
@@ -56,7 +64,7 @@ public sealed partial class ManagementRowView : Grid
         if (state is null) return;
         if (IsLoaded && !observing) { state.RowChanged += UpdateRow; state.SelectionChanged += UpdateSelection; observing = true; }
         if (IsLoaded && owner is null) { owner = state.Owner; owner.ColumnsChanged += SyncColumns; }
-        state.Owner.ApplyColumns(this);
+        if (templatePresenter is not null) ApplyTemplateColumns(); else state.Owner.ApplyColumns(this);
         UpdateRow(); UpdateSelection();
     }
 
@@ -104,12 +112,14 @@ public sealed partial class ManagementRowView : Grid
                 templatePresenter = new ContentPresenter
                 {
                     HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 SetColumn(templatePresenter, 1);
+                SetColumnSpan(templatePresenter, 1);
                 Children.Add(templatePresenter);
             }
-            SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
+            ApplyTemplateColumns();
             templatePresenter.ContentTemplate = state.Owner.RowTemplate;
             templatePresenter.Content = row.Item;
             return;
@@ -119,6 +129,7 @@ public sealed partial class ManagementRowView : Grid
             ClearTemplate();
             before = null;
             detailFailed = null;
+            state.Owner.ApplyColumns(this);
         }
         SetDefaultVisible(true);
         if (before is null || before.Title != row.Title)

@@ -51,6 +51,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private bool auxiliaryVisible;
     private double? chorusStart;
     private int mode = 1;
+    private volatile bool highFrequencyLyricsSampling;
     private string? recordedEntry;
     private string? openingEntryId;
     private double CurrentCacheFraction => !OwnsCurrent || current is null ? 0 : !current.IsOnline || mediaFromCache ? 1.0 : source?.PreparedFile?.BufferedFraction ?? 0;
@@ -176,6 +177,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     }
     public void SetVisible(bool value) { visible = value; if (value) Publish(); }
     internal void SetDesktopLyricsVisible(bool value) { auxiliaryVisible = value; if (value) Publish(); }
+    internal void SetHighFrequencyLyricsSampling(bool enabled) => highFrequencyLyricsSampling = enabled;
     public async Task PlayQueueAsync(MusicQueueStateRecord next)
     {
         try { await PlayQueueCoreAsync(next); }
@@ -313,9 +315,16 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected)) return;
         var measured = ApplyMeasuredQuality(resolved, cachedLength, session);
         media = measured;
+        BackfillDuration(selected.Record);
         if (sourceChoicesOpen) UpdateChoices();
         else Publish();
         Track(ReadChorusAsync(session, measured));
+    }
+    private void BackfillDuration(MusicSongRecord song)
+    {
+        double measured = audio.DurationSeconds;
+        if (measured <= 0 || song.Duration is > 0) return;
+        Track(songs.AdoptSongsAsync([song with { Duration = measured }], authoritative: false, durable: false));
     }
     private async Task<(ResolvedMusic Media, MeowFilm.Core.Media.INativeMediaReadLease? Lease)> OpenCachedAsync(
         MusicSourceSession session, ResolvedMusic resolved, CancellationToken token)
@@ -496,6 +505,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 await audio.CommitHandoffAsync(() => { media = resolved; mediaFromCache = cached is not null; }, token);
                 var measured = ApplyMeasuredQuality(resolved, cachedLength, session);
                 media = measured;
+                BackfillDuration(session.Song);
                 session.PreparedFile?.Played.TrySetResult(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 await resolver.ConfirmAsync(measured, session.Song);
                 if (sourceChoicesOpen) UpdateChoices();
@@ -734,12 +744,16 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         double lastPosition = double.NaN;
         try
         {
-            while (await timer.WaitForNextTickAsync(lifetime.Token))
+            while (true)
             {
+                bool highFrequency = highFrequencyLyricsSampling;
+                var period = TimeSpan.FromMilliseconds(highFrequency ? 25 : 50);
+                if (timer.Period != period) timer.Period = period;
+                if (!await timer.WaitForNextTickAsync(lifetime.Token)) break;
                 if (current?.EntryId is not { } entry || !OwnsCurrent)
                 { lastEntry = null; lastPosition = double.NaN; feedbackTicks = 0; continue; }
                 double position = audio.PositionSeconds;
-                if (++feedbackTicks == 4)
+                if (++feedbackTicks >= (highFrequency ? 8 : 4))
                 {
                     feedbackTicks = 0;
                     Sampled?.Invoke(entry, position, audio.DurationSeconds, audio.IsClockAdvancing, audio.Rate, mode);

@@ -52,6 +52,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     private string processingId = "";
     private SessionRequest? sessionOwner;
     private IReadOnlyDictionary<string, object?>? playbackRequest;
+    private string notifiedResolveError = "";
     private bool closed, progressDirty, presenting;
     private long lastProgressSentTick;
     private bool lastProgressPaused;
@@ -378,8 +379,11 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         DebugLog.Debug(DebugCategories.FilmPlayback, "session", "session.snapshot",
             new { sessionId = next.SessionId, sequence = next.Sequence, stage = next.Stage,
                 occurrenceId = next.Player.Current?.OccurrenceId, candidateId = next.Player.Current?.CandidateId });
-        if (error.Length > 0 && error != previousError)
+        if (error.Length > 0 && error != previousError && error != notifiedResolveError)
+        {
+            notifiedResolveError = error;
             OperationFailed?.Invoke(this, error);
+        }
         NotifyMedia();
     }
 
@@ -444,7 +448,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
 
     internal Task CloseSessionAsync()
     {
-        sessionOwner = null; playbackRequest = null;
+        sessionOwner = null; playbackRequest = null; notifiedResolveError = "";
         pendingPublication?.Cancel();
         observation?.Cancel();
         if (closing is not null) return closing;
@@ -610,7 +614,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     {
         if (snapshot is null || rpc is null || connection is null) return;
         var owner = sessionOwner;
-        playbackRequest = null;
+        playbackRequest = null; notifiedResolveError = "";
         pendingPublication?.Cancel();
         var client = rpc;
         var activeConnection = connection;
@@ -805,6 +809,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         var request = new Dictionary<string, object?>(input, StringComparer.Ordinal);
         if (!request.ContainsKey("paused") && media.HasOutput) request["paused"] = media.IsPaused;
         playbackRequest = request;
+        notifiedResolveError = "";
         return Track(ResolveAndPlayAsync(targetPage, request, request));
     }
 
@@ -830,6 +835,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                 var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 nativeTransition = completion.Task;
                 bool outputReady = false;
+                string? lastMediaError = null;
                 try
                 {
                     await priorNative;
@@ -850,7 +856,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                     Apply(resolution.Snapshot);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch when (IsActive() && resolution.Mode != "direct") { }
+                catch (Exception error) when (IsActive() && resolution.Mode != "direct") { lastMediaError = Code(error); }
                 finally
                 {
                     try
@@ -867,7 +873,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                 if (!outputReady)
                 {
                     resolution = await client.SwitchAsync(initialSnapshot.SessionId,
-                        resolution.CandidateId, resolution.Paused, capturedConnection.Revoked);
+                        resolution.CandidateId, resolution.Paused, capturedConnection.Revoked, lastMediaError);
                     continue;
                 }
                 var chapters = await media.ReadChaptersAsync(input.OccurrenceId);
@@ -888,8 +894,13 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         {
             if (!IsActive()) return;
             string code = Code(error);
-            if (!HasOutput || code is "STALE_SESSION" or "CLOSED") SetExecutionError(code);
-            OperationFailed?.Invoke(this, code);
+            if (code is not ("NO_MATCH" or "NO_VIDEO_SOURCES") && (!HasOutput || code is "STALE_SESSION" or "CLOSED"))
+                SetExecutionError(code);
+            if (code != notifiedResolveError)
+            {
+                notifiedResolveError = code;
+                OperationFailed?.Invoke(this, code);
+            }
         }
         finally
         {
@@ -914,6 +925,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         IReadOnlyDictionary<string, object?> requestIdentity = new Dictionary<string, object?>
         { ["occurrenceId"] = occurrenceId, ["wholeItem"] = wholeItem };
         playbackRequest = requestIdentity;
+        notifiedResolveError = "";
         pendingPublication?.Cancel();
         var blocked = await client.BlockSourceAsync(
             state.SessionId, active.OccurrenceId, wholeItem, capturedConnection.Revoked);
@@ -1048,6 +1060,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                 ["paused"] = failed && paused
             };
             if (failed) request["failedCandidateId"] = input.CandidateId;
+            if (failed && !string.IsNullOrEmpty(code)) request["failureCode"] = code;
             await ScheduleResolve(targetPage, request);
         }
         catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested ||
@@ -1552,12 +1565,16 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             CallAsync("play.block", new { sessionId = sessionId.ToString(), occurrenceId, wholeItem }, token);
 
         internal Task<FilmPlayResolution> SwitchAsync(Guid sessionId, string failedCandidateId, bool paused,
-            CancellationToken token = default) => ResolvePlayAsync(sessionId,
-            new Dictionary<string, object?>
+            CancellationToken token = default, string? failureCode = null)
+        {
+            var parameters = new Dictionary<string, object?>
             {
                 ["mode"] = "smart", ["action"] = "switch",
                 ["failedCandidateId"] = failedCandidateId, ["paused"] = paused
-            }, token);
+            };
+            if (!string.IsNullOrEmpty(failureCode)) parameters["failureCode"] = failureCode;
+            return ResolvePlayAsync(sessionId, parameters, token);
+        }
 
         internal Task<FilmPlayResolution> NextAsync(Guid sessionId, bool paused,
             CancellationToken token = default) => ResolvePlayAsync(sessionId,

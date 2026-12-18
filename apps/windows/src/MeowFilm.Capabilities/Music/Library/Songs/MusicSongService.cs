@@ -43,6 +43,20 @@ public sealed class MusicSongService(IStorageDatabase database)
     public Task<IReadOnlySet<string>> ReadCollectedSongIdsAsync(IReadOnlyList<string> songIds, CancellationToken token = default) =>
         database.ReadSnapshotAsync<IReadOnlySet<string>>(db => MusicSongStore.ReadCollectedSongIds(db, songIds), token);
 
+    internal static void PruneUnreferencedSongs(DatabaseSession db)
+    {
+        db.Execute("""
+            DELETE FROM music_songs
+            WHERE NOT EXISTS (SELECT 1 FROM music_collection_songs WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM music_collection_binding_map WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM music_queue_entries WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM music_history_playlist_entries WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM music_history_day_songs WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM windows_music_local_lyrics WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM windows_music_recommendation_checkpoint_entries WHERE song_id=music_songs.song_id)
+            """);
+    }
+
     public Task<string?> FindSourceSongIdAsync(string sourceKey, CancellationToken token = default) =>
         database.ReadAsync(db =>
         {

@@ -40,6 +40,8 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
     private readonly Dictionary<MusicSearchKind, Query> active = [];
     private readonly Dictionary<PageKey, CachedPage> cache = [];
     private readonly Dictionary<PageKey, Task<MusicSearchPage>> flights = [];
+    private readonly Dictionary<string, DateTimeOffset> rateLimitedUntil = new(StringComparer.Ordinal);
+    private static readonly TimeSpan RateLimitCooldown = TimeSpan.FromSeconds(60);
     private bool stopping, closed;
     internal MusicSearchCoordinator(MusicPlatformCatalog catalog, MusicSongService songs, IMusicPlatformSessionSource sessions) =>
         (this.catalog, this.songs, this.sessions) = (catalog, new(songs), sessions);
@@ -86,6 +88,19 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
     private async Task RunRoundAsync(Query query, bool refresh)
     {
         query.Loading = true; query.Round++;
+        lock (gate)
+        {
+            foreach (var provider in query.Providers)
+            {
+                if (IsRateLimited(provider.Platform))
+                {
+                    provider.More = false;
+                    if (provider.Items.Count == 0 && provider.Error.Length == 0) provider.Error = "RATE_LIMITED";
+                    continue;
+                }
+                provider.Error = "";
+            }
+        }
         await Task.Yield();
         try
         {
@@ -141,7 +156,19 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
                 Publish(query);
             }
         }
-        catch (Exception error) { lock (gate) provider.Error = MusicErrors.ErrorCode(error) ?? "INVALID_RESPONSE"; }
+        catch (Exception error)
+        {
+            string code = MusicErrors.ErrorCode(error) ?? "INVALID_RESPONSE";
+            lock (gate)
+            {
+                provider.Error = code;
+                if (code == "RATE_LIMITED")
+                {
+                    rateLimitedUntil[provider.Platform] = DateTimeOffset.UtcNow.Add(RateLimitCooldown);
+                    provider.More = false;
+                }
+            }
+        }
         finally { lock (gate) provider.Loading = false; }
     }
     private async Task<(int Page, MusicSearchPage? Result)> ReadChunkAsync(Query query, string platform, int page, int count, bool refresh)
@@ -172,13 +199,25 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         }
         finally { lock (gate) flights.Remove(key); }
     }
-    private static MusicSearchSnapshot Snapshot(Query query) => new(query.Id, query.Revision, query.Word,
-        query.Kind == MusicSearchKind.Songs ? "songs" : "playlists", query.Round, query.Songs, query.Playlists,
-        !query.Retired && query.Providers.Any(provider => provider.More), query.Loading,
-        query.Providers.Any(provider => provider.Error.Length > 0),
-        query.Providers.FirstOrDefault(provider => provider.Error.Length > 0)?.Error ?? "", query.Retired,
-        query.Providers.Select(provider => new MusicSearchPlatformSnapshot(provider.Platform, provider.Page - 1, provider.Items.Count,
-            provider.More, provider.Loading, provider.Error)).ToArray(), query.Observations.ToArray());
+    private static MusicSearchSnapshot Snapshot(Query query)
+    {
+        int resultCount = query.Kind == MusicSearchKind.Songs ? query.Songs.Length : query.Playlists.Length;
+        bool allFailed = resultCount == 0 && query.Providers.Length > 0 && query.Providers.All(provider => provider.Error.Length > 0);
+        return new(query.Id, query.Revision, query.Word,
+            query.Kind == MusicSearchKind.Songs ? "songs" : "playlists", query.Round, query.Songs, query.Playlists,
+            !query.Retired && query.Providers.Any(provider => provider.More), query.Loading,
+            query.Providers.Any(provider => provider.Error.Length > 0),
+            allFailed ? query.Providers.First(provider => provider.Error.Length > 0).Error : "", query.Retired,
+            query.Providers.Select(provider => new MusicSearchPlatformSnapshot(provider.Platform, provider.Page - 1, provider.Items.Count,
+                provider.More, provider.Loading, provider.Error)).ToArray(), query.Observations.ToArray());
+    }
+    private bool IsRateLimited(string platform)
+    {
+        if (!rateLimitedUntil.TryGetValue(platform, out var until)) return false;
+        if (until > DateTimeOffset.UtcNow) return true;
+        rateLimitedUntil.Remove(platform);
+        return false;
+    }
     private void Publish(Query query)
     {
         MusicSearchSnapshot snapshot;

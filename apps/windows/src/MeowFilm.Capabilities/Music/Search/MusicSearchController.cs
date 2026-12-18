@@ -22,6 +22,7 @@ public sealed class MusicSearchController : MusicContentController
     private readonly Dictionary<string, MusicCatalogCard> cards = [];
     private readonly HashSet<Task> historyWrites = [];
     private readonly Dictionary<string, double> scrollOffsets = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Session, string Code)> reportedErrors = [];
     private string signature = "";
     private int loadingKinds;
     public string ActiveQuery { get; private set; } = "";
@@ -36,6 +37,25 @@ public sealed class MusicSearchController : MusicContentController
     public bool SearchSongsLoading => (loadingKinds > 0 && IsActive && ActiveTab is "overview" or "songs") || starts.ContainsKey(ActiveQuery + "\0songs\0" + signature) || snapshots.GetValueOrDefault("songs") is { Loading: true, Cancelled: false };
     public bool SearchPlaylistsLoading => (loadingKinds > 0 && IsActive && ActiveTab is "overview" or "playlists") || starts.ContainsKey(ActiveQuery + "\0playlists\0" + signature) || snapshots.GetValueOrDefault("playlists") is { Loading: true, Cancelled: false };
     public bool ShowSearchLoading => IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count == 0;
+    public bool ShowSearchLoadingMore => IsActive && ((IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count > 0) ||
+        (IsSearchPlaylists && SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) > 0));
+    public bool ShowSearchEmpty => IsActive && ((IsSearchSongs && !SearchSongsLoading && SearchSongsSource.Count == 0) ||
+        (IsSearchPlaylists && !SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) == 0) ||
+        (IsSearchOverview && !SearchSongsLoading && !SearchPlaylistsLoading && OverviewSections.All(section => section.Items.Count == 0)));
+    public string SearchEmptyText
+    {
+        get
+        {
+            string? code = ActiveTab switch
+            {
+                "songs" => snapshots.GetValueOrDefault("songs")?.Code,
+                "playlists" => snapshots.GetValueOrDefault("playlists")?.Code,
+                _ => snapshots.GetValueOrDefault("songs")?.Code is { Length: > 0 } songsCode ? songsCode : snapshots.GetValueOrDefault("playlists")?.Code
+            };
+            if (code is { Length: > 0 }) return MusicErrors.ErrorText(code);
+            return ActiveTab switch { "songs" => "未找到相关歌曲", "playlists" => "未找到相关歌单", _ => "未找到相关音乐" };
+        }
+    }
     public bool CanSearchMore => IsActive && ActiveTab != "overview" && snapshots.GetValueOrDefault(ActiveTab) is { More: true, Loading: false, Cancelled: false };
     public bool CanLoadMoreSearchSongs => IsSearchSongs && CanSearchMore;
     public bool CanLoadMoreSearchPlaylists => IsSearchPlaylists && CanSearchMore;
@@ -66,6 +86,7 @@ public sealed class MusicSearchController : MusicContentController
             if (changed || tab != "overview" && kind != tab) _ = coordinator.CancelAsync(id);
         if (changed)
         {
+            scrollOffsets.Clear();
             sessionIds.Clear(); snapshots.Clear();
             MusicSongRowReconciler.Reconcile(SearchSongsSource, []);
             ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []);
@@ -134,7 +155,8 @@ public sealed class MusicSearchController : MusicContentController
         snapshots[value.Kind] = value;
         if (value.Kind == "songs") MusicSongRowReconciler.Reconcile(SearchSongsSource, value.Songs.Select(song => SongRow.FromRecord(song)).ToArray());
         ReconcileResultSections();
-        if (IsActive && (ActiveTab == "overview" || ActiveTab == value.Kind) && value.Code.Length > 0)
+        if (IsActive && (ActiveTab == "overview" || ActiveTab == value.Kind) && value.Code.Length > 0 &&
+            reportedErrors.Add((value.Id, value.Code)))
             ReportUiError(new MusicOperationException(value.Code));
         NotifyAll();
     }

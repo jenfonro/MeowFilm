@@ -11,7 +11,7 @@
    <StackPanel x:Name="ToolsPanel" local:DockPanel.Dock="Right" Orientation="Horizontal"/>
    <Grid Margin="0,0,12,0">
     <TextBox x:Name="SearchBox" Style="{StaticResource MeowFilm.ManagementSearch}" MinWidth="120"
-             Padding="36,6,12,6" PlaceholderText="搜索" AutomationProperties.Name="搜索"/>
+             Padding="36,0,12,0" PlaceholderText="搜索" AutomationProperties.Name="搜索"/>
     <FontIcon Glyph="&#xE721;" FontSize="{StaticResource MeowFilm.Font.Size.Body}" Margin="14,0,0,0"
               HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" IsHitTestVisible="False"/>
    </Grid>
@@ -33,6 +33,7 @@
               HorizontalContentAlignment="Stretch" SelectionMode="None" AllowDrop="True"
               Style="{StaticResource MeowFilm.ManagementList}"
               ItemContainerStyle="{StaticResource MeowFilm.ManagementListItem}"
+              ScrollViewer.HorizontalScrollMode="Disabled"
               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
               ScrollViewer.VerticalScrollBarVisibility="Auto"
               AutomationProperties.AutomationId="management.list"

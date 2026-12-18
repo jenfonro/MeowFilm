@@ -191,7 +191,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool ConnectionFailed => connectionError.Length > 0;
     public bool ExecutionFailed => Session.IsCurrentPage(this) && Session.ExecutionError.Length > 0;
-    public bool NeedsRecovery => ConnectionFailed || ExecutionFailed;
+    private bool NoSourceFailure => NoSources || CurrentSnapshotError is "NO_MATCH" or "NO_VIDEO_SOURCES";
+    public bool NeedsRecovery => ConnectionFailed || ExecutionFailed && !NoSourceFailure;
     public bool ReportFailed => (snapshot?.ReportError.Length ?? 0) > 0;
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -586,19 +587,21 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool PlayerStatusVisible => PlayerStatusText.Length > 0 &&
         (NoSources || PlayerBusy || !Session.HasOutput || ConnectionFailed || ExecutionFailed || PlayerStage is "error" or "unavailable");
 
-    public bool PlayerRecoveryActionsVisible => NeedsRecovery || CanRetryLoading || Session.NoOutput && CanRetryMedia;
+    public bool PlayerRecoveryActionsVisible => ConnectionFailed ||
+        !NoSourceFailure && (ExecutionFailed || CanRetryLoading || Session.NoOutput && CanRetryMedia);
 
     public string PlayerStatusText =>
         ConnectionFailed || ExecutionFailed ? StatusText :
         snapshot is null ? "加载中..." :
-        NoSources ? "暂无可用视频源" :
+        NoSources || CurrentSnapshotError == "NO_VIDEO_SOURCES" ? "暂无可用视频源" :
         PlayerStage switch
         {
             "loading" => "加载中...",
             "searching" or "history" or "manual" or "cached" => "正在搜索片源...",
             "resolving" => "正在获取播放地址...",
             "pending" => "正在准备媒体...",
-            "unavailable" => FilmPlaybackError.Message(CurrentSnapshotError, "未找到匹配片源"),
+            "unavailable" => CurrentSnapshotError == "NO_MATCH" ? "未找到匹配片源"
+                : FilmPlaybackError.Message(CurrentSnapshotError, "未找到匹配片源"),
             "idle" => "待播放",
             _ => StatusText
         };

@@ -14,8 +14,10 @@ namespace MeowFilm.Capabilities;
 /// <summary>Retained native text with complementary compositor-owned normal and highlight clips.</summary>
 public sealed class MusicLyricWordView : Grid
 {
-    private const string HighlightClipExpression = "w * Clamp(1.0 - (t.Position - start) * invDur, 0.0, 1.0)";
-    private const string NormalClipExpression = "w * Clamp((t.Position - start) * invDur, 0.0, 1.0)";
+    private const string SplitExpression = "v.Size.X * Clamp((t.Position - start) * invDur, 0.0, 1.0)";
+    private const string RtlSplitExpression = "v.Size.X * (1.0 - Clamp((t.Position - start) * invDur, 0.0, 1.0))";
+    private const string FullWidthExpression = "v.Size.X";
+    private const string BottomExpression = "v.Size.Y + 4";
     [ThreadStatic] private static SolidColorBrush? defaultHighlight;
     private static SolidColorBrush DefaultHighlight => defaultHighlight ??= DesktopVisual.Brush("#DC143C");
     [ThreadStatic] private static (Windows.UI.Color Color, SolidColorBrush Brush)? highContrastNormalCache;
@@ -31,17 +33,19 @@ public sealed class MusicLyricWordView : Grid
 
     private readonly TextBlock normal = new() { FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
     private readonly TextBlock highlighted = new() { FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
-    private readonly InsetClip normalClip, highlightClip;
+    private readonly Visual normalVisual, highlightVisual;
+    private CompositionRectangleClip? normalClip, highlightClip;
+    private ExpressionAnimation? normalSplitExpression, highlightSplitExpression;
+    private ExpressionAnimation? normalFullExpression, highlightFullExpression;
+    private ExpressionAnimation? normalBottomExpression, highlightBottomExpression;
+    private bool expressionRtl;
     private MusicLyricWord? word;
     private MusicLyricList? presenter;
-    private ExpressionAnimation? normalExpression, highlightExpression;
     private CompositionPropertySet? boundTimeline;
-    private string? boundHighlightProp, boundNormalProp;
     private double progress;
-    private double boundWidth;
-    private double boundStart;
-    private double boundDuration;
-    private bool animating;
+    private double boundStart = double.NaN;
+    private double boundDuration = double.NaN;
+    private bool animating, activeLine, boundRtl;
 
     public MusicLyricWord? Word
     {
@@ -63,11 +67,31 @@ public sealed class MusicLyricWordView : Grid
         IsHitTestVisible = false;
         Children.Add(normal);
         Children.Add(highlighted);
-        var normalVisual = ElementCompositionPreview.GetElementVisual(normal);
-        var highlightVisual = ElementCompositionPreview.GetElementVisual(highlighted);
-        normalClip = normalVisual.Compositor.CreateInsetClip(); normalVisual.Clip = normalClip;
-        highlightClip = highlightVisual.Compositor.CreateInsetClip(); highlightVisual.Clip = highlightClip;
+        normal.Visibility = Visibility.Visible;
+        highlighted.Visibility = Visibility.Collapsed;
+        normalVisual = ElementCompositionPreview.GetElementVisual(normal);
+        highlightVisual = ElementCompositionPreview.GetElementVisual(highlighted);
         SizeChanged += OnSizeChanged;
+    }
+
+    internal void SetActiveLine(bool active)
+    {
+        if (activeLine == active) return;
+        activeLine = active;
+        if (!active)
+        {
+            StopHighlight(0);
+            normalVisual.Clip = null;
+            highlightVisual.Clip = null;
+            normal.Visibility = Visibility.Visible;
+            highlighted.Visibility = Visibility.Collapsed;
+            return;
+        }
+        progress = 0;
+        normal.Visibility = Visibility.Visible;
+        highlighted.Visibility = Visibility.Collapsed;
+        ApplyClip(0);
+        if (presenter is not null) presenter.RefreshWords();
     }
 
     internal void AttachPresenter(MusicLyricList? list, FrameworkElement? rowHost)
@@ -88,13 +112,9 @@ public sealed class MusicLyricWordView : Grid
         presenter?.Unregister(this);
         presenter = null;
         StopHighlight();
-        normalExpression?.Dispose(); normalExpression = null;
-        highlightExpression?.Dispose(); highlightExpression = null;
+        DisposeClipExpressions();
         boundTimeline = null;
-        boundHighlightProp = boundNormalProp = null;
-        boundWidth = 0;
-        boundStart = double.NaN;
-        boundDuration = double.NaN;
+        boundStart = boundDuration = double.NaN;
     }
 
     internal void SetColors(Brush? normalBrush, Brush? highlightBrush, bool highContrast)
@@ -109,19 +129,10 @@ public sealed class MusicLyricWordView : Grid
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (animating && highlightExpression is not null && normalExpression is not null && ActualWidth > 0)
-        {
-            if (Math.Abs(boundWidth - ActualWidth) > 0.01)
-            {
-                boundWidth = ActualWidth;
-                highlightExpression.SetScalarParameter("w", (float)ActualWidth);
-                normalExpression.SetScalarParameter("w", (float)ActualWidth);
-            }
-            return;
-        }
-        StopHighlight();
+        if (!activeLine) return;
+        if (animating) return;
+        ApplyClip(progress);
         if (presenter is not null) presenter.RefreshWords();
-        else ApplyClip(progress);
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -145,7 +156,7 @@ public sealed class MusicLyricWordView : Grid
 
     private void RefreshWord()
     {
-        StopHighlight();
+        StopHighlight(0);
         string text = word?.Text ?? "";
         if (normal.Text != text)
         {
@@ -164,6 +175,11 @@ public sealed class MusicLyricWordView : Grid
 
     internal void PresentStatic(double position)
     {
+        if (!activeLine)
+        {
+            StopHighlight(0);
+            return;
+        }
         double next = word is { } current && double.IsFinite(position)
             ? MusicLyricTiming.Progress(current.Time, current.Duration, position) : 0;
         if (!animating && Math.Abs(progress - next) < 1e-6) return;
@@ -172,7 +188,7 @@ public sealed class MusicLyricWordView : Grid
 
     internal bool BindTimeline(CompositionPropertySet? timeline, double position, bool timelineActive)
     {
-        if (word is not { } current || !double.IsFinite(position))
+        if (!activeLine || word is not { } current || !double.IsFinite(position))
         {
             StopHighlight(0);
             return false;
@@ -184,53 +200,59 @@ public sealed class MusicLyricWordView : Grid
             return false;
         }
         bool rtl = FlowDirection == FlowDirection.RightToLeft;
-        string targetHighlightProp = rtl ? "LeftInset" : "RightInset";
-        string targetNormalProp = rtl ? "RightInset" : "LeftInset";
-        bool created = highlightExpression is null || normalExpression is null;
-        highlightExpression ??= highlightClip.Compositor.CreateExpressionAnimation(HighlightClipExpression);
-        normalExpression ??= normalClip.Compositor.CreateExpressionAnimation(NormalClipExpression);
-        bool needsBind = created || !animating || !ReferenceEquals(boundTimeline, timeline) ||
-            boundHighlightProp != targetHighlightProp || boundNormalProp != targetNormalProp;
-        if (created || !ReferenceEquals(boundTimeline, timeline))
+        EnsureClips();
+        EnsureClipExpressions(rtl);
+        var normalClip = this.normalClip!;
+        var highlightClip = this.highlightClip!;
+        normalClip.Top = highlightClip.Top = -4f;
+        bool rebind = !animating || !ReferenceEquals(boundTimeline, timeline) || boundRtl != rtl;
+        if (rebind || !ReferenceEquals(boundTimeline, timeline))
         {
-            highlightExpression.SetReferenceParameter("t", timeline);
-            normalExpression.SetReferenceParameter("t", timeline);
+            normalSplitExpression!.SetReferenceParameter("t", timeline);
+            highlightSplitExpression!.SetReferenceParameter("t", timeline);
             boundTimeline = timeline;
+            rebind = true;
         }
-        if (needsBind || Math.Abs(boundWidth - ActualWidth) > 0.01)
-        {
-            boundWidth = ActualWidth;
-            highlightExpression.SetScalarParameter("w", (float)ActualWidth);
-            normalExpression.SetScalarParameter("w", (float)ActualWidth);
-        }
-        if (needsBind || Math.Abs(boundStart - current.Time) > 1e-6)
+        if (rebind || Math.Abs(boundStart - current.Time) > 1e-6)
         {
             boundStart = current.Time;
-            highlightExpression.SetScalarParameter("start", (float)current.Time);
-            normalExpression.SetScalarParameter("start", (float)current.Time);
+            normalSplitExpression!.SetScalarParameter("start", (float)current.Time);
+            highlightSplitExpression!.SetScalarParameter("start", (float)current.Time);
+            rebind = true;
         }
-        if (needsBind || Math.Abs(boundDuration - current.Duration) > 1e-6)
+        if (rebind || Math.Abs(boundDuration - current.Duration) > 1e-6)
         {
             boundDuration = current.Duration;
             float invDur = current.Duration > 0 ? (float)(1.0 / current.Duration) : 1e6f;
-            highlightExpression.SetScalarParameter("invDur", invDur);
-            normalExpression.SetScalarParameter("invDur", invDur);
+            normalSplitExpression!.SetScalarParameter("invDur", invDur);
+            highlightSplitExpression!.SetScalarParameter("invDur", invDur);
+            rebind = true;
         }
         progress = next;
-        if (needsBind)
+        if (rebind)
         {
-            highlightClip.StopAnimation("LeftInset");
-            highlightClip.StopAnimation("RightInset");
-            normalClip.StopAnimation("LeftInset");
-            normalClip.StopAnimation("RightInset");
-            highlightClip.LeftInset = highlightClip.RightInset = 0f;
-            normalClip.LeftInset = normalClip.RightInset = 0f;
+            StopClipAnimations(normalClip);
+            StopClipAnimations(highlightClip);
+            normalClip.Top = highlightClip.Top = -4f;
+            normalClip.StartAnimation("Bottom", normalBottomExpression!);
+            highlightClip.StartAnimation("Bottom", highlightBottomExpression!);
+            if (rtl)
+            {
+                normalClip.Left = 0f;
+                normalClip.StartAnimation("Right", normalSplitExpression!);
+                highlightClip.StartAnimation("Left", highlightSplitExpression!);
+                highlightClip.StartAnimation("Right", highlightFullExpression!);
+            }
+            else
+            {
+                highlightClip.Left = 0f;
+                highlightClip.StartAnimation("Right", highlightSplitExpression!);
+                normalClip.StartAnimation("Left", normalSplitExpression!);
+                normalClip.StartAnimation("Right", normalFullExpression!);
+            }
             normal.Visibility = Visibility.Visible;
             highlighted.Visibility = Visibility.Visible;
-            highlightClip.StartAnimation(targetHighlightProp, highlightExpression);
-            normalClip.StartAnimation(targetNormalProp, normalExpression);
-            boundHighlightProp = targetHighlightProp;
-            boundNormalProp = targetNormalProp;
+            boundRtl = rtl;
             animating = true;
         }
         return true;
@@ -238,31 +260,111 @@ public sealed class MusicLyricWordView : Grid
 
     internal void StopHighlight(double? settledProgress = null)
     {
-        double target = settledProgress ?? WordProgress;
-        bool wasAnimating = animating;
+        double target = settledProgress ?? (activeLine ? WordProgress : 0);
         animating = false;
-        boundHighlightProp = boundNormalProp = null;
         progress = target;
-        if (wasAnimating)
-        {
-            highlightClip.StopAnimation("LeftInset");
-            highlightClip.StopAnimation("RightInset");
-            normalClip.StopAnimation("LeftInset");
-            normalClip.StopAnimation("RightInset");
-        }
+        if (normalClip is not null) StopClipAnimations(normalClip);
+        if (highlightClip is not null) StopClipAnimations(highlightClip);
         ApplyClip(progress);
+    }
+
+    private void EnsureClips()
+    {
+        if (normalClip is null)
+        {
+            var compositor = normalVisual.Compositor;
+            normalClip = compositor.CreateRectangleClip();
+            highlightClip = compositor.CreateRectangleClip();
+            normalClip.Top = highlightClip.Top = -4f;
+        }
+        if (!ReferenceEquals(normalVisual.Clip, normalClip)) normalVisual.Clip = normalClip!;
+        if (!ReferenceEquals(highlightVisual.Clip, highlightClip)) highlightVisual.Clip = highlightClip!;
+    }
+
+    private void EnsureClipExpressions(bool rtl)
+    {
+        if (normalSplitExpression is not null && expressionRtl == rtl) return;
+        DisposeClipExpressions();
+        var compositor = normalVisual.Compositor;
+        string splitExpr = rtl ? RtlSplitExpression : SplitExpression;
+        normalSplitExpression = CreateVisualExpression(compositor, splitExpr, normalVisual);
+        highlightSplitExpression = CreateVisualExpression(compositor, splitExpr, highlightVisual);
+        normalFullExpression = CreateVisualExpression(compositor, FullWidthExpression, normalVisual);
+        highlightFullExpression = CreateVisualExpression(compositor, FullWidthExpression, highlightVisual);
+        normalBottomExpression = CreateVisualExpression(compositor, BottomExpression, normalVisual);
+        highlightBottomExpression = CreateVisualExpression(compositor, BottomExpression, highlightVisual);
+        expressionRtl = rtl;
+        boundTimeline = null;
+        boundStart = boundDuration = double.NaN;
+    }
+
+    private static ExpressionAnimation CreateVisualExpression(Compositor compositor, string expression, Visual visual)
+    {
+        var animation = compositor.CreateExpressionAnimation(expression);
+        animation.SetReferenceParameter("v", visual);
+        return animation;
+    }
+
+    private void StopClipAnimations(CompositionRectangleClip clip)
+    {
+        clip.StopAnimation("Left");
+        clip.StopAnimation("Right");
+        clip.StopAnimation("Bottom");
+    }
+
+    private void DisposeClipExpressions()
+    {
+        normalSplitExpression?.Dispose(); normalSplitExpression = null;
+        highlightSplitExpression?.Dispose(); highlightSplitExpression = null;
+        normalFullExpression?.Dispose(); normalFullExpression = null;
+        highlightFullExpression?.Dispose(); highlightFullExpression = null;
+        normalBottomExpression?.Dispose(); normalBottomExpression = null;
+        highlightBottomExpression?.Dispose(); highlightBottomExpression = null;
     }
 
     private void ApplyClip(double value)
     {
-        bool rtl = FlowDirection == FlowDirection.RightToLeft;
+        progress = value;
+        if (!activeLine || !animating && value <= 0)
+        {
+            normalVisual.Clip = null;
+            highlightVisual.Clip = null;
+            normal.Visibility = Visibility.Visible;
+            highlighted.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (!animating && value >= 1)
+        {
+            normalVisual.Clip = null;
+            highlightVisual.Clip = null;
+            normal.Visibility = Visibility.Collapsed;
+            highlighted.Visibility = Visibility.Visible;
+            return;
+        }
+        EnsureClips();
+        var normalClip = this.normalClip!;
+        var highlightClip = this.highlightClip!;
         normal.Visibility = value < 1 || animating ? Visibility.Visible : Visibility.Collapsed;
         highlighted.Visibility = value > 0 || animating ? Visibility.Visible : Visibility.Collapsed;
-        float highlightInset = (float)(ActualWidth * (1 - value));
-        float normalInset = (float)(ActualWidth * value);
-        highlightClip.LeftInset = rtl ? highlightInset : 0f;
-        highlightClip.RightInset = rtl ? 0f : highlightInset;
-        normalClip.LeftInset = rtl ? 0f : normalInset;
-        normalClip.RightInset = rtl ? normalInset : 0f;
+        bool rtl = FlowDirection == FlowDirection.RightToLeft;
+        float width = (float)ActualWidth;
+        float height = (float)ActualHeight;
+        float split = width * (float)Math.Clamp(value, 0, 1);
+        normalClip.Top = highlightClip.Top = -4f;
+        normalClip.Bottom = highlightClip.Bottom = height + 4f;
+        if (rtl)
+        {
+            highlightClip.Left = width - split;
+            highlightClip.Right = width;
+            normalClip.Left = 0f;
+            normalClip.Right = width - split;
+        }
+        else
+        {
+            highlightClip.Left = 0f;
+            highlightClip.Right = split;
+            normalClip.Left = split;
+            normalClip.Right = width;
+        }
     }
 }

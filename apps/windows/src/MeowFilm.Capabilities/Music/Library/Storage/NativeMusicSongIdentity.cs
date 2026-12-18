@@ -119,8 +119,9 @@ internal static partial class NativeMusicSong
                 ? other.representative.Album : representative.Album;
             string[] artistNames = preferIncoming && samePrimary || other.representative.ArtistNames.Length > 0 && representative.ArtistNames.Length == 0
                 ? other.representative.ArtistNames : representative.ArtistNames;
-            double? duration = preferIncoming && samePrimary || ValidDuration(representative.Duration) is null
-                ? ValidDuration(other.representative.Duration) : representative.Duration;
+            double? duration = preferIncoming
+                ? ValidDuration(other.representative.Duration) ?? representative.Duration
+                : ValidDuration(representative.Duration) ?? ValidDuration(other.representative.Duration);
             double? baseline = ValidDuration(representative.BaselineDuration) ??
                 ValidDuration(other.representative.BaselineDuration) ??
                 ValidDuration(other.representative.Duration);

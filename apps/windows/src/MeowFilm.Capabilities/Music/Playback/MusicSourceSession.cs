@@ -6,7 +6,8 @@ namespace MeowFilm.Capabilities;
 
 /// <summary>Owns candidate observations and the progressive stream, independently of pause and view lifetime.</summary>
 internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySettingsResult policy,
-    MusicTierCandidates[] tiers, Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discoverMissing = null) : IAsyncDisposable
+    MusicTierCandidates[] tiers, Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discoverMissing = null,
+    Action<string>? markPlatformRateLimited = null) : IAsyncDisposable
 {
     internal MusicSongRecord Song { get; private set; } = song;
     private MusicTierCandidates[] activeTiers = tiers;
@@ -61,7 +62,11 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                     }
                     catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
                         ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
-                    { Failures[candidate.Key] = code; }
+                    {
+                        Failures[candidate.Key] = code;
+                        if (code == "RATE_LIMITED" && candidate.Provider == "official")
+                            markPlatformRateLimited?.Invoke(candidate.Platform);
+                    }
                 }
             }
             async Task<ResolvedMusic> Resolve(MusicAudioCandidate candidate)
@@ -103,8 +108,10 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         }
         if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key) &&
             !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) && !excludedProviders.ContainsKey(item.Candidate.Provider)) is { } available) return available;
-        var codes = Failures.Values.ToArray();
-        string exhaustionCode = codes.Any(c => c is "TRIAL_ONLY" or "VIP_REQUIRED" or "PLAYBACK_RESTRICTED") ? "TRIAL_ONLY"
+        var allCodes = Failures.Values.ToArray();
+        var codes = allCodes.Where(code => code != "RATE_LIMITED").ToArray();
+        string exhaustionCode = allCodes.Length > 0 && allCodes.All(c => c == "RATE_LIMITED") ? "RATE_LIMITED"
+            : codes.Any(c => c is "TRIAL_ONLY" or "VIP_REQUIRED" or "PLAYBACK_RESTRICTED") ? "TRIAL_ONLY"
             : codes.Length > 0 && codes.All(c => c == "AUTH_REQUIRED") ? "AUTH_REQUIRED"
             : codes.Length > 0 && codes.All(c => c is "NETWORK_ERROR" or "TIMEOUT")
                 ? codes.Contains("TIMEOUT") ? "TIMEOUT" : "NETWORK_ERROR"

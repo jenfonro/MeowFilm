@@ -35,14 +35,13 @@ public sealed partial class MusicSourcesSettingsView : UserControl
     private void SetColumns()
     {
         var star = new GridLength(1, GridUnitType.Star);
-        // Auto retains the same minimum for the header and the four actions at narrow widths.
         columns = [
-            new("启用", narrow ? GridLength.Auto : star, 52, MaxWidth: narrow ? 52 : double.PositiveInfinity),
-            new("名称", star, narrow ? 0 : 96, Alignment: HorizontalAlignment.Left),
-            new("类型", narrow ? GridLength.Auto : star, 56, MaxWidth: narrow ? 56 : double.PositiveInfinity),
-            new("状态", narrow ? GridLength.Auto : star, 76, MaxWidth: narrow ? 76 : double.PositiveInfinity),
-            new("平台", compact ? new(0) : star, compact ? 0 : 312, MaxWidth: compact ? 0 : double.PositiveInfinity),
-            new("操作", narrow ? GridLength.Auto : star, 204, MaxWidth: narrow ? 204 : double.PositiveInfinity)
+            new("启用", narrow ? new(56) : new(64)),
+            new("名称", star, 120, Alignment: HorizontalAlignment.Left),
+            new("类型", new(64)),
+            new("状态", new(84)),
+            new("平台", compact ? new(0) : new(304)),
+            new("操作", new(208))
         ];
         SourceList.SetColumns(columns);
     }
@@ -60,14 +59,8 @@ public sealed partial class MusicSourcesSettingsView : UserControl
     private void SourceRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) rowGrids.Remove(grid); }
     private void UpdateRowColumns(Grid grid)
     {
-        for (int i = 0; i < columns.Length; i++)
-        {
-            var column = grid.ColumnDefinitions[i];
-            column.Width = columns[i].Width;
-            column.MinWidth = columns[i].MinWidth;
-            column.MaxWidth = columns[i].MaxWidth;
-        }
-        if (grid.Children.OfType<ContentPresenter>().FirstOrDefault(item => Grid.GetColumn(item) == 4) is { } platforms)
+        SourceList.ApplyRowColumns(grid, columns);
+        if (grid.Children.OfType<FrameworkElement>().FirstOrDefault(item => Grid.GetColumn(item) == 4) is { } platforms)
             platforms.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
     }
     private async Task SaveAsync(string key, Func<Task> work)

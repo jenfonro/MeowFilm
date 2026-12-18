@@ -50,11 +50,11 @@
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="76"/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <TextBlock Text="单次请求页数" VerticalAlignment="Center"/>
-      <TextBox x:Name="SearchPages" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" Padding="8,4" TextAlignment="Right" AutomationProperties.Name="单次请求页数"/>
+      <TextBox x:Name="SearchPages" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="单次请求页数"/>
       <TextBlock Grid.Row="1" Text="平台并发数" VerticalAlignment="Center"/>
-      <TextBox x:Name="SearchConcurrency" Grid.Row="1" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" Padding="8,4" TextAlignment="Right" AutomationProperties.Name="平台并发数"/>
+      <TextBox x:Name="SearchConcurrency" Grid.Row="1" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="平台并发数"/>
       <TextBlock Grid.Row="2" Text="缓存时长（分钟）" VerticalAlignment="Center"/>
-      <TextBox x:Name="SearchCache" Grid.Row="2" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" Padding="8,4" TextAlignment="Right" AutomationProperties.Name="缓存时长（分钟）"/>
+      <TextBox x:Name="SearchCache" Grid.Row="2" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="缓存时长（分钟）"/>
      </Grid>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0" Spacing="8">
       <Button Content="取消" Style="{StaticResource Settings.Button}" Click="SearchAdvancedCancel_Click"/>

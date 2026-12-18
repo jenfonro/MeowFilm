@@ -1,7 +1,7 @@
-import { decodeJSON, utf8 } from './model.mjs';
+import { decodeJSON, entities, plainText, utf8 } from './model.mjs';
 import { fail } from './errors.mjs';
 
-const entityLiterals = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+export { entities, plainText };
 const wordPattern = /[A-Za-z_$][A-Za-z0-9_$]*/y;
 const numberPattern = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/iy;
 
@@ -26,15 +26,6 @@ export function kuwoJSON(bytes) {
     } else output += ch === '"' ? '\\"' : ch;
   }
   return decodeJSON(Buffer.from(output));
-}
-export function entities(value) {
-  return value.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (raw, name) => {
-    const lower = name.toLowerCase();
-    if (Object.hasOwn(entityLiterals, lower)) return entityLiterals[lower];
-    const hex = lower[1] === 'x';
-    const number = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
-    return number > 0 && number <= 0x10ffff && !(number >= 0xd800 && number <= 0xdfff) ? String.fromCodePoint(number) : raw;
-  });
 }
 function literal(source, aliases = new Map()) {
   let at = 0;

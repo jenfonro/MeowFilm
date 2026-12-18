@@ -62,6 +62,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     public ObservableCollection<NovelSearchCardItem> NovelCardItems { get; } = [];
     private int filmColumns = 1;
     private bool novelBooksDirty = true, novelStatesDirty = true;
+    private bool filmLoadingMore, novelLoadingMore;
     internal ScrollViewer? FilmScroll => FilmItems.ScrollHost;
     internal ScrollViewer? NovelScroll => NovelBooks.ScrollHost;
 
@@ -81,6 +82,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             page.PropertyChanged -= PageChanged;
             page.PropertyChanged += PageChanged;
             ApplyFilmCardMetrics();
+            ApplyNovelPadding();
             if (page.Novel is { } module)
             {
                 module.Search.Books.CollectionChanged -= NovelBooksChanged;
@@ -118,14 +120,28 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     private void Film_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyFilmCardMetrics();
     private void FilmPanel_Loaded(object sender, RoutedEventArgs e) => ApplyFilmCardMetrics();
+    private void Novel_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyNovelPadding();
+
+    private void ApplyNovelPadding()
+    {
+        if (NovelBooks.ActualWidth <= 0) return;
+        double sidePad = Math.Max(40, (NovelBooks.ActualWidth - 1490) / 2);
+        var padding = new Thickness(sidePad, 0, Math.Max(0, sidePad - 24), 24);
+        if (NovelBooks.Padding != padding) NovelBooks.Padding = padding;
+    }
 
     private void ApplyFilmCardMetrics()
     {
         if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel || FilmItems.ActualWidth <= 0) return;
         double scale = XamlRoot?.RasterizationScale ?? 1d;
-        var (columns, pitch) = Shelf.MeasureCards(Math.Max(0, FilmItems.ActualWidth - 36), 180, 36);
-        double width = Math.Max(0, pitch - 36);
-        double gap = FilmItems.UseLayoutRounding && scale > 0 ? Math.Floor(36 * scale + 0.5) / scale : 36;
+        const double gap = 20;
+        double sidePad = Math.Max(40, (FilmItems.ActualWidth - 1490) / 2);
+        var filmPadding = new Thickness(sidePad, 0, Math.Max(0, sidePad - gap), 24);
+        if (FilmItems.Padding != filmPadding) FilmItems.Padding = filmPadding;
+        double availableWidth = Math.Max(0, FilmItems.ActualWidth - sidePad * 2);
+        var (columns, rawPitch) = Shelf.MeasureCards(availableWidth, 140, gap);
+        double pitch = Math.Floor(rawPitch * scale) / scale;
+        double width = Math.Max(0, pitch - gap);
         double height = FilmCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
         if (panel.ItemWidth == pitch && panel.ItemHeight == height && filmColumns == columns) return;
 
@@ -219,7 +235,8 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             while (NovelCardItems.Count > incoming.Count) NovelCardItems.RemoveAt(NovelCardItems.Count - 1);
         }
         NovelState.Text = module.Search.Status;
-        NovelMoreButton.IsEnabled = module.Search.CanLoadMore;
+        NovelState.Visibility = NovelCardItems.Count == 0 && module.Search.Status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NovelLoadingText.Visibility = NovelCardItems.Count > 0 && module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
         NovelCancelButton.IsEnabled = module.Search.Loading;
     }
 
@@ -229,7 +246,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             module.RunUi(() => page.OpenNovelAsync(item.Book));
     }
 
-    private void NovelMore_Click(object sender, RoutedEventArgs e) => _ = page.LoadMoreNovelAsync();
     private void NovelCancel_Click(object sender, RoutedEventArgs e) => page.Novel?.Search.Cancel();
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
@@ -240,6 +256,21 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     }
 
     private void RawList_Click(object sender, RoutedEventArgs e) => page.RawListMode = RawListToggle.IsChecked == true;
-    private async void More_Click(object sender, RoutedEventArgs e) => await page.LoadMoreAsync();
+    private async void FilmSentinel_EffectiveViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
+    {
+        if (filmLoadingMore || !IsLoaded || args.EffectiveViewport.Width <= 0 || args.EffectiveViewport.Height <= 0) return;
+        if (page.Cards.Count == 0 || !page.CanLoadMore) return;
+        filmLoadingMore = true;
+        try { await page.LoadMoreAsync(); }
+        finally { filmLoadingMore = false; }
+    }
+    private async void NovelSentinel_EffectiveViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
+    {
+        if (novelLoadingMore || !IsLoaded || args.EffectiveViewport.Width <= 0 || args.EffectiveViewport.Height <= 0) return;
+        if (NovelCardItems.Count == 0 || page.Novel?.Search.CanLoadMore != true) return;
+        novelLoadingMore = true;
+        try { await page.LoadMoreNovelAsync(); }
+        finally { novelLoadingMore = false; }
+    }
     private async void Card_Activated(object? sender, FilmCardActivatedEventArgs e) => await page.OpenCardAsync(e.Item);
 }

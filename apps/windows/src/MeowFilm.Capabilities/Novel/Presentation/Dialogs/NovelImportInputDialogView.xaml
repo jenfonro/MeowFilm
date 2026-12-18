@@ -6,7 +6,6 @@
   <TextBlock x:Name="LabelText" Style="{StaticResource MeowFilm.MutedText}"
              FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0"/>
   <TextBox x:Name="InputBox" Style="{StaticResource MeowFilm.ManagementInput}"
-           HorizontalAlignment="Stretch" AcceptsReturn="True" TextWrapping="Wrap"
-           VerticalContentAlignment="Top"/>
+           HorizontalAlignment="Stretch" AcceptsReturn="True" TextWrapping="Wrap"/>
  </StackPanel>
 </UserControl>

@@ -11,15 +11,13 @@ public sealed partial class MusicLyricRowView : UserControl
 {
     private const int WordPoolLimit = 24;
     [ThreadStatic] private static SolidColorBrush? selectedTextBrush, unselectedTextBrush;
-    [ThreadStatic] private static SolidColorBrush? selectedWordNormalBrush, unselectedWordNormalBrush;
-    [ThreadStatic] private static SolidColorBrush? selectedWordHighlightBrush, unselectedWordHighlightBrush;
+    [ThreadStatic] private static SolidColorBrush? selectedWordNormalBrush;
+    [ThreadStatic] private static SolidColorBrush? selectedWordHighlightBrush;
 
     private static SolidColorBrush SelectedTextBrush => selectedTextBrush ??= DesktopVisual.Brush("#EBEAED");
     private static SolidColorBrush UnselectedTextBrush => unselectedTextBrush ??= DesktopVisual.Brush("#8B898C");
     private static SolidColorBrush SelectedWordNormalBrush => selectedWordNormalBrush ??= DesktopVisual.Brush("#8B898C");
-    private static SolidColorBrush UnselectedWordNormalBrush => unselectedWordNormalBrush ??= DesktopVisual.Brush("#68666A");
     private static SolidColorBrush SelectedWordHighlightBrush => selectedWordHighlightBrush ??= DesktopVisual.Brush("#F4F3F6");
-    private static SolidColorBrush UnselectedWordHighlightBrush => unselectedWordHighlightBrush ??= DesktopVisual.Brush("#928F90");
 
     private readonly List<MusicLyricWordView> wordPool = [];
     private MusicLyricCoordinator? lyrics;
@@ -28,6 +26,7 @@ public sealed partial class MusicLyricRowView : UserControl
     private IDisposable? themeObserver;
     private MusicLyricRow? row;
     private bool? lastSelected;
+    private bool? lastActiveLine;
     private bool? lastShowTranslation;
     private bool? lastHighContrast;
 
@@ -72,6 +71,7 @@ public sealed partial class MusicLyricRowView : UserControl
             row = DataContext as MusicLyricRow;
             SyncWordViews(row?.Words);
             lastSelected = null;
+            lastActiveLine = null;
             lastShowTranslation = null;
             presenter?.NotifyRowBound();
         }
@@ -112,20 +112,25 @@ public sealed partial class MusicLyricRowView : UserControl
     {
         bool selected = lyrics is { } owner && owner.LyricDisplayIndex is int displayIndex &&
             displayIndex >= 0 && displayIndex < owner.Lyrics.Count && ReferenceEquals(owner.Lyrics[displayIndex], row);
+        bool activeLine = selected && lyrics?.HasLyricPreview != true;
         bool showTranslation = lyrics?.ShowLyricTranslation != false && LyricTranslation.Text.Length > 0;
         bool contrast = DesktopTheme.GetIsHighContrast(this);
-        if (force || lastSelected != selected || lastHighContrast != contrast)
+        if (force || lastSelected != selected || lastActiveLine != activeLine || lastHighContrast != contrast)
         {
             lastSelected = selected;
+            lastActiveLine = activeLine;
             lastHighContrast = contrast;
             var normal = contrast ? SystemAppearance.GetElementBrush(selected ? UIElementType.Highlight : UIElementType.WindowText) : (selected ? SelectedTextBrush : UnselectedTextBrush);
             PlainText.Foreground = LyricTranslation.Foreground = RomanizationText.Foreground = normal;
-            var wordNormal = selected ? SelectedWordNormalBrush : UnselectedWordNormalBrush;
-            var wordHighlight = selected ? SelectedWordHighlightBrush : UnselectedWordHighlightBrush;
+            var wordNormal = selected ? SelectedWordNormalBrush : UnselectedTextBrush;
+            var wordHighlight = selected ? SelectedWordHighlightBrush : UnselectedTextBrush;
             for (int i = 0; i < WordsPanel.Children.Count; i++)
             {
                 if (WordsPanel.Children[i] is MusicLyricWordView word)
+                {
                     word.SetColors(wordNormal, wordHighlight, contrast);
+                    word.SetActiveLine(activeLine);
+                }
             }
         }
         if (force || lastShowTranslation != showTranslation)

@@ -124,6 +124,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public bool HasMore => hasMore;
     public string MetadataStatus => metadataStatus;
     public string Status => status;
+    public bool ShowFilmState => Cards.Count == 0 && Status.Length > 0;
+    public bool ShowFilmLoading => Cards.Count > 0 && IsLoading;
     internal void ReportNavigationError() { error = "搜索暂时不可用"; Changed(nameof(Error)); }
     public Func<FilmCardItem, CancellationToken, Task>? NavigateToPlaybackAsync { get; set; }
     public Func<CancellationToken>? NavigationToken { get; set; }
@@ -349,8 +351,10 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         string nextStatus = session is null ? "" : session.Loading ? "搜索中…" :
             session.SitesState == FilmSearchChannelState.Cancelled ? "已取消" : Cards.Count > 0 ? "" :
             session.SitesState == FilmSearchChannelState.NoSources ? "无可用搜索来源" :
-            session.SitesState == FilmSearchChannelState.Error ? "搜索不可用" : "无搜索结果";
+            !string.IsNullOrEmpty(nextError) ? nextError : "暂无结果";
         if (status != nextStatus) { status = nextStatus; Changed(nameof(Status)); }
+        Changed(nameof(ShowFilmState));
+        Changed(nameof(ShowFilmLoading));
     }
     private void RefreshTabs()
     {
