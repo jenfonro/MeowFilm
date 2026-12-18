@@ -1,50 +1,139 @@
 import Combine
 import Foundation
 import MeowDebug
+import MeowRuntime
 
 @MainActor
 public final class FilmHomeModel: ObservableObject {
-    public let sources: [FilmSourceDescriptor]
+    public var sources: [FilmSourceDescriptor] {
+        doubanSources.map(\.descriptor) + homeVideos.map {
+            FilmSourceDescriptor(id: Self.sourceID(for: $0.key), title: $0.name)
+        }
+    }
+    @Published public private(set) var homeVideos: [FilmVideoSource] = []
     @Published public private(set) var selectedSourceID: String?
     @Published public private(set) var sections: [FilmHomeSection] = []
     @Published public private(set) var isLoading = false
     @Published public private(set) var error: FilmHomeError?
 
+    private enum Source: Hashable {
+        case douban(String)
+        case cat(FilmSourceKey, generation: Int64, api: String, ready: Bool)
+    }
+
     private struct Snapshot {
         let sections: [FilmHomeSection]
+        let categories: [CatFilmCategoryDescriptor]
         let error: FilmHomeError?
     }
 
-    private let sourceByID: [String: DoubanFilmSource]
-    private var snapshots: [String: Snapshot] = [:]
-    private var loads: [String: Task<Void, Never>] = [:]
-    private var loadTask: Task<Void, Never>? { selectedSourceID.flatMap { loads[$0] } }
+    private let doubanSources: [DoubanFilmSource]
+    private var sourceService: FilmSourceService?
+    private var catHomeSource: CatFilmHomeSource?
+    private var catsByID: [String: FilmCatSource] = [:]
+    private var observation: Task<Void, Never>?
+    private var snapshots: [Source: Snapshot] = [:]
+    private var loads: [Source: Task<Void, Never>] = [:]
     private var isClosed = false
+    var isPageVisible: () -> Bool = { true }
 
     public init(sources: [DoubanFilmSource]) {
-        let descriptors = sources.map(\.descriptor)
-        self.sources = descriptors
-        self.selectedSourceID = descriptors.first?.id
-        self.sourceByID = Dictionary(uniqueKeysWithValues: zip(descriptors.map(\.id), sources))
+        doubanSources = sources
+        selectedSourceID = sources.first?.descriptor.id
+    }
+
+    static func sourceID(for key: FilmSourceKey) -> String {
+        "cat:\(key.installationId):\(key.siteKey)"
+    }
+
+    public func attach(sourceService: FilmSourceService,
+                       connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
+        guard !isClosed, observation == nil else { return }
+        self.sourceService = sourceService
+        catHomeSource = CatFilmHomeSource(connection: connection)
+        observation = Task { [weak self] in
+            // The stream yields the current snapshot when registering the observer.
+            for await snapshot in await sourceService.snapshots() {
+                guard let self, !self.isClosed else { return }
+                self.apply(snapshot)
+            }
+        }
+    }
+
+    public func reorderVideos(_ orderedKeys: [FilmSourceKey]) async throws {
+        try await sourceService?.reorderVideos(orderedKeys)
+    }
+
+    private func source(for video: FilmVideoSource) -> Source {
+        let cat = catsByID[video.key.installationId]
+        return .cat(video.key, generation: cat?.generation ?? 0, api: video.api, ready: cat?.canDetect == true)
+    }
+
+    private var selectedSource: Source? {
+        guard let selectedSourceID else { return nil }
+        if doubanSources.contains(where: { $0.descriptor.id == selectedSourceID }) { return .douban(selectedSourceID) }
+        return homeVideos.first { Self.sourceID(for: $0.key).utf8.elementsEqual(selectedSourceID.utf8) }.map(source(for:))
+    }
+
+    private func apply(_ snapshot: FilmSourceSnapshot) {
+        let previous = selectedSource
+        catsByID = Dictionary(uniqueKeysWithValues: snapshot.cats.map { ($0.installationId, $0) })
+        let videos = snapshot.homeVideos
+        if homeVideos != videos { homeVideos = videos }
+        let available = Set(videos.map(source(for:)))
+        snapshots = snapshots.filter { key, _ in
+            if case .douban = key { return true }
+            return available.contains(key)
+        }
+        if previous == selectedSource {
+            if let source = selectedSource,
+               case .cat(let key, _, _, _) = source,
+               let updated = snapshots[source] {
+                let remapped = Dictionary(uniqueKeysWithValues: updated.categories.compactMap { old in
+                    guard let current = videos.first(where: { $0.key == key }),
+                          let cat = catsByID[key.installationId] else { return nil }
+                    return (old.id, CatFilmCategoryDescriptor(id: old.id, title: old.title,
+                        filterRows: old.filterRows, cat: cat, video: current))
+                })
+                let categories = updated.categories.map { descriptor in
+                    remapped[descriptor.id] ?? descriptor
+                }
+                snapshots[source] = Snapshot(sections: updated.sections, categories: categories, error: updated.error)
+            }
+            return
+        }
+        if selectedSource == nil { selectedSourceID = doubanSources.first?.descriptor.id }
+        restoreSnapshot()
+        if isPageVisible() { loadIfNeeded() }
+    }
+
+    private func catCategory(sectionID: String) -> CatFilmCategoryDescriptor? {
+        guard let source = selectedSource else { return nil }
+        return snapshots[source]?.categories.first { $0.id == sectionID }
     }
 
     public func categoryModel(sectionID: String) -> FilmCategoryModel? {
-        guard let selectedSourceID,
-              let source = sourceByID[selectedSourceID],
-              let category = source.categories.first(where: { $0.rawValue == sectionID }) else { return nil }
-        return FilmCategoryModel(category: category, source: source)
+        if let source = doubanSources.first(where: { $0.descriptor.id == selectedSourceID }),
+           let category = source.categories.first(where: { $0.rawValue == sectionID }) {
+            return FilmCategoryModel(category: category, source: source)
+        }
+        guard let descriptor = catCategory(sectionID: sectionID), let catHomeSource else { return nil }
+        return FilmCategoryModel(descriptor: descriptor, source: catHomeSource)
     }
 
     func supportsCategory(sectionID: String) -> Bool {
-        guard let selectedSourceID, let source = sourceByID[selectedSourceID] else { return false }
-        return source.categories.contains { $0.rawValue == sectionID }
+        if let source = doubanSources.first(where: { $0.descriptor.id == selectedSourceID }) {
+            return source.categories.contains { $0.rawValue == sectionID }
+        }
+        return catCategory(sectionID: sectionID) != nil
     }
 
     @discardableResult
     public func loadIfNeeded() -> Task<Void, Never>? {
-        guard !isClosed else { return nil }
-        if let loadTask { return loadTask }
-        return startLoad()
+        guard !isClosed, let source = selectedSource else { return nil }
+        if let task = loads[source] { return task }
+        if snapshots[source] != nil { return nil }
+        return startLoad(refresh: false)
     }
 
     @discardableResult
@@ -55,81 +144,85 @@ public final class FilmHomeModel: ObservableObject {
 
     @discardableResult
     public func selectSource(id: String) -> Task<Void, Never>? {
-        guard !isClosed, sourceByID[id] != nil else { return nil }
-        if selectedSourceID == id { return loadIfNeeded() }
-        selectedSourceID = id
-        restoreSnapshot()
+        guard !isClosed, sources.contains(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return nil }
+        if selectedSourceID?.utf8.elementsEqual(id.utf8) != true {
+            selectedSourceID = id
+            restoreSnapshot()
+        }
         return loadIfNeeded()
     }
 
     public func close() async {
         isClosed = true
+        observation?.cancel()
+        await observation?.value
         for task in Array(loads.values) { await task.value }
     }
 
-    private func startLoad(refresh: Bool = false) -> Task<Void, Never>? {
-        guard let selectedSourceID, let source = sourceByID[selectedSourceID] else { return nil }
-        if let loadTask { return loadTask }
+    private func startLoad(refresh: Bool) -> Task<Void, Never>? {
+        guard let source = selectedSource, let selectedSourceID else { return nil }
+        if let task = loads[source] { return task }
         error = nil
         isLoading = true
         DebugRuntime.log(.filmCatalog, sub: "home", event: "load.start", level: .debug, data: .object([
-            "sourceId": .string(selectedSourceID),
-            "refresh": .bool(refresh)
+            "sourceId": .string(selectedSourceID), "refresh": .bool(refresh)
         ]))
         let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            defer {
+                self.loads[source] = nil
+                if self.selectedSource == source { self.isLoading = false }
+            }
+            guard self.canLoad(source) else { return }
             do {
-                let sections = try await source.loadHome(refresh: refresh)
-                self?.finish(.success(sections), sourceID: selectedSourceID)
+                let snapshot = try await self.load(source, refresh: refresh)
+                guard self.canLoad(source) else { return }
+                self.snapshots[source] = snapshot
+                self.sections = snapshot.sections
+                self.error = snapshot.error
+                DebugRuntime.log(.filmCatalog, sub: "home", event: "load.ok", level: .debug, data: .object([
+                    "sourceId": .string(selectedSourceID), "sections": .int(snapshot.sections.count),
+                    "items": .int(snapshot.sections.reduce(0) { $0 + $1.items.count })
+                ]))
             } catch {
-                if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                    self?.loads[selectedSourceID] = nil
-                    if self?.selectedSourceID == selectedSourceID { self?.isLoading = false }
-                } else {
-                    self?.finish(.failure(FilmHomeError.from(error)),
-                                 sourceID: selectedSourceID)
-                }
+                guard self.canLoad(source), !(error is CancellationError), !Task.isCancelled,
+                      (error as? URLError)?.code != .cancelled else { return }
+                self.error = FilmHomeError.from(error)
+                DebugRuntime.logError(.filmCatalog, sub: "home", event: "load.error", error: error, data: .object([
+                    "sourceId": .string(selectedSourceID)
+                ]))
             }
         }
-        loads[selectedSourceID] = task
+        loads[source] = task
         return task
     }
 
-    private func finish(_ result: Result<[FilmHomeSection], FilmHomeError>,
-                        sourceID: String) {
-        loads[sourceID] = nil
-        guard !isClosed else { return }
-        let loaded: Snapshot
-        switch result {
-        case .success(let sections):
-            loaded = Snapshot(sections: sections, error: sections.compactMap { $0.cache?.errorCode }.first.map { .runtime(code: $0) })
-        case .failure(let error):
-            loaded = Snapshot(sections: snapshots[sourceID]?.sections ?? [], error: error)
+    private func canLoad(_ source: Source) -> Bool {
+        !isClosed && selectedSource == source && isPageVisible()
+    }
+
+    private func load(_ source: Source, refresh: Bool) async throws -> Snapshot {
+        switch source {
+        case .douban(let id):
+            guard let provider = doubanSources.first(where: { $0.descriptor.id == id }) else { throw FilmHomeError.invalidRequest }
+            let sections = try await provider.loadHome(refresh: refresh)
+            let error = sections.compactMap { $0.cache?.errorCode }.first.map { FilmHomeError.runtime(code: $0) }
+            return Snapshot(sections: sections, categories: [], error: error)
+        case .cat(let key, _, _, _):
+            guard let catHomeSource, let cat = catsByID[key.installationId], let video = homeVideos.first(where: { $0.key == key })
+            else { throw FilmHomeError.runtime(code: "NOT_READY") }
+            let home = try await catHomeSource.loadHome(cat: cat, video: video) { [weak self] in
+                self?.canLoad(source) == true
+            }
+            return Snapshot(sections: home.sections, categories: home.categories, error: home.error)
         }
-        snapshots[sourceID] = loaded
-        guard selectedSourceID == sourceID else { return }
-        switch result {
-        case .success(let sections):
-            self.sections = sections
-            error = sections.compactMap { $0.cache?.errorCode }.first.map { .runtime(code: $0) }
-            DebugRuntime.log(.filmCatalog, sub: "home", event: "load.ok", level: .debug, data: .object([
-                "sourceId": .string(sourceID),
-                "sections": .int(sections.count),
-                "items": .int(sections.reduce(0) { $0 + $1.items.count })
-            ]))
-        case .failure(let error):
-            self.error = error
-            DebugRuntime.logError(.filmCatalog, sub: "home", event: "load.error", error: error, data: .object([
-                "sourceId": .string(sourceID)
-            ]))
-        }
-        isLoading = false
     }
 
     private func restoreSnapshot() {
-        let snapshot = selectedSourceID.flatMap { snapshots[$0] }
+        let source = selectedSource
+        let snapshot = source.flatMap { snapshots[$0] }
         sections = snapshot?.sections ?? []
         error = snapshot?.error
-        isLoading = loadTask != nil
+        isLoading = source.flatMap { loads[$0] } != nil
     }
-
 }

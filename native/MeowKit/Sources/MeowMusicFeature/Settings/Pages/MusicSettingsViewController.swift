@@ -132,9 +132,9 @@ public final class MusicSettingsViewController: SettingsListViewController {
         }
 
         if let catalogSource = selection, !catalogSource.available.isEmpty {
-            let menu = UIMenu(options: .singleSelection, children: catalogSource.available.map { platform in
-                UIAction(title: platform.title, state: platform == catalogSource.selected ? .on : .off) {
-                    [weak self] _ in self?.selectHomeSource(platform)
+            let menu = PageMenu(items: catalogSource.available.map { platform in
+                PageMenuItem(title: platform.title, id: platform.rawValue, isSelected: platform == catalogSource.selected) {
+                    [weak self] in self?.selectHomeSource(platform)
                 }
             })
             mainRows.append(SettingsListRow(

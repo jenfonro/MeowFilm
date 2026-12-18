@@ -48,23 +48,38 @@ extension MeowfilmDebugHost {
 
         let result: DebugJSONValue
         switch action {
-        case "sidebar.open":
-            let coordinator = try requireCoordinator()
-            guard let main = coordinator.main, coordinator.navigation.topViewController === main,
-                  coordinator.root.presentedViewController == nil else {
-                throw DebugAPIError.invalidState("Sidebar is only available on primary shell pages")
+        case "menu.open":
+            if let id = (params["id"] ?? params["accessibilityId"])?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+                guard let window else { throw DebugAPIError.invalidState("UIWindow is not ready") }
+                func find(_ view: UIView) -> UIControl? {
+                    guard !view.isHidden, view.alpha >= 0.01 else { return nil }
+                    for child in view.subviews.reversed() { if let found = find(child) { return found } }
+                    return (view as? UIControl)?.accessibilityIdentifier == id ? view as? UIControl : nil
+                }
+                guard let control = find(window) else { throw DebugAPIError.notFound("Visible control not found: \(id)") }
+                control.sendActions(for: .touchUpInside)
+            } else {
+                let coordinator = try requireCoordinator()
+                guard let main = coordinator.main, coordinator.navigation.topViewController === main,
+                      coordinator.root.presentedViewController == nil else { throw DebugAPIError.invalidState("Primary shell is not available") }
+                guard main.triggerLeadingAction(for: main.selectedPage) else { throw DebugAPIError.invalidState("Current primary page has no leading menu action") }
             }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                coordinator.openCurrentSidebar { continuation.resume() }
-            }
-            result = .object(["sidebarVisible": .bool(coordinator.root.isSidebarVisible)])
+            result = .object(["opened": .bool(DebugPopupMenuRegistry.shared.active != nil), "activeMenu": DebugPopupMenuRegistry.shared.active?.debugMenuSnapshot() ?? .null])
 
-        case "sidebar.close":
-            let coordinator = try requireCoordinator()
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                coordinator.closeSidebar { continuation.resume() }
-            }
-            result = .object(["sidebarVisible": .bool(coordinator.root.isSidebarVisible)])
+        case "menu.action":
+            guard let menu = DebugPopupMenuRegistry.shared.active else { throw DebugAPIError.invalidState("No active popup menu") }
+            result = try menu.debugInvokeMenuItem(id: params["id"]?.stringValue, title: (params["title"] ?? params["label"])?.stringValue, index: params["index"]?.intValue)
+
+        case "menu.reorder":
+            guard let menu = DebugPopupMenuRegistry.shared.active else { throw DebugAPIError.invalidState("No active popup menu") }
+            guard let raw = params["orderedIds"]?.arrayValue else { throw DebugAPIError.invalidArgument("'orderedIds' must be a non-empty array of strings") }
+            let ids = raw.compactMap(\.stringValue)
+            guard ids.count == raw.count, !ids.isEmpty else { throw DebugAPIError.invalidArgument("'orderedIds' must be a non-empty array of strings") }
+            result = try menu.debugReorderMenu(orderedIDs: ids)
+
+        case "menu.close":
+            DebugPopupMenuRegistry.shared.active?.debugDismissMenu()
+            result = .object(["closed": .bool(true)])
 
         case "dialog.action":
             result = try await performDialogAction(params)

@@ -58,7 +58,7 @@ iOS 端解析规则：
 
 基于 `Network.framework`（`NWListener` / `NWConnection`）提供全部 `/debug/v1/*` 端点，支持统一 JSON 信封（`ok`/`ts`/`traceId`/`data` 或 `error`）与二进制响应（PNG 截图、Blob、会话文件下载）。
 
-iOS `POST /debug/v1/ui/action` 额外支持主壳侧边栏语义动作 `sidebar.open` / `sidebar.close`，等待抽屉开合动画停稳后返回，状态同步暴露于 `ui/state` 的 `window.sidebarVisible`。
+iOS `POST /debug/v1/ui/action` 通过 `capabilities.actions` 声明自定义弹出菜单动作：`menu.open`、`menu.action`、`menu.reorder` 与 `menu.close`。`menu.open` 可用 `source: "primary.leading"`，或用 `id`／`accessibilityId` 定位触发控件；菜单状态由 `ui/state.activeMenu` 暴露。`nav/back` 在执行页面返回前先关闭活动菜单。
 
 ### iOS 特有 `nav/open` 映射与 `501 UNSUPPORTED_ON_PLATFORM`
 

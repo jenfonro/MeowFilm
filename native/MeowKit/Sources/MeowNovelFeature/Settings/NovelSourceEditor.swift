@@ -30,8 +30,8 @@ final class NovelSourceEditor: SettingsFormViewController {
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.source.editor"
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside); saveButton.accessibilityIdentifier = "novel.source.save"
-        let more = PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", menu: UIMenu(children: [
-            UIAction(title: "复制书源") { [weak self] _ in self?.copy() }, UIAction(title: "导出书源") { [weak self] _ in self?.export() }]))
+        let more = PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", pageMenu: PageMenu(items: [
+            PageMenuItem(title: "复制书源") { [weak self] in self?.copy() }, PageMenuItem(title: "导出书源") { [weak self] in self?.export() }]))
         pageHeader.setTrailing([saveButton, more])
         controls.alignment = .center; controls.spacing = 10
         typeLabel.text = "类型"; typeLabel.adjustsFontForContentSizeCategory = true; controls.addArrangedSubview(typeLabel)
@@ -40,16 +40,22 @@ final class NovelSourceEditor: SettingsFormViewController {
         do { current = Int(try draft.text(.init(path: "bookSourceType", label: ""))) ?? 0 }
         catch { enqueueError(error.localizedDescription); return }
         var style = UIButton.Configuration.plain(); style.title = names.indices.contains(current) ? names[current] : "文本"; style.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9)); style.imagePlacement = .trailing; style.imagePadding = 8; style.background.cornerRadius = 10; style.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
-        typeButton.configuration = style; typeButton.titleLabel?.adjustsFontForContentSizeCategory = true; typeButton.accessibilityLabel = "内容类型"; typeButton.showsMenuAsPrimaryAction = true
+        typeButton.configuration = style; typeButton.titleLabel?.adjustsFontForContentSizeCategory = true; typeButton.accessibilityLabel = "内容类型"
         for item in [typeLabel, typeButton] {
             item.setContentCompressionResistancePriority(.required, for: .horizontal)
             item.setContentCompressionResistancePriority(.required, for: .vertical)
         }
-        typeButton.menu = UIMenu(children: names.enumerated().map { index, title in UIAction(title: title) { [weak self] _ in
-            do { try self?.draft.set(.init(path: "bookSourceType", label: "内容类型", kind: .number), String(index)) }
-            catch { self?.enqueueError(error.localizedDescription) }
-            self?.typeButton.configuration?.title = title
-        } })
+        typeButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            let selected = Int((try? self.draft.text(.init(path: "bookSourceType", label: ""))) ?? "") ?? 0
+            return PageMenu(items: names.enumerated().map { index, title in
+                PageMenuItem(title: title, id: "type.\(index)", isSelected: selected == index) { [weak self] in
+                    do { try self?.draft.set(.init(path: "bookSourceType", label: "内容类型", kind: .number), String(index)) }
+                    catch { self?.enqueueError(error.localizedDescription) }
+                    self?.typeButton.configuration?.title = title
+                }
+            })
+        }
         controls.addArrangedSubview(typeButton)
         for (key, label) in [("enabled", "启用"), ("enabledExplore", "发现"), ("enabledCookieJar", "CookieJar")] {
             let checked: Bool

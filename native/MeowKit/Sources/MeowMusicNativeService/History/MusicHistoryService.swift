@@ -28,6 +28,8 @@ public actor MusicHistoryService {
 
     public func archivePlaylist(_ queue: MusicQueueState) throws {
         guard !queue.entries.isEmpty, queue.source?.sourceType != "fm" else { return }
+        let ids = Set(queue.entries.map(\.songID) + queue.entries.compactMap { $0.context.similarBasedOnSongId })
+        try songs.persistTemporarySync(ids: ids)
         let playlist = MusicHistoryPlaylist(queue: queue)
         try dataDatabase.transactionSync { try MusicHistoryStore.archivePlaylist($0, scope: scope, playlist: playlist) }
         try store.remember(playlist)
@@ -37,9 +39,10 @@ public actor MusicHistoryService {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         let day = formatter.string(from: at)
+        let ids = Set([songID] + [context.similarBasedOnSongId].compactMap { $0 })
+        try songs.persistTemporarySync(ids: ids)
         let durable = try dataDatabase.transactionSync { db in
             try MusicHistoryStore.recordSong(db, scope: scope, day: day, songID: songID, at: at, context: context)
-            let ids = Set([songID] + [context.similarBasedOnSongId].compactMap { $0 })
             return try ids.isSubset(of: MusicSongStore.filterPersistedSongIDs(db, ids: ids))
         }
         if durable { temporaryPlays.removeValue(forKey: day + ":" + songID) }
@@ -125,6 +128,7 @@ public actor MusicHistoryService {
             let table = category == .songs ? "music_history_days" : "music_history_playlists"
             try db.execute("DELETE FROM \(table) WHERE scope=?", [.text(scope)])
             try MusicPlayContextStore.pruneOrphans(db)
+            try MusicSongStore.pruneOrphans(db)
         }
         if category == .songs { temporaryPlays.removeAll() }
         else { try store.forget() }

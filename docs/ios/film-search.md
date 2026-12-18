@@ -29,3 +29,5 @@ SSE 断流保留成功显示并报告错误，显式重试读取同 session snap
 `FilmTMDBService` 经 FilmSettingsRepository 读写共享 SQLite 设置并通知运行器，搜索和详情内容均由 Node 获取；成功保存影响下次显式查询，当前详情保留展示。上游请求形状与凭据见[元数据契约](../runtime/metadata-data.md)。
 
 `RuntimeHTTPClient.metadataImageURL` 保留 `/v1/tmdb/images/...` 或 `/v1/douban/images/...` 相对身份，`filmImages` 以其作为 ArtworkImages 缓存键；真正读取才绑定 endpoint 和独立请求 ID。完整输入经 ImageIO 生成最长边 1024 缩略图，超过 4 MiB 可显示但不进入共享缓存；部分可解码图不缓存为成功。owner 关闭等待 URLSession task 的 didComplete 和 session 排空。普通外部图片走 FilmHTTP.readArtwork，不携带元数据 API 凭据。
+
+搜索结果在滚动到底部时自动请求下一页，不提供常驻“加载更多”按钮；加载与无结果／错误状态在内容区域居中呈现。

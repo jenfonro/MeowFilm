@@ -44,6 +44,23 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
         collection.backgroundColor = .clear
         collection.delegate = self
         collection.alwaysBounceVertical = true
+        collection.setPageLongPressMenu { [weak self] point in
+            guard let self,
+                  let indexPath = self.collection.indexPathForItem(at: point),
+                  let id = self.dataSource.itemIdentifier(for: indexPath),
+                  let item = self.projection[id],
+                  item.networkReference != nil else { return nil }
+            return PageMenu(items: [
+                PageMenuItem(title: "取消收藏", icon: UIImage(systemName: "star.slash"), isDestructive: true) { [weak self] in
+                    guard let self, self.isPageActive, self.projection[id] == item else { return }
+                    self.presentPageConfirmation(title: "取消收藏歌单", confirmTitle: "取消收藏", destructive: true, onConfirm: { [weak self] in
+                        guard let self, self.projection[id] == item else { return }
+                        let model = self.model
+                        self.runPageTask { try await model.library.removeNetworkPlaylist(item) }
+                    })
+                }
+            ])
+        }
         collection.register(MusicLibraryCell.self, forCellWithReuseIdentifier: "collection")
         collection.register(MusicLibrarySectionHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
                             withReuseIdentifier: "section")
@@ -117,21 +134,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
         guard let id = dataSource.itemIdentifier(for: indexPath), let item = projection[id] else { return }
         if let remote = item.remoteCollection { router?.showPublicCollection(remote) }
         else { router?.showLocalCollection(item) }
-    }
-    public func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath,
-                               point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let id = dataSource.itemIdentifier(for: indexPath), let item = projection[id], item.networkReference != nil else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            UIMenu(children: [UIAction(title: "取消收藏", image: UIImage(systemName: "star.slash"), attributes: .destructive) {
-                [weak self] _ in
-                guard let self, self.isPageActive, self.projection[id] == item else { return }
-                self.presentPageConfirmation(title: "取消收藏歌单", confirmTitle: "取消收藏", destructive: true, onConfirm: { [weak self] in
-                    guard let self, self.projection[id] == item else { return }
-                    let model = self.model
-                    self.runPageTask { try await model.library.removeNetworkPlaylist(item) }
-                })
-            }])
-        }
     }
     public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                                sizeForItemAt indexPath: IndexPath) -> CGSize {

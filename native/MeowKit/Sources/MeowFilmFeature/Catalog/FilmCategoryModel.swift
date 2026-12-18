@@ -4,31 +4,68 @@ import MeowDebug
 
 @MainActor
 public final class FilmCategoryModel: ObservableObject {
-    public let category: FilmCategory
+    public let category: FilmCategory?
+    public var id: String {
+        switch source {
+        case .douban(let category, _): category.rawValue
+        case .cat(let descriptor, _): descriptor.id
+        }
+    }
+    public var title: String {
+        switch source {
+        case .douban(let category, _): category.title
+        case .cat(let descriptor, _): descriptor.title
+        }
+    }
     @Published public private(set) var filters: [String: String]
     @Published public private(set) var items: [FilmItem] = []
     @Published public private(set) var isLoading = false
     @Published public private(set) var error: FilmHomeError?
     @Published public private(set) var hasMore = true
-    var filterRows: [FilmCategoryFilter] { category.filterRows(for: filters) }
+    var filterRows: [FilmCategoryFilter] {
+        switch source {
+        case .douban(let category, _): category.filterRows(for: filters)
+        case .cat(let descriptor, _): descriptor.filterRows
+        }
+    }
 
-    private let source: DoubanFilmSource
-    private var offset = 0
+    private enum Source {
+        case douban(FilmCategory, DoubanFilmSource)
+        case cat(CatFilmCategoryDescriptor, CatFilmHomeSource)
+
+        var firstOffset: Int {
+            switch self {
+            case .douban: 0
+            case .cat: 1
+            }
+        }
+    }
+
+    private let source: Source
+    private var offset: Int
     private var closed = false
     private var loads: [Dictionary<String, String>: Task<Void, Never>] = [:]
     private var task: Task<Void, Never>? { loads[filters] }
 
     public init(category: FilmCategory, source: DoubanFilmSource) {
         self.category = category
-        self.source = source
+        self.source = .douban(category, source)
+        offset = 0
         filters = category.defaultFilters
+    }
+
+    init(descriptor: CatFilmCategoryDescriptor, source: CatFilmHomeSource) {
+        category = nil
+        self.source = .cat(descriptor, source)
+        offset = 1
+        filters = [:]
     }
 
     @discardableResult
     public func loadIfNeeded() -> Task<Void, Never>? {
         guard !closed else { return nil }
         if let task { return task }
-        return loadPage(offset: 0, replacing: true, refresh: false)
+        return loadPage(offset: source.firstOffset, replacing: true, refresh: false)
     }
 
     @discardableResult
@@ -38,15 +75,15 @@ public final class FilmCategoryModel: ObservableObject {
         else { return nil }
         filters[id] = value
         items = []
-        offset = 0
+        offset = source.firstOffset
         hasMore = true
-        return loadPage(offset: 0, replacing: true, refresh: false)
+        return loadPage(offset: offset, replacing: true, refresh: false)
     }
 
     @discardableResult
     public func refresh() -> Task<Void, Never>? {
         guard !closed else { return nil }
-        return loadPage(offset: 0, replacing: true, refresh: true)
+        return loadPage(offset: source.firstOffset, replacing: true, refresh: true)
     }
 
     @discardableResult
@@ -60,9 +97,9 @@ public final class FilmCategoryModel: ObservableObject {
         error = nil
         isLoading = true
         if let task { return task }
-        let source = source, category = category, filters = filters
+        let source = source, id = id, filters = filters
         DebugRuntime.log(.filmCatalog, sub: "category", event: "load.start", level: .debug, data: .object([
-            "category": .string(category.rawValue),
+            "category": .string(id),
             "offset": .int(offset),
             "replacing": .bool(replacing),
             "refresh": .bool(refresh)
@@ -70,7 +107,13 @@ public final class FilmCategoryModel: ObservableObject {
         let task = Task { [weak self] in
             defer { self?.loads[filters] = nil }
             do {
-                let page = try await source.loadCategory(category, filters: filters, offset: offset, refresh: refresh)
+                let page: FilmCategoryPage
+                switch source {
+                case .douban(let category, let provider):
+                    page = try await provider.loadCategory(category, filters: filters, offset: offset, refresh: refresh)
+                case .cat(let descriptor, let provider):
+                    page = try await provider.loadCategory(descriptor, filters: filters, page: offset)
+                }
                 guard let self, !self.closed, self.filters == filters else { return }
                 if let next = page.nextOffset, next <= offset { throw FilmHomeError.invalidResponse }
                 var seen = Set<FilmItemIdentity>()
@@ -86,7 +129,7 @@ public final class FilmCategoryModel: ObservableObject {
                 self.offset = page.nextOffset ?? offset
                 self.error = cacheError
                 DebugRuntime.log(.filmCatalog, sub: "category", event: "load.ok", level: .debug, data: .object([
-                    "category": .string(category.rawValue),
+                    "category": .string(id),
                     "itemCount": .int(self.items.count),
                     "hasMore": .bool(self.hasMore)
                 ]))
@@ -96,7 +139,7 @@ public final class FilmCategoryModel: ObservableObject {
                 if !(error is CancellationError) && !Task.isCancelled && (error as? URLError)?.code != .cancelled {
                     self.error = FilmHomeError.from(error)
                     DebugRuntime.logError(.filmCatalog, sub: "category", event: "load.error", error: error, data: .object([
-                        "category": .string(category.rawValue),
+                        "category": .string(id),
                         "offset": .int(offset)
                     ]))
                 }

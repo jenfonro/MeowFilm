@@ -8,6 +8,7 @@ struct MusicCollectionDetailContent {
     let owner: String
     let count: Int
     let artwork: URL?
+    let artworkIdentity: String?
 }
 
 @MainActor
@@ -175,7 +176,7 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
         countLabel.text = "\(content.count)首"
         cover.accessibilityLabel = [content.title, content.owner, countLabel.text].compactMap { $0 }.joined(separator: "，")
         accessibilityIdentifier = "music.collection.header"
-        artwork.load(recommendation ? nil : content.artwork, images: images)
+        artwork.load(recommendation ? nil : content.artwork, displayIdentity: content.artworkIdentity, images: images)
         if searchField.text != searchQuery { searchField.text = searchQuery }
         actionBar.play.configuration?.title = playTitle
         actionBar.play.configuration?.subtitle = "\(filteredCount)首"
@@ -189,11 +190,17 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
         save.alpha = canSave ? 1 : 0.38
         actionBar.edit.isHidden = !showsEdit
         actionBar.edit.isEnabled = canEdit
-        actionBar.edit.menu = showsRename ? UIMenu(children: [
-            UIAction(title: "重命名", image: UIImage(systemName: "pencil"), attributes: canRename ? [] : .disabled) {
-                [weak self] _ in self?.onRename?()
+        if showsRename {
+            actionBar.edit.setPageLongPressMenu { [weak self] _ in
+                PageMenu(items: [
+                    PageMenuItem(title: "重命名", icon: UIImage(systemName: "pencil"), isEnabled: canRename) {
+                        [weak self] in self?.onRename?()
+                    }
+                ])
             }
-        ]) : nil
+        } else {
+            actionBar.edit.setPageLongPressMenu(nil)
+        }
         applyTheme(theme)
         setNeedsLayout()
         actionBar.setNeedsLayout()

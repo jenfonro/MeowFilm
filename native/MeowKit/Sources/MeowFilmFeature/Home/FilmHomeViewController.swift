@@ -23,11 +23,13 @@ public final class FilmHomeViewController: PosterHomeViewController {
             themeProvider: themeProvider
         )
         pageTitle = "影视"
+        model.isPageVisible = { [weak self] in self?.isPageVisible == true }
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         observeDistinct(model.$selectedSourceID.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$homeVideos.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$sections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -38,6 +40,37 @@ public final class FilmHomeViewController: PosterHomeViewController {
         model.loadIfNeeded()
         render()
         super.pageDidBecomeVisible()
+    }
+
+    public func presentSourceMenu(from anchor: UIView) {
+        let doubanID = "douban"
+        var items = [PageReorderableMenuItem(
+            id: doubanID, title: "豆瓣", isSelected: model.selectedSourceID == doubanID,
+            isReorderable: false, accessibilityIdentifier: "film.source.douban"
+        )]
+        for video in model.homeVideos {
+            let id = FilmHomeModel.sourceID(for: video.key)
+            items.append(PageReorderableMenuItem(
+                id: id, title: video.name, isSelected: model.selectedSourceID == id,
+                isReorderable: true, accessibilityIdentifier: "film.source.\(video.key.siteKey)"
+            ))
+        }
+        PagePopupMenu.showReorderable(
+            title: "视频源", items: items, from: anchor, theme: theme, maxHeight: 380,
+            onSelect: { [weak self] id in self?.model.selectSource(id: id) },
+            onReorder: { [weak self] ids in self?.handleSourceReorder(ids) }
+        )
+    }
+
+    private func handleSourceReorder(_ ids: [String]) {
+        let videos = model.homeVideos
+        let keys = ids.compactMap { id in
+            videos.first { FilmHomeModel.sourceID(for: $0.key).utf8.elementsEqual(id.utf8) }?.key
+        }
+        Task {
+            do { try await model.reorderVideos(keys) }
+            catch { enqueueError(error.localizedDescription) }
+        }
     }
 
     public override func didRequestRefresh() {
@@ -97,7 +130,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
                 title: section.title,
                 hasMore: model.supportsCategory(sectionID: section.id),
                 statusText: "暂无影片",
-                items: section.items.map { Self.makePosterCard($0, images: images) }
+                items: section.items.map { Self.makePosterCard($0, images: images, textBadge: $0.entry?.textBadge ?? "") }
             )
         }
         applyHomeState(

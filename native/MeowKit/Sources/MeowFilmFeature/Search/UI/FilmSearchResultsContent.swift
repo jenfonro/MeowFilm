@@ -28,8 +28,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private var observation: AnyCancellable?
     private var errorObservation: AnyCancellable?
     private let rawSwitch = SettingsSwitch(), rawLabel = UILabel()
-    private let more = UIButton(type: .system), cancelButton = UIButton(type: .system)
-    private let activity = UIActivityIndicatorView(style: .medium)
+    private let loadingLabel = UILabel()
     private let empty = UILabel()
     private var raw = false
     var debugRawListMode: Bool { raw }
@@ -87,17 +86,11 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         empty.font = .systemFont(ofSize: 15)
         empty.textAlignment = .center
         collection.backgroundView = empty
-        more.accessibilityIdentifier = "film.search.more"
-        more.setTitle("加载更多", for: .normal)
-        more.addAction(UIAction { [weak self] _ in self?.session?.loadMore() }, for: .touchUpInside)
-        cancelButton.accessibilityIdentifier = "film.search.cancel"
-        cancelButton.setTitle("取消", for: .normal)
-        cancelButton.addAction(UIAction { [weak self] _ in self?.session?.cancel() }, for: .touchUpInside)
+        loadingLabel.textAlignment = .center
+        loadingLabel.font = .preferredFont(forTextStyle: .subheadline)
         let controls = UIStackView(arrangedSubviews: [UIView(), rawLabel, rawSwitch])
         controls.axis = .horizontal; controls.alignment = .center; controls.spacing = 12
-        let footer = UIStackView(arrangedSubviews: [activity, cancelButton, more])
-        footer.axis = .horizontal; footer.alignment = .center; footer.distribution = .equalCentering
-        for child in [controls, collection, footer] {
+        for child in [controls, collection, loadingLabel] {
             view.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
@@ -108,11 +101,9 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             collection.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 8),
             collection.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            collection.bottomAnchor.constraint(equalTo: footer.topAnchor),
-            footer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            footer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 44),
+            collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            loadingLabel.centerXAnchor.constraint(equalTo: collection.centerXAnchor),
+            loadingLabel.bottomAnchor.constraint(equalTo: collection.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
         applyTheme(theme)
         render()
@@ -173,8 +164,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         self.theme = theme
         guard isViewLoaded, dataSource != nil else { return }
         empty.textColor = UIColor(theme.muted)
-        more.tintColor = UIColor(theme.accent); cancelButton.tintColor = UIColor(theme.ink)
-        activity.color = UIColor(theme.muted)
+        loadingLabel.textColor = UIColor(theme.muted)
         rawLabel.textColor = UIColor(theme.ink)
         rawSwitch.applyTheme(theme)
         guard changed else { return }
@@ -230,14 +220,11 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private func renderStatus() {
         guard isViewLoaded, let state = session?.snapshot else { return }
         let visible = raw ? state.rawCards : state.cards
-        empty.isHidden = !visible.isEmpty || state.loading || state.failed || session?.error != nil
+        empty.isHidden = !visible.isEmpty || state.loading
         let cancelled = state.siteState == .cancelled || state.metadataState == .cancelled
-        empty.text = cancelled ? "已取消" : state.noSources ? "尚未启用可搜索来源" : "未找到影片"
-        let showPagination = state.hasMore && !(visible.isEmpty && (state.failed || state.metadataState == .failed))
-        more.isHidden = !showPagination
-        more.isEnabled = !state.loading && showPagination
-        cancelButton.isHidden = !state.loading
-        if state.loading { activity.startAnimating() } else { activity.stopAnimating() }
+        empty.text = state.failed || session?.error != nil ? (session?.error?.localizedDescription ?? "搜索失败") : cancelled ? "已取消" : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
+        loadingLabel.isHidden = !state.loading
+        loadingLabel.text = "加载中"
         if state.failed || session?.error != nil {
             let message = session?.error?.localizedDescription ?? "影视搜索失败"
             ancestorPage?.syncErrorSource(
@@ -296,6 +283,14 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                                forItemAt indexPath: IndexPath) {
         (cell as? PosterCatalogCell)?.resumePendingLoad()
+        guard let session, indexPath.item >= max(0, collectionView.numberOfItems(inSection: 0) - 4),
+              session.snapshot.hasMore, !session.snapshot.loading else { return }
+        session.loadMore()
+    }
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard let session, !lastInputCards.isEmpty, scrollView.contentSize.height > 0, scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 240,
+              session.snapshot.hasMore, !session.snapshot.loading else { return }
+        session.loadMore()
     }
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resetPressFeedback() }

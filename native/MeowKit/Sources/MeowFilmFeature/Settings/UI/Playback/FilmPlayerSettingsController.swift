@@ -102,10 +102,14 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                                              title label: @escaping (Value) -> String) -> SettingsListRow {
         let value = label(owner.preferences[keyPath: keyPath])
         let enabled = owner.persistenceError == nil
-        let menu = UIMenu(options: .singleSelection, children: options(owner.preferences).enumerated().map { index, option in
-            UIAction(title: label(option), identifier: .init("film.player.\(id).option.\(index)"),
-                     attributes: enabled ? [] : .disabled,
-                     state: owner.preferences[keyPath: keyPath] == option ? .on : .off) { [weak self] _ in
+        let menu = PageMenu(items: options(owner.preferences).enumerated().map { index, option in
+            PageMenuItem(
+                title: label(option),
+                id: "film.player.\(id).option.\(index)",
+                isSelected: owner.preferences[keyPath: keyPath] == option,
+                isEnabled: enabled,
+                accessibilityIdentifier: "film.player.\(id).option.\(index)"
+            ) { [weak self] in
                 guard let self else { return }
                 let owner = self.owner
                 Task { [weak self] in

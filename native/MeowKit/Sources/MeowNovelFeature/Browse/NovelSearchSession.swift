@@ -45,7 +45,12 @@ public final class NovelSearchSession: ObservableObject {
             configure(query, sources: available, start: active)
         }
     }
-    public var canLoadMore: Bool { states.contains { if case .exhausted = $0.status { return false }; return true } }
+    public var canLoadMore: Bool { states.contains {
+        switch $0.status {
+        case .idle, .loading, .loaded: return true
+        case .exhausted, .failed, .cancelled: return false
+        }
+    } }
     public var allSourcesFailed: Bool {
         !states.isEmpty && states.allSatisfy { if case .failed = $0.status { return true }; return false }
     }

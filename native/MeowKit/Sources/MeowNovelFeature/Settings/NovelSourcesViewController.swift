@@ -40,7 +40,6 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.sources"
         manager.search.placeholder = "搜索书源"; manager.onSearch = { [weak self] in self?.query = $0; self?.render() }
         let buttons = [sortButton, groupButton, moreButton]
-        for button in buttons { button.showsMenuAsPrimaryAction = true }
         manager.configureToolbar(showsSearch: true, buttons: buttons)
         manager.onSelection = { [weak self] in self?.menus() }
         manager.onDelete = { [weak self] in guard let self else { return }; remove(feature.sources.filter { self.manager.selected.contains($0.id) }) }
@@ -63,19 +62,19 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
     }
     private func menus() {
         let names = ["手动", "智能", "名称", "地址", "更新时间", "响应时间", "启用"]
-        sortButton.menu = UIMenu(children: [action("反序", selected: reverse) { [weak self] in self?.reverse.toggle(); self?.render() }] + names.enumerated().map { index, title in action(title, selected: sort == index) { [weak self] in self?.sort = index; self?.render() } })
-        let protocols = UIMenu(title: "书源协议", children: [action("全部协议", selected: family == nil) { [weak self] in self?.family = nil; self?.render() }] + NovelSourceProtocol.allCases.map { value in action(value.title, selected: family == value.rawValue) { [weak self] in self?.family = value.rawValue; self?.render() } })
-        groupButton.menu = UIMenu(children: [action("分组管理") { [weak self] in self?.manageGroups() }, protocols,
-            action("全部分组", selected: group == nil && status == 0) { [weak self] in self?.group = nil; self?.status = 0; self?.render() }] + ["已启用", "已禁用", "已启用发现", "已禁用发现"].enumerated().map { index, title in action(title, selected: status == index + 1) { [weak self] in self?.status = index + 1; self?.group = nil; self?.render() } } + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.status = 0; self?.render() } })
-        moreButton.menu = UIMenu(children: [UIMenu(title: "新建书源", children: NovelSourceProtocol.allCases.map { value in action(value.title) { [weak self] in self?.newSource(value) } }), action("本地导入") { [weak self] in self?.fileImport() }, action("网络导入") { [weak self] in self?.networkImport() }, action("粘贴导入") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; showPreview(try await feature.sourcesConfig.previewImport(text: UIPasteboard.general.string ?? "")) } }, action("导出书源") { [weak self] in self?.export(self?.feature.sources ?? []) }])
-        manager.footerMore.menu = UIMenu(children: [action("导出选中书源") { [weak self] in guard let self else { return }; export(feature.sources.filter { self.manager.selected.contains($0.id) }) }, action("启用所选") { [weak self] in self?.batchEnabled(true) }, action("禁用所选") { [weak self] in self?.batchEnabled(false) }])
+        sortButton.setPageMenu(PageMenu(items: [action("反序", selected: reverse) { [weak self] in self?.reverse.toggle(); self?.render() }] + names.enumerated().map { index, title in action(title, selected: sort == index) { [weak self] in self?.sort = index; self?.render() } }))
+        let protocols = PageMenuItem(title: "书源协议", submenu: PageMenu(title: "书源协议", items: [action("全部协议", selected: family == nil) { [weak self] in self?.family = nil; self?.render() }] + NovelSourceProtocol.allCases.map { value in action(value.title, selected: family == value.rawValue) { [weak self] in self?.family = value.rawValue; self?.render() } }))
+        groupButton.setPageMenu(PageMenu(items: [action("分组管理") { [weak self] in self?.manageGroups() }, protocols,
+            action("全部分组", selected: group == nil && status == 0) { [weak self] in self?.group = nil; self?.status = 0; self?.render() }] + ["已启用", "已禁用", "已启用发现", "已禁用发现"].enumerated().map { index, title in action(title, selected: status == index + 1) { [weak self] in self?.status = index + 1; self?.group = nil; self?.render() } } + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.status = 0; self?.render() } }))
+        moreButton.setPageMenu(PageMenu(items: [PageMenuItem(title: "新建书源", submenu: PageMenu(title: "新建书源", items: NovelSourceProtocol.allCases.map { value in action(value.title) { [weak self] in self?.newSource(value) } })), action("本地导入") { [weak self] in self?.fileImport() }, action("网络导入") { [weak self] in self?.networkImport() }, action("粘贴导入") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; showPreview(try await feature.sourcesConfig.previewImport(text: UIPasteboard.general.string ?? "")) } }, action("导出书源") { [weak self] in self?.export(self?.feature.sources ?? []) }]))
+        manager.footerMore.setPageMenu(PageMenu(items: [action("导出选中书源") { [weak self] in guard let self else { return }; export(feature.sources.filter { self.manager.selected.contains($0.id) }) }, action("启用所选") { [weak self] in self?.batchEnabled(true) }, action("禁用所选") { [weak self] in self?.batchEnabled(false) }]))
     }
-    private func rowMenu(_ source: NovelSource) -> UIMenu {
-        var actions = [action("置顶") { [weak self] in self?.move(source, top: true) }, action("置底") { [weak self] in self?.move(source, top: false) }]
-        if source.hasExplore == true { actions.append(action(source.enabledExplore ? "禁用发现" : "启用发现") { [weak self] in self?.update(source, ["enabledExplore": .bool(!source.enabledExplore)]) }) }
-        if source.enabled && source.actions.contains("login") { actions.append(action("登录") { [weak self] in self?.perform { [weak self] in _ = try await self?.feature.sourcesClient.invoke(source, action: "login") } }) }
-        actions += [action("导出") { [weak self] in self?.export([source]) }, action("删除", destructive: true) { [weak self] in self?.remove([source]) }]
-        return UIMenu(children: actions)
+    private func rowMenu(_ source: NovelSource) -> PageMenu {
+        var items = [action("置顶") { [weak self] in self?.move(source, top: true) }, action("置底") { [weak self] in self?.move(source, top: false) }]
+        if source.hasExplore == true { items.append(action(source.enabledExplore ? "禁用发现" : "启用发现") { [weak self] in self?.update(source, ["enabledExplore": .bool(!source.enabledExplore)]) }) }
+        if source.enabled && source.actions.contains("login") { items.append(action("登录") { [weak self] in self?.perform { [weak self] in _ = try await self?.feature.sourcesClient.invoke(source, action: "login") } }) }
+        items += [action("导出") { [weak self] in self?.export([source]) }, action("删除", destructive: true) { [weak self] in self?.remove([source]) }]
+        return PageMenu(items: items)
     }
     private static func mutate(_ feature: NovelFeature, _ operation: @escaping @MainActor () async throws -> Void) async throws {
         do { try await operation() }

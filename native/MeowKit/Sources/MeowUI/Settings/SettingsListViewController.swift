@@ -18,7 +18,7 @@ public struct SettingsListRow {
         case checkmark
         case value(String, disclosure: Bool = false)
         case toggle(isOn: Bool, enabled: Bool = true, onChange: @MainActor (Bool) -> Void)
-        case menu(title: String, menu: UIMenu, enabled: Bool = true)
+        case menu(title: String, menu: PageMenu, enabled: Bool = true)
         case loading(accessibilityLabel: String)
         case hint(String)
         case action(title: String, enabled: Bool = true, destructive: Bool = false, onTap: @MainActor () -> Void)
@@ -106,13 +106,7 @@ public struct SettingsListRow {
         case .value(let text, let disc): acc = .value(text, disc)
         case .toggle(let isOn, let enabled, _): acc = .toggle(isOn, enabled)
         case .menu(let title, let menu, let enabled):
-            let items = menu.children.map { element -> String in
-                if let action = element as? UIAction {
-                    return "\(action.title):\(action.state.rawValue):\(action.attributes.rawValue)"
-                }
-                return element.title
-            }
-            acc = .menu(title, enabled, items)
+            acc = .menu(title, enabled, menu.signature)
         case .loading(let label): acc = .loading(label)
         case .hint(let text): acc = .hint(text)
         case .action(let title, let enabled, let destructive, _): acc = .action(title, enabled, destructive)

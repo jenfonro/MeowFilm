@@ -82,7 +82,6 @@ public final class SettingsTableCell: UITableViewCell {
         switchView.setContentCompressionResistancePriority(.required, for: .horizontal)
         switchView.isHidden = true
 
-        menuButton.showsMenuAsPrimaryAction = true
         menuButton.setContentHuggingPriority(.required, for: .horizontal)
         menuButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         menuButton.isHidden = true
@@ -150,7 +149,7 @@ public final class SettingsTableCell: UITableViewCell {
         leadingIconContainer.isHidden = true
         switchView.changed = nil
         switchView.isHidden = true
-        menuButton.menu = nil
+        menuButton.setPageMenu(nil)
         menuButton.isHidden = true
         onActionTap = nil
         actionButton.isHidden = true
@@ -190,7 +189,7 @@ public final class SettingsTableCell: UITableViewCell {
                 switchView.setOn(isOn, animated: true)
             }
         case .menu(_, let menu, _):
-            menuButton.menu = menu
+            menuButton.setPageMenu(menu)
         case .action(_, _, _, let onTap):
             onActionTap = onTap
         default:
@@ -243,7 +242,7 @@ public final class SettingsTableCell: UITableViewCell {
             leadingIconContainer.isHidden = true
             switchView.changed = nil
             onActionTap = nil
-            menuButton.menu = nil
+            menuButton.setPageMenu(nil)
             loadingSpinner.stopAnimating()
             embedded.applyTheme(theme)
             if hostedContent !== embedded || embedded.superview !== contentView {
@@ -276,7 +275,7 @@ public final class SettingsTableCell: UITableViewCell {
         var disclosure = false
         var selected = false
         var toggleSpec: (isOn: Bool, enabled: Bool, onChange: @MainActor (Bool) -> Void)?
-        var menuSpec: (title: String, menu: UIMenu, enabled: Bool)?
+        var menuSpec: (title: String, menu: PageMenu, enabled: Bool)?
         var actionSpec: (title: String, enabled: Bool, destructive: Bool, onTap: @MainActor () -> Void)?
         var loadingLabel: String?
         var hintText: String?
@@ -388,13 +387,13 @@ public final class SettingsTableCell: UITableViewCell {
                 return attributes
             }
             menuButton.configuration = configuration
-            menuButton.menu = menuSpec.menu
+            menuButton.setPageMenu(menuSpec.menu)
             menuButton.isEnabled = row.enabled && menuSpec.enabled
             menuButton.accessibilityLabel = row.accessibilityLabel ?? row.title
             menuButton.accessibilityValue = menuSpec.title
             menuButton.accessibilityIdentifier = row.id.isEmpty ? nil : row.id
         } else {
-            menuButton.menu = nil
+            menuButton.setPageMenu(nil)
             menuButton.isHidden = true
         }
 

@@ -113,6 +113,7 @@ public final class MusicHistoryStore: @unchecked Sendable {
         try db.execute("DELETE FROM music_history_playlists WHERE scope=? AND playlist_id=?", [.text(scope), .text(id)])
         try db.execute("DELETE FROM music_history_days WHERE scope=? AND day_id=?", [.text(scope), .text(id)])
         try MusicPlayContextStore.pruneOrphans(db)
+        try MusicSongStore.pruneOrphans(db)
     }
 
     static func summaries(_ db: SQLiteConnection, scope: String) throws -> [MusicPlayedPlaylist] {

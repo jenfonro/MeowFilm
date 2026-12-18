@@ -133,6 +133,8 @@ sequenceDiagram
 
 本地回环路由绑定当次解析作用域，**不设空闲超时**。新选集／候选替换、`session.release`、来源或账号 invalidate、运行器关闭确定性撤销路由和密钥并排空在途流；客户端断开立即关闭对应流请求。上游请求自身的网络截止不构成路由空闲到期策略。普通带头直链不经运行器通用中转。
 
+默认 `siteCleanKeywords` 不包含“短剧”。播放选择失败保留 `session.playback.error`，不将明确的 `NO_MATCH` 或 `NO_VIDEO_SOURCES` 改写为 `MEDIA_UNAVAILABLE`。`NO_MATCH` 表示候选查询未找到匹配项，`MEDIA_UNAVAILABLE` 表示已选媒体暂不可用，`NO_VIDEO_SOURCES` 表示没有可用视频源；三者不可互换。
+
 ## 首帧前后故障边界
 
 | 时点与故障 | 行为 |

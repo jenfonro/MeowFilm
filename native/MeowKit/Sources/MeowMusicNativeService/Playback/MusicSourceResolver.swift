@@ -48,7 +48,9 @@ public actor MusicSourceResolver {
     private var historyOrder: [String] = []
     private var current: MusicSourceSession?
     private var sessions: [MusicSourceSession] = []
+    private var rateLimitedUntil: [String: Date] = [:]
     private var closed = false
+    private static let rateLimitCooldown: TimeInterval = 30
 
     public init(songs: MusicSongService, preferences: MusicPreferencesService, exclusions: MusicExclusionService,
                 matcher: MusicSongMatcher, queue: MusicQueueService, playbackSession: MusicPlaybackSessionService,
@@ -143,26 +145,41 @@ public actor MusicSourceResolver {
                 result.append(.init(option: option, source: source, script: declaration))
             }
         }
+        let now = Date()
+        let activeCooldowns = rateLimitedUntil.filter { $0.value > now }
+        rateLimitedUntil = activeCooldowns
+        if !activeCooldowns.isEmpty {
+            let healthy = result.filter { activeCooldowns[$0.source.platform] == nil }
+            let cooled = result.filter { activeCooldowns[$0.source.platform] != nil }
+            result = healthy + cooled
+        }
         return result
     }
     func resolve(_ probe: MusicSourceProbe, quality: String, song: MusicSong, cached: Bool) async throws -> MusicSourceResult? {
         let audio: MusicAudioDeliveryResult
         let selection = probe.option.selection(quality: quality)
-        if cached {
-            if probe.script != nil {
-                let cutoff = Date().addingTimeInterval(10)
-                guard let hit = history[song.songID]?.first(where: { entry in
-                    guard entry.selection == selection, entry.audio.headers.isEmpty else { return false }
-                    let effectiveExpiry = entry.audio.expiresAt ?? entry.savedAt.addingTimeInterval(30 * 86_400)
-                    return effectiveExpiry > cutoff
-                }) else { return nil }
-                return hit
+        do {
+            if cached {
+                if probe.script != nil {
+                    let cutoff = Date().addingTimeInterval(10)
+                    guard let hit = history[song.songID]?.first(where: { entry in
+                        guard entry.selection == selection, entry.audio.headers.isEmpty else { return false }
+                        let effectiveExpiry = entry.audio.expiresAt ?? entry.savedAt.addingTimeInterval(30 * 86_400)
+                        return effectiveExpiry > cutoff
+                    }) else { return nil }
+                    return hit
+                }
+                guard let hit = try await officialAudio.cached(probe.source, quality: quality) else { return nil }
+                audio = hit
+            } else if let script = probe.script {
+                audio = try await scripts.resolve(source: script, songSource: probe.source, quality: quality)
+            } else { audio = try await officialAudio.resolve(probe.source, selection: selection) }
+        } catch {
+            if MusicServiceError.sanitized(error) == .rateLimited {
+                rateLimitedUntil[probe.source.platform] = Date().addingTimeInterval(Self.rateLimitCooldown)
             }
-            guard let hit = try await officialAudio.cached(probe.source, quality: quality) else { return nil }
-            audio = hit
-        } else if let script = probe.script {
-            audio = try await scripts.resolve(source: script, songSource: probe.source, quality: quality)
-        } else { audio = try await officialAudio.resolve(probe.source, selection: selection) }
+            throw error
+        }
         if let measured = audio.duration, let baseline = song.baselineDuration ?? (song.durationSeconds > 0 ? song.durationSeconds : nil),
            abs(measured - baseline) > 10.0 { throw MusicServiceError.invalidMediaCandidate }
         let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio, savedAt: Date())

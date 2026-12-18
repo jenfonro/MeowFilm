@@ -61,11 +61,14 @@ public final class FilmPlaybackModel: ObservableObject {
     @Published public private(set) var mediaStopError: FilmPlaybackError?
     @Published public private(set) var sessionReleaseError: FilmPlaybackError?
     @Published public private(set) var presentationStatus: FilmPlaybackStatus?
+    private var userInitiatedPlayback = false
+    private var acknowledgedErrorTokens: Set<String> = []
     public internal(set) var mediaState: FilmMediaState {
         get { mediaStore.mediaState }
         set {
             let oldValue = mediaStore.mediaState
             mediaStore.mediaState = newValue
+            if !newValue.paused { userInitiatedPlayback = true }
             if let heldRate, heldRate.identity != controlIdentity || oldValue.engine != newValue.engine {
                 cancelTemporaryRate()
             }
@@ -100,6 +103,36 @@ public final class FilmPlaybackModel: ObservableObject {
         case "error": return .failed
         default: return .idle
         }
+    }
+
+    public var isAutoPreparedPaused: Bool {
+        nativeStatus == .paused && !userInitiatedPlayback && (playbackPreferences?.preferences.iosAutoPrepare ?? true)
+    }
+
+    public var detailStatusTitle: String? {
+        if snapshot?.noSources == true || presentation == nil && opening || isAutoPreparedPaused { return nil }
+        let errCode = actionError?.code ?? snapshot?.error
+        if errCode == "NO_MATCH" { return "未找到匹配片源" }
+        if errCode == "MEDIA_UNAVAILABLE" { return "媒体暂不可用" }
+        if playbackStatus == .unavailable { return snapshot?.noSources == true ? nil : "未找到匹配片源" }
+        return playbackStatus.title
+    }
+
+    public var currentErrorNotice: (token: String, message: String)? {
+        let active: FilmPlaybackSnapshot? = executionStage == nil ? nil : snapshot
+        func visible(_ error: FilmPlaybackError?) -> FilmPlaybackError? {
+            guard let error else { return nil }
+            if error.code == "NO_VIDEO_SOURCES" || error.code == "NOT_CONFIGURED" && snapshot?.noSources == true { return nil }
+            return error
+        }
+        let error = visible(actionError) ?? visible(observationError) ?? visible(mediaStopError) ?? visible(sessionReleaseError)
+            ?? visible(active?.reportError.map { FilmPlaybackError(code: $0) })
+            ?? visible(active?.directory.error.map { FilmPlaybackError(code: $0) })
+            ?? visible(active?.error.map { FilmPlaybackError(code: $0) })
+        guard let error else { acknowledgedErrorTokens.removeAll(); return nil }
+        let token = "\(sessionID?.uuidString ?? "none"):\(error.code)"
+        guard !acknowledgedErrorTokens.contains(token) else { return nil }
+        return (token, error.localizedDescription)
     }
 
     public var canControlPlayback: Bool {
@@ -255,6 +288,8 @@ public final class FilmPlaybackModel: ObservableObject {
 
     @discardableResult
     public func open(restoreOnly: Bool = false) -> Task<Void, Never>? {
+        userInitiatedPlayback = false
+        acknowledgedErrorTokens.removeAll()
         if runtimeClosed { return recoverRuntime() }
         if closingTask != nil { return reopenAfterDrain() }
         if let openingTask { return openingTask }
@@ -277,6 +312,7 @@ public final class FilmPlaybackModel: ObservableObject {
         }
         if allocatedSessionID != nil { return reopenAfterDrain() }
         opening = true; actionError = nil
+        acknowledgedErrorTokens.removeAll(); userInitiatedPlayback = false
         openingTask = Task { [weak self] in
             guard let self else { return }
             defer { self.opening = false; self.openingTask = nil }
@@ -359,9 +395,22 @@ public final class FilmPlaybackModel: ObservableObject {
         mediaStopError = nil; sessionReleaseError = nil
         liveResolution = nil; autoPrepareTriggered = false; mediaStopped = true
         mediaState = FilmMediaState(); nativeStatus = nil
+        userInitiatedPlayback = false; acknowledgedErrorTokens.removeAll()
     }
 
-    public func acknowledgeError() { actionError = nil }
+    public func acknowledgeError(token: String) {
+        acknowledgedErrorTokens.insert(token)
+        let code = String(token.split(separator: ":").last ?? "")
+        if actionError?.code == code { actionError = nil }
+        if observationError?.code == code { observationError = nil }
+        if mediaStopError?.code == code { mediaStopError = nil }
+        if sessionReleaseError?.code == code { sessionReleaseError = nil }
+        objectWillChange.send()
+    }
+    public func acknowledgeError() {
+        if let notice = currentErrorNotice { acknowledgeError(token: notice.token) }
+        actionError = nil; mediaStopError = nil; sessionReleaseError = nil
+    }
     public func reportMediaControlError(_ error: FilmPlaybackError) { actionError = error }
 
     public func reconnect() {
@@ -653,6 +702,9 @@ extension FilmPlaybackModel {
     /// resolve is allowed to publish one complete occurrence.
     @discardableResult
     public func send(_ action: String, parameters: RuntimeObject = [:]) -> Task<Void, Never>? {
+        acknowledgedErrorTokens.removeAll()
+        if ["play", "resume", "select.item", "next", "previous"].contains(action) { userInitiatedPlayback = true }
+        if action == "stop" { userInitiatedPlayback = false }
         DebugRuntime.log(.filmPlayback, sub: "session", event: "action.\(action)", level: .debug, data: .object([
             "action": .string(action),
             "sessionId": .optional(sessionID?.uuidString.lowercased()),
@@ -865,6 +917,7 @@ extension FilmPlaybackModel {
 
     @discardableResult
     public func selectItem(_ itemID: String) -> Task<Void, Never>? {
+        userInitiatedPlayback = true; acknowledgedErrorTokens.removeAll()
         var fields: RuntimeObject = ["itemId": .string(itemID)]
         if let direct = (snapshot?.directory.items ?? []).first(where: { $0.id == itemID })?.direct
             ?? (snapshot?.directory.rawItems ?? []).first(where: { $0.id == itemID })?.direct {
@@ -875,6 +928,7 @@ extension FilmPlaybackModel {
 
     @discardableResult
     public func command(_ action: String, parameters: RuntimeObject = [:]) -> Task<Void, Never>? {
+        acknowledgedErrorTokens.removeAll()
         if action == "media.retry", snapshot?.player.canRetry != true { return nil }
         actionError = nil
         return send(action, parameters: parameters)
@@ -930,6 +984,7 @@ extension FilmPlaybackModel {
         var resolveAction = action == "prepare" ? "play" : action
         var resolveParameters = fields
         var previousResolution = liveResolution
+        var lastMediaError: Error?
 
         while true {
             var request = resolveParameters
@@ -970,9 +1025,11 @@ extension FilmPlaybackModel {
                     guard !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
                           !Task.isCancelled else { throw error }
                     guard resolution.mode == "smart" else { throw error }
+                    lastMediaError = error
                     previousResolution = resolution
                     resolveAction = "switch"
                     resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
+                                         "failureCode": .string(FilmPlaybackError.from(error).code),
                                          "paused": .bool(mediaState.paused)]
                     continue
                 }
@@ -988,12 +1045,15 @@ extension FilmPlaybackModel {
                 return resolution.snapshot
             } catch {
                 if FilmPlaybackError.isCancelled(error) || (error as? FilmPlaybackError)?.code == "STALE_SESSION" { throw error }
+                let resolvedError = FilmPlaybackError.from(error)
+                let finalError = (resolvedError.code == "NO_MATCH" || resolvedError.code == "MEDIA_UNAVAILABLE") && lastMediaError != nil
+                    ? FilmPlaybackError.from(lastMediaError!) : resolvedError
                 let donorStillPlaying = liveResolution.map { media.isCurrent(sessionID: sessionID, occurrenceID: $0.occurrenceID) } ?? false
                 if donorStillPlaying {
-                    actionError = FilmPlaybackError.from(error)
+                    actionError = finalError
                 } else if self.allocatedSessionID == sessionID, !Task.isCancelled {
-                    actionError = FilmPlaybackError.from(error)
-                    nativeStatus = .failed
+                    actionError = finalError
+                    nativeStatus = finalError.code == "NO_MATCH" || finalError.code == "NO_VIDEO_SOURCES" ? nil : .failed
                 }
                 throw error
             }

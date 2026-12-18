@@ -70,7 +70,6 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         view.accessibilityIdentifier = "music.accounts.detail"
         setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34))
         moreButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-        moreButton.showsMenuAsPrimaryAction = true
         moreButton.accessibilityLabel = "更多"
         moreButton.accessibilityIdentifier = "music.accounts.detail.more"
         setHeaderTrailing(moreButton)
@@ -140,7 +139,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 self.feedback = try await self.preferences.playbackFeedbackSettings()
                 self.render()
                 if let account = self.summary?.account {
-                    self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
+                    self.moreButton.setPageMenu(self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn))
                 }
             } catch { self.localError = MusicServiceError.sanitized(error).localizedDescription; self.render() }
         }
@@ -237,7 +236,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             displayedCanRefresh = canRefresh
             displayedCanSync = sync.canSync
             displayedCanResetSync = canResetSync
-            moreButton.menu = buildMoreMenu(accounts: accounts, account: account, signedIn: signedIn)
+            moreButton.setPageMenu(buildMoreMenu(accounts: accounts, account: account, signedIn: signedIn))
         }
         applyTheme()
     }
@@ -252,7 +251,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                         enabled: enabled, expectedRevision: feedback.revision)
                     self.localError = nil
                     if let account = self.summary?.account {
-                        self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
+            self.moreButton.setPageMenu(self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn))
                     }
                 } catch { self.localError = MusicServiceError.sanitized(error).localizedDescription; self.render() }
             }
@@ -267,49 +266,49 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         accounts: MusicAccountsViewModel,
         account: MusicAccountStatus,
         signedIn: Bool
-    ) -> UIMenu {
-        var primary: [UIMenuElement] = [
-            UIAction(title: "验证登录会话") { [weak self] _ in
+    ) -> PageMenu {
+        var primary: [PageMenuItem] = [
+            PageMenuItem(title: "验证登录会话") { [weak self] in
                 self?.actions.perform(.validate)
             }
         ]
         if accounts.canRefreshSession(account.platform) {
-            primary.append(UIAction(title: "刷新登录会话") { [weak self] _ in
+            primary.append(PageMenuItem(title: "刷新登录会话") { [weak self] in
                 self?.actions.perform(.refreshSession)
             })
         }
         if signedIn, sync.canSync {
-            primary.append(UIAction(title: "立即同步") { [weak self] _ in
+            primary.append(PageMenuItem(title: "立即同步") { [weak self] in
                 self?.actions.perform(.synchronize)
             })
         }
         if canResetSync && !sync.busy {
-            primary.append(UIAction(title: "重置同步状态", attributes: .destructive) { [weak self] _ in
+            primary.append(PageMenuItem(title: "重置同步状态", isDestructive: true) { [weak self] in
                 self?.actions.resetSync()
             })
         }
         if let feedback,
            account.platform == .netease || account.playbackFeedbackAvailable,
            let setting = feedback.platforms[account.platform] {
-            primary.append(UIAction(
+            primary.append(PageMenuItem(
                 title: "播放上报",
-                state: setting.enabled ? .on : .off
-            ) { [weak self] _ in
+                isSelected: setting.enabled
+            ) { [weak self] in
                 self?.updateFeedback(!setting.enabled)
             })
         }
+        var sections = [PageMenuSection(items: primary)]
         if signedIn, account.platform != .netease {
             let choices: [(String, String)] = account.platform == .qq
                 ? [("guess", "猜你喜欢"), ("radar", "雷达推荐")]
                 : [("daily", "每日推荐"), ("fm", "红心 Radio · 本次推荐")]
-            let recMenu = UIMenu(options: .displayInline, children: choices.map { kind, title in
-                UIAction(title: title) { [weak self] _ in
+            sections.append(PageMenuSection(items: choices.map { kind, title in
+                PageMenuItem(title: title, id: kind) { [weak self] in
                     self?.actions.recommend(kind, title)
                 }
-            })
-            primary.append(recMenu)
+            }))
         }
-        return UIMenu(children: primary)
+        return PageMenu(sections: sections)
     }
 
     private func loadAvatar(_ url: URL?) {

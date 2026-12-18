@@ -98,11 +98,12 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
         let interactive = isPageActive
         var sections: [SettingsListSection] = []
         if !spatial {
-            let menu = UIMenu(options: .singleSelection, children: (["auto"] + MusicQualityPolicy.qualities).map { quality in
-                UIAction(
+            let menu = PageMenu(items: (["auto"] + MusicQualityPolicy.qualities).map { quality in
+                PageMenuItem(
                     title: MusicQualityLabel.name(quality),
-                    state: value.requestQuality == quality ? .on : .off
-                ) { [weak self] _ in
+                    id: quality,
+                    isSelected: value.requestQuality == quality
+                ) { [weak self] in
                     guard let self else { return }
                     save(.init(ifRevision: value.revision, requestQuality: quality))
                 }

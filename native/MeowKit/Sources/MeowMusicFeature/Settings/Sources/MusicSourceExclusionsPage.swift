@@ -95,11 +95,12 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
         let interactive = !busy
 
         let selectedSongTitle = songs.first { $0.songID == song }.map(songTitle) ?? "无"
-        let songMenu = UIMenu(options: .singleSelection, children: songs.map { entry in
-            UIAction(
+        let songMenu = PageMenu(items: songs.map { entry in
+            PageMenuItem(
                 title: songTitle(entry),
-                state: song == entry.songID ? .on : .off
-            ) { [weak self] _ in
+                id: entry.songID,
+                isSelected: song == entry.songID
+            ) { [weak self] in
                 self?.song = entry.songID
                 self?.render()
             }
@@ -108,23 +109,23 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
         let selectedProviderTitle = provider == "official:"
             ? "官方音源"
             : scripts.first { $0.id == provider }?.name ?? ""
-        var providerActions: [UIMenuElement] = [
-            UIAction(title: "官方音源", state: provider == "official:" ? .on : .off) { [weak self] _ in
+        var providerItems: [PageMenuItem] = [
+            PageMenuItem(title: "官方音源", id: "official:", isSelected: provider == "official:") { [weak self] in
                 self?.provider = "official:"
                 self?.render()
             }
         ]
-        providerActions += scripts.map { item in
-            UIAction(title: item.name, state: provider == item.id ? .on : .off) { [weak self] _ in
+        providerItems += scripts.map { item in
+            PageMenuItem(title: item.name, id: item.id, isSelected: provider == item.id) { [weak self] in
                 self?.provider = item.id
                 self?.render()
             }
         }
-        let providerMenu = UIMenu(options: .singleSelection, children: providerActions)
+        let providerMenu = PageMenu(items: providerItems)
 
         let selectedPlatformTitle = platform.title
-        let platformMenu = UIMenu(options: .singleSelection, children: MusicPlatformID.allCases.map { p in
-            UIAction(title: p.title, state: platform == p ? .on : .off) { [weak self] _ in
+        let platformMenu = PageMenu(items: MusicPlatformID.allCases.map { p in
+            PageMenuItem(title: p.title, id: p.rawValue, isSelected: platform == p) { [weak self] in
                 self?.platform = p
                 self?.render()
             }

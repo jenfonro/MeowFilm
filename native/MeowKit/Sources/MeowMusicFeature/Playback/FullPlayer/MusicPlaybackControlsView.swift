@@ -128,7 +128,6 @@ final class MusicPlaybackControlsView: UIView {
             button.accessibilityLabel = label
         }
         mode.accessibilityLabel = "播放模式"
-        mode.preferredMenuElementOrder = .fixed
         let prefix = layout == .full ? "music.player" : "music.miniPlayer"
         play.accessibilityIdentifier = layout == .full ? "\(prefix).play" : "\(prefix).card.play"
         queue.accessibilityIdentifier = layout == .full ? "\(prefix).queue" : "\(prefix).card.queue"
@@ -170,7 +169,6 @@ final class MusicPlaybackControlsView: UIView {
             button.addAction(UIAction { [weak self] _ in self?.onPresent?(.queue) }, for: .touchUpInside)
         }
         more.addAction(UIAction { [weak self] _ in self?.onMore?() }, for: .touchUpInside)
-        quality.showsMenuAsPrimaryAction = true
         progress.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.presentation.holdDock()
@@ -279,8 +277,7 @@ final class MusicPlaybackControlsView: UIView {
         if rendering { readQueueSongs() }
         if !rendering {
             cancelSeek()
-            mode.contextMenuInteraction?.dismissMenu()
-            quality.contextMenuInteraction?.dismissMenu()
+            PagePopupMenu.dismissActive(animated: false)
         }
         configureTitle()
         updateClock()
@@ -445,9 +442,12 @@ final class MusicPlaybackControlsView: UIView {
             activeQuality: playback.activeAudioDelivery?.quality, enabledQualities: enabled)
         if layout == .full, displayedQualityMenu != qualityState {
             displayedQualityMenu = qualityState
-            func action(_ value: String) -> UIAction {
-                UIAction(title: MusicQualityLabel.name(value),
-                         state: playback.activeAudioDelivery?.quality == value ? .on : .off) { [weak self] _ in
+            func qualityItem(_ value: String) -> PageMenuItem {
+                PageMenuItem(
+                    title: MusicQualityLabel.name(value),
+                    id: "quality.\(value)",
+                    isSelected: playback.activeAudioDelivery?.quality == value
+                ) { [weak self] in
                     self?.perform { presentation in
                         guard presentation.queue.current?.id == occurrence else { return }
                         try await presentation.sourceSession.switchQuality(value)
@@ -455,14 +455,19 @@ final class MusicPlaybackControlsView: UIView {
                 }
             }
             let spatial = enabled.filter { MusicQualityPolicy.group($0) == "spatial" }
-            var children: [UIMenuElement] = [
-                UIAction(title: "查看更多", image: UIImage(systemName: "list.bullet")) { [weak self] _ in self?.onSources?() },
-                UIMenu(options: .displayInline, children: enabled.filter {
-                    MusicQualityPolicy.group($0) != "spatial"
-                }.map(action))
+            let regular = enabled.filter { MusicQualityPolicy.group($0) != "spatial" }.map(qualityItem)
+            var sections: [PageMenuSection] = [
+                PageMenuSection(items: [
+                    PageMenuItem(title: "查看更多", icon: UIImage(systemName: "list.bullet"), id: "quality.more") { [weak self] in self?.onSources?() }
+                ]),
+                PageMenuSection(items: regular)
             ]
-            if !spatial.isEmpty { children.append(UIMenu(title: "空间", children: spatial.map(action))) }
-            quality.menu = UIMenu(children: children)
+            if !spatial.isEmpty {
+                sections.append(PageMenuSection(items: [
+                    PageMenuItem(title: "空间", id: "quality.spatial", submenu: PageMenu(title: "空间", items: spatial.map(qualityItem)))
+                ]))
+            }
+            quality.setPageMenu(PageMenu(sections: sections))
         }
         quality.accessibilityValue = playback.candidate.map { $0.isCachedAudio ? "本机缓存" : "网络音源" } ?? "未选择音源"
         updateFavorite()
@@ -490,7 +495,7 @@ final class MusicPlaybackControlsView: UIView {
         let state = modeMenuState
         guard displayedMode != state else { return }
         displayedMode = state
-        mode.contextMenuInteraction?.dismissMenu()
+        PagePopupMenu.dismissActive(animated: false)
         let presentation = state.presentation
         let ordinaryIcon: MusicPlaybackModeIcon.Kind
         switch presentation.mode { case .loop: ordinaryIcon = .loop; case .single: ordinaryIcon = .single; case .shuffle: ordinaryIcon = .shuffle }
@@ -507,20 +512,26 @@ final class MusicPlaybackControlsView: UIView {
         mode.setImage(image, for: .normal)
         mode.accessibilityValue = presentation.title
         mode.isEnabled = state.available
-        mode.showsMenuAsPrimaryAction = true
         let queue = self.presentation.queue, similar = self.presentation.queue.similarMode, recommendations = self.presentation.queue.queueRecommendations
         let radio = queue.fmPlayback
-        var actions: [UIMenuElement] = []
+        var items: [PageMenuItem] = []
         if state.canReturn {
-            actions.append(UIAction(title: state.heartbeat ? "退出心动模式" : "退出推荐模式",
-                                    image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in
+            items.append(PageMenuItem(
+                title: state.heartbeat ? "退出心动模式" : "退出推荐模式",
+                icon: UIImage(systemName: "arrow.uturn.backward"),
+                id: "mode.exit"
+            ) { [weak self] in
                 guard let self, self.admitsModeAction(state) else { return }
                 self.perform { try await $0.queue.exitSimilarMode() }
             })
         }
         if let special = presentation.special {
-            actions.append(UIAction(title: special.title, image: specialImage(special),
-                                    state: presentation.continuing ? .on : .off) { [weak self] _ in
+            items.append(PageMenuItem(
+                title: special.title,
+                icon: specialImage(special),
+                id: "mode.special",
+                isSelected: presentation.continuing
+            ) { [weak self] in
                 guard let self, self.admitsModeAction(state) else { return }
                 if let radio { self.perform { try await $0.queue.setContinue(true, sessionID: radio.id) } }
                 else if let similar, similar.active {
@@ -531,7 +542,7 @@ final class MusicPlaybackControlsView: UIView {
             })
         } else if !state.activeSource && !state.canRetry && !state.loading {
             if state.canRecommend {
-                actions.append(UIAction(title: "推荐模式", image: specialImage(.recommendations)) { [weak self] _ in
+                items.append(PageMenuItem(title: "推荐模式", icon: specialImage(.recommendations), id: "mode.recommend") { [weak self] in
                     guard let self, self.admitsModeAction(state) else { return }
                     self.perform { presentation in
                         guard let occurrence = state.fence.occurrence else { return }
@@ -540,7 +551,7 @@ final class MusicPlaybackControlsView: UIView {
                 })
             }
             if state.canHeartbeat {
-                actions.append(UIAction(title: "心动模式", image: specialImage(.heartbeat)) { [weak self] _ in
+                items.append(PageMenuItem(title: "心动模式", icon: specialImage(.heartbeat), id: "mode.heartbeat") { [weak self] in
                     guard let self, self.admitsModeAction(state) else { return }
                     self.perform { presentation in
                         guard let occurrence = state.fence.occurrence else { return }
@@ -550,14 +561,18 @@ final class MusicPlaybackControlsView: UIView {
             }
         }
         let modes: [(MusicPlaybackMode, MusicPlaybackModeIcon.Kind)] = [(.loop, .loop), (.single, .single), (.shuffle, .shuffle)]
-        actions += modes.map { choice, icon in
-            UIAction(title: choice.title, image: MusicPlaybackModeIcon.image(icon),
-                     state: !presentation.continuing && presentation.mode == choice ? .on : .off) { [weak self] _ in
+        items += modes.map { choice, icon in
+            PageMenuItem(
+                title: choice.title,
+                icon: MusicPlaybackModeIcon.image(icon),
+                id: "mode.\(choice.rawValue)",
+                isSelected: !presentation.continuing && presentation.mode == choice
+            ) { [weak self] in
                 guard let self, self.admitsModeAction(state) else { return }
                 self.perform { try await $0.queue.setMode(choice) }
             }
         }
-        mode.menu = UIMenu(children: actions)
+        mode.setPageMenu(PageMenu(items: items))
     }
 
     private func admitsModeAction(_ state: ModeMenuState) -> Bool {

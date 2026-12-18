@@ -4,7 +4,7 @@
 
 ## 首页和数据源
 
-底部“影视”进入保留的首页；独立页头左侧菜单打开仅含“首页”的影视侧栏，搜索胶囊进入统一搜索路由并默认影视目标。返回保留首页和滚动位置。当前首页仅豆瓣数据，视频源内容首页尚未接入。
+底部“影视”进入首页；页头左侧按钮打开限高、可重排的视频源菜单。“豆瓣”固定置顶，其余为已启用且 `homeVisible` 的猫视频源；选择猫源通过既有 `cat.script.invoke` 读取 `home`、`homeVod` 或 `category` 内容。猫源条目以 `FilmEntry.siteEntry` 直接打开，不强制补造 `kind`。搜索胶囊进入统一搜索路由并默认影视目标，返回保留首页和滚动位置。
 
 `FilmSourceDescriptor.id` 标识来源，FilmItem／FilmItemIdentity 携带轻量 FilmEntry；非空 targetID 的精确 UTF-8 用于身份与散列。`DoubanFilmSource` 读取热门电影、热门剧集、新番放送、热门综艺，每栏 12 条摘要；不预取详情或播放地址。可定位坏行局部隔离，真实空数组成功，非空全坏栏目失败，刷新失败保留成功内容。
 
@@ -24,7 +24,7 @@
 
 `makeFilmPlayback` 消费有效 FilmEntry 或搜索 FilmPlaybackRequest，不按显示标题／旧 ID 补造业务目标。FilmPlaybackModel 持有实时 snapshot 与独立 presentation；`close/resetSession` 结束执行仍保留成功展示。可见性由 presentationOwners 登记，真正 inactive 时收口执行和普通媒体。
 
-本地 `iosAutoPrepare` 决定新详情是否自动发起暂停态 `play.resolve`；已有展示重开采用 restoreOnly，显式播放／选集才进入输出。`FilmPlaybackModel/FilmPlaybackMedia` 将 occurrenceId、candidateId 和标准播放包交给 `VideoPlaybackCoordinator` 的 prepare／commit，客户端内部 PlayAttempt 和 PlaybackVideoMediaLease 只管理原生资源。
+本地 `iosAutoPrepare` 决定新详情是否自动发起暂停态 `play.resolve`；已有展示重开采用 restoreOnly，显式播放／选集才进入输出。详情状态展示以播放模型单一状态为准：无视频源只由主播放按钮显示，不在来源或集数区域重复；自动预备尚未播放时不呈现“已暂停”。`NO_MATCH`、`MEDIA_UNAVAILABLE` 与 `NO_VIDEO_SOURCES` 分别表示无匹配候选、媒体不可用与未配置视频源；确认已展示的错误会消费对应错误身份，避免后续状态投影再次触发同一提示。`FilmPlaybackModel/FilmPlaybackMedia` 将 occurrenceId、candidateId 和标准播放包交给 `VideoPlaybackCoordinator` 的 prepare／commit，客户端内部 PlayAttempt 和 PlaybackVideoMediaLease 只管理原生资源。
 
 FilmPlaybackMedia 通过 PlaybackHTTPHeaderPolicy 合并请求头；KSPlayer 每实例 AVDictionary 在 open 后擦除，Aether 使用本次 LoadOptions.httpHeaders 并关闭 nativeRemoteHLS。普通直链由内核请求，清洗路由归[运行器本地流 owner](../runtime/film-playback.md#停止撤权与本地流)。地址回退、智能失败切换与用户 seek 锁定遵循[共同故障边界](../common/film/playback.md#首帧前后故障边界)。
 

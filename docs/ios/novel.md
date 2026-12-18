@@ -8,14 +8,13 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
 
 - 底栏“小说”直接显示 `NovelHomeViewController`，与影视首页共用 `MeowUI/Catalog/` 下的
   `PosterHomeViewController`、`PosterCategoryViewController` 与 `PosterCatalogCell`，
-  不设独立分类页。保留 App 原有“菜单＋搜索小说”头部；首页每一横向海报栏目对应当前书源
+  不设独立分类页。页头左侧按钮打开限高、可重排的书源菜单；首页每一横向海报栏目对应当前书源
   `exploreKinds` 返回的分类分组（空 URL 标题归拢其后连续 URL 项，无分组标题的 URL 项
   各自独立成栏），取得分类后一次性调度当前书源各栏目加载，不由滚动进入视口分批准入。点击栏目标题进入
   `NovelCategoryViewController`（`novel.data`），多子分类栏目在顶部展示 `FilterTagsView`
   “分类”筛选行，单入口栏目隐藏筛选区；默认首项直接复用首页已加载的第 1 页书籍，切换筛选项
-  或上拉／点击“加载更多”按页码请求并去重。不推测题材／字数等组合请求参数。
-- 小说侧边栏只提供“首页”，不持有或显示任何源列表。书源选择由 `NovelHomeViewController`
-  页内顶栏承载，消费 `NovelFeature.sources` 并切换域级同一个发现会话；停用或没有发现能力的源不准入发现。
+  或滚动到底部自动按页码请求并去重。不推测题材／字数等组合请求参数。
+- 小说首页不设置独立 `sourceBar`；书源菜单由 Novel Home 主页面头 leading 按钮触发（`presentSourceMenu(from:)`），不设页内来源栏，消费 `NovelFeature.sources` 并切换域级同一个发现会话；停用或没有发现能力的源不准入发现。仅变更来源 `order` 时保留当前发现内容与滚动位置，不触发重载。
   本地书架与阅读历史收口在底栏“我的”页的「小说」标签（`NovelPersonalLibraryViewController`／`NovelPersonalCategoryViewController`，复用 `PosterHomeViewController` 固定呈现「我的收藏」与「历史记录」两栏，点击书卡统一进入 `NovelDetailViewController`）。
 - `NovelFeature` 持有 `NovelDiscoverySession`，后者拥有当前来源、栏目列表与各栏首页状态，
   不依赖首页视图重建。`NovelCategoryModel` 拥有栏目详情页的子分类选择、页码与书籍列表。
@@ -29,7 +28,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   合并并发请求；滚出视口只归还视图借用，滚回直接命中缓存零重复 IPC，页面卸载或源版本变化时
   沿受信释放路径排空。
   搜索支持音乐／影视／小说三个目标，各结果分类保留独立消费者，返回详情后保留原查询。
-  搜索逐源记录失败与页码，来源 revision 变化撤销旧结果发布资格；隐藏查询返回后才恢复准入。
+  搜索逐源记录失败与页码，来源 revision 变化撤销旧结果发布资格；全部游标失败或耗尽后 `canLoadMore` 为 false；搜索滚动到底部自动分页，不显示常驻加载更多或取消按钮；隐藏查询返回后才恢复准入。
   `NovelSourceClient` 在搜索／发现页内隔离不可消费的书籍，保留健康兄弟；空页正常结束追加，
   非空页全部不可用或缺少列表则失败，不提前推进页码。
 - `NovelSource` 在原生配置读取、定义编辑与导入／保存回执中共用来源投影；

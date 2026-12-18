@@ -154,10 +154,10 @@ final class MusicSourceManagementState: ObservableObject {
         beginImport { [self] access in
             var failure: Error?
             for url in urls {
-                guard current(access), visible else { break }
+                guard current(access) else { break }
                 do {
                     let data = try await ImportedFileReader.read(url)
-                    guard current(access), visible else { break }
+                    guard current(access) else { break }
                     let value = try await services.scripts.importScriptSource(data, fileName: url.lastPathComponent)
                     if current(access) { replace(value) }
                 } catch { failure = failure ?? error }

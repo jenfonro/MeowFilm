@@ -137,6 +137,7 @@ open class PageViewController: UIViewController {
         if let transition = transitionCoordinator {
             observeTransitionCompletion(transition)
         }
+        updateHeaderGeometry()
         updateVisibility()
     }
 
@@ -267,7 +268,9 @@ open class PageViewController: UIViewController {
         view.addSubview(pageHeader)
         pageHeader.accessibilityIdentifier = "page.header"
         pageHeader.translatesAutoresizingMaskIntoConstraints = false
-        let height = pageHeader.heightAnchor.constraint(equalToConstant: headerContentHeight)
+        let initialStatusBar = view.safeAreaInsets.top
+        pageHeader.statusBarHeight = initialStatusBar
+        let height = pageHeader.heightAnchor.constraint(equalToConstant: initialStatusBar + headerContentHeight)
         headerHeight = height
         NSLayoutConstraint.activate([
             pageHeader.leadingAnchor.constraint(equalTo: view.leadingAnchor),

@@ -39,7 +39,6 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let lyricViewport = UIView()
     let lyricTable = UITableView(frame: .zero, style: .plain)
     let lyricStatus = UILabel()
-    let lyricLoading = UIActivityIndicatorView(style: .medium)
     let previewTime = UILabel()
     let previewRule = UIView()
     let previewSeek = UIButton(type: .system)
@@ -51,6 +50,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let lyricMask = CAGradientLayer()
     var blurTask: Task<Void, Never>?
     internal var lyricAutoReturnTask: Task<Void, Never>?
+    var lyricScrollAnimator: UIViewPropertyAnimator?
     var blurKey: String?
     lazy var contentTap: UITapGestureRecognizer = {
         let value = UITapGestureRecognizer(target: self, action: #selector(contentTapped))
@@ -158,8 +158,8 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         lyricViewport.layer.mask = lyricMask
         lyricViewport.clipsToBounds = true
         lyricStatus.textAlignment = .center
+        lyricStatus.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 18))
         lyricStatus.isAccessibilityElement = true
-        lyricLoading.hidesWhenStopped = true
 
         lyricBackdrop.contentMode = .scaleAspectFill
         lyricBackdrop.clipsToBounds = true
@@ -215,7 +215,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
             presentation.metadata.$lyricState.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
             presentation.metadata.$artwork.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateArtwork() },
-            presentation.playback.seekEvents.receive(on: RunLoop.main).sink { [weak self] _ in
+            presentation.playback.seekEvents.sink { [weak self] _ in
                 guard let self else { return }
                 self.centerAfterSeekSample = false
                 self.cancelLyricAutoReturn()
@@ -224,7 +224,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 self.updateLyricClock(forceCalibrate: true)
                 self.updatePreviewControls()
             },
-            presentation.playback.clock.$position.receive(on: RunLoop.main).sink { [weak self] _ in
+            presentation.playback.clock.$position.sink { [weak self] _ in
                 guard let self, self.rendering else { return }
                 if self.lyricExpanded {
                     self.updateLyricClock(forceCalibrate: false)
@@ -234,7 +234,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             },
             presentation.appearance.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAppearance() },
             presentation.appearance.$effectivePalette.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAppearance() },
-            presentation.playback.clock.$duration.receive(on: RunLoop.main).sink { [weak self] _ in
+            presentation.playback.clock.$duration.sink { [weak self] _ in
                 guard let self, self.rendering else { return }
                 if self.lyricExpanded { self.updateLyricClock(forceCalibrate: false) } else { self.updateLyricPreview() }
                 self.updateRotation()
@@ -281,7 +281,11 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     func setRendering(_ rendering: Bool) {
         guard self.rendering != rendering else { return }
         self.rendering = rendering
-        if !rendering { cancelLyricAutoReturn() }
+        if !rendering {
+            cancelLyricAutoReturn()
+            lyricScrollAnimator?.stopAnimation(true)
+            lyricScrollAnimator = nil
+        }
         controls.setRendering(rendering)
         if rendering { readRecordSongs(); synchronizeRecords() }
         updateLyricBackdrop()
@@ -295,6 +299,9 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         if window != nil {
             controls.updateFonts(compatibleWith: traitCollection)
             setNeedsLayout()
+        } else {
+            lyricScrollAnimator?.stopAnimation(true)
+            lyricScrollAnimator = nil
         }
     }
 
@@ -422,6 +429,8 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if scrollView === lyricTable {
             cancelLyricAutoReturn()
+            lyricScrollAnimator?.stopAnimation(true)
+            lyricScrollAnimator = nil
             lyricTable.setContentOffset(lyricTable.contentOffset, animated: false)
             centerAfterSeekSample = false
             lyricSelection.begin(presentation.fence, selected: centeredLyric() ?? activeLine, dragging: true,
@@ -619,8 +628,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         sourceButton.configuration?.baseForegroundColor = UIColor(theme.ink)
         let colors = MusicPlayerBackgroundView.lyricColors(palette: presentation.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
             artwork: presentation.appearance.preferences.lyricBackground)
-        lyricStatus.textColor = UIColor(colors.normal)
-        lyricLoading.color = UIColor(colors.normal)
+        lyricStatus.textColor = UIColor(colors.highlight)
         previewTime.textColor = UIColor(colors.normal)
         previewRule.backgroundColor = UIColor(colors.highlight).withAlphaComponent(0.28)
         route?.tintColor = UIColor(theme.ink)

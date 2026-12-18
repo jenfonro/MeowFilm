@@ -8,6 +8,10 @@ public actor MusicRecommendationService {
     private enum Kind: Sendable, Equatable {
         case fm(MusicHomeAction)
         case similar(MusicSimilarModeProvider)
+        var isSimilar: Bool {
+            if case .similar = self { return true }
+            return false
+        }
     }
     private final class Session: Sendable {
         let id = UUID()
@@ -187,7 +191,7 @@ public actor MusicRecommendationService {
                 guard current.source == state.source else { throw MusicServiceError.targetChanged }
             }
             guard pending != nil else { return candidates }
-            let adopted = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
+            let adopted = try songs.adoptSongsSync(page.items, authoritative: true, durable: value.kind.isSimilar, metadataPolicy: preferences.metadataPreferencesSync())
             pending = nil
             offset = page.offset ?? offset
             metadata = Dictionary(page.recommendations.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
@@ -232,7 +236,7 @@ public actor MusicRecommendationService {
                 try await catalog.similarMode(request)
             }
         }
-        let adopted = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
+        let adopted = try songs.adoptSongsSync(page.items, authoritative: true, durable: kind.isSimilar, metadataPolicy: preferences.metadataPreferencesSync())
         let known = try state.entries.map { try songs.readSongSync($0.songID) }
         let result = unique(adopted, excluding: known)
         guard !result.isEmpty else { throw MusicServiceError.contentUnavailable }
@@ -291,12 +295,34 @@ public actor MusicRecommendationService {
         self.continueEnabled = continueEnabled
         candidates = []
         publish()
+        if continueEnabled && !exhausted && result.entries.count < 3 {
+            scheduleFMPrefetch(value, targetCount: 3)
+        }
         return result
+    }
+    private func scheduleFMPrefetch(_ value: Session, targetCount: Int) {
+        let id = UUID()
+        boundaries[id] = Task {
+            defer { boundaries.removeValue(forKey: id) }
+            try await MusicDomainWork.run(id) {
+                for _ in 0..<2 {
+                    guard !closed, session === value, continueEnabled, !exhausted else { return }
+                    let current = try await queue.state()
+                    guard current.entries.count < targetCount else { return }
+                    let fetched = try await fetch(value)
+                    guard !closed, session === value, continueEnabled, !fetched.isEmpty else { return }
+                    let latest = try await queue.state()
+                    guard latest.entries.count < targetCount else { return }
+                    _ = try await append(value, state: latest)
+                    publish()
+                }
+            }
+        }
     }
     public func fmPlaybackSnapshot() -> MusicFMPlaybackSnapshot? {
         guard let session, case .fm(let action) = session.kind else { return nil }
         return .init(id: session.id, action: action, continueEnabled: continueEnabled,
-            loading: pending != nil, error: failure, errorID: failure == nil ? nil : session.id)
+            loading: pending != nil, error: failure, errorID: failure == nil ? nil : session.id, exhausted: exhausted)
     }
     public func startSimilarMode(_ start: MusicSimilarModeStart) async throws -> MusicSimilarModeResult {
         let state = try await queue.state()
@@ -317,7 +343,7 @@ public actor MusicRecommendationService {
             fromHome = true
             if nativeID(seed) != id {
                 let rows = try await platformCatalog.songs(platform: .netease, ids: [id])
-                guard let first = try songs.adoptSongsSync(rows, metadataPolicy: preferences.metadataPreferencesSync()).first else { throw MusicServiceError.notFound }
+                guard let first = try songs.adoptSongsSync(rows, durable: true, metadataPolicy: preferences.metadataPreferencesSync()).first else { throw MusicServiceError.notFound }
                 seed = first
             }
         case .recommendations(let occurrence, let revision), .currentHeartbeat(let occurrence, let revision):
@@ -474,7 +500,7 @@ public actor MusicRecommendationService {
             continueEnabled: continueEnabled, candidates: candidates.enumerated().map { .init(id: "\(session.id):\($0.offset)", song: $0.element) },
             batches: batches.map { .init(id: $0.id, basedOn: session.seed, provider: provider, entryIDs: $0.entryIDs) },
             sourceIDs: session.sourceIDs, fromHome: session.fromHome, provider: provider,
-            error: failure, canRetry: pending == nil && (failure != nil || exhausted), errorID: failure == nil ? nil : session.id)
+            error: failure, canRetry: pending == nil && (failure != nil || exhausted), errorID: failure == nil ? nil : session.id, exhausted: exhausted)
     }
     private func persist(_ state: MusicQueueState) async throws -> MusicQueueState {
         guard let session, active, case .similar(let provider) = session.kind else { return state }
@@ -590,8 +616,47 @@ public actor MusicRecommendationService {
             sourceID: value.feedbackSourceID, algorithm: value.algorithm, automatic: automatic,
             origin: .init(kind: kind, platform: .netease, action: action, seedIDs: proof.session.sourceIDs))
     }
+    /// Synchronously fetches and appends the next recommendation batch when the user
+    /// advances past the tail of an active continuing FM or similar-mode queue.
+    public func advanceTailIfNeeded() async throws -> Bool {
+        guard let value = session, continueEnabled, !exhausted else { return false }
+        try await check(value)
+        guard try preferences.playbackPreferencesSync().mode == .loop else { return false }
+        var state = try await queue.state()
+        let lastEligible = state.entries.last(where: { !state.failed.contains($0.id) })?.id
+        let atTail = lastEligible == nil || lastEligible == state.currentID || state.entries.last?.id == state.currentID
+        guard atTail else { return false }
+        if candidates.isEmpty {
+            _ = try await fetch(value)
+            state = try await queue.state()
+        }
+        guard !candidates.isEmpty else { return false }
+        let beforeCount = state.entries.count
+        let updated = try await append(value, state: state)
+        publish()
+        return updated.entries.count > beforeCount
+    }
+
+    /// Triggers continuation prefetch when source resolution or playback fails on a continuing session.
+    public func recordPlaybackFailure(occurrenceID: String) async throws {
+        let state = try await queue.state()
+        guard let value = session, continueEnabled, !exhausted, pending == nil,
+              state.currentID == occurrenceID,
+              try preferences.playbackPreferencesSync().mode == .loop else { return }
+        let lastEligible = state.entries.last(where: { !state.failed.contains($0.id) })?.id
+        let atTail = lastEligible == nil || lastEligible == occurrenceID || state.entries.last?.id == occurrenceID
+        guard atTail else { return }
+        let boundary = occurrenceID + ":fail:" + String(offset)
+        guard attempted.insert(boundary).inserted else { return }
+        schedule(value, occurrenceID: occurrenceID, preview: false)
+    }
+
     /// A fact schedules work without delaying the already admitted audio attempt.
     public func record(_ fact: MusicPlaybackFact) async throws {
+        if fact.kind == .failed {
+            try await recordPlaybackFailure(occurrenceID: fact.occurrenceId)
+            return
+        }
         guard fact.kind == .playing || fact.kind == .ended else { return }
         if fact.kind == .playing {
             guard playing?.attempt != fact.attemptId || playing?.occurrence != fact.occurrenceId else { return }
@@ -608,7 +673,7 @@ public actor MusicRecommendationService {
             if let id = nativeID(seed) {
                 let value = try await install(kind: .similar(.queueRecommendations), seed: seed, entry: entry.id, ids: [id], fromHome: false)
                 playing = (fact.attemptId, fact.occurrenceId)
-                schedule(value, fact: fact, preview: true)
+                schedule(value, occurrenceID: fact.occurrenceId, preview: true)
             }
             return
         }
@@ -619,9 +684,9 @@ public actor MusicRecommendationService {
               try preferences.playbackPreferencesSync().mode == .loop else { return }
         let boundary = fact.occurrenceId + ":" + String(offset)
         guard attempted.insert(boundary).inserted else { return }
-        schedule(value, fact: fact, preview: false)
+        schedule(value, occurrenceID: fact.occurrenceId, preview: false)
     }
-    private func schedule(_ value: Session, fact: MusicPlaybackFact, preview: Bool) {
+    private func schedule(_ value: Session, occurrenceID: String, preview: Bool) {
         let id = UUID()
         boundaries[id] = Task {
             defer { boundaries.removeValue(forKey: id) }
@@ -630,8 +695,9 @@ public actor MusicRecommendationService {
                 if candidates.isEmpty { _ = try await fetch(value) }
                 guard !preview, continueEnabled, session === value else { return }
                 let current = try await queue.state()
-                guard current.currentID == fact.occurrenceId,
-                      current.entries.last(where: { !current.failed.contains($0.id) })?.id == fact.occurrenceId else { return }
+                let lastEligible = current.entries.last(where: { !current.failed.contains($0.id) })?.id
+                let atTail = lastEligible == nil || lastEligible == occurrenceID || current.entries.last?.id == occurrenceID
+                guard current.currentID == occurrenceID, atTail else { return }
                 if !candidates.isEmpty { _ = try await append(value, state: current) }
                 publish()
             } catch {

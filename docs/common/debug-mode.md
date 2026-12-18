@@ -470,7 +470,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `setting.set` | `{ domain: "general"\|"music"\|"film"\|"novel", section?, key, value }` | 修改指定设置项并走真实保存/回执链路 |
 | `setting.action` | `{ domain, section?, command, ...commandFields }` | 平铺参数触发设置动作。影视 `domain:"film"` 支持 `cat.import`、`cat.delete`、`refresh_sources`、`video.list`、`video.set_enabled`、`video.aggregate_images`；另支持 `account.save`、`metadata.save`、`export_settings`、`import_settings`。 |
 
-各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh`，iOS 端的 `app.quit`，具体见对应端侧文档）。
+各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh`，iOS 端的 `app.quit` 与 `menu.open`／`menu.action`／`menu.reorder`／`menu.close`）。iOS 菜单通过 `ui/state.activeMenu` 反映当前活动弹出菜单；`menu.open` 使用 `source: "primary.leading"` 或 `id`／`accessibilityId` 定位控件，`nav/back` 优先关闭菜单。端侧细节见对应文档。
 
 #### `POST /debug/v1/ui/wait`
 

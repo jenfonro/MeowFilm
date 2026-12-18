@@ -47,9 +47,9 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
                     guard let self, !busy else { return }
                     var options = video.options; options.enabled = enabled
                     perform({ [service] in try await service.saveVideoOptions(video.key, options: options) })
-                }, menu: UIMenu(children: [
-                    UIAction(title: checking ? "取消检测" : "检测",
-                             attributes: (checking || (!detecting && canDetect)) ? [] : .disabled) { [weak self] _ in
+                }, menu: PageMenu(items: [
+                    PageMenuItem(title: checking ? "取消检测" : "检测",
+                                 isEnabled: checking || (!detecting && canDetect)) { [weak self] in
                         guard let self else { return }
                         if detecting { cancelDetection(); render() } else { detect([video.key]) }
                     },
@@ -73,13 +73,13 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
         let hasDetectableSelection = selected.contains { canDetect.contains($0.key.installationId) }
         manager.deleteButton.isEnabled = !busy && !detecting && !selected.isEmpty
         manager.footerMore.isEnabled = detecting || (!busy && hasDetectableSelection)
-        manager.footerMore.menu = UIMenu(children: [
-            UIAction(title: detecting ? "取消检测" : "检测所选",
-                     attributes: (detecting || hasDetectableSelection) ? [] : .disabled) { [weak self] _ in
+        manager.footerMore.setPageMenu(PageMenu(items: [
+            PageMenuItem(title: detecting ? "取消检测" : "检测所选",
+                         isEnabled: detecting || hasDetectableSelection) { [weak self] in
                 guard let self else { return }
                 if detecting { cancelDetection(); render() } else { detect(selected.map(\.key)) }
             },
-        ])
+        ]))
     }
 
     private func removeSelected() {

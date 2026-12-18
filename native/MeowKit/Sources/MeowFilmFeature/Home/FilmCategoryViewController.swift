@@ -15,7 +15,7 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
         self.images = images
         super.init(
             configuration: PosterCategoryConfiguration(
-                pageAccessibilityID: "film.category.\(model.category.rawValue)",
+                pageAccessibilityID: "film.category.\(model.id)",
                 collectionAccessibilityID: "film.category.grid",
                 filterIdentifierPrefix: "film.category",
                 moreButtonAccessibilityID: "film.category.more",
@@ -24,7 +24,7 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
             ),
             themeProvider: themeProvider
         )
-        pageTitle = model.category.title
+        pageTitle = model.title
     }
 
     public override func viewDidLoad() {
@@ -86,7 +86,9 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
                 options: row.options
             )
         }
-        let cards = renderedItems.map { FilmHomeViewController.makePosterCard($0, images: images) }
+        let cards = renderedItems.map {
+            FilmHomeViewController.makePosterCard($0, images: images, textBadge: $0.entry?.textBadge ?? "")
+        }
         applyCategoryState(
             filterRows: rows,
             cards: cards,

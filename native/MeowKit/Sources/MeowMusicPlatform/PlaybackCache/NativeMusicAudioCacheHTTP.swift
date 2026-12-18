@@ -3,8 +3,10 @@ import Foundation
 struct NativeMusicAudioCacheHTTPRequest: Sendable {
     let url: URL
     let headers: [String: String]
-    init(url: URL, headers: [String: String] = [:]) {
-        self.url = url; self.headers = headers
+    let rangeStart: Int64?
+    let rangeEnd: Int64?
+    init(url: URL, headers: [String: String] = [:], rangeStart: Int64? = nil, rangeEnd: Int64? = nil) {
+        self.url = url; self.headers = headers; self.rangeStart = rangeStart; self.rangeEnd = rangeEnd
     }
 }
 
@@ -14,7 +16,15 @@ struct NativeMusicAudioCacheHTTPResponse: Sendable {
     let headers: [String: String]
 }
 
+struct NativeMusicAudioCacheHTTPContentInfo: Sendable {
+    let start: Int64
+    let total: Int64?
+    let rangeRejected: Bool
+    let mime: String
+}
+
 public enum NativeMusicAudioCacheFailure: Error { case miss }
+private enum NativeMusicAudioCacheSegmentControl: Error { case preempted }
 
 enum NativeMusicAudioCacheHTTPPolicy {
     static let maximumBytes: Int64 = 256 * 1024 * 1024
@@ -28,7 +38,7 @@ enum NativeMusicAudioCacheHTTPPolicy {
         return true
     }
 
-    private static let managedHeaders: Set<String> = ["host", "content-length", "accept-encoding"]
+    private static let managedHeaders: Set<String> = ["host", "content-length", "accept-encoding", "range"]
     private static let rejectedContentTypes: Set<String> = [
         "text/html", "text/plain", "application/json",
         "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"
@@ -61,6 +71,10 @@ enum NativeMusicAudioCacheHTTPPolicy {
             if key == "authorization" { hasAuthorization = true }
             request.setValue(header, forHTTPHeaderField: key)
         }
+        if let rangeStart = value.rangeStart {
+            let header = value.rangeEnd.map { "bytes=\(rangeStart)-\($0)" } ?? "bytes=\(rangeStart)-"
+            request.setValue(header, forHTTPHeaderField: "Range")
+        }
         if !hasAuthorization, let user, !user.isEmpty {
             let encoded = Data("\(user):\(password ?? "")".utf8).base64EncodedString()
             request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
@@ -69,12 +83,13 @@ enum NativeMusicAudioCacheHTTPPolicy {
     }
 
     static func redirect(_ response: HTTPURLResponse, proposed: URLRequest,
-                         count: Int, headers: [String: String] = [:]) throws -> URLRequest {
+                         count: Int, headers: [String: String] = [:],
+                         rangeStart: Int64? = nil, rangeEnd: Int64? = nil) throws -> URLRequest {
         guard (1...maxRedirects).contains(count), [301, 302, 303, 307, 308].contains(response.statusCode),
               let destination = proposed.url, permits(destination) else {
             throw NativeMusicAudioCacheFailure.miss
         }
-        return try request(.init(url: destination, headers: headers))
+        return try request(.init(url: destination, headers: headers, rangeStart: rangeStart, rangeEnd: rangeEnd))
     }
 
     static func configuration() -> URLSessionConfiguration {
@@ -87,7 +102,8 @@ enum NativeMusicAudioCacheHTTPPolicy {
         return value
     }
 
-    static func length(_ response: NativeMusicAudioCacheHTTPResponse) throws -> Int64? {
+    static func contentInfo(_ response: NativeMusicAudioCacheHTTPResponse,
+                            requestedStart: Int64?) throws -> NativeMusicAudioCacheHTTPContentInfo {
         guard [200, 206].contains(response.status), permits(response.url) else {
             throw NativeMusicAudioCacheFailure.miss
         }
@@ -105,18 +121,37 @@ enum NativeMusicAudioCacheHTTPPolicy {
         guard !rejectedContentTypes.contains(type) && !type.contains("mpegurl") else {
             throw NativeMusicAudioCacheFailure.miss
         }
+        let mime = type.isEmpty ? "application/octet-stream" : type
+        let acceptRanges = headers["accept-ranges"]?.trimmingCharacters(in: .whitespaces).lowercased()
         if response.status == 200 {
-            guard let raw = headers["content-length"] else { return nil }
-            guard let count = positiveLength(raw) else { throw NativeMusicAudioCacheFailure.miss }
-            return count
+            let total: Int64?
+            if let raw = headers["content-length"] {
+                guard let count = positiveLength(raw) else { throw NativeMusicAudioCacheFailure.miss }
+                total = count
+            } else {
+                total = nil
+            }
+            let rejected = acceptRanges == "none" || (requestedStart ?? 0) > 0
+            return .init(start: 0, total: total, rangeRejected: rejected, mime: mime)
         }
-        guard let range = headers["content-range"], range.hasPrefix("bytes 0-") else {
+        guard let range = headers["content-range"], range.lowercased().hasPrefix("bytes ") else {
             throw NativeMusicAudioCacheFailure.miss
         }
-        let parts = range.dropFirst(8).split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2, let total = positiveLength(String(parts[1])),
-              String(parts[0]) == String(total - 1) else { throw NativeMusicAudioCacheFailure.miss }
-        return total
+        let parts = range.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let total = positiveLength(String(parts[1])) else {
+            throw NativeMusicAudioCacheFailure.miss
+        }
+        let bounds = parts[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2,
+              let first = Int64(bounds[0].trimmingCharacters(in: .whitespaces)),
+              let last = Int64(bounds[1].trimmingCharacters(in: .whitespaces)),
+              first >= 0, last >= first, last < total else {
+            throw NativeMusicAudioCacheFailure.miss
+        }
+        if let requestedStart, first != requestedStart {
+            throw NativeMusicAudioCacheFailure.miss
+        }
+        return .init(start: first, total: total, rangeRejected: false, mime: mime)
     }
 
     private static func positiveLength(_ raw: String) -> Int64? {
@@ -129,13 +164,35 @@ enum NativeMusicAudioCacheHTTPPolicy {
 struct URLSessionNativeMusicAudioCacheTransport: Sendable {
     func transfer(_ request: NativeMusicAudioCacheHTTPRequest,
                   into sink: NativeMusicAudioCacheSink) async throws {
-        let prepared = try NativeMusicAudioCacheHTTPPolicy.request(request)
-        let operation = NativeMusicAudioCacheHTTPTransfer(request: request, sink: sink)
-        try await withTaskCancellationHandler {
+        while true {
             try Task.checkCancellation()
             try sink.checkReceivingAuthorization()
-            try await operation.run(prepared)
-        } onCancel: { operation.cancel() }
+            guard let segment = try sink.nextSegment() else {
+                try sink.finishBodyIfComplete()
+                return
+            }
+            let segmentRequest = NativeMusicAudioCacheHTTPRequest(
+                url: request.url, headers: request.headers,
+                rangeStart: segment.rangeStart, rangeEnd: segment.rangeEnd
+            )
+            let prepared = try NativeMusicAudioCacheHTTPPolicy.request(segmentRequest)
+            let operation = NativeMusicAudioCacheHTTPTransfer(request: segmentRequest, sink: sink)
+            sink.registerActiveSegmentCancel { operation.preempt() }
+            do {
+                try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    try sink.checkReceivingAuthorization()
+                    try await operation.run(prepared)
+                } onCancel: { operation.cancel() }
+                sink.registerActiveSegmentCancel(nil)
+            } catch NativeMusicAudioCacheSegmentControl.preempted {
+                sink.registerActiveSegmentCancel(nil)
+                continue
+            } catch {
+                sink.registerActiveSegmentCancel(nil)
+                throw error
+            }
+        }
     }
 }
 
@@ -146,9 +203,13 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
     private var session: URLSession?
     private var continuation: CheckedContinuation<Void, Error>?
     private var finished = false
+    private var finishError: Error?
     private var receivedResponse = false
     private var redirects = 0
     private var responseTask: Task<Void, Never>?
+    private var startOffset: Int64 = 0
+    private var writeCursor: Int64 = 0
+    private var stopAt: Int64?
 
     init(request: NativeMusicAudioCacheHTTPRequest, sink: NativeMusicAudioCacheSink) {
         self.request = request; self.sink = sink
@@ -158,7 +219,11 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
             guard !finished else {
-                lock.unlock(); continuation.resume(throwing: NativeMusicAudioCacheFailure.miss); return
+                let finishError = self.finishError
+                lock.unlock()
+                if let finishError { continuation.resume(throwing: finishError) }
+                else { continuation.resume() }
+                return
             }
             self.continuation = continuation
             let configuration = NativeMusicAudioCacheHTTPPolicy.configuration()
@@ -172,19 +237,21 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         }
     }
 
-    func cancel() { finish(NativeMusicAudioCacheFailure.miss) }
+    func cancel() { finish(NativeMusicAudioCacheFailure.miss, cancelSink: true) }
+    func preempt() { finish(NativeMusicAudioCacheSegmentControl.preempted, cancelSink: false) }
 
-    private func finish(_ error: Error?) {
+    private func finish(_ error: Error?, cancelSink: Bool) {
         lock.lock()
         guard !finished else { lock.unlock(); return }
         finished = true
+        finishError = error
         let continuation = self.continuation, session = self.session, responseTask = self.responseTask
         self.continuation = nil; self.session = nil; self.responseTask = nil
         lock.unlock()
         responseTask?.cancel()
         session?.invalidateAndCancel()
         if let error {
-            sink.cancel()
+            if cancelSink { sink.cancel() }
             continuation?.resume(throwing: error)
         } else { continuation?.resume() }
     }
@@ -204,26 +271,69 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
             }
         }
         let metadata = NativeMusicAudioCacheHTTPResponse(url: url, status: response.statusCode, headers: headers)
+        let requestedStart = self.request.rangeStart
         responseTask = Task { [sink] in
             do {
-                try await sink.accept(metadata)
+                let placement = try await sink.acceptSegment(metadata, requestedStart: requestedStart)
                 try Task.checkCancellation()
+                self.lock.lock()
+                self.startOffset = placement.start
+                self.writeCursor = placement.start
+                self.stopAt = placement.stopAt
+                let alreadyFinished = self.finished
+                self.lock.unlock()
+                if alreadyFinished {
+                    completionHandler(.cancel)
+                    return
+                }
                 completionHandler(.allow)
             } catch {
                 completionHandler(.cancel)
-                self.finish(error)
+                self.finish(error, cancelSink: true)
             }
         }
         lock.unlock()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        do { try sink.write(data) } catch { finish(error) }
+        lock.lock()
+        if finished { lock.unlock(); return }
+        let cursor = writeCursor
+        let limit = stopAt
+        let slice: Data
+        if let limit, cursor + Int64(data.count) > limit {
+            let keep = max(0, Int(limit - cursor))
+            slice = data.prefix(keep)
+        } else {
+            slice = data
+        }
+        writeCursor = cursor + Int64(slice.count)
+        let reachedLimit = limit.map { writeCursor >= $0 } ?? false
+        lock.unlock()
+        do {
+            let segmentDone = try sink.writeSegment(slice, at: cursor)
+            if segmentDone || reachedLimit {
+                finish(nil, cancelSink: false)
+            }
+        } catch {
+            finish(error, cancelSink: true)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard error == nil else { finish(error); return }
-        do { try sink.finishBody(); finish(nil) } catch { finish(error) }
+        lock.lock()
+        let alreadyFinished = finished
+        let start = startOffset
+        let finalCursor = writeCursor
+        lock.unlock()
+        if alreadyFinished { return }
+        guard error == nil else { finish(error, cancelSink: true); return }
+        do {
+            try sink.finishSegment(start: start, writtenEnd: finalCursor, wasFullRange: request.rangeStart == nil && request.rangeEnd == nil)
+            finish(nil, cancelSink: false)
+        } catch {
+            finish(error, cancelSink: true)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -235,7 +345,11 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let allowed = !finished && !receivedResponse && count <= NativeMusicAudioCacheHTTPPolicy.maxRedirects
         lock.unlock()
         guard allowed else { completionHandler(nil); cancel(); return }
-        do { completionHandler(try NativeMusicAudioCacheHTTPPolicy.redirect(response, proposed: request, count: count, headers: self.request.headers)) }
-        catch { completionHandler(nil); finish(error) }
+        do {
+            completionHandler(try NativeMusicAudioCacheHTTPPolicy.redirect(
+                response, proposed: request, count: count, headers: self.request.headers,
+                rangeStart: self.request.rangeStart, rangeEnd: self.request.rangeEnd
+            ))
+        } catch { completionHandler(nil); finish(error, cancelSink: true) }
     }
 }

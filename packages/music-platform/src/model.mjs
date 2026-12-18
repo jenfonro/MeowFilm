@@ -2,6 +2,25 @@ import { isUtf8 } from 'node:buffer';
 import { parseJSONText, isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { fail } from './errors.mjs';
 
+const entityLiterals = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+export function entities(value) {
+  if (typeof value !== 'string' || !value.includes('&')) return typeof value === 'string' ? value : '';
+  return value.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (raw, name) => {
+    const lower = name.toLowerCase();
+    if (Object.hasOwn(entityLiterals, lower)) return entityLiterals[lower];
+    const hex = lower[1] === 'x';
+    const number = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return number > 0 && number <= 0x10ffff && !(number >= 0xd800 && number <= 0xdfff) ? String.fromCodePoint(number) : raw;
+  });
+}
+export function plainText(value) {
+  const raw = text(value);
+  if (!raw) return '';
+  const decoded = entities(raw);
+  const stripped = decoded.replace(/<\/?(?:em|strong|b|i|u|mark|span|font|sup|sub|small|br)\b[^>]*>/gi, '');
+  return stripped.includes('&') ? entities(stripped) : stripped;
+}
+
 export const first = (...values) => values.find(value => value !== undefined && value !== null && value !== '');
 export const text = value => typeof value === 'string' ? value : '';
 export const scalar = value => typeof value === 'string' ? value :
@@ -124,12 +143,13 @@ function sourceKey(platform, info) {
     platform === 'kg' ? scalar(first(info.hash, info.albumAudioId)).toLowerCase() : '']);
 }
 export function song(platform, id, title, artist, album, duration, cover, native = {}, artistNames) {
-  const info = { ...native, source: platform, songmid: scalar(id), name: text(title),
-    singer: text(artist), albumName: text(album), duration, img: image(cover),
-    ...(artistNames === undefined ? {} : { artistNames }) };
+  const cleanArtists = artistNames === undefined ? undefined : artistNames.map(plainText).filter(Boolean);
+  const info = { ...native, source: platform, songmid: scalar(id), name: plainText(title),
+    singer: plainText(artist), albumName: plainText(album), duration, img: image(cover),
+    ...(cleanArtists === undefined ? {} : { artistNames: cleanArtists }) };
   // Permanent identity belongs to the native repository, never to a provider.
   return { title: info.name, artist: info.singer, album: info.albumName, duration,
-    cover_url: info.img, ...(artistNames === undefined ? {} : { artistNames }),
+    cover_url: info.img, ...(cleanArtists === undefined ? {} : { artistNames: cleanArtists }),
     sources: info.songmid ? [{ sourceKey: sourceKey(platform, info), source: platform, musicInfo: info }] : [] };
 }
 export function wySong(raw) {
@@ -181,9 +201,10 @@ export function kgSong(s) {
     const value = { hash: scalar(h).toUpperCase(), size: scalar(size) };
     types.push({ type, ...value }); nativeTypes[type] = value;
   }
-  const milliseconds = first(s.timelen, s.timelength, audio.timelength, audio.duration_128);
+  const milliseconds = first(s.timelen, s.timelength, audio.timelength, audio.duration, audio.duration_128);
+  const seconds = first(s.Duration, s.duration, s.time_length);
   return song('kg', hash, title, artist, first(s.AlbumName, album.name, album.album_name, s.album_name),
-    s.Duration == null ? durationSeconds(milliseconds, 1000) : durationSeconds(s.Duration),
+    seconds == null ? durationSeconds(milliseconds, 1000) : durationSeconds(seconds),
     images(s.cover, s.Image, s.trans_param?.union_cover, album.sizable_cover),
     { hash, albumId: scalar(first(s.album_id, s.AlbumID, s.base?.album_id, album.id, album.album_id)),
       albumAudioId: scalar(first(s.mixsongid, s.add_mixsongid, s.album_audio_id, s.MixSongID, s.base?.album_audio_id)),
@@ -194,10 +215,10 @@ export function collection(platform, raw) {
   raw = record(raw);
   const id = platform === 'wy' ? first(raw.id, raw.playlistId) :
     platform === 'tx' ? first(raw.id, raw.tid, raw.dissid) : first(raw.global_collection_id, raw.gid);
-  return { id: scalar(id), name: text(first(raw.name, raw.title, raw.dissname, raw.dirName, raw.specialname)),
+  return { id: scalar(id), name: plainText(first(raw.name, raw.title, raw.dissname, raw.dirName, raw.specialname)),
     cover: images(raw.picUrl, raw.coverImgUrl, raw.picurl, raw.imgurl, raw.img, raw.cover, raw.logo, raw.pic),
     count: optionalNumber(first(raw.trackCount, raw.songCount, raw.songnum, raw.songNum, raw.song_cnt, raw.songcount, raw.song_count, raw.count)),
     playCount: optionalNumber(raw.playCount),
-    creator: text(first(raw.creator?.nickname, raw.nickname, raw.creator_nick, raw.list_create_username)),
+    creator: plainText(first(raw.creator?.nickname, raw.nickname, raw.creator_nick, raw.list_create_username)),
     source: platform, engine: { wy: 'Netease', tx: 'QQ', kg: 'Kugou', kw: 'Kuwo', mg: 'Migu' }[platform] };
 }

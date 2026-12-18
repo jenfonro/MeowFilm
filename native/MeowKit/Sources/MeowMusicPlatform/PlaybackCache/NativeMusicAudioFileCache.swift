@@ -306,9 +306,20 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     private var descriptor: Int32
     private var activePreads: Int = 0
     private var pendingCloseFD: Int32 = -1
+    struct TransferSegment: Sendable {
+        let rangeStart: Int64?
+        let rangeEnd: Int64?
+    }
     private var expected: Int64?
     private var mime = "application/octet-stream"
+    private var ranges: [(start: Int64, end: Int64)] = []
     private var received: Int64 = 0
+    private var hasAcceptedInitial = false
+    private var rangeRejected = false
+    private var pendingSeekOffset: Int64?
+    private var activeSegmentCursor: Int64 = 0
+    private var activeSegmentEnd: Int64?
+    private var activeSegmentCancel: (@Sendable () -> Void)?
     private var sealed = false
     private var published = false
     private var bodyComplete = false
@@ -324,6 +335,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     private var changeRevision: UInt64 = 0
     private var changes: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var progressObservers: [UUID: AsyncStream<PlaybackCacheProgress>.Continuation] = [:]
+    private static let seekPreemptDistance: Int64 = 262_144
 
     init(id: UUID = UUID(), directory: NativeMusicAudioCacheDirectory, access: MusicQueueAuthorization,
          playbackAuthorization: MusicQueueAuthorization,
@@ -339,59 +351,217 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         descriptor = try directory.create(temporary)
     }
 
-    func accept(_ response: NativeMusicAudioCacheHTTPResponse) async throws {
+    private func insertRange(start: Int64, end: Int64) {
+        guard end > start else { return }
+        var merged: [(start: Int64, end: Int64)] = []
+        merged.reserveCapacity(ranges.count + 1)
+        var pendingStart = start
+        var pendingEnd = end
+        var inserted = false
+        for range in ranges {
+            if range.end < pendingStart {
+                merged.append(range)
+            } else if pendingEnd < range.start {
+                if !inserted {
+                    merged.append((pendingStart, pendingEnd))
+                    inserted = true
+                }
+                merged.append(range)
+            } else {
+                pendingStart = min(pendingStart, range.start)
+                pendingEnd = max(pendingEnd, range.end)
+            }
+        }
+        if !inserted {
+            merged.append((pendingStart, pendingEnd))
+        }
+        ranges = merged
+        received = merged.reduce(0) { $0 + ($1.end - $1.start) }
+    }
+
+    private func availableLength(at offset: Int64) -> Int64 {
+        for range in ranges {
+            if offset < range.start { return 0 }
+            if offset < range.end { return range.end - offset }
+        }
+        return 0
+    }
+
+    private func firstMissingGap(total: Int64) -> (start: Int64, end: Int64)? {
+        nextMissingGap(from: 0, total: total)
+    }
+
+    private func nextMissingGap(from start: Int64, total: Int64) -> (start: Int64, end: Int64)? {
+        var cursor = max(0, start)
+        for range in ranges where range.end > cursor {
+            if range.start > cursor {
+                return (cursor, min(range.start, total))
+            }
+            cursor = max(cursor, range.end)
+            if cursor >= total { return nil }
+        }
+        return cursor < total ? (cursor, total) : nil
+    }
+
+    func registerActiveSegmentCancel(_ cancel: (@Sendable () -> Void)?) {
+        let shouldPreempt: Bool = lock.withLock {
+            activeSegmentCancel = cancel
+            if cancel != nil, cancelled { return true }
+            if cancel != nil, let seek = pendingSeekOffset,
+               hasAcceptedInitial, !rangeRejected, !bodyComplete,
+               seek < activeSegmentCursor || seek > activeSegmentCursor + Self.seekPreemptDistance {
+                return true
+            }
+            return false
+        }
+        if shouldPreempt { cancel?() }
+    }
+
+    func nextSegment() throws -> TransferSegment? {
+        try authorization.perform {
+            lock.lock(); defer { lock.unlock() }
+            guard descriptor >= 0, !sealed, !cancelled else { throw NativeMusicAudioCacheFailure.miss }
+            if bodyComplete { return nil }
+            if !hasAcceptedInitial {
+                activeSegmentCursor = 0
+                activeSegmentEnd = nil
+                return TransferSegment(rangeStart: nil, rangeEnd: nil)
+            }
+            guard let total = expected else { return nil }
+            if !rangeRejected, let seek = pendingSeekOffset {
+                pendingSeekOffset = nil
+                if let gap = nextMissingGap(from: seek, total: total) {
+                    activeSegmentCursor = gap.start
+                    activeSegmentEnd = gap.end < total ? gap.end : nil
+                    return TransferSegment(rangeStart: gap.start, rangeEnd: gap.end < total ? gap.end - 1 : nil)
+                }
+            } else {
+                pendingSeekOffset = nil
+            }
+            guard let gap = firstMissingGap(total: total) else { return nil }
+            if rangeRejected {
+                activeSegmentCursor = 0
+                activeSegmentEnd = nil
+                return TransferSegment(rangeStart: nil, rangeEnd: nil)
+            }
+            activeSegmentCursor = gap.start
+            activeSegmentEnd = gap.end < total ? gap.end : nil
+            return TransferSegment(rangeStart: gap.start, rangeEnd: gap.end < total ? gap.end - 1 : nil)
+        }
+    }
+
+    func acceptSegment(_ response: NativeMusicAudioCacheHTTPResponse,
+                       requestedStart: Int64?) async throws -> (start: Int64, stopAt: Int64?) {
         try checkReceivingAuthorization()
-        let length = try NativeMusicAudioCacheHTTPPolicy.length(response)
-        try await reserve(length ?? NativeMusicAudioCacheHTTPPolicy.maximumBytes)
-        try accepted(length)
-        let mime = response.headers.first { $0.key.lowercased() == "content-type" }?.value
-            .split(separator: ";", maxSplits: 1).first.map(String.init) ?? "application/octet-stream"
-        lock.withLock {
-            self.mime = mime
-            byteInformation = length.map { .init(length: $0, mime: mime) }
-            cacheProgress = .init(received: 0, length: length ?? 0)
+        let info = try NativeMusicAudioCacheHTTPPolicy.contentInfo(response, requestedStart: requestedStart)
+        let isInitial = lock.withLock { !hasAcceptedInitial }
+        if isInitial {
+            try await reserve(info.total ?? NativeMusicAudioCacheHTTPPolicy.maximumBytes)
+        }
+        let placement: (start: Int64, stopAt: Int64?) = try authorization.perform {
+            lock.lock(); defer { lock.unlock() }
+            guard descriptor >= 0, !sealed, !cancelled else { throw NativeMusicAudioCacheFailure.miss }
+            if !hasAcceptedInitial {
+                hasAcceptedInitial = true
+                expected = info.total
+                mime = info.mime
+                rangeRejected = info.rangeRejected
+                activeSegmentCursor = info.start
+                activeSegmentEnd = nil
+                byteInformation = info.total.map { .init(length: $0, mime: info.mime) }
+                cacheProgress = .init(received: received, length: info.total ?? 0)
+                return (info.start, nil)
+            }
+            if let existing = expected, let total = info.total, existing != total {
+                throw NativeMusicAudioCacheFailure.miss
+            }
+            if info.rangeRejected {
+                rangeRejected = true
+                activeSegmentCursor = 0
+                activeSegmentEnd = nil
+                return (0, nil)
+            }
+            activeSegmentCursor = info.start
+            let stop = activeSegmentEnd.flatMap { end in expected.map { min(end, $0) } ?? end }
+            return (info.start, stop)
         }
         notifyChanges()
+        return placement
     }
 
     func checkReceivingAuthorization() throws {
         try playbackAuthorization.perform { try authorization.check() }
     }
 
-    private func accepted(_ length: Int64?) throws {
-        try authorization.perform {
+    func writeSegment(_ data: Data, at offset: Int64) throws -> Bool {
+        let done: Bool = try authorization.perform {
             lock.lock(); defer { lock.unlock() }
-            guard descriptor >= 0, expected == nil, !sealed, !cancelled else { throw NativeMusicAudioCacheFailure.miss }
-            expected = length
-        }
-    }
-    func write(_ data: Data) throws {
-        try authorization.perform {
-            lock.lock(); defer { lock.unlock() }
-            guard descriptor >= 0, !sealed, !bodyComplete, !cancelled,
-                  Int64(data.count) <= (expected ?? NativeMusicAudioCacheHTTPPolicy.maximumBytes) - received else {
+            guard descriptor >= 0, !sealed, !bodyComplete, !cancelled else {
                 throw NativeMusicAudioCacheFailure.miss
             }
-            try NativeMusicAudioCacheDirectory.write(data, to: descriptor)
-            received += Int64(data.count)
-            cacheProgress = .init(received: received, length: expected ?? received)
+            let limit = expected ?? NativeMusicAudioCacheHTTPPolicy.maximumBytes
+            guard offset >= 0, offset <= limit, Int64(data.count) <= limit - offset else {
+                throw NativeMusicAudioCacheFailure.miss
+            }
+            if !data.isEmpty {
+                try NativeMusicAudioCacheDirectory.pwrite(data, to: descriptor, offset: offset)
+                insertRange(start: offset, end: offset + Int64(data.count))
+                activeSegmentCursor = offset + Int64(data.count)
+                cacheProgress = .init(received: received, length: expected ?? received)
+            }
+            let reachedLimit = activeSegmentEnd.map { activeSegmentCursor >= $0 } ?? false
+            let completeNow = expected.map { firstMissingGap(total: $0) == nil } ?? false
+            return reachedLimit || completeNow
         }
         notifyChanges()
+        return done
     }
 
-    /// Called by the transport at successful HTTP EOF, never by a byte-count
-    /// heuristic. This linearizes a song switch against body completion.
-    func finishBody() throws {
+    func finishSegment(start: Int64, writtenEnd: Int64, wasFullRange: Bool) throws {
+        let outcome: (finalLength: Int64?, truncated: Bool) = lock.withLock {
+            if bodyComplete { return (nil, false) }
+            if let total = expected {
+                if firstMissingGap(total: total) == nil { return (total, false) }
+                if wasFullRange && writtenEnd < total { return (nil, true) }
+                if writtenEnd <= start { return (nil, true) }
+                return (nil, false)
+            }
+            return writtenEnd > 0 ? (writtenEnd, false) : (nil, true)
+        }
+        if outcome.truncated { throw NativeMusicAudioCacheFailure.miss }
+        if let finalLength = outcome.finalLength {
+            try finishBody(finalLength: finalLength)
+        }
+    }
+
+    func finishBodyIfComplete() throws {
+        let finalLength: Int64? = lock.withLock {
+            if bodyComplete { return nil }
+            guard let total = expected, firstMissingGap(total: total) == nil else { return nil }
+            return total
+        }
+        if let finalLength {
+            try finishBody(finalLength: finalLength)
+        } else {
+            let alreadyComplete = lock.withLock { bodyComplete }
+            guard alreadyComplete else { throw NativeMusicAudioCacheFailure.miss }
+        }
+    }
+
+    /// Called at verified EOF / full coverage, linearizing song switch against completion.
+    private func finishBody(finalLength: Int64) throws {
         // A delayed AsyncStream revocation observer cannot promote bytes to a
         // complete body after this request's selection lifetime has ended.
         try playbackAuthorization.perform {
             try authorization.perform {
                 lock.lock(); defer { lock.unlock() }
                 guard descriptor >= 0, !cancelled, !bodyComplete, !sealed,
-                      received > 0, expected.map({ $0 == received }) ?? true else { throw NativeMusicAudioCacheFailure.miss }
-                expected = received
-                cacheProgress = .init(received: received, length: received, complete: false)
-                byteInformation = .init(length: received, mime: mime)
+                      finalLength > 0,
+                      received == finalLength,
+                      firstMissingGap(total: finalLength) == nil else { throw NativeMusicAudioCacheFailure.miss }
+                expected = finalLength
+                cacheProgress = .init(received: finalLength, length: finalLength, complete: false)
+                byteInformation = .init(length: finalLength, mime: mime)
                 bodyComplete = true
             }
         }
@@ -452,7 +622,10 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         let remove = !published
         let directory = self.directory; self.directory = nil
         let task = captureTask
+        let segmentCancel = activeSegmentCancel
+        activeSegmentCancel = nil
         lock.unlock()
+        segmentCancel?()
         task?.cancel()
         notifyChanges()
         if closeNow >= 0 { Foundation.close(closeNow) }
@@ -556,16 +729,29 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     public func readAvailable(offset: Int64, count: Int) throws -> Data? {
         guard offset >= 0, count > 0, count <= 65_536 else { throw NativeMusicAudioCacheFailure.miss }
         try authorization.check()
+        var preempt: (@Sendable () -> Void)?
         let step: (fd: Int32, length: Int)? = try lock.withLock {
             if readerRetired { throw CancellationError() }
             if cancelled || descriptor < 0 { throw NativeMusicAudioCacheFailure.miss }
             guard let expected, offset <= expected else { throw NativeMusicAudioCacheFailure.miss }
             if offset == expected { return (-1, 0) }
-            guard offset < received else { return nil }
-            let length = Int(min(Int64(count), received - offset))
-            activePreads += 1
-            return (descriptor, length)
+            let available = availableLength(at: offset)
+            if available > 0 {
+                let length = Int(min(Int64(count), available))
+                activePreads += 1
+                return (descriptor, length)
+            }
+            if hasAcceptedInitial, !rangeRejected, !bodyComplete {
+                let farAhead = offset > activeSegmentCursor + Self.seekPreemptDistance
+                let behind = offset < activeSegmentCursor
+                if (farAhead || behind) && pendingSeekOffset != offset {
+                    pendingSeekOffset = offset
+                    preempt = activeSegmentCancel
+                }
+            }
+            return nil
         }
+        if let preempt { preempt() }
         guard let step else { return nil }
         if step.length == 0 { return Data() }
         var data = Data(count: step.length)
@@ -766,15 +952,15 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
         return Int64(info.st_size)
     }
 
-    static func write(_ data: Data, to fd: Int32) throws {
+    static func pwrite(_ data: Data, to fd: Int32, offset: Int64) throws {
         try data.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            var offset = 0
-            while offset < buffer.count {
-                let count = Foundation.write(fd, base.advanced(by: offset), buffer.count - offset)
+            var done = 0
+            while done < buffer.count {
+                let count = Foundation.pwrite(fd, base.advanced(by: done), buffer.count - done, off_t(offset) + off_t(done))
                 if count < 0 && errno == EINTR { continue }
                 guard count > 0 else { throw NativeMusicAudioCacheFailure.miss }
-                offset += count
+                done += count
             }
         }
     }

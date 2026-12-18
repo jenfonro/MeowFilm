@@ -298,12 +298,32 @@ public final class MusicQueueController: ObservableObject {
         try await refreshRecommendations()
     }
 
+    public var canExtendRecommendationTail: Bool {
+        guard preferences.mode == .loop else { return false }
+        if let fmPlayback, fmPlayback.continueEnabled, !fmPlayback.exhausted { return true }
+        if let similarMode, similarMode.active, similarMode.continueEnabled, !similarMode.exhausted { return true }
+        if let queueRecommendations, queueRecommendations.active, queueRecommendations.continueEnabled, !queueRecommendations.exhausted { return true }
+        return false
+    }
+
+    private func isAtRecommendationTail(_ state: MusicQueueState) -> Bool {
+        guard canExtendRecommendationTail else { return false }
+        let eligible = state.entries.filter { !state.failed.contains($0.id) }
+        if eligible.isEmpty { return true }
+        guard state.priority.first(where: { id in eligible.contains { $0.id == id } }) == nil else { return false }
+        return eligible.last?.id == state.currentID || state.entries.last?.id == state.currentID
+    }
+
     public func previewID(_ direction: MusicDirection) -> String? {
         Self.nextEntry(in: queueState, mode: preferences.mode, direction: direction, automatic: false, random: { $0.first?.id })
     }
 
     public func advance(_ direction: MusicDirection, automatic: Bool = false,
                         onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws {
+        if direction == .next, isAtRecommendationTail(queueState) {
+            _ = try await services.recommendations.advanceTailIfNeeded()
+            try await refreshRecommendations()
+        }
         let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: direction, automatic: automatic, random: { $0.randomElement()?.id })
         guard let selected else { throw MusicServiceError.notFound }
         try await change(startPlayback: true, preservingRecommendations: true, automatic: automatic, onCommitted: { value in

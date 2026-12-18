@@ -49,6 +49,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         remotePage?.request.dailyBranch == .style ? "风格推荐" : "每日推荐"
     }
     var automaticPaginationHeld = false
+    private var renderedActionsEnabled: Bool?
     struct RowActionsIdentity: Equatable {
         let page: RowActionsKey?
         let collections: [MusicCollection]
@@ -121,6 +122,12 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         table.rowHeight = 72
         table.estimatedRowHeight = 72
         table.keyboardDismissMode = .onDrag
+        table.setPageLongPressMenu { [weak self] point in
+            guard let self,
+                  let indexPath = self.table.indexPathForRow(at: point),
+                  let row = self.row(at: indexPath) else { return nil }
+            return self.trackMenu(row)
+        }
         table.register(MusicCollectionTrackCell.self, forCellReuseIdentifier: MusicCollectionTrackCell.reuseIdentifier)
         dataSource = UITableViewDiffableDataSource(tableView: table) { [weak self] view, path, id in
             guard let self, let row = self.projection[id]?.row else { return nil }
@@ -314,7 +321,11 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
     func renderState() {
         guard isViewLoaded else { return }
-        updateVisibleCells(force: true)
+        let enabled = localPage?.canAct ?? remotePage.map(canActRemotely) ?? false
+        if renderedActionsEnabled != enabled {
+            renderedActionsEnabled = enabled
+            updateVisibleCells(force: true)
+        }
         renderHeader()
         renderNavigationActions()
         switch content {
@@ -366,7 +377,8 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         case .local(let page):
             detail = page.collection.map {
                 .init(title: $0.title, owner: "我的歌单", count: $0.count > 0 ? $0.count : page.tracks.count,
-                    artwork: $0.artwork ?? page.tracks.first?.coverURL)
+                    artwork: $0.artwork ?? page.tracks.first?.coverURL,
+                    artworkIdentity: "local:\($0.id)")
             }
             search = page.searchQuery
             playTitle = page.playAllTitle
@@ -380,9 +392,12 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         case .remote(let requested, let page):
             let collection = page.collection ?? requested
             let total = page.total ?? collection?.count ?? page.tracks.count
+            let identity = (requested ?? collection).map { "remote:\($0.platform.rawValue):\($0.kind.rawValue):\($0.nativeID)" }
             detail = .init(title: collection?.title ?? recommendationTitle,
                 owner: collection.map { $0.creator.isEmpty ? $0.platform.title : $0.creator } ?? "",
-                count: total, artwork: collection?.artwork ?? page.tracks.first?.coverURL)
+                count: total,
+                artwork: requested?.artwork ?? collection?.artwork ?? page.tracks.first?.coverURL,
+                artworkIdentity: identity)
             search = remoteFilter
             let current = isCurrentRemoteCollection(page)
             playing = current && (model.playback.phase == .playing || model.playback.phase == .buffering)
@@ -543,17 +558,6 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             })
         }
         return UISwipeActionsConfiguration(actions: actions)
-    }
-
-    public func tableView(
-        _ tableView: UITableView,
-        contextMenuConfigurationForRowAt indexPath: IndexPath,
-        point: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        guard let row = row(at: indexPath) else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            self?.trackMenu(row)
-        }
     }
 
     public func tableView(

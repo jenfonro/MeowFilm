@@ -14,6 +14,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     struct EpisodeMenuState: Equatable {
         let listVisible: Bool
         let showsDirectory: Bool
+        let season: Int?
     }
 
     public var onPresentPlayback: (() -> Void)?
@@ -36,6 +37,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private var heroCandidates: [URL] = []
     private var displayedHeroURLs: [URL] = []
     private var currentHeroURL: URL?
+    private var heroDisplayIdentity: String { "\(originalDetail.item.sourceID):\(originalDetail.item.id):hero" }
+    private var logoDisplayIdentity: String { "\(originalDetail.item.sourceID):\(originalDetail.item.id):logo" }
     private var usesLightChrome = false
     private let poster: ArtworkView
     private let logo: ArtworkView
@@ -58,12 +61,15 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     let episodeState = UILabel()
     let playbackState = UILabel()
     let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private var statusContainer = UIView()
     private let sourceRow = UIStackView()
+    private var sourceContainer = UIView()
+    private var seasonTitle = UIView()
+    private var noSources: Bool { model?.presentation?.noSources == true || model?.snapshot?.noSources == true }
     var displayedSnapshot: FilmPlaybackSnapshot?
     var displayedPreviewState: (preview: Bool, canToggle: Bool)?
     var displayedCanRetryMedia: Bool?
     var displayedEpisodeMenuState: EpisodeMenuState?
-    var renderedEmptySourceMenus = false
     private var playbackActivationRequested = false
     private let presentationOwner = UUID()
     private var summaryExpanded = false
@@ -90,12 +96,12 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             (self?.navigationController as? PageNavigationController)?.requestBack()
         }
     lazy var more: PageHeaderButton = {
-        let button = PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", menu: nil)
+        let button = PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多")
         button.isEnabled = false
         return button
     }()
     lazy var episodeMore = PageHeaderButton(image: UIImage(systemName: "ellipsis")!,
-        accessibilityLabel: "选集视图", menu: nil)
+        accessibilityLabel: "选集视图")
 
     public init(detail: FilmDetail, library: FilmLibrary, images: ArtworkImages,
                 themeProvider: any PageThemeProviding, model: FilmPlaybackModel? = nil) {
@@ -153,12 +159,6 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         view.addSubview(heroClip)
         heroScrim.accessibilityIdentifier = "film.detail.scrim"
         view.addSubview(heroScrim)
-        for url in [detail.backdropURL, detail.item.largePosterURL, detail.item.posterURL]
-            .compactMap({ $0 }) where !heroCandidates.contains(url) {
-            heroCandidates.append(url)
-        }
-        displayedHeroURLs = heroCandidates
-        loadNextHeroCandidate()
         scroll.accessibilityIdentifier = "film.detail.scroll"
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.alwaysBounceVertical = true
@@ -195,7 +195,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
             observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
             observeDistinct(model.$observationError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.presentPlaybackError() }
-            observeDistinct(model.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.presentPlaybackError() }
+            observeDistinct(model.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
             observeDistinct(model.$mediaStopError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.presentPlaybackError() }
             observeDistinct(model.$sessionReleaseError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.presentPlaybackError() }
             renderPlayback()
@@ -229,8 +229,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     }
 
     private func resumeVisibleArtworks() {
-        if let url = currentHeroURL { poster.load(url) }
-        if let url = detail.logoURL { logo.load(url) }
+        if let url = currentHeroURL { poster.load(url, displayIdentity: heroDisplayIdentity) }
+        if let url = detail.logoURL { logo.load(url, displayIdentity: logoDisplayIdentity) }
         episodeCollection.resumeVisibleArtworks()
         castRail.resumeVisibleArtworks()
         similarRail.resumeVisibleArtworks()
@@ -255,21 +255,12 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         logo.accessibilityIdentifier = "film.detail.logo"
         logo.backgroundColor = .clear
         logo.layer.cornerRadius = 0
-        logo.isHidden = detail.logoURL == nil
         logoHeight = logo.heightAnchor.constraint(equalToConstant: 72)
         logoHeight.isActive = true
         logoContainer = inset(logo, horizontal: 56)
         logoContainer.isHidden = true
         content.insertArrangedSubview(logoContainer, at: 1)
-        logo.onImage = { [weak self] _, _ in
-            self?.titleContainer.isHidden = true
-            self?.logoContainer.isHidden = false
-        }
-        logo.onFailure = { [weak self] _ in
-            self?.titleContainer.isHidden = false
-            self?.logoContainer.isHidden = true
-        }
-        if let url = detail.logoURL { logo.load(url) }
+        logo.onImage = { [weak self] _, _ in self?.setLogoVisible(true) }
         metadata.font = .systemFont(ofSize: 15)
         metadata.numberOfLines = 2
         metadata.textAlignment = .center
@@ -310,8 +301,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         playbackState.accessibilityIdentifier = "film.detail.playback-state"
         let status = UIStackView(arrangedSubviews: [loadingIndicator, playbackState])
         status.alignment = .center; status.spacing = 8
-        let statusContainer = inset(status, horizontal: 24)
-        statusContainer.isHidden = model == nil
+        statusContainer = inset(status, horizontal: 24)
+        statusContainer.isHidden = true
         content.addArrangedSubview(statusContainer)
         content.setCustomSpacing(12, after: statusContainer)
         favorite.titleLabel?.font = .systemFont(ofSize: 12)
@@ -368,11 +359,11 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         seasonButton.titleLabel?.font = .systemFont(ofSize: 21)
         seasonButton.accessibilityIdentifier = "film.detail.season"
         seasonButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        seasonButton.showsMenuAsPrimaryAction = true
         episodeMore.accessibilityIdentifier = "film.detail.episodes-more"
         let seasonRow = UIStackView(arrangedSubviews: [seasonButton, episodeMore])
         seasonRow.alignment = .center; seasonRow.spacing = 8
-        let seasonTitle = inset(seasonRow)
+        seasonTitle = inset(seasonRow)
+        seasonTitle.isHidden = true
         content.addArrangedSubview(seasonTitle)
         content.setCustomSpacing(6, after: seasonTitle)
         content.addArrangedSubview(episodeCollection)
@@ -416,9 +407,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         episodeStateContainer.isHidden = model == nil
         content.addArrangedSubview(episodeStateContainer)
         content.setCustomSpacing(26, after: episodeStateContainer)
-        renderRuntimeEpisodes()
-        updateEpisodeAvailability()
-        renderEpisodeMenu()
+        episodeCollection.isHidden = true
         castHeadingContainer = addHeading("演职人员")
         content.addArrangedSubview(castRail)
         content.setCustomSpacing(26, after: castRail)
@@ -440,7 +429,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
 
     private func configureSources() {
         sourceRow.axis = .horizontal; sourceRow.spacing = 8; sourceRow.distribution = .fillEqually
-        sourceRow.isHidden = model == nil
+        sourceRow.isHidden = true
         for (button, title, id) in [(sourceButton, "站点源", "source"), (lineButton, "线路", "line")] {
             button.setTitle(title, for: .normal)
             button.accessibilityLabel = title
@@ -450,10 +439,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             sourceRow.addArrangedSubview(button)
         }
-        sourceButton.showsMenuAsPrimaryAction = true; lineButton.showsMenuAsPrimaryAction = true
-        renderSourceMenus(nil)
-        let sourceContainer = inset(sourceRow)
-        sourceContainer.isHidden = model == nil
+        sourceContainer = inset(sourceRow)
+        sourceContainer.isHidden = true
         content.addArrangedSubview(sourceContainer)
         content.setCustomSpacing(8, after: sourceContainer)
     }
@@ -473,23 +460,28 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         summary.text = detail.summary.isEmpty ? "暂无简介" : detail.summary
         summary.textColor = UIColor(detail.summary.isEmpty ? theme.muted : theme.ink)
         summaryButton.isHidden = detail.summary.isEmpty
+        loadHeroCandidates()
+        logo.load(detail.logoURL, displayIdentity: logoDisplayIdentity)
+        if detail.logoURL == nil { setLogoVisible(false) }
+    }
+
+    private func setLogoVisible(_ visible: Bool) {
+        guard logoContainer.isHidden == visible else { return }
+        titleContainer.isHidden = visible
+        logoContainer.isHidden = !visible
+    }
+
+    private func loadHeroCandidates() {
         var candidates: [URL] = []
         for url in [detail.backdropURL, detail.item.largePosterURL, detail.item.posterURL]
-            .compactMap({ $0 }) where !candidates.contains(url) { candidates.append(url) }
-        if candidates != displayedHeroURLs {
-            displayedHeroURLs = candidates
-            heroCandidates = candidates
-            if candidates.isEmpty {
-                currentHeroURL = nil
-                poster.load(nil)
-            } else {
-                loadNextHeroCandidate()
-            }
+            .compactMap({ $0 }) where !candidates.contains(url) {
+            candidates.append(url)
         }
-        logo.isHidden = detail.logoURL == nil
-        logo.load(detail.logoURL)
-        titleContainer.isHidden = logo.image != nil
-        logoContainer.isHidden = logo.image == nil
+        guard candidates != displayedHeroURLs else { return }
+        displayedHeroURLs = candidates
+        heroCandidates = candidates
+        currentHeroURL = nil
+        loadNextHeroCandidate()
     }
 
     func renderRelated() {
@@ -506,10 +498,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     }
 
     private func loadNextHeroCandidate() {
-        guard !heroCandidates.isEmpty else { return }
+        guard !heroCandidates.isEmpty else {
+            currentHeroURL = nil
+            poster.load(nil, displayIdentity: heroDisplayIdentity)
+            return
+        }
         let next = heroCandidates.removeFirst()
         currentHeroURL = next
-        poster.load(next)
+        poster.load(next, displayIdentity: heroDisplayIdentity)
     }
 
     private func renderFavorite() {
@@ -678,24 +674,29 @@ extension FilmDetailViewController {
     func renderPlayback() {
         guard isViewLoaded, let model else { return }
         DebugUIMetrics.shared.increment("film.detail.renderPlayback")
+        let initialLoading = model.presentation == nil && model.opening
+        let playTitle = noSources ? "暂无可用视频源" : initialLoading ? "加载中" : "播放"
+        play.isEnabled = model.presentation != nil && !noSources && model.canStartPlayback
+        play.configuration?.title = playTitle
+        play.accessibilityLabel = playTitle
+
+        let showStatus = !noSources && !initialLoading && !model.isAutoPreparedPaused
+        let statusText = showStatus ? model.detailStatusTitle : nil
+        let busy = showStatus && (model.opening || model.playbackStatus.busy)
+        playbackState.text = statusText == playTitle ? nil : statusText
+        statusContainer.isHidden = playbackState.text == nil && !busy
+        if busy { loadingIndicator.startAnimating() } else { loadingIndicator.stopAnimating() }
+        presentPlaybackError()
+
         guard let snapshot = model.presentation else {
-            if !renderedEmptySourceMenus { renderSourceMenus(nil) }
-            play.isEnabled = false
-            play.configuration?.title = model.opening ? "准备中" : "播放"
-            playbackState.text = model.opening ? "加载中" : nil
-            if model.opening { loadingIndicator.startAnimating() } else { loadingIndicator.stopAnimating() }
-            showEpisodeState(model.opening ? "加载中" : nil)
-            presentPlaybackError()
+            displayedSnapshot = nil
+            renderSourceMenus(nil)
+            renderRuntimeEpisodes()
+            updateEpisodeAvailability()
+            renderEpisodeMenu()
+            renderPreviewMenu(nil)
             return
         }
-        renderedEmptySourceMenus = false
-        play.isEnabled = !snapshot.noSources && model.canStartPlayback
-        play.configuration?.title = snapshot.noSources ? "暂无可用视频源" : "播放"
-        play.accessibilityLabel = snapshot.noSources ? "播放，暂无可用视频源" : "播放"
-        let busy = model.opening || model.playbackStatus.busy
-        if busy { loadingIndicator.startAnimating() } else { loadingIndicator.stopAnimating() }
-        playbackState.text = model.playbackStatus == .failed ? nil : model.playbackStatus.title
-
         let metadataChanged = displayedSnapshot == nil || displayedSnapshot?.work != snapshot.work
         if metadataChanged {
             let next = FilmPlaybackPresentation.detail(snapshot, original: originalDetail)
@@ -704,143 +705,158 @@ extension FilmDetailViewController {
             if relatedChanged { renderRelated() }
         }
 
-        let sourceMenuChanged = displayedSnapshot?.noSources != snapshot.noSources ||
-            displayedSnapshot?.sourceMenu != snapshot.sourceMenu || displayedSnapshot?.lineMenu != snapshot.lineMenu ||
-            displayedCanRetryMedia != model.canRetryMedia
+        let visibilityChanged = sourceRow.isHidden != noSources
+        let sourceMenuChanged = visibilityChanged || displayedSnapshot?.sourceMenu != snapshot.sourceMenu ||
+            displayedSnapshot?.lineMenu != snapshot.lineMenu || displayedCanRetryMedia != model.canRetryMedia
         if sourceMenuChanged {
-            renderSourceMenus(snapshot)
+            renderSourceMenus(noSources ? nil : snapshot)
             displayedCanRetryMedia = model.canRetryMedia
         }
 
-        let directoryChanged = displayedSnapshot?.noSources != snapshot.noSources ||
-            displayedSnapshot?.directory != snapshot.directory || displayedSnapshot?.sourceMenu != snapshot.sourceMenu
-        if directoryChanged {
-            renderRuntimeEpisodes()
-        }
+        let directoryChanged = visibilityChanged || displayedSnapshot?.directory != snapshot.directory ||
+            displayedSnapshot?.sourceMenu != snapshot.sourceMenu || displayedSnapshot?.work.kind != snapshot.work.kind
+        if directoryChanged { renderRuntimeEpisodes() }
         updateEpisodeAvailability()
-
-        let previewState = (preview: snapshot.directory.previewEpisodes, canToggle: snapshot.directory.canTogglePreview)
-        if displayedPreviewState == nil || displayedPreviewState! != previewState {
-            displayedPreviewState = previewState
-            let enabled = snapshot.directory.canTogglePreview || snapshot.directory.previewEpisodes
-            more.isEnabled = enabled
-            more.menu = enabled ? UIMenu(children: [
-                UIAction(title: "点映", identifier: .init("film.detail.preview"),
-                         state: snapshot.directory.previewEpisodes ? .on : .off) { [weak model] _ in
-                    guard let model, let current = model.presentation else { return }
-                    model.command("preview", parameters: ["enabled": .bool(!current.directory.previewEpisodes)])
-                }
-            ]) : nil
-        }
-
+        renderPreviewMenu(noSources ? nil : snapshot)
         renderEpisodeMenu()
         seasonButton.setTitleColor(UIColor(seasonButton.isUserInteractionEnabled ? theme.accent : theme.ink), for: .normal)
         displayedSnapshot = snapshot
-        presentPlaybackError()
+    }
+
+    private func renderPreviewMenu(_ snapshot: FilmPlaybackSnapshot?) {
+        let previewState = (preview: snapshot?.directory.previewEpisodes == true, canToggle: snapshot?.directory.canTogglePreview == true)
+        if let displayedPreviewState, displayedPreviewState == previewState { return }
+        displayedPreviewState = previewState
+        more.isEnabled = previewState.canToggle || previewState.preview
+        guard more.isEnabled else {
+            more.setPageMenu(nil)
+            return
+        }
+        more.setPageMenu(PageMenu(items: [
+            PageMenuItem(title: "点映", isSelected: previewState.preview, accessibilityIdentifier: "film.detail.preview") { [weak model] in
+                guard let model, let current = model.presentation else { return }
+                model.command("preview", parameters: ["enabled": .bool(!current.directory.previewEpisodes)])
+            }
+        ]))
     }
 
     func updateEpisodeAvailability() {
-        let available = model.map { $0.canSelectFromPresentation && !$0.directoryHasNoVideoSource } ?? false
-        episodeCollection.updateAvailability(available)
+        episodeCollection.updateAvailability(!noSources && model?.canSelectFromPresentation == true)
     }
 
-    func renderSourceMenus(_ snapshot: FilmPlaybackSnapshot?) {
+    private func renderSourceMenus(_ snapshot: FilmPlaybackSnapshot?) {
+        sourceRow.isHidden = snapshot == nil
+        sourceContainer.isHidden = sourceRow.isHidden
         guard let snapshot else {
-            renderedEmptySourceMenus = true
-            displayedCanRetryMedia = nil
-            sourceButton.setTitle("加载中...", for: .normal)
-            sourceButton.accessibilityValue = "加载中..."
-            sourceButton.isEnabled = false
-            sourceButton.menu = nil
-            lineButton.isHidden = true
-            lineButton.menu = nil
+            sourceButton.setPageMenu(nil)
+            lineButton.setPageMenu(nil)
             return
         }
 
-        if snapshot.noSources {
-            sourceButton.setTitle("暂无可用视频源", for: .normal)
-            sourceButton.accessibilityValue = "暂无可用视频源"
-            sourceButton.isEnabled = false
-            sourceButton.menu = nil
-            lineButton.isHidden = true
-            lineButton.menu = nil
-            return
-        }
-
-        var actions: [UIMenuElement] = selectionActions(snapshot.sourceMenu.options, selectedID: snapshot.sourceMenu.selectedID) { [weak model] option in
+        let source = snapshot.sourceMenu
+        let selectionItems = selectionActions(source.options, selectedID: source.selectedID, identifier: "source") { [weak model] option in
             model?.command("browse.source", parameters: ["sourceId": .string(option.id)])
         }
-        if snapshot.sourceMenu.canLoadMore || snapshot.sourceMenu.loadingMore {
-            actions.append(UIAction(
-                title: snapshot.sourceMenu.loadingMore ? "正在搜索站点源…" : "加载更多",
-                attributes: snapshot.sourceMenu.loadingMore ? .disabled : []
-            ) { [weak model] _ in
+        var sourceSections = [PageMenuSection(items: selectionItems)]
+        if source.canLoadMore || source.loadingMore {
+            sourceSections.append(PageMenuSection(items: [PageMenuItem(title: source.loadingMore ? "正在搜索站点源…" : "加载更多",
+                                        isEnabled: !source.loadingMore, accessibilityIdentifier: "film.detail.search-more") { [weak model] in
                 model?.command("search.more")
-            })
+            }]))
         }
-        actions.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: "刷新目录", identifier: .init("film.detail.refresh")) { [weak model] _ in
+        sourceSections.append(PageMenuSection(items: [
+            PageMenuItem(title: "刷新目录", accessibilityIdentifier: "film.detail.refresh") { [weak model] in
                 model?.command("browse.refresh")
             },
-            UIAction(title: "重试地址", identifier: .init("film.detail.retry-media"),
-                     attributes: model?.canRetryMedia == true ? [] : .disabled) { [weak model] _ in
+            PageMenuItem(title: "重试地址", isEnabled: model?.canRetryMedia == true,
+                         accessibilityIdentifier: "film.detail.retry-media") { [weak model] in
                 model?.command("media.retry")
             }
         ]))
-        applySelectionMenu(sourceButton, title: "来源", options: snapshot.sourceMenu.options,
-            selectedID: snapshot.sourceMenu.selectedID, placeholder: snapshot.sourceMenu.placeholder,
-            enabled: !snapshot.sourceMenu.disabled, actions: actions)
-        lineButton.isHidden = !snapshot.lineMenu.visible
-        if snapshot.lineMenu.visible {
-            applySelectionMenu(lineButton, title: "线路", options: snapshot.lineMenu.options,
-                selectedID: snapshot.lineMenu.selectedID, placeholder: snapshot.lineMenu.options.first?.label ?? "线路",
-                enabled: !snapshot.lineMenu.options.isEmpty,
-                actions: selectionActions(snapshot.lineMenu.options, selectedID: snapshot.lineMenu.selectedID) { [weak model] option in
-                    model?.command("browse.line", parameters: ["lineId": .string(option.id)])
-                })
-        } else { lineButton.menu = nil }
+        let sourceTitle = source.options.first(where: { $0.id == source.selectedID })?.displayTitle ?? source.placeholder
+        sourceButton.setTitle(sourceTitle, for: .normal)
+        sourceButton.accessibilityValue = sourceTitle
+        sourceButton.isEnabled = !source.disabled
+        sourceButton.setPageMenu(source.disabled ? nil : PageMenu(title: "来源", sections: sourceSections))
+
+        let line = snapshot.lineMenu
+        lineButton.isHidden = !line.visible
+        lineButton.isEnabled = line.visible && !line.options.isEmpty
+        guard line.visible else {
+            lineButton.setPageMenu(nil)
+            return
+        }
+        let lineTitle = line.options.first(where: { $0.id == line.selectedID })?.displayTitle ?? line.options.first?.label ?? "线路"
+        lineButton.setTitle(lineTitle, for: .normal)
+        lineButton.accessibilityValue = lineTitle
+        let lines = selectionActions(line.options, selectedID: line.selectedID, identifier: "line") { [weak model] option in
+            model?.command("browse.line", parameters: ["lineId": .string(option.id)])
+        }
+        lineButton.setPageMenu(lineButton.isEnabled ? PageMenu(title: "线路", items: lines) : nil)
     }
 
-    private func selectionActions(_ options: [FilmSelectionOption], selectedID: String?,
-                                  select: @escaping (FilmSelectionOption) -> Void) -> [UIMenuElement] {
-        options.map { option in UIAction(title: option.displayTitle, state: option.id == selectedID ? .on : .off) { _ in select(option) } }
-    }
-
-    private func applySelectionMenu(_ button: UIButton, title: String, options: [FilmSelectionOption],
-                                    selectedID: String?, placeholder: String, enabled: Bool,
-                                    actions: [UIMenuElement]) {
-        let label = options.first(where: { $0.id == selectedID })?.displayTitle ?? placeholder
-        button.setTitle(label, for: .normal); button.accessibilityValue = label
-        button.isEnabled = enabled; button.menu = actions.isEmpty ? nil : UIMenu(title: title, children: actions)
+    private func selectionActions(_ options: [FilmSelectionOption], selectedID: String?, identifier: String,
+                                  select: @escaping @MainActor (FilmSelectionOption) -> Void) -> [PageMenuItem] {
+        options.map { option in
+            PageMenuItem(title: option.displayTitle, isSelected: option.id == selectedID,
+                         accessibilityIdentifier: "film.detail.\(identifier).\(option.id)") { select(option) }
+        }
     }
 
     func renderRuntimeEpisodes() {
-        guard let snapshot = model?.presentation else { return }
+        guard !noSources, let snapshot = model?.presentation else {
+            seasonTitle.isHidden = true
+            seasonButton.setPageMenu(nil)
+            if !noSources, model?.opening == true, !episodeCollection.currentItems.isEmpty {
+                episodeCollection.isHidden = false
+                episodeStateContainer.isHidden = true
+                episodesMoreContainer.isHidden = true
+            } else {
+                showEpisodeState(!noSources && model?.opening == true ? "加载中" : nil)
+            }
+            return
+        }
+        if snapshot.work.kind == .movie && snapshot.directory.items.isEmpty && !snapshot.directory.loading {
+            seasonTitle.isHidden = true
+            seasonButton.setPageMenu(nil)
+            displayedEpisodeMenuState = nil
+            episodeMore.setPageMenu(nil)
+            showEpisodeState(nil)
+            return
+        }
+        seasonTitle.isHidden = false
         let seasons = snapshot.directory.seasons
         let selectedSeason = snapshot.directory.selectedSeason
-        let currentSeasonLabel = seasons.first(where: { $0.season == selectedSeason })?.label
-        let baseTitle = currentSeasonLabel ??
+        let currentSeason = seasons.first(where: { $0.season == selectedSeason })
+        let baseTitle = currentSeason?.label ??
             (snapshot.directory.mode == "movies" ? "正片" : snapshot.directory.mode == "files" ? "文件" : "集数")
         let selectable = seasons.count > 1
         seasonButton.setTitle(baseTitle + (selectable ? "  ﹀" : ""), for: .normal)
         seasonButton.isUserInteractionEnabled = selectable
         seasonButton.accessibilityTraits = selectable ? [.header, .button] : .header
-        applySelectionMenu(seasonButton, title: "选择季度", options: seasons,
-            selectedID: seasons.first(where: { $0.season == selectedSeason })?.id,
-            placeholder: baseTitle, enabled: true,
-            actions: selectable ? selectionActions(seasons, selectedID: seasons.first(where: { $0.season == selectedSeason })?.id) { [weak model] option in
+        if selectable {
+            let choices = selectionActions(seasons, selectedID: currentSeason?.id, identifier: "season") { [weak model] option in
                 if let season = option.season { model?.command("browse.season", parameters: ["season": .number(Double(season))]) }
-            } : [])
-        seasonButton.setTitle(baseTitle + (selectable ? "  ﹀" : ""), for: .normal)
-
-        if snapshot.directory.loading && snapshot.directory.items.isEmpty {
-            episodesMoreContainer.isHidden = true
-            showEpisodeState("加载中")
-            return
+            }
+            seasonButton.setPageMenu(PageMenu(title: "选择季度", items: choices))
+        } else {
+            seasonButton.setPageMenu(nil)
         }
-        if snapshot.directory.error != nil && snapshot.directory.items.isEmpty {
-            episodesMoreContainer.isHidden = true
-            showEpisodeState(nil)
+
+        if snapshot.directory.items.isEmpty {
+            if snapshot.directory.loading {
+                showEpisodeState("加载中")
+            } else if snapshot.directory.error != nil {
+                showEpisodeState(nil)
+            } else {
+                showEpisodeState("暂无集数")
+                let canSearchMore = snapshot.sourceMenu.options.isEmpty && (snapshot.sourceMenu.canLoadMore || snapshot.sourceMenu.loadingMore)
+                searchButton.isHidden = !canSearchMore
+                if canSearchMore {
+                    searchButton.configuration?.title = snapshot.sourceMenu.loadingMore ? "搜索中..." : "加载更多"
+                    searchButton.isEnabled = !snapshot.sourceMenu.loadingMore
+                }
+            }
             return
         }
 
@@ -854,7 +870,7 @@ extension FilmDetailViewController {
             episodeListVisible = episodeLayouts[key] ?? false
         }
 
-        let available = model.map { $0.canSelectFromPresentation && !$0.directoryHasNoVideoSource } ?? false
+        let available = model?.canSelectFromPresentation == true
         let fallbackArt = detail.item.posterURL ?? detail.item.largePosterURL
         var items: [FilmEpisodeListItem] = []
         items.reserveCapacity(snapshot.directory.items.count)
@@ -881,25 +897,8 @@ extension FilmDetailViewController {
             ))
         }
 
-        if items.isEmpty {
-            episodesMoreContainer.isHidden = true
-            if snapshot.noSources {
-                showEpisodeState("暂无可用视频源")
-                searchButton.isHidden = true
-            } else {
-                showEpisodeState("暂无集数")
-                let canSearchMore = snapshot.sourceMenu.options.isEmpty && (snapshot.sourceMenu.canLoadMore || snapshot.sourceMenu.loadingMore)
-                searchButton.isHidden = !canSearchMore
-                if canSearchMore {
-                    searchButton.configuration?.title = snapshot.sourceMenu.loadingMore ? "搜索中..." : "加载更多"
-                    searchButton.isEnabled = !snapshot.sourceMenu.loadingMore
-                }
-            }
-            return
-        }
-
         applyEpisodeItems(items, directory: key)
-        let showMoreEpisodes = !snapshot.noSources && (snapshot.directory.canLoadMore || snapshot.directory.loadingMore)
+        let showMoreEpisodes = snapshot.directory.canLoadMore || snapshot.directory.loadingMore
         episodesMoreContainer.isHidden = !showMoreEpisodes
         if showMoreEpisodes {
             episodesMoreButton.configuration?.title = snapshot.directory.loadingMore ? "加载中..." : "加载更多"
@@ -941,6 +940,11 @@ extension FilmDetailViewController {
     }
 
     func renderEpisodeMenu() {
+        guard !seasonTitle.isHidden else {
+            displayedEpisodeMenuState = nil
+            episodeMore.setPageMenu(nil)
+            return
+        }
         let showsDirectory: Bool
         if let snapshot = model?.presentation, snapshot.directory.error == nil,
            snapshot.sourceMenu.selectedID != nil, !snapshot.directory.rawItems.isEmpty {
@@ -948,25 +952,26 @@ extension FilmDetailViewController {
         } else {
             showsDirectory = false
         }
-        let nextState = EpisodeMenuState(listVisible: episodeListVisible, showsDirectory: showsDirectory)
+        let nextState = EpisodeMenuState(listVisible: episodeListVisible, showsDirectory: showsDirectory,
+                                         season: model?.presentation?.directory.selectedSeason)
         guard displayedEpisodeMenuState != nextState else { return }
         displayedEpisodeMenuState = nextState
-        var actions: [UIMenuElement] = [
-            UIAction(title: "卡片视图", identifier: .init("film.detail.cards"),
-                     state: episodeListVisible ? .off : .on) { [weak self] _ in
+        var actions = [
+            PageMenuItem(title: "卡片视图", isSelected: !episodeListVisible,
+                         accessibilityIdentifier: "film.detail.cards") { [weak self] in
                 self?.episodeListVisible = false; self?.renderRuntimeEpisodes(); self?.updateEpisodeAvailability(); self?.renderEpisodeMenu()
             },
-            UIAction(title: "列表视图", identifier: .init("film.detail.list"),
-                     state: episodeListVisible ? .on : .off) { [weak self] _ in
+            PageMenuItem(title: "列表视图", isSelected: episodeListVisible,
+                         accessibilityIdentifier: "film.detail.list") { [weak self] in
                 self?.episodeListVisible = true; self?.renderRuntimeEpisodes(); self?.updateEpisodeAvailability(); self?.renderEpisodeMenu()
             },
         ]
         if showsDirectory {
-            actions.append(UIAction(title: "查看原始列表", identifier: .init("film.detail.directory")) { [weak self] _ in
+            actions.append(PageMenuItem(title: "查看原始列表", accessibilityIdentifier: "film.detail.directory") { [weak self] in
                 self?.showDirectory()
             })
         }
-        episodeMore.menu = UIMenu(children: actions)
+        episodeMore.setPageMenu(PageMenu(items: actions))
     }
 
     func showEpisodeState(_ text: String?) {
@@ -987,38 +992,14 @@ extension FilmDetailViewController {
     }
 
     func presentPlaybackError() {
-        let active = model?.executionStage == nil ? nil : model?.snapshot
-        let suppress = { (err: FilmPlaybackError?) -> FilmPlaybackError? in
-            guard let err else { return nil }
-            if err.code == "NO_VIDEO_SOURCES" { return nil }
-            if err.code == "NOT_CONFIGURED", active?.noSources == true { return nil }
-            return err
-        }
-        let reported = suppress(active?.reportError.map { FilmPlaybackError(code: $0) })
-        let browsing = suppress(active?.directory.error.map { FilmPlaybackError(code: $0) })
-        let session = suppress(active?.error.map { FilmPlaybackError(code: $0) })
-        let actionErr = suppress(model?.actionError)
-
-        guard let model,
-              let error = actionErr ?? model.observationError ?? reported ?? browsing ?? session else {
+        guard let model, let notice = model.currentErrorNotice else {
             clearErrorSource("playback")
             return
         }
-        let token = AnyHashable(String(describing: error))
-        if actionErr == nil, model.observationError != nil {
-            syncErrorSource("playback", message: error.localizedDescription, token: token)
-        } else if model.presentation == nil {
-            syncErrorSource("playback", message: error.localizedDescription, token: token)
-        } else if model.restoringRead {
-            syncErrorSource("playback", message: error.localizedDescription, token: token)
-        } else if actionErr == nil, model.observationError == nil, reported == nil, browsing != nil {
-            syncErrorSource("playback", message: error.localizedDescription, token: token)
-        } else {
-            syncErrorSource("playback", message: error.localizedDescription, token: token, acknowledged: { [weak self, weak model] in
-                self?.clearErrorSource("playback")
-                model?.acknowledgeError()
-            })
-        }
+        syncErrorSource("playback", message: notice.message, token: AnyHashable(notice.token), acknowledged: { [weak self, weak model] in
+            self?.clearErrorSource("playback")
+            model?.acknowledgeError(token: notice.token)
+        })
     }
 }
 #endif

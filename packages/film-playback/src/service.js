@@ -97,7 +97,7 @@ export function createPlaybackService({
   }
 
   function selectionError(session, fallback) {
-    return session.playback.feedbackFailure?.code ?? session.playback.selectionError ?? fallback;
+    return session.playback.feedbackFailure?.code ?? session.playback.selectionError ?? session.playback.error ?? fallback;
   }
 
   const runtime = Object.freeze({

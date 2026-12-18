@@ -38,11 +38,15 @@ public final class MusicPlatformCatalog: Sendable {
             nextPage: Self.count(value[music: "continuation"][music: "page"]))
     }
     public func browse(_ destination: MusicPublicBrowseDestination, platform: MusicPlatformID,
-                       continuation cursor: MusicBrowseCursor? = nil) async throws -> MusicPublicBrowsePage {
+                       continuation cursor: MusicBrowseCursor? = nil, refresh: Bool = false) async throws -> MusicPublicBrowsePage {
         let continuation = try cursor?.runtimeValue() ?? .null
         let operation: String, params: RuntimeObject
         switch destination {
-        case .home, .featured: operation = "home"; params = ["featured": .bool(destination == .featured), "continuation": continuation]
+        case .home, .featured:
+            operation = "home"
+            var next: RuntimeObject = ["featured": .bool(destination == .featured), "continuation": continuation]
+            if refresh { next["refresh"] = .bool(true) }
+            params = next
         case .channels: operation = "channels"; params = [:]
         case .channel(let channel, let tag):
             switch channel.kind {

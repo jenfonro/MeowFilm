@@ -110,7 +110,9 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
         bound.accountRequired = () => { if (!nextAccount) fail('AUTH_REQUIRED'); return nextAccount; };
         bound.wy = async (path, data, weapi = false, options = {}) => {
           assertCurrent();
-          const client = clients.get('wy');
+          const client = (!nextAccount && !clients.get('wy').cookies.MUSIC_A)
+            ? await clients.prepare('wy', signal) : clients.get('wy');
+          assertCurrent();
           const recipe = wyRequest(path, data, client, nextAccount, weapi, options.token, options.vip);
           const reply = await transport({ ...recipe, signal, dispatched: options.dispatched, json: !options.vip });
           assertCurrent();
@@ -137,7 +139,10 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
         };
         bound.xeapi = async (path, data, options = {}) => {
           assertCurrent();
-          const value = await xeapi.request(path, data, { transport, client: clients.get('wy'), account: nextAccount, signal,
+          const client = (!nextAccount && !clients.get('wy').cookies.MUSIC_A)
+            ? await clients.prepare('wy', signal) : clients.get('wy');
+          assertCurrent();
+          const value = await xeapi.request(path, data, { transport, client, account: nextAccount, signal,
             ...options,
             dispatched: options.dispatched ? () => { c.dispatched(); options.dispatched(); } : undefined });
           assertCurrent(); return wySuccess(value, options);
@@ -150,7 +155,10 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       async read(recipe) { assertCurrent(); const result = await transport({ ...recipe, signal }); assertCurrent(); return result.value; },
       async xeapi(path, data, options = {}) {
         assertCurrent();
-        const value = await xeapi.request(path, data, { transport, client: clients.get('wy'), account: c.account, signal,
+        const client = (!c.account && !clients.get('wy').cookies.MUSIC_A)
+          ? await clients.prepare('wy', signal) : clients.get('wy');
+        assertCurrent();
+        const value = await xeapi.request(path, data, { transport, client, account: c.account, signal,
           ...options, dispatched: options.dispatched ? () => { c.dispatched(); options.dispatched(); } : undefined });
         assertCurrent(); return wySuccess(value, options);
       },
@@ -161,7 +169,9 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       },
       async wy(path, data, weapi = false, options = {}) {
         assertCurrent();
-        const client = clients.get('wy');
+        const client = (!c.account && !clients.get('wy').cookies.MUSIC_A)
+          ? await clients.prepare('wy', signal) : clients.get('wy');
+        assertCurrent();
         const recipe = wyRequest(path, data, client, c.account, weapi, options.token, options.vip);
         assertCurrent();
         const reply = await transport({ ...recipe,

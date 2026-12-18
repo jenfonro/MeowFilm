@@ -20,6 +20,7 @@ public final class WindowGradientView: UIView {
     private var observation: AnyCancellable?
     private var appliedTheme: PageTheme?
     private var themeNeedsUpdate = false
+    private var hasRenderedInWindow = false
 
     public init(themeProvider: any PageThemeProviding) {
         self.themeProvider = themeProvider
@@ -53,7 +54,15 @@ public final class WindowGradientView: UIView {
         setNeedsLayout()
         if themeNeedsUpdate || appliedTheme != theme {
             applyThemeIfNeeded(force: true)
+        } else {
+            updateLocations()
         }
+    }
+
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        updateLocations()
+        setNeedsLayout()
     }
 
     public override func layoutSubviews() {
@@ -61,14 +70,30 @@ public final class WindowGradientView: UIView {
         // The gradient is horizontally constant. Project only its window Y
         // coordinates and fill the surface width: an offscreen native pop or
         // pager must not clip away the canvas while moving horizontally.
-        // Vertical player morphs counter-move through the same UIView animator.
+        // Vertical player morphs counter-move through the same UIView animator,
+        // while initial layout and size changes snap without animation so the
+        // canvas and CAGradientLayer never split across the header band.
         let projected = window.map { convert($0.bounds, from: $0) } ?? bounds
-        canvas.frame = CGRect(x: 0, y: projected.minY, width: bounds.width, height: projected.height)
+        let targetFrame = CGRect(x: 0, y: projected.minY, width: bounds.width, height: projected.height)
+        let shouldSnap = UIView.inheritedAnimationDuration == 0 ||
+            canvas.bounds.isEmpty ||
+            abs(canvas.bounds.width - targetFrame.width) > 0.5 ||
+            abs(canvas.bounds.height - targetFrame.height) > 0.5
+        if shouldSnap {
+            UIView.performWithoutAnimation {
+                canvas.frame = targetFrame
+            }
+        } else {
+            canvas.frame = targetFrame
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         gradient.frame = canvas.bounds
         gradient.locations = gradientStops.map { NSNumber(value: $0.location) }
         CATransaction.commit()
+        if window != nil, !bounds.isEmpty {
+            hasRenderedInWindow = true
+        }
     }
 
     private func applyThemeIfNeeded(force: Bool = false) {
@@ -87,9 +112,16 @@ public final class WindowGradientView: UIView {
         appliedTheme = theme
         themeNeedsUpdate = false
         backgroundColor = UIColor(theme.bottom)
-        updateStops(animated: themeProvider.animatesPageColorway &&
+        updateStops(animated: hasRenderedInWindow && themeProvider.animatesPageColorway &&
                     window != nil && UIApplication.shared.applicationState == .active &&
                     !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    private func updateLocations() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.locations = gradientStops.map { NSNumber(value: $0.location) }
+        CATransaction.commit()
     }
 
     private var gradientStops: [PageGradientStop] {

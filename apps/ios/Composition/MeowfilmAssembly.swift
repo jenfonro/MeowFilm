@@ -101,6 +101,7 @@ final class MeowfilmAssembly: ObservableObject {
         if let initializedFilmHome { return initializedFilmHome }
         let value = FilmHomeModel(sources: filmSources)
         initializedFilmHome = value
+        if let resources { value.attach(sourceService: resources.filmSourceSettings, connection: { try await resources.scriptSession.connection() }) }
         return value
     }
     private let filmHTTP = FilmHTTP()
@@ -295,6 +296,7 @@ final class MeowfilmAssembly: ObservableObject {
             return
         }
         self.resources = resources
+        initializedFilmHome?.attach(sourceService: resources.filmSourceSettings, connection: { try await resources.scriptSession.connection() })
         resourcesDidOpen?()
         async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         do {

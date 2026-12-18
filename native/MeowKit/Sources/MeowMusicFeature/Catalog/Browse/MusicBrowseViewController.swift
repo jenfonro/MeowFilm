@@ -129,6 +129,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         collection.delaysContentTouches = false
         collection.canCancelContentTouches = true
         collection.alwaysBounceVertical = true
+        collection.setPageLongPressMenu { [weak self] point in self?.trackLongPressMenu(at: point) }
         collection.register(MusicBrowseCell.self, forCellWithReuseIdentifier: MusicBrowseCell.reuseIdentifier)
         collection.register(MusicBrowseHeader.self,
                             forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
@@ -208,7 +209,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     public override func pageDidBecomeActive() { activatePage() }
 
     public override func pageDidBecomeInactive() {
-        collection.layer.removeAnimation(forKey: "music.home.refresh")
         loadingSkeleton.setDisplayVisible(false)
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBrowseCell }) { cell.setDisplayVisible(false) }
         observationNeedsRestart = true
@@ -238,7 +238,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     }
 
     public override func pageDidBecomeHidden() {
-        collection.layer.removeAnimation(forKey: "music.home.refresh")
         collection.refreshControl?.endRefreshing()
         loadingSkeleton.setDisplayVisible(false)
         automaticPaginationHeld = true
@@ -358,7 +357,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let update = projection.update(sections: projectedSections, id: \.id)
         let snapshot = update.snapshot
         sections = uniqueSections
-        let previous = dataSource.snapshot()
         let changedItems = Set(rows.keys.filter { id in
             guard let old = previousRows[id], let row = rows[id] else { return true }
             return old.section.layout != row.section.layout ||
@@ -369,23 +367,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             guard let old = oldSections[section.id] else { return true }
             return !sameHeader(old, section)
         }.map(\.id))
-        // Fade only replacement of displayed home content. Appending a page
-        // or publishing loading state must not animate the retained feed.
-        let animate = page?.request == .discovery(.home) && !previousRows.isEmpty && !rows.isEmpty &&
-            isPageVisible && collection.window != nil && !UIAccessibility.isReduceMotionEnabled &&
-            (previous.itemIdentifiers != snapshot.itemIdentifiers.filter { previousRows[$0] != nil } ||
-             previous.sectionIdentifiers != snapshot.sectionIdentifiers.filter { oldSections[$0] != nil } ||
-             changedItems.contains { previousRows[$0] != nil } ||
-             changedHeaders.contains { oldSections[$0] != nil })
-        if animate {
-            let transition = CATransition()
-            transition.type = .fade
-            transition.duration = 0.25
-            transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            collection.layer.add(transition, forKey: "music.home.refresh")
-        } else if rows.isEmpty || UIAccessibility.isReduceMotionEnabled {
-            collection.layer.removeAnimation(forKey: "music.home.refresh")
-        }
         dataSource.applyIfNeeded(update, animatingDifferences: false)
         updateVisibleCells(items: changedItems)
         updateVisibleHeaders(sections: changedHeaders)
@@ -590,7 +571,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         if moreButton == nil {
             moreButton = PageHeaderButton(
                 image: PageIcon.image(.more), accessibilityLabel: "更多",
-                menu: UIMenu(children: [])
+                pageMenu: nil
             )
         }
         guard let moreButton else { return }
@@ -598,8 +579,8 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             pageHeader.setTrailing([moreButton])
             return
         }
-        var actions: [UIMenuElement] = [
-            UIAction(title: "刷新", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+        var items: [PageMenuItem] = [
+            PageMenuItem(title: "刷新", icon: UIImage(systemName: "arrow.clockwise")) { [weak self] in
                 guard let self, page.actionPageID == key.pageID else { return }
                 self.automaticPaginationHeld = false
                 self.artworkImages.retryFailedVisible()
@@ -607,36 +588,36 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             },
         ]
         if hasError {
-            actions.append(UIAction(title: "重试") { [weak self] _ in
+            items.append(PageMenuItem(title: "重试") { [weak self] in
                 self?.runMenuAction(pageID: key.pageID) { await page.retry() }
             })
         }
         if page.canSaveCollection {
-            actions.append(UIAction(title: "收藏歌单", image: UIImage(systemName: "star")) {
-                [weak self] _ in
+            items.append(PageMenuItem(title: "收藏歌单", icon: UIImage(systemName: "star")) {
+                [weak self] in
                 guard page.actionPageID == key.pageID else { return }
                 self?.saveCollection()
             })
         }
         if page.canPrevious {
-            actions.append(UIAction(title: "上一页") { [weak self] _ in
+            items.append(PageMenuItem(title: "上一页") { [weak self] in
                 self?.runMenuAction(pageID: key.pageID) { await page.previous() }
             })
         }
         if let nextTitle {
-            actions.append(UIAction(title: nextTitle) { [weak self] _ in
+            items.append(PageMenuItem(title: nextTitle) { [weak self] in
                 self?.runMenuAction(pageID: key.pageID) { await page.appendNext() }
             })
         }
         if !page.filters.isEmpty {
-            actions.append(UIMenu(title: "筛选", children: page.filters.map { value in
-                UIAction(title: value.title, state: (value.selected || value.id == page.selectedFilter) ? .on : .off) {
-                    [weak self] _ in
+            items.append(PageMenuItem(title: "筛选", submenu: PageMenu(title: "筛选", items: page.filters.map { value in
+                PageMenuItem(title: value.title, id: value.id, isSelected: value.selected || value.id == page.selectedFilter) {
+                    [weak self] in
                     self?.runMenuAction(pageID: key.pageID) { await page.selectFilter(value.id) }
                 }
-            }))
+            })))
         }
-        moreButton.menu = UIMenu(children: actions)
+        moreButton.setPageMenu(PageMenu(items: items))
         renderedActionsKey = key
         pageHeader.setTrailing([moreButton])
     }

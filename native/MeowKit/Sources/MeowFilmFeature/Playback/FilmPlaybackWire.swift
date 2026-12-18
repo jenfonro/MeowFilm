@@ -302,7 +302,7 @@ public struct FilmPlaybackPreferences: Equatable, Sendable {
 
     public static let defaults = Self(ruleOrder: [.quality, .pan, .keyword],
         panOrder: [.yidong, .tianyi, .quark, .uc, .baidu], keywords: [],
-        siteCleanKeywords: ["直播", "体育", "短剧", "听书", "舞曲", "哔哩"], iosAutoPrepare: true)
+        siteCleanKeywords: ["直播", "体育", "听书", "舞曲", "哔哩"], iosAutoPrepare: true)
 
     public init(ruleOrder: [FilmPreferenceDimension], panOrder: [FilmPanProvider],
                 keywords: [String], siteCleanKeywords: [String], iosAutoPrepare: Bool,
@@ -726,7 +726,8 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "PICTURE_IN_PICTURE_UNAVAILABLE": return "画中画不可用"
         case "PICTURE_IN_PICTURE_FAILED": return "画中画启动失败"
         case "NO_VIDEO_SOURCES": return "暂无可用视频源"
-        case "NO_MATCH", "MEDIA_UNAVAILABLE": return "暂无可用片源"
+        case "NO_MATCH": return "未找到匹配片源"
+        case "MEDIA_UNAVAILABLE": return "媒体暂不可用"
         case "NO_EPISODE_MAPPING": return "未找到对应集数"
         case "TIMEOUT": return "请求超时"
         case "CLOSED", "HOST_CLOSED": return "本地运行器已关闭"

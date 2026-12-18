@@ -41,6 +41,7 @@ public final class MusicSearchResultsModel: ObservableObject {
         var lastPage = 0
         var next: Int? = 1
         var failure: MusicSearchPlatformFailure?
+        var cooldownUntil: Date?
     }
     private enum ReadMode { case initial, more, retry }
     private let catalog: MusicCatalogService
@@ -51,6 +52,7 @@ public final class MusicSearchResultsModel: ObservableObject {
     private var states: [MusicSearchSection: [MusicPlatformID: PlatformPage]] = [:]
     private var tasks: [MusicSearchSection: Task<Void, Never>] = [:]
     private var rounds: [MusicSearchSection: Int] = [:]
+    private var platformCooldowns: [MusicPlatformID: Date] = [:]
     private var accountSnapshot: [MusicAccountPlatform: MusicAccountSnapshot]
     private var visible = false
     private lazy var projection = MusicSongProjectionObserver(songs: repository, apply: { [weak self] in
@@ -166,6 +168,8 @@ public final class MusicSearchResultsModel: ObservableObject {
         let order = section == .songs ? preferences.songPlatforms : preferences.effectivePlaylistPlatforms
         let platforms = order.filter { platform in
             guard let state = states[section]?[platform], state.next != nil else { return false }
+            if let until = platformCooldowns[platform], until > Date(), mode != .retry { return false }
+            if mode == .more, let until = state.cooldownUntil, until > Date() { return false }
             switch mode {
             case .initial: return state.lastPage == 0 && state.failure == nil
             case .more: return true
@@ -267,6 +271,7 @@ public final class MusicSearchResultsModel: ObservableObject {
                         state.next = page.nextPage
                     }
                     state.lastPage = range.page
+                    state.cooldownUntil = nil
                     self.states[section]?[platform] = state
                     if section == .songs { self.songsLoaded = true } else { self.playlistsLoaded = true }
                     if first { self.publish(section, first: true) }
@@ -279,6 +284,11 @@ public final class MusicSearchResultsModel: ObservableObject {
             let failure = MusicServiceError.sanitized(error)
             if failure != .cancelled {
                 states[section]?[platform]?.failure = .init(platform: platform, error: failure, diagnosticID: trace.logicalID)
+                if failure == .rateLimited {
+                    platformCooldowns[platform] = Date().addingTimeInterval(30)
+                    states[section]?[platform]?.next = nil
+                    states[section]?[platform]?.cooldownUntil = Date().addingTimeInterval(30)
+                }
             }
         }
     }

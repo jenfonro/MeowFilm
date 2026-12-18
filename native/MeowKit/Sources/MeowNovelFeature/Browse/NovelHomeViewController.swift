@@ -10,8 +10,6 @@ public final class NovelHomeViewController: PageViewController {
     public var onSelectCategory: ((NovelCategoryModel) -> Void)?
     private let feature: NovelFeature
     public var discovery: NovelDiscoverySession { feature.discovery }
-    private let sourceButton = UIButton(type: .system)
-    private let sourceBar = UIView()
     private lazy var content = NovelDiscoveryContentViewController(owner: self, themeProvider: themeProvider)
 
     public init(feature: NovelFeature, themeProvider: any PageThemeProviding) {
@@ -22,15 +20,10 @@ public final class NovelHomeViewController: PageViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        sourceButton.showsMenuAsPrimaryAction = true
-        sourceButton.accessibilityIdentifier = "novel.home.source"
-        sourceButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .regular)
         view.accessibilityIdentifier = "novel.home"
-        sourceBar.addSubview(sourceButton)
-        view.addSubview(sourceBar)
         addChild(content); view.addSubview(content.view); content.didMove(toParent: self)
-        for child in [sourceBar, sourceButton, content.view!] { child.translatesAutoresizingMaskIntoConstraints = false }
-        NSLayoutConstraint.activate([sourceBar.topAnchor.constraint(equalTo: contentTopAnchor), sourceBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor), sourceBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor), sourceBar.heightAnchor.constraint(equalToConstant: 48), sourceButton.leadingAnchor.constraint(equalTo: sourceBar.leadingAnchor, constant: 16), sourceButton.trailingAnchor.constraint(lessThanOrEqualTo: sourceBar.trailingAnchor, constant: -16), sourceButton.centerYAnchor.constraint(equalTo: sourceBar.centerYAnchor), sourceButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44), content.view.topAnchor.constraint(equalTo: sourceBar.bottomAnchor), content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor), content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor), content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
+        content.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([content.view.topAnchor.constraint(equalTo: contentTopAnchor), content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor), content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor), content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
         observeDistinct(feature.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         let discoveryChanges = Publishers.MergeMany([
             discovery.$selectedSource.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
@@ -66,6 +59,31 @@ public final class NovelHomeViewController: PageViewController {
     public func didRequestRefresh() {
         clearErrorSource("discovery")
         discovery.refresh()
+    }
+
+    public func presentSourceMenu(from anchor: UIView) {
+        let items = discovery.availableSources.map { source in
+            PageReorderableMenuItem(id: source.id, title: source.name, isSelected: source.id == discovery.selectedSource?.id, isReorderable: true, accessibilityIdentifier: "novel.source.\(source.id)")
+        }
+        guard !items.isEmpty else { enqueueNotice(title: "没有可发现书源"); return }
+        PagePopupMenu.showReorderable(title: "书源", items: items, from: anchor, theme: theme, maxHeight: 380,
+            onSelect: { [weak self] id in self?.discovery.selectSource(id: id) },
+            onReorder: { [weak self] ids in self?.persistSourceOrder(ids) })
+    }
+
+    private func persistSourceOrder(_ orderedIDs: [String]) {
+        let discoverable = Set(discovery.availableSources.map(\.id))
+        var ordered = orderedIDs.makeIterator()
+        let next = feature.sources.map { source -> NovelSource in
+            guard discoverable.contains(source.id), let id = ordered.next() else { return source }
+            return feature.sources.first(where: { $0.id == id }) ?? source
+        }
+        Task {
+            do {
+                try await feature.sourcesConfig.updateBatch(next.enumerated().map { ($0.element, ["order": .number(Double($0.offset))]) })
+                try await feature.refreshSources()
+            } catch { enqueueError(error.localizedDescription) }
+        }
     }
 
     public func didTapSectionMore(sectionID: String) {
@@ -142,18 +160,11 @@ public final class NovelHomeViewController: PageViewController {
     public override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
-        sourceBar.backgroundColor = UIColor(theme.surface)
-        sourceButton.tintColor = UIColor(theme.ink)
         content.applyTheme()
     }
 
     private func render() {
         guard isViewLoaded else { return }
-        sourceButton.setTitle(discovery.selectedSource?.name ?? "书源", for: .normal)
-        sourceButton.tintColor = UIColor(theme.ink)
-        sourceButton.menu = UIMenu(children: discovery.availableSources.map { source in
-            UIAction(title: source.name, state: source.id == discovery.selectedSource?.id ? .on : .off) { [weak self] _ in self?.discovery.selectSource(id: source.id) }
-        })
         let feature = self.feature
         let projected = discovery.sections.map { section in
             PosterCatalogSection(
@@ -167,7 +178,7 @@ public final class NovelHomeViewController: PageViewController {
         }
         let emptyText = discovery.selectedSource == nil ? "没有可发现书源" : "暂无可用分类"
         content.applyHomeState(
-            sourceID: discovery.selectedSource.map { "\($0.id)\u{1F}\($0.revision)" },
+            sourceID: discovery.selectedSource?.id,
             sections: projected,
             isLoading: discovery.loading,
             hasError: discovery.error != nil,

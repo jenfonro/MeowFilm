@@ -285,8 +285,9 @@ public struct MusicLyricLine: Codable, Equatable, Sendable, Identifiable {
 }
 
 public enum MusicLyricTimeline {
-    public static func activeIndex(lines: [MusicLyricLine], at time: Double) -> Int? {
-        let value = time.isFinite ? max(0, time) : 0
+    public static func activeIndex(lines: [MusicLyricLine], at time: Double, lead: Double = 0) -> Int? {
+        let raw = time.isFinite ? max(0, time) : 0
+        let value = raw + (lead.isFinite && lead > 0 ? lead : 0)
         var lo = 0, hi = lines.count
         while lo < hi {
             let mid = (lo + hi) / 2
@@ -465,11 +466,12 @@ public struct MusicFMPlaybackSnapshot: Sendable, Equatable {
     public let id: UUID
     public let action: MusicHomeAction
     public let continueEnabled: Bool
+    public let exhausted: Bool
     public let loading: Bool
     public let error: MusicServiceError?
     public let errorID: UUID?
-    public init(id: UUID, action: MusicHomeAction, continueEnabled: Bool, loading: Bool, error: MusicServiceError?, errorID: UUID? = nil) {
-        self.id = id; self.action = action; self.continueEnabled = continueEnabled; self.loading = loading; self.error = error; self.errorID = errorID
+    public init(id: UUID, action: MusicHomeAction, continueEnabled: Bool, loading: Bool, error: MusicServiceError?, errorID: UUID? = nil, exhausted: Bool = false) {
+        self.id = id; self.action = action; self.continueEnabled = continueEnabled; self.exhausted = exhausted; self.loading = loading; self.error = error; self.errorID = errorID
     }
 }
 
@@ -518,15 +520,15 @@ public struct MusicSimilarModeBatch: Sendable, Identifiable, Equatable {
 public struct MusicSimilarModeSnapshot: Sendable, Identifiable, Equatable {
     public enum Status: String, Sendable { case loading, ready, empty, error }
     public let id: UUID, active: Bool, status: Status, seed: MusicSong, seedEntryID: String?
-    public let continueEnabled: Bool, candidates: [MusicSimilarModeCandidate], batches: [MusicSimilarModeBatch]
+    public let continueEnabled: Bool, exhausted: Bool, candidates: [MusicSimilarModeCandidate], batches: [MusicSimilarModeBatch]
     public let sourceIDs: [String], fromHome: Bool, provider: MusicSimilarModeProvider
     public let error: MusicServiceError?, errorID: UUID?, canRetry: Bool
     public init(id: UUID, active: Bool, status: Status, seed: MusicSong, seedEntryID: String?,
                 continueEnabled: Bool, candidates: [MusicSimilarModeCandidate], batches: [MusicSimilarModeBatch],
                 sourceIDs: [String], fromHome: Bool, provider: MusicSimilarModeProvider,
-                error: MusicServiceError?, canRetry: Bool, errorID: UUID? = nil) {
+                error: MusicServiceError?, canRetry: Bool, errorID: UUID? = nil, exhausted: Bool = false) {
         self.id = id; self.active = active; self.status = status; self.seed = seed; self.seedEntryID = seedEntryID
-        self.continueEnabled = continueEnabled; self.candidates = candidates; self.batches = batches
+        self.continueEnabled = continueEnabled; self.exhausted = exhausted; self.candidates = candidates; self.batches = batches
         self.sourceIDs = sourceIDs; self.fromHome = fromHome; self.provider = provider
         self.error = error; self.errorID = errorID; self.canRetry = canRetry
     }
