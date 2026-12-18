@@ -8,7 +8,9 @@
 
 页面加载即挂载稳定 surface，`AspectRatioDecorator` 在测量中确定 16:9 尺寸；Loaded／XamlRoot 可见性、合成缩放、swapchain 绑定与资源退休归媒体 owner。全屏和显式 PiP 将同一 `PlayerFrame`、surface 与控件树移到 `FilmPlayerWindow`，不创建新播放器或重复提交媒体；浮窗关闭归还原树，页面保留同尺寸占位。
 
-进入播放页自动调用 resolve。原生按一次返回包的地址顺序准备，首帧可见后取得 App 输出准入。首帧前地址耗尽及首帧后非 seek 智能故障通过当前 candidateId 请求 switch；用户 seek 故障保留 `LastConfirmedPosition`，direct 故障保留目标供显式重试。原生错误使用 `FilmPlayback.LastErrorCode`，目录浏览不清除媒体执行／关闭错误。
+进入播放页自动调用 resolve。原生按一次返回包的地址顺序准备，首帧可见后取得 App 输出准入。首帧前地址耗尽及首帧后非 seek 智能故障通过当前 candidateId 与真实媒体失败码请求 switch；用户 seek 故障保留 `LastConfirmedPosition`，direct 故障保留目标供显式重试。原生错误使用 `FilmPlayback.LastErrorCode`，目录浏览不清除媒体执行／关闭错误。
+
+无可用视频源或从未匹配到可播候选（`NO_VIDEO_SOURCES`／`NO_MATCH`）仅呈现无片源状态，不设置执行错误、不显示「重连」，也不误报「媒体暂不可用」；已获得真实片源但打开、取流或解码失败时才报告对应媒体失败并呈现恢复操作。同一 resolve 轮次内，SSE 快照与 RPC 失败按错误码双向去重，同一错误只通知一次。
 
 替换与停止等待旧原生工作及事件处理排空。准备期间的新暂停意图按当前 donor 状态交接；旧 occurrence 事件不能改变新媒体。Node 不持有 D3D11 renderer、句柄或原生解码器身份，详见[Windows 媒体实现](media-playback.md)。
 
@@ -29,6 +31,8 @@
 来源、线路、季度、点映、原始目录入口与卡片／列表切换使用原生控件。来源菜单用 `EqualWidthComboBox`，长值省略、同名详情保留真实身份；原始目录弹窗经 `FilmDirectoryDialogView` 和 `DesktopModalHost` 呈现。选集翻页沿用首页白色圆形按钮，边界隐藏不可用方向。来源、资料与目录命令仅转发运行器语义，菜单打开只读取快照。
 
 简介默认折叠，点击“简介／收起简介”控制同一正文；演员、推荐和剧照使用各自内容列表。标题、主简介、总量、演职员及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。
+
+分集区外边距为 `0,20,0,10`；横向选集卡片无外部横距，最小卡片宽 204 DIP，封面 16:9 使用输入底色占位，简介收紧为行高 18、高 36 DIP；列表视图缩略图为 148×83 DIP。
 
 ## 播放器交互
 

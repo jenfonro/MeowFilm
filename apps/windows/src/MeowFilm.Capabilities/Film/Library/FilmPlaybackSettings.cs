@@ -19,7 +19,7 @@ internal sealed record FilmPreferences(
     private static readonly string[] ValidPanOrder = ["yidong", "tianyi", "quark", "uc", "baidu"];
 
     internal static FilmPreferences Defaults => new(ValidRuleOrder.ToArray(),
-        ValidPanOrder.ToArray(), [], ["直播", "体育", "短剧", "听书", "舞曲", "哔哩"], true);
+        ValidPanOrder.ToArray(), [], ["直播", "体育", "听书", "舞曲", "哔哩"], true);
 
     internal static bool TryNormalizeList(string[]? value, out string[] items)
     {

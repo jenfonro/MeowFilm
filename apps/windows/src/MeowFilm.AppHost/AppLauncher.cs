@@ -386,8 +386,10 @@ public static class AppLauncher
                         }
                     }
 
+                    await RunExitStepAsync("shutdown.stop_playback_error", () => stopPlayback?.Invoke() ?? Task.CompletedTask);
+                    await Task.WhenAll(modules.Select(module => RunExitStepAsync(
+                        $"shutdown.module_{module.Id}_error", module.PrepareShutdownAsync)));
                     await Task.WhenAll(
-                        RunExitStepAsync("shutdown.stop_playback_error", () => stopPlayback?.Invoke() ?? Task.CompletedTask),
                         RunExitStepAsync("shutdown.runtime_error", () => runtime.DisposeAsync().AsTask()),
                         RunExitStepAsync("shutdown.cache_store_error", () => cacheStore.DisposeAsync().AsTask()),
                         RunExitStepAsync("shutdown.data_store_error", () => dataStore.DisposeAsync().AsTask()));

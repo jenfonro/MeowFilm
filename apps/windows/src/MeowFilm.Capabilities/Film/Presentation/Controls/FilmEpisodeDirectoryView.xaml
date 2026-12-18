@@ -5,10 +5,10 @@
  <UserControl.Resources>
   <ResourceDictionary>
    <DataTemplate x:Key="Film.EpisodeCard" x:DataType="local:FilmEpisodeItem">
-    <Button x:Name="Tile" Style="{StaticResource Film.Tile}" MaxWidth="336" Margin="0,0,16,0" HorizontalAlignment="Left" local:CardMotion.Enabled="True" local:CardMotion.HoverScale="0.03" Tag="{x:Bind}" Click="Episode_Click" IsEnabled="{x:Bind CanSelect, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" AutomationProperties.ItemStatus="{x:Bind CurrentStatus, Mode=OneWay}">
+    <Button x:Name="Tile" Style="{StaticResource Film.Tile}" MaxWidth="248" HorizontalAlignment="Stretch" local:CardMotion.Enabled="True" local:CardMotion.HoverScale="0.03" Tag="{x:Bind}" Click="Episode_Click" IsEnabled="{x:Bind CanSelect, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" AutomationProperties.ItemStatus="{x:Bind CurrentStatus, Mode=OneWay}">
      <StackPanel>
       <local:AspectRatioDecorator AspectRatio="16,9">
-       <Grid local:CardClip.Radius="10">
+       <Grid Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="10">
         <artwork:ArtworkImage ShowRetry="False" Address="{x:Bind Image, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
         <local:FilmHoverShade Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
         <local:FilmPlayMark Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
@@ -25,7 +25,7 @@
       </local:AspectRatioDecorator>
       <StackPanel Margin="2,10,2,0">
        <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" Style="{StaticResource Film.EpisodeLabel}" TextTrimming="CharacterEllipsis" />
-       <TextBlock Text="{x:Bind Overview, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="21" Height="42" Margin="0,7,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Style="{StaticResource Capability.Muted}" />
+       <TextBlock Text="{x:Bind Overview, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="18" Height="36" Margin="0,7,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Style="{StaticResource Capability.Muted}" />
       </StackPanel>
      </StackPanel>
     </Button>
@@ -64,7 +64,7 @@
     </DataTemplate>
    </ItemsControl.ItemTemplate>
   </ItemsControl>
-  <local:Shelf x:Name="EpisodeShelf" ItemsSource="{x:Bind Directory.Episodes, Mode=OneWay}" MinimumCardWidth="240" HorizontalOffset="{x:Bind Directory.HorizontalOffset, Mode=TwoWay}" Visibility="{x:Bind Page.ShowEpisodeCards, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" CardTemplate="{StaticResource Film.EpisodeCard}" AutomationProperties.Name="横向选集列表" />
+  <local:Shelf x:Name="EpisodeShelf" ItemsSource="{x:Bind Directory.Episodes, Mode=OneWay}" MinimumCardWidth="204" HorizontalOffset="{x:Bind Directory.HorizontalOffset, Mode=TwoWay}" Visibility="{x:Bind Page.ShowEpisodeCards, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" CardTemplate="{StaticResource Film.EpisodeCard}" AutomationProperties.Name="横向选集列表" />
   <local:FilmListView x:Name="EpisodeList" ItemContainerStyle="{StaticResource MeowFilm.ContentListItem}" ItemsSource="{x:Bind Directory.Episodes, Mode=OneWay}" AutomationProperties.Name="逐集列表" Visibility="{x:Bind Page.ShowEpisodeList, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" SelectionMode="None" IsItemClickEnabled="False" HorizontalContentAlignment="Stretch">
    <ListView.ItemsPanel>
     <ItemsPanelTemplate>
@@ -76,12 +76,12 @@
      <Button x:Name="Tile" Style="{StaticResource Film.Tile}" Margin="0,0,0,16" local:CardMotion.Enabled="True" local:CardMotion.HoverScale="0.01" Tag="{x:Bind}" Click="Episode_Click" IsEnabled="{x:Bind CanSelect, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" AutomationProperties.ItemStatus="{x:Bind CurrentStatus, Mode=OneWay}">
       <Grid>
        <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="176" />
+        <ColumnDefinition Width="148" />
         <ColumnDefinition Width="20" />
         <ColumnDefinition />
        </Grid.ColumnDefinitions>
        <Border x:Name="RowHover" Background="{ThemeResource MeowFilm.Brush.Hover}" Grid.ColumnSpan="3" Margin="-10" CornerRadius="14" IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
-       <Grid Height="99" local:CardClip.Radius="8" VerticalAlignment="Center">
+       <Grid Width="148" Height="83" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="8" VerticalAlignment="Center">
         <artwork:ArtworkImage ShowRetry="False" Address="{x:Bind Image, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
         <local:FilmHoverShade Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
         <local:FilmPlayMark Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />

@@ -29,6 +29,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     private readonly Dictionary<string, Detail> details = [];
     private readonly Dictionary<(Detail Detail, int Page, string Cursor), Task> flights = [];
     private string active = "";
+    private bool isBatchMode;
     private Detail? Current => details.GetValueOrDefault(active);
     public ObservableCollection<MusicCatalogSection> CatalogSections { get; } = [];
     public bool IsSongDetail => Current?.Target.Operation is "playlist" or "daily" or "album" or "artist";
@@ -48,6 +49,16 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     public bool CanLoadMore => IsActive && !IsLoading && Current is { More: true };
     public bool CanSaveNetworkPlaylist => Current?.Target is { Operation: "playlist", ManagedPlaylist: false, Params.Personal: null };
     public bool HasBatchSelection => SelectedSongs.Count > 0;
+    public bool IsBatchMode => isBatchMode;
+    public bool IsAllSelected
+    {
+        get
+        {
+            if (CatalogSongsSource.Count == 0) return false;
+            var selected = SelectedSongs.Select(row => row.SelectionKey).ToHashSet(StringComparer.Ordinal);
+            return CatalogSongsSource.All(row => selected.Contains(row.SelectionKey));
+        }
+    }
     internal CatalogTarget? Target => Current?.Target;
     internal MusicCatalogPlaybackState CatalogPlayback => actions.CatalogPlayback;
 
@@ -73,7 +84,10 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         Activate();
         var session = target.Platform is "wy" or "tx" or "kg" ? await accounts.AcquireAsync(target.Platform) : null;
         if (!IsActive || session is not null && !accounts.IsCurrent(session)) return;
-        active = (session is null ? "public" : session.Scope + "/" + session.UserId) + "/" + target.Operation + "/" + target.Platform + "/" + target.Params.CanonicalKey();
+        var nextIdentity = (session is null ? "public" : session.Scope + "/" + session.UserId) + "/" + target.Operation + "/" + target.Platform + "/" + target.Params.CanonicalKey();
+        bool switching = active != nextIdentity;
+        active = nextIdentity;
+        if (switching) isBatchMode = false;
         if (!details.TryGetValue(active, out var detail)) details[active] = detail = new(target);
         SelectedSongs.Clear(); Publish(detail);
         if (!detail.Loaded || refresh) await LoadAsync(active, detail, refresh, false);
@@ -111,9 +125,59 @@ public sealed class MusicPlaylistDetailController : MusicContentController
             finally { flights.Remove(key); NotifyAll(); }
         }, () => IsActive && active == identity && ReferenceEquals(Current, detail));
     }
-    private void Publish(Detail detail) { MusicSongRowReconciler.Reconcile(CatalogSongsSource, detail.Songs); ReconcileSections(CatalogSections, detail.Sections); NotifyAll(); }
+    private void Publish(Detail detail)
+    {
+        MusicSongRowReconciler.Reconcile(CatalogSongsSource, detail.Songs);
+        if (SelectedSongs.Count > 0)
+        {
+            var keys = SelectedSongs.Select(row => row.SelectionKey).ToHashSet(StringComparer.Ordinal);
+            Reconcile(SelectedSongs, CatalogSongsSource.Where(row => keys.Contains(row.SelectionKey)).ToArray(), row => row.SelectionKey);
+        }
+        ReconcileSections(CatalogSections, detail.Sections); NotifyAll();
+    }
     public void SetSelection(IEnumerable<SongRow> rows)
-    { Reconcile(SelectedSongs, rows.Where(CatalogSongsSource.Contains).ToArray(), row => row.SelectionKey); Changed(nameof(HasBatchSelection)); }
+    {
+        var wanted = rows.Select(row => row.SelectionKey).ToHashSet(StringComparer.Ordinal);
+        Reconcile(SelectedSongs, CatalogSongsSource.Where(row => wanted.Contains(row.SelectionKey)).ToArray(), row => row.SelectionKey);
+        NotifySelectionChanged();
+    }
+    public bool IsSongSelected(SongRow song) => SelectedSongs.Any(row => row.SelectionKey == song.SelectionKey);
+    public void ToggleBatchMode()
+    {
+        isBatchMode = !isBatchMode;
+        if (!isBatchMode && SelectedSongs.Count > 0) SelectedSongs.Clear();
+        Changed(nameof(IsBatchMode));
+        NotifySelectionChanged();
+    }
+    public void ToggleSongSelection(SongRow row)
+    {
+        if (!isBatchMode) return;
+        var candidate = CatalogSongsSource.FirstOrDefault(song => song.SelectionKey == row.SelectionKey);
+        if (candidate is null) return;
+        int index = -1;
+        for (int i = 0; i < SelectedSongs.Count; i++)
+            if (SelectedSongs[i].SelectionKey == candidate.SelectionKey) { index = i; break; }
+        if (index >= 0) SelectedSongs.RemoveAt(index);
+        else SelectedSongs.Add(candidate);
+        NotifySelectionChanged();
+    }
+    public void SetAllSelected(bool selected)
+    {
+        if (!isBatchMode) return;
+        Reconcile(SelectedSongs, selected ? CatalogSongsSource.ToArray() : Array.Empty<SongRow>(), row => row.SelectionKey);
+        NotifySelectionChanged();
+    }
+    public void ClearSelection()
+    {
+        if (SelectedSongs.Count == 0) return;
+        SelectedSongs.Clear();
+        NotifySelectionChanged();
+    }
+    private void NotifySelectionChanged()
+    {
+        Changed(nameof(HasBatchSelection));
+        Changed(nameof(IsAllSelected));
+    }
     private MusicPlayContextRecord Context => MusicPlayContextRecord.Empty with { SourceId = Current?.Target.Params.Id,
         SourceType = Current?.Target.Operation, SourcePlatform = Current?.Target.Platform, SourceTitle = CatalogHeading,
         HeartbeatPlaylistId = Current?.Target.Platform == "wy" && Current.Target.Operation == "playlist" ? Current.Target.Params.Id : null };
@@ -139,8 +203,10 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         int index = row is null ? 0 : Array.FindIndex(records, record => record.SongId == row.Id && seen++ == occurrence);
         if (records.Length > 0 && index >= 0) await actions.PlayAsync(records, index, context, source);
     });
-    public Task AppendSelectedAsync() => TrackAsync(() => actions.AppendAsync(SelectedSongs.Select(row => row.Record).ToArray(), Context));
-    public Task AddSelectedToPlaylistAsync(string id, long revision) => TrackAsync(() => collections.AddSongsToCollectionAsync(id, revision, SelectedSongs.Select(row => row.Record).ToArray()));
+    public Task AppendSelectedAsync() => SelectedSongs.Count == 0 ? Task.CompletedTask
+        : TrackAsync(() => actions.AppendAsync(SelectedSongs.Select(row => row.Record).ToArray(), Context, next: false));
+    public Task AddSelectedToPlaylistAsync(string id, long revision) => SelectedSongs.Count == 0 ? Task.CompletedTask
+        : TrackAsync(() => collections.AddSongsToCollectionAsync(id, revision, SelectedSongs.Select(row => row.Record).ToArray()));
     public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.OpenAsync(actions, card)));
     public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlayAsync(catalog, actions, card)));
     public Task AppendCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card, append: true));

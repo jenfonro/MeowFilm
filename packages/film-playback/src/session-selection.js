@@ -127,6 +127,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.duration = 0;
     session.playback.stage = 'playing';
     session.playback.error = null;
+    session.playback.feedbackFailure = null;
     debug?.emit({
       level: 'info', cat: 'film-playback', sub: 'film.playback', event: 'playback.resolved',
       data: {
@@ -1025,7 +1026,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         requireValue(action !== 'quality' || qualityKey(input.quality) || String(input.quality).toLowerCase() === '8k', 'INVALID_REQUEST');
         const restorePaused = input.paused ?? (action === 'retry' || action === 'play' || action === 'switch'
           ? session.playback.lastFailed?.paused : undefined);
-        await start(session, { constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch' });
+        const failureCode = action === 'switch' ? text(input.failureCode) : '';
+        await start(session, {
+          constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch',
+          ...(action === 'switch' ? {
+            feedbackFailure: failureCode ? { code: failureCode, stage: 'playback' } : session.playback.feedbackFailure,
+          } : {}),
+        });
       }
       requireValue(!signal?.aborted, 'CANCELLED');
       await waitForRun(session, signal);

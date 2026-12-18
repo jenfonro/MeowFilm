@@ -48,7 +48,7 @@
 
 系统 Play／Next／Previous 走各业务 owner 的恢复与切集入口。App typed attachment 将 Film 的 Pause／Stop／Seek 交回准确 Film owner；Film 的 session／occurrence 围栏拒绝退休或替换后的操作。音乐直接控制交给 App 持有的 `NativeAudioPlayback`；两个播放器各自的命令门与 disposing 围栏继续管理原生操作。
 
-真正退出准备按路径分离：正常进程退出立即隐藏窗口并释放系统媒体与快捷键附件，同时并行调用 `NativeAudioPlayback.StopImmediateForProcessExit()` 与 `FilmPlayback.StopForProcessExitAsync()` 快速止播，不等待业务模块或 `PrepareShutdownAsync()`；同进程数据重置与启动失败回滚则经 `AppShutdown` 完成模块与共享参与者拓扑排空后，再释放系统媒体附件与 `NativeAudioPlayback`／`FilmPlayback`。准备失败后取消退出不会释放 attachment。
+真正退出准备按路径分离：正常进程退出立即隐藏窗口并释放系统媒体与快捷键附件，调用 `NativeAudioPlayback.StopImmediateForProcessExit()` 立即止声并并行排空 `NativeAudioPlayback.DisposeAsync()` 与 `FilmPlayback.StopForProcessExitAsync()`，随后顺序排空全部业务模块 `PrepareShutdownAsync()`（确保队列、历史与缓存状态落盘及临时文件释放）再关闭运行器与双库；同进程数据重置与启动失败回滚则经 `AppShutdown` 完成模块与共享参与者拓扑排空后，再释放系统媒体附件与 `NativeAudioPlayback`／`FilmPlayback`。准备失败后取消退出不会释放 attachment。
 
 实际 `Closed` 或附件 `DisposeAsync` 才永久封准入并解绑。系统媒体附件的重复释放不重复释放 backend，实际关闭或会话释放调用不可恢复的 `Suspend`：
 

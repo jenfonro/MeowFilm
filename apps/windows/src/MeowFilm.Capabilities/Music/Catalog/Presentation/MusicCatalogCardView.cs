@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
+using Windows.Foundation;
 
 namespace MeowFilm.Capabilities;
 
@@ -45,7 +46,7 @@ public sealed class MusicCatalogCardView : UserControl
             menu?.Hide();
             UnsubscribeContext();
         };
-        RightTapped += (_, e) => { if (DataContext is MusicCatalogCard card) { ShowMenu(this, card); e.Handled = true; } };
+        RightTapped += (_, e) => { if (DataContext is MusicCatalogCard card) { ShowMenu(this, card, e.GetPosition(this)); e.Handled = true; } };
     }
 
     internal void AttachContext(MusicCatalogContext? next)
@@ -219,7 +220,7 @@ public sealed class MusicCatalogCardView : UserControl
     internal void HandleFavoriteClick() { if (context is { } owner && Card?.Song is { } song) RunUiAction(() => owner.Library.ToggleSongFavoriteAsync(song)); }
     internal void HandleHeartbeatClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Play(card.WithKind("heartbeat"))); }
     internal void HandleMoreClick(object sender) { if (sender is FrameworkElement anchor && Card is { } card) ShowMenu(anchor, card); }
-    internal MenuFlyout? ShowMenu(FrameworkElement host, MusicCatalogCard card)
+    internal MenuFlyout? ShowMenu(FrameworkElement host, MusicCatalogCard card, Point? position = null)
     {
         if (context is not { } current || card.Kind != "playlist" && card.Song is null) return null;
         menu?.Hide();
@@ -231,6 +232,9 @@ public sealed class MusicCatalogCardView : UserControl
             () => current.Open(card), () => current.Play(card), () => current.Append(card), Current);
         MusicContentMenus.ApplyStyles(host, next);
         next.Closed += (_, _) => { if (ReferenceEquals(menu, next)) menu = null; };
-        menu = next; next.ShowAt(host); return next;
+        menu = next;
+        if (position is { } point) next.ShowAt(host, new FlyoutShowOptions { Position = point });
+        else next.ShowAt(host);
+        return next;
     }
 }

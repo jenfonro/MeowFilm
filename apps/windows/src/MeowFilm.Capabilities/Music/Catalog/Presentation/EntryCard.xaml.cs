@@ -71,7 +71,7 @@ public partial class EntryCard : UserControl
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName is nameof(MusicCatalogCard.HasPreview) or
             nameof(MusicCatalogCard.HasLabel) or nameof(MusicCatalogCard.HasPlayCount) or nameof(MusicCatalogCard.HasCoverLabel) or
             nameof(MusicCatalogCard.CanPlay) or nameof(MusicCatalogCard.IsPreviewEntry)) Refresh();
-        else if (e.PropertyName is nameof(MusicCatalogCard.IsPlaybackBusy) or nameof(MusicCatalogCard.IsPlaying) or nameof(MusicCatalogCard.PinPlaybackButton))
+        else if (e.PropertyName is nameof(MusicCatalogCard.IsPlaybackBusy) or nameof(MusicCatalogCard.IsPlaying))
             UpdateMotion();
     }
     private void RefreshPreviewRows()
@@ -147,13 +147,13 @@ public partial class EntryCard : UserControl
         double progress = CardMotion.GetProgress(Surface);
         var card = Card;
         bool preview = card is { IsPreviewEntry: true, HasPreview: true };
-        bool pinned = card is { CanPlay: true, PinPlaybackButton: true };
-        CoverShade.Opacity = !preview && pinned ? 1 : progress;
+        bool busy = card is { CanPlay: true, IsPlaybackBusy: true };
+        CoverShade.Opacity = !preview && busy ? 1 : progress;
         PreviewBlock.Opacity = progress;
-        PlayButton.Opacity = pinned ? 1 : progress;
-        PlayButton.IsHitTestVisible = pinned || progress > 0;
+        PlayButton.Opacity = busy ? 1 : progress;
+        PlayButton.IsHitTestVisible = busy || progress > 0;
         ExpansionShade.Opacity = highContrast ? 1 : progress;
-        CaptionSlot.Margin = preview && pinned ? new Thickness(0, 0, 40, 0) : default;
+        CaptionSlot.Margin = preview && busy ? new Thickness(0, 0, 40, 0) : default;
         ContentTranslation.Y = -Math.Max(0, ContentBlock.ActualHeight - CaptionSlot.ActualHeight) * progress;
     }
     private void Open_Click(object sender, RoutedEventArgs e) => OpenRequested?.Invoke(this, e);

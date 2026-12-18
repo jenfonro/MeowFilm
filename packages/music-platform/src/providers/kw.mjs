@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed LX public metadata/lyrics recipes; see LICENSES/NOTICE.md.
-import { array, record, durationSeconds, first, hasMoreFlag, image, images, input, optionalNumber, page, pageNumber, required, scalar, song, text } from '../model.mjs';
+import { array, record, durationSeconds, first, hasMoreFlag, image, images, input, optionalNumber, page, pageNumber, plainText, required, scalar, song, text } from '../model.mjs';
 import { form } from '../protocols.mjs';
 import { entities, kuwoJSON, kuwoPage } from '../literal.mjs';
 import { kuwoLyrics } from '../lyrics.mjs';
@@ -29,16 +29,16 @@ function kwSong(raw) {
     try { cover = image(new URL(relative, 'http://img1.kwcdn.kuwo.cn/star/albumcover/').href); }
     catch { /* An unusable optional image is not a failed song locator. */ }
   }
-  return song('kw', id, entities(text(first(raw.SONGNAME, raw.name, raw.songName))),
-    entities(text(first(raw.ARTIST, raw.artist))), entities(text(first(raw.ALBUM, raw.album))),
+  return song('kw', id, text(first(raw.SONGNAME, raw.name, raw.songName)),
+    text(first(raw.ARTIST, raw.artist)), text(first(raw.ALBUM, raw.album)),
     durationSeconds(first(raw.DURATION, raw.duration)), cover,
     { id, albumId: scalar(first(raw.ALBUMID, raw.albumid, raw.albumId)), types, _types: nativeTypes });
 }
 function kwCollection(raw) {
   raw = record(raw);
-  return { id: scalar(first(raw.playlistid, raw.id)), name: entities(text(first(raw.name, raw.title))),
+  return { id: scalar(first(raw.playlistid, raw.id)), name: plainText(first(raw.name, raw.title)),
     cover: image(raw.pic), count: optionalNumber(first(raw.songnum, raw.total)),
-    creator: entities(text(first(raw.nickname, raw.uname))), description: entities(text(first(raw.intro, raw.info))),
+    creator: plainText(first(raw.nickname, raw.uname)), description: entities(text(first(raw.intro, raw.info))),
     source: 'kw', engine: 'Kuwo' };
 }
 async function listPage(c, id, batch) {

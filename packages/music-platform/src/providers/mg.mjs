@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed LX / meowmusic public metadata/lyrics recipes; see LICENSES/NOTICE.md.
-import { array, record, durationSeconds, first, hasMoreFlag, images, input, mediaURL, optionalNumber, page, pageNumber, required, scalar, song, text, utf8 } from '../model.mjs';
+import { array, record, durationSeconds, first, hasMoreFlag, images, input, mediaURL, optionalNumber, page, pageNumber, plainText, required, scalar, song, text, utf8 } from '../model.mjs';
 import { form, md5 } from '../protocols.mjs';
 import { lyricTracks, miguLyrics } from '../lyrics.mjs';
 import { fail } from '../errors.mjs';
@@ -48,9 +48,9 @@ function mgSong(raw) {
 }
 function mgCollection(raw) {
   raw = record(raw);
-  return { id: scalar(first(raw.musicListId, raw.id)), name: text(first(raw.title, raw.name)),
+  return { id: scalar(first(raw.musicListId, raw.id)), name: plainText(first(raw.title, raw.name)),
     cover: images(artwork(raw.imgItem?.img), artwork(raw.musicListPicUrl)), count: optionalNumber(raw.musicNum),
-    creator: text(first(raw.ownerName, raw.userName)), description: text(raw.summary), source: 'mg', engine: 'Migu' };
+    creator: plainText(first(raw.ownerName, raw.userName)), description: text(raw.summary), source: 'mg', engine: 'Migu' };
 }
 function request(url, query = {}, playlist = false, body) {
   return { url: url + (Object.keys(query).length ? '?' + form(query) : ''), method: body === undefined ? 'GET' : 'POST',

@@ -54,6 +54,26 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
     MusicScriptOwner scripts, MusicOfficialAudioClient official, MusicSongMatcher matcher, MusicSongService songs,
     MusicSourceCache cache, MusicAudioFileCache audioFiles)
 {
+    private static readonly TimeSpan RateLimitCooldown = TimeSpan.FromSeconds(60);
+    private readonly object rateLimitGate = new();
+    private readonly Dictionary<string, DateTimeOffset> rateLimitedUntil = new(StringComparer.Ordinal);
+
+    private bool IsRateLimited(string platform)
+    {
+        lock (rateLimitGate)
+        {
+            if (!rateLimitedUntil.TryGetValue(platform, out var until)) return false;
+            if (until > DateTimeOffset.UtcNow) return true;
+            rateLimitedUntil.Remove(platform);
+            return false;
+        }
+    }
+
+    private void MarkRateLimited(string platform)
+    {
+        lock (rateLimitGate) rateLimitedUntil[platform] = DateTimeOffset.UtcNow.Add(RateLimitCooldown);
+    }
+
     internal async Task ConfirmAsync(ResolvedMusic media, MusicSongRecord song)
     {
         if (media.Uri is null) return;
@@ -91,6 +111,8 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
             foreach (var tier in tiers)
             {
                 var items = new List<MusicAudioCandidate>();
+                var coolingOfficial = new List<MusicAudioCandidate>();
+                bool hasReadyOfficial = false;
                 var cachedItems = new List<MusicAudioCandidate>();
                 foreach (var level in tier.Levels)
                 foreach (var info in scriptHistory.Where(info => info.Quality == level &&
@@ -114,7 +136,8 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                         MusicAudioCandidate candidate = null!;
                         candidate = new("official", MusicSourceRow.OfficialName(row.Platform), row.Platform, row.SourceKey, level,
                             () => official.ResolveAsync(targetSong, row, level, policy.Signature, candidate));
-                        items.Add(candidate);
+                        if (IsRateLimited(row.Platform)) coolingOfficial.Add(candidate);
+                        else { hasReadyOfficial = true; items.Add(candidate); }
                     }
                     if (!MusicQualityPolicy.LxTypes.Contains(level) || !NativeMusicSong.HasRecordingQuality(row, level)) continue;
                     foreach (var installation in installations.Items.Where(item => item.Enabled && !Excluded(item.InstallationId)))
@@ -165,6 +188,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                         else items.Add(candidate);
                     }
                 }
+                if (!hasReadyOfficial) items.AddRange(coolingOfficial);
                 candidates.Add(new(cachedItems.DistinctBy(item => item.Key).ToArray(), items.DistinctBy(item => item.Key).ToArray()));
             }
             return candidates.ToArray();
@@ -182,6 +206,6 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                 }
                 return (current, await BuildTiersAsync(current));
             };
-        return new(song, policy, await BuildTiersAsync(song), discover);
+        return new(song, policy, await BuildTiersAsync(song), discover, MarkRateLimited);
     }
 }

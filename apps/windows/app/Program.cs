@@ -199,7 +199,9 @@ internal static class Program
             stopPlayback: () =>
             {
                 musicPlayback?.StopImmediateForProcessExit();
-                return filmPlayback?.StopForProcessExitAsync() ?? Task.CompletedTask;
+                return Task.WhenAll(
+                    musicPlayback?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+                    filmPlayback?.StopForProcessExitAsync() ?? Task.CompletedTask);
             },
             debugOptions: debugOptions.Enabled ? debugOptions : null,
             createDataManagement: (appearance, closePreferences, mediaControls, cachePreferences, capabilities) =>

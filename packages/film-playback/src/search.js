@@ -58,8 +58,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     return { signal: session.controller.signal, canSchedule: () => active(session, runToken) };
   }
   function canLoadMore(session) {
-    return session.cursors.some(cursor => !cursor.ended) ||
-      session.siteState === 'failed' || session.metadataState === 'failed';
+    return session.siteState !== 'failed' &&
+      session.cursors.some(cursor => !cursor.ended && !cursor.failed);
   }
   function snapshot(session) {
     return {
@@ -163,6 +163,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
               if (error.code === 'UNSUPPORTED_OPERATION' || error.code === 'CAPABILITY_UNAVAILABLE') {
                 cursor.ended = true;
                 unsupported++;
+              } else {
+                cursor.failed = true;
               }
               cursor.recovery = false;
               debug?.emit({ level: 'debug', cat: 'search', sub: 'film.search', event: 'search.page.error',
@@ -196,7 +198,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           }
           cursor.confirmedPage = cursor.page;
           cursor.ended = !mapped.hasMore || !mapped.explicitPageCount && added === 0;
-          cursor.page++; cursor.recovery = false; succeeded++;
+          cursor.failed = false; cursor.page++; cursor.recovery = false; succeeded++;
           await display(session, runToken);
         } catch (error) {
           admitted(session, runToken);
@@ -368,7 +370,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       query: input.query.trim(),
       ruleSnapshot,
       cursors: sources.map((source, order) => ({
-        source, order, page: 1, confirmedPage: 0, ended: false, recovery: true, pages: new Map(),
+        source, order, page: 1, confirmedPage: 0, ended: false, failed: false, recovery: true, pages: new Map(),
       })),
       coverSite: sources.find(source => source.aggregateImages)?.key ?? '',
       round: 0, firstRoundSettled: false, sequence: 0, activeRun: null,

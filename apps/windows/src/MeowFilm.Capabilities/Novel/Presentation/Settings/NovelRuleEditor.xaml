@@ -28,7 +28,7 @@
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="替换规则" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
      <TextBox x:Name="PatternBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="116"
-              AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+              AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="12,8"
               ScrollViewer.VerticalScrollBarVisibility="Auto"
               KeyDown="Multiline_KeyDown"
               AutomationProperties.Name="替换规则" AutomationProperties.AutomationId="novel.rule.field.pattern"/>
@@ -43,7 +43,7 @@
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="替换为" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
      <TextBox x:Name="ReplacementBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="96"
-              AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+              AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="12,8"
               ScrollViewer.VerticalScrollBarVisibility="Auto"
               KeyDown="Multiline_KeyDown"
               AutomationProperties.Name="替换为" AutomationProperties.AutomationId="novel.rule.field.replacement"/>

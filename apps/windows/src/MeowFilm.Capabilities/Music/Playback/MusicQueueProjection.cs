@@ -8,11 +8,20 @@ namespace MeowFilm.Capabilities;
 
 public sealed record MusicQueueSurfaceRow(SongRow Song, bool IsCurrent) : INotifyPropertyChanged
 {
-    public SongRow Song { get; } = Song;
+    public SongRow Song { get; private set; } = Song;
 
     public bool IsCurrent { get; private set; } = IsCurrent;
     public event PropertyChangedEventHandler? PropertyChanged;
     internal void SetCurrent(bool value) { if (value == IsCurrent) return; IsCurrent = value; PropertyChanged?.Invoke(this, new(nameof(IsCurrent))); }
+    internal void ApplySong(MusicSongRecord record)
+    {
+        var previous = Song;
+        Song = SongRow.FromRecord(record, EntryId);
+        if (previous.Title != Song.Title) PropertyChanged?.Invoke(this, new(nameof(Title)));
+        if (previous.Artist != Song.Artist) PropertyChanged?.Invoke(this, new(nameof(Artist)));
+        if (previous.Cover != Song.Cover) PropertyChanged?.Invoke(this, new(nameof(Cover)));
+        if (previous.Duration != Song.Duration) PropertyChanged?.Invoke(this, new(nameof(Duration)));
+    }
     public string EntryId => Song.EntryId ?? "";
     public string Title => Song.Title;
     public string Artist => Song.Artist;
@@ -51,7 +60,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         this.queue = queue; this.songs = songs; this.collections = collections; this.play = play;
         this.playback = playback; this.recommendations = recommendations; this.dispatcher = dispatcher;
         queue.QueueChanged += QueueChanged; recommendations.Changed += RecommendationChanged;
-        playback.PropertyChanged += PlaybackChanged;
+        playback.PropertyChanged += PlaybackChanged; songs.SongMetadataChanged += MetadataChanged;
     }
     public event Action<Exception>? Failed;
     public ObservableCollection<MusicQueueSurfaceRow> QueueSurfaceRows { get; } = [];
@@ -154,6 +163,15 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         RaisePropertyChanged("");
     }));
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => RaisePropertyChanged("");
+    private void MetadataChanged(IReadOnlySet<string> ids) => Observe(dispatcher.EnqueueAsync(async () =>
+    {
+        var matching = QueueSurfaceRows.Select(row => row.Song.Id).Where(ids.Contains).Distinct(StringComparer.Ordinal).ToArray();
+        if (matching.Length == 0) return;
+        var records = await songs.ReadSongsAsync(matching);
+        foreach (var row in QueueSurfaceRows)
+            if (records.TryGetValue(row.Song.Id, out var record))
+                row.ApplySong(record);
+    }));
     private async void Observe(Task task) { try { await task; } catch (OperationCanceledException) { } catch (Exception error) { Failed?.Invoke(error); } }
-    public void Dispose() { queue.QueueChanged -= QueueChanged; recommendations.Changed -= RecommendationChanged; playback.PropertyChanged -= PlaybackChanged; }
+    public void Dispose() { queue.QueueChanged -= QueueChanged; recommendations.Changed -= RecommendationChanged; playback.PropertyChanged -= PlaybackChanged; songs.SongMetadataChanged -= MetadataChanged; }
 }

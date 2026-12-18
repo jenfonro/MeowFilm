@@ -16,7 +16,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>One compositor-owned playback timeline and scroll/preview owner for the virtualized lyric list.</summary>
 public sealed class MusicLyricList : ListView
 {
-    private const double DriftRecalibrateThresholdSeconds = 0.20;
+    private const double DriftRecalibrateThresholdSeconds = 0.06;
     private const double TimelineHorizonMinimumSeconds = 3600.0;
 
     public static readonly DependencyProperty PositionProperty = DependencyProperty.Register(nameof(Position),
@@ -119,8 +119,13 @@ public sealed class MusicLyricList : ListView
     }
     private void LyricsChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is null or "" or nameof(MusicLyricCoordinator.LyricDisplayIndex) or nameof(MusicLyricCoordinator.ShowLyricTranslation))
+        if (args.PropertyName is null or "" or nameof(MusicLyricCoordinator.LyricDisplayIndex) or
+            nameof(MusicLyricCoordinator.ActiveLyricIndex) or nameof(MusicLyricCoordinator.HasLyricPreview) or
+            nameof(MusicLyricCoordinator.ShowLyricTranslation))
+        {
             foreach (var row in realized.Values) row.RefreshPresentation();
+            RefreshWords();
+        }
     }
     private void OnListPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
@@ -461,6 +466,7 @@ public sealed class MusicLyricList : ListView
             viewportHeight = scroll.ViewportHeight;
             centeredIndex = -1;
         }
+        MusicLyricScroll.RefreshTarget(scroll);
     }
 
     private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)

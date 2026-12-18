@@ -116,7 +116,7 @@ public sealed class MusicArtworkFade : FrameworkElement
             mask.EndPoint = new Vector2(0, 1);
             mask.ColorStops.Clear();
             foreach (var (at, alpha) in Decoration ? new[] { (0f, (byte)255), (.45f, (byte)255), (1f, (byte)0) }
-                : new[] { (0f, (byte)255), (.1f, (byte)0), (.9f, (byte)0), (1f, (byte)255) })
+                : new[] { (0f, (byte)255), (.16f, (byte)150), (.33f, (byte)0), (.67f, (byte)0), (.84f, (byte)150), (1f, (byte)255) })
                 mask.ColorStops.Add(compositor.CreateColorGradientStop(at, Windows.UI.Color.FromArgb(alpha, 0, 0, 0)));
         }
         if (brush is null)
