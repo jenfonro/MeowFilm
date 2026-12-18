@@ -23,7 +23,7 @@ public actor NovelRuntime {
         activityHandler = handler; handler?(!activeCalls.isEmpty)
     }
     public func call(_ operation: String, _ parameters: RuntimeValue = .object([:]),
-                     timeout: RuntimeCallTimeout = .standard, preservingAcceptedReceipt: Bool = false) async throws -> RuntimeValue {
+                     timeout: RuntimeCallTimeout = .standard) async throws -> RuntimeValue {
         let releasing = operation == "library.releaseImage"
         let reference = parameters["reference"].string
         if releasing, let reference {
@@ -35,7 +35,7 @@ public actor NovelRuntime {
         let id = UUID(), connection = connection
         let task = Task {
             let value = try await connection().call(module: .source, operation: operation, parameters: parameters,
-                                                    timeout: timeout, preservingAcceptedReceipt: preservingAcceptedReceipt)
+                                                    timeout: timeout)
             // Once HTTP has returned an accepted receipt, the lease must become
             // owned before cancellation or close can discard the caller.
             if operation == "library.image", let reference = value["reference"].string { references.insert(reference) }
@@ -191,7 +191,7 @@ public struct NovelSourceClient: Sendable {
     }
     public func readImage(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> Data {
         let receipt = try await runtime.call("library.image", .object(["installationId": .string(source.id),
-            "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]), preservingAcceptedReceipt: true)
+            "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]))
         guard let reference = receipt["reference"].string else { throw NovelError.invalidResponse }
         var release: Task<RuntimeValue, Error>?
         let result: Result<Data, Error>

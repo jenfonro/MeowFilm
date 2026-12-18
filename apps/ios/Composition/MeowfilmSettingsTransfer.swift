@@ -17,12 +17,16 @@ enum MeowfilmSettingsTransferError: LocalizedError {
     case unavailable
     case busy
     case invalidFile
+    case invalidFormat
+    case unsupportedVersion
 
     var errorDescription: String? {
         switch self {
         case .unavailable: return "数据服务暂不可用"
         case .busy: return "正在处理其他导入导出任务"
         case .invalidFile: return "设置文件无效（需为 UTF-8 JSON 对象）"
+        case .invalidFormat: return "设置文件格式无效"
+        case .unsupportedVersion: return "设置文件版本不受支持"
         }
     }
 }
@@ -63,6 +67,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         } catch is MeowfilmSettingsTransferError { throw MeowfilmSettingsTransferError.invalidFile
         } catch { throw MeowfilmSettingsTransferError.invalidFile }
 
+        guard root.string("format") == "meowfilm.settings" else { throw MeowfilmSettingsTransferError.invalidFormat }
+        guard root.int("version") == 1 else { throw MeowfilmSettingsTransferError.unsupportedVersion }
         isBusy = true
         defer { isBusy = false }
 
@@ -173,6 +179,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             let general = root.fields("general"), ios = root.fields("ios")
             try await assembly.appearance.importTransferFields(general?.fields("musicAppearance"), extras: ios?.fields("musicAppearanceExtras"))
             if let general {
+                musicTouched = true
                 try await assembly.cachePreferences.importTransferFields(general)
                 if let source = general.string("musicCatalogSource") {
                     try await resources.music.preferences.importHomeTransferField(source)

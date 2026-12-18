@@ -11,7 +11,10 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
     @Published public private(set) var library: FilmPlaybackLibrary?
     @Published public private(set) var busy = false
     @Published public private(set) var preferencesBusy = false
+    public let libraryDidMutate = PassthroughSubject<Void, Never>()
     private var preferencesWaiters: [CheckedContinuation<Void, Never>] = []
+    private var libraries: [(FilmPlaybackLibrary.Area, FilmPlaybackLibrary)] = []
+    private var dirtyLibraries: [FilmPlaybackLibrary.Area] = []
     private let transport: FilmPlaybackTransport
     private let settingsRepository: FilmSettingsRepository
     public var playbackSnapshot: (@MainActor () -> FilmPlaybackSnapshot?)?
@@ -21,6 +24,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
     }
 
     public func loadPreferences() async throws {
+        if draft != nil, !preferencesBusy { return }
         try beginPreferences(); defer { finishPreferences() }
         try await reloadPreferences()
     }
@@ -41,10 +45,22 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
 
 
     public func loadLibrary(area: FilmPlaybackLibrary.Area = .manual) async throws {
+        if let cached = libraries.first(where: { $0.0 == area })?.1, !dirtyLibraries.contains(where: { $0 == area }) {
+            library = cached
+            return
+        }
         try begin(); defer { busy = false }
         let page = try await transport.call("library.get", parameters: .object(["limit": .number(200)])).filmRequiredObject()
         try Task.checkCancellation()
-        library = try FilmPlaybackLibrary(.object(page), area: area)
+        let value = try FilmPlaybackLibrary(.object(page), area: area)
+        cache(value, area: area)
+        dirtyLibraries.removeAll { $0 == area }
+        library = value
+    }
+
+    public func notifyLibraryMutated() {
+        dirtyLibraries = [.manual, .blocks]
+        libraryDidMutate.send()
     }
 
     public func edit(_ transform: (inout FilmPlaybackPreferences) -> Void) {
@@ -116,7 +132,8 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         ]))
         guard let values = result.filmArray else { throw FilmPlaybackError.invalidResponse }
         let saved = try FilmPlaybackLibrary.items(values, kind: "manual", transform: FilmManualMatch.init)
-        if library?.area == .manual { library?.manual = saved }
+        if library?.area == .manual { library?.manual = saved; if let library { cache(library, area: .manual) } }
+        dirtyLibraries.removeAll { $0 == .manual }
     }
 
     public func removeManual(id: String) async throws {
@@ -126,7 +143,8 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         ]))
         guard let values = result.filmArray else { throw FilmPlaybackError.invalidResponse }
         let saved = try FilmPlaybackLibrary.items(values, kind: "manual", transform: FilmManualMatch.init)
-        if library?.area == .manual { library?.manual = saved }
+        if library?.area == .manual { library?.manual = saved; if let library { cache(library, area: .manual) } }
+        dirtyLibraries.removeAll { $0 == .manual }
     }
 
     public func removeBlock(_ block: FilmPlaybackBlock? = nil) async throws {
@@ -159,7 +177,15 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
 
     private func remove(_ fields: RuntimeObject) async throws {
         try begin(); defer { busy = false }
-        library = try FilmPlaybackLibrary(await transport.call("library.remove", parameters: .object(fields)), area: .blocks)
+        let value = try FilmPlaybackLibrary(await transport.call("library.remove", parameters: .object(fields)), area: .blocks)
+        cache(value, area: .blocks)
+        dirtyLibraries.removeAll { $0 == .blocks }
+        library = value
+    }
+
+    private func cache(_ value: FilmPlaybackLibrary, area: FilmPlaybackLibrary.Area) {
+        if let index = libraries.firstIndex(where: { $0.0 == area }) { libraries[index] = (area, value) }
+        else { libraries.append((area, value)) }
     }
 
     private func begin() throws {

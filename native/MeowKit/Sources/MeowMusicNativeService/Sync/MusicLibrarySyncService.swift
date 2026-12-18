@@ -117,22 +117,76 @@ public actor MusicLibrarySyncService {
         let preferences = try automaticLibrarySyncPreferences()
         if let revision = request.preferenceRevision, revision != preferences.revision { throw MusicServiceError.staleRevision }
         let bindings = try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).bindings }
+        var runnable: [MusicLibrarySyncSelection] = []
+        var skippedIssues: [MusicLibrarySyncIssue] = []
         for selection in preferences.selections {
-            guard let binding = bindings[selection.platform.rawValue] else { throw MusicServiceError.verificationRequired }
-            let account = try await accountSessions.acquireSession(platform: selection.platform)
-            guard account.userID == binding.accountID, account.scope == binding.scope else { throw MusicServiceError.targetChanged }
+            guard let binding = bindings[selection.platform.rawValue] else {
+                skippedIssues.append(.init(platform: selection.platform, code: "verificationRequired"))
+                continue
+            }
+            do {
+                let account = try await accountSessions.acquireSession(platform: selection.platform)
+                guard account.userID == binding.accountID, account.scope == binding.scope else {
+                    skippedIssues.append(.init(platform: selection.platform, code: "accountChanged"))
+                    continue
+                }
+                runnable.append(selection)
+            } catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure == .cancelled || failure == .closed { throw error }
+                let code = failure.isAuthenticationFailure ? "authRequired" : failure == .targetChanged ? "accountChanged" : "failed"
+                skippedIssues.append(.init(platform: selection.platform, code: code))
+            }
         }
-        return try await synchronizeLibrary(.init(id: request.id, selections: preferences.selections), authorization: request.authorization)
+        guard !runnable.isEmpty else {
+            if !skippedIssues.isEmpty {
+                try dataDatabase.transactionSync { db in
+                    var ledger = try MusicSyncStore.read(db, scope: scope)
+                    ledger.selections = preferences.selections
+                    ledger.phase = .blocked
+                    ledger.issues = skippedIssues
+                    try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+                }
+                for observer in events.values { observer.yield(.refreshed) }
+            }
+            return try librarySyncState()
+        }
+        let result = try await synchronizeLibrary(.init(id: request.id, selections: runnable), authorization: request.authorization)
+        if !skippedIssues.isEmpty {
+            let combined = result.issues + skippedIssues
+            let nextPhase: MusicLibrarySyncState.Phase = result.phase == .blocked ? .blocked : .partial
+            try dataDatabase.transactionSync { db in
+                var ledger = try MusicSyncStore.read(db, scope: scope)
+                ledger.selections = preferences.selections
+                ledger.phase = nextPhase
+                ledger.issues = combined
+                try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+            }
+            for observer in events.values { observer.yield(.refreshed) }
+            return .init(selections: preferences.selections, phase: nextPhase, pending: result.pending,
+                unresolvedFences: result.unresolvedFences, issues: combined)
+        }
+        return result
     }
 
     public func replaceOfflineSyncPreferences(_ selections: [MusicLibrarySyncSelection]) async throws {
         await cancelLibrarySync()
         guard Set(selections.map(\.platform)).count == selections.count else { throw MusicServiceError.invalidRequest }
+        let filtered = selections.filter { !$0.kinds.isEmpty }
+        var resolvedBindings: [String: (accountID: String, scope: String)] = [:]
+        for selection in filtered {
+            if let account = try? await accountSessions.snapshot(platform: selection.platform),
+               let userID = account.userID, let accountScope = account.scope {
+                resolvedBindings[selection.platform.rawValue] = (userID, accountScope)
+            }
+        }
         try dataDatabase.transactionSync { db in
             var ledger = try MusicSyncStore.read(db, scope: scope)
-            ledger.automatic = .init(revision: ledger.automatic.revision + 1, selections: selections.filter { !$0.kinds.isEmpty })
-            let filtered = selections.filter { !$0.kinds.isEmpty }
+            ledger.automatic = .init(revision: ledger.automatic.revision + 1, selections: filtered)
             ledger.bindings = ledger.bindings.filter { key, _ in filtered.contains { $0.platform.rawValue == key } }
+            for (key, value) in resolvedBindings {
+                ledger.bindings[key] = value
+            }
             ledger.phase = ledger.fences.isEmpty ? .idle : .blocked
             try MusicSyncStore.save(db, scope: scope, ledger: ledger)
         }

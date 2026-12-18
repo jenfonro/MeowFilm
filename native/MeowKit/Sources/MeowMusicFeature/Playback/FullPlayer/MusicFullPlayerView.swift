@@ -711,7 +711,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         for index in discs.indices {
             discs[index].setRotating(index == current && rendering && recordScroll.bounds.height > 0 &&
                                      !lyricExpanded &&
-                                     (presentation.playback.phase == .playing) && !UIAccessibility.isReduceMotionEnabled)
+                                     (presentation.playback.phase == .playing || (presentation.playback.phase == .buffering && presentation.playback.wantsPlayback)) && !UIAccessibility.isReduceMotionEnabled)
         }
         updateTonearm()
     }

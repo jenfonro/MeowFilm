@@ -7,6 +7,7 @@ import MeowDebug
 
 @MainActor
 final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDelegate {
+    private var loadedSources = false
     private var query = "", sort = 0, reverse = false, group: String?, family: String?, status = 0
     private let sortButton = ManagementListView.icon("management.sort", label: "排序")
     private let groupButton = ManagementListView.icon("management.group", label: "分组与协议")
@@ -45,7 +46,14 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         manager.onDelete = { [weak self] in guard let self else { return }; remove(feature.sources.filter { self.manager.selected.contains($0.id) }) }
         render()
     }
-    override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); perform { [feature] in try await feature.refreshSources() } }
+    override func pageDidBecomeVisible() {
+        super.pageDidBecomeVisible()
+        guard !loadedSources else { return }
+        perform { [weak self, feature] in
+            try await feature.refreshSources()
+            self?.loadedSources = true
+        }
+    }
     override func render() {
         manager.setRows(visible.map { source in .init(id: source.id, title: source.name,
             detail: ([NovelSourceProtocol(rawValue: source.protocol)?.title ?? source.protocol, source.group, source.errorCode.map { $0 == "CORRUPT_STORAGE" ? "书源数据损坏" : $0 } ?? ""].filter { !$0.isEmpty }).joined(separator: " · "), enabled: source.enabled, failed: source.errorCode != nil,

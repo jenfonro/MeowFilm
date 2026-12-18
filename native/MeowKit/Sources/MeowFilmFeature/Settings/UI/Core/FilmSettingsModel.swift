@@ -30,7 +30,6 @@ public final class FilmSettingsModel: ObservableObject {
     public func start(loadError: String? = nil) {
         if observation != nil, self.loadError == nil, rulesError == nil, sourcesError == nil { return }
         if self.loadError != nil || rulesError != nil || sourcesError != nil {
-            loading?.cancel(); loading = nil
             observation?.cancel(); observation = nil
         }
         self.loadError = loadError
@@ -66,10 +65,14 @@ public final class FilmSettingsModel: ObservableObject {
             }
         }
     }
-    public func close() {
-        pan.close()
-        loading?.cancel(); loading = nil
-        observation?.cancel(); observation = nil
+    public func close() async {
+        let load = loading
+        let observe = observation
+        loading = nil; observation = nil
+        observe?.cancel()
+        await pan.close()
+        await load?.value
+        await observe?.value
     }
     public func reloadAfterImport() async throws {
         try await rules.service.initialize()
@@ -77,7 +80,7 @@ public final class FilmSettingsModel: ObservableObject {
         onTMDBChanged()
         try await playback?.reloadAfterImport()
         await player.reload()
-        pan.start()
+        pan.reload()
     }
     deinit { loading?.cancel(); observation?.cancel() }
 }

@@ -42,8 +42,17 @@ public actor MusicSourceSession {
         guard !closed else { throw MusicServiceError.closed }
         try await owner.check(target: target, songID: song.songID, settings: settings)
     }
+    private static func qualityRank(_ source: MusicResolvedSource) -> Int {
+        let quality = source.delivery?.quality.isEmpty == false ? source.delivery!.quality : source.selection.quality
+        return MusicQualityPolicy.inspectionQualities.firstIndex(of: quality) ?? Int.max
+    }
     private func snapshot() -> MusicResolvedSourcesSnapshot {
-        .init(sources: files.map(\.display) + results.filter { !rejected.contains($0.selection.sourceKey) && !invalidMedia.contains($0.audio.url) }.map(\.display),
+        let unsorted = files.map(\.display) + results.filter { !rejected.contains($0.selection.sourceKey) && !invalidMedia.contains($0.audio.url) }.map(\.display)
+        let sorted = unsorted.enumerated().sorted { lhs, rhs in
+            let lRank = Self.qualityRank(lhs.element), rRank = Self.qualityRank(rhs.element)
+            return lRank != rRank ? lRank < rRank : lhs.offset < rhs.offset
+        }.map(\.element)
+        return .init(song: song, sources: sorted,
             hasMore: !closed && (!discovered || options == nil || options!.contains { probe in
                 probe.option.qualities.contains { !attempted.contains(key(probe, quality: $0, cached: false)) }
             }), isLoading: loading)

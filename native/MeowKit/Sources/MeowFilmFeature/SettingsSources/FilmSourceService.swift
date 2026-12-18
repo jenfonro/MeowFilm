@@ -541,8 +541,6 @@ public actor FilmSourceService {
     /// Refreshes facts once from an already-running runtime.
     private func observeStartedRuntime() {
         guard !closed, !preparing else { return }
-        runtimeObservation?.1.cancel()
-        runtimeObservation = nil
         let id = UUID()
         runtimeObservation = (id, Task { [weak self] in
             guard let self else { return }
@@ -590,12 +588,11 @@ public actor FilmSourceService {
         guard cat.enabled else { throw FilmSourceError(code: "DISABLED") }
         guard !changingCats.contains(cat.installationId) else { throw FilmSourceError(code: "BUSY") }
         guard cat.canDetect else { throw FilmSourceError(code: "NOT_READY") }
-        cancelDetection(key)
         let id = UUID(), transport = transport
         let task = Task { try await FilmSourceProbe(transport: transport, cat: cat, site: video).run() }
         probes[key] = (id, task)
         defer { if probes[key]?.0 == id { probes[key] = nil } }
-        let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        let result = try await task.value
         return try await managed {
             try await self.finishDetection(result, key: key, id: id, generation: cat.generation)
         }
@@ -613,7 +610,7 @@ public actor FilmSourceService {
         return result
     }
 
-    public func cancelDetection(_ key: FilmSourceKey) { probes.removeValue(forKey: key)?.1.cancel() }
+    public func cancelDetection(_ key: FilmSourceKey) { probes.removeValue(forKey: key) }
     private func cancelDetections() {
         let running = probes.values; probes.removeAll()
         for (_, task) in running { task.cancel() }
@@ -648,7 +645,7 @@ public actor FilmSourceService {
             active[id] = nil
             if active.isEmpty { let waiting = drains; drains.removeAll(); waiting.forEach { $0.resume() } }
         }
-        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        return try await task.value
     }
 
     private func runMutation<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {

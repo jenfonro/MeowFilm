@@ -64,6 +64,7 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
     }
 
     private func load() {
+        guard owner.draft == nil else { update(); return }
         runPageTask(key: "load") { [weak self, owner] in
             try await owner.loadPreferences()
             self?.update()

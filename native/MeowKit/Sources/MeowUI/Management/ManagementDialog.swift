@@ -14,7 +14,6 @@ open class ManagementDialog: FloatingCardDialogController {
     private let submitIndicator = UIActivityIndicatorView(style: .medium)
     private let actionTitle: String
     private let buttonSpacer = UIView()
-    private var cancelling = false
     private var didResolve = false
 
     open override var dismissesOnBackdropTap: Bool { false }
@@ -139,6 +138,7 @@ open class ManagementDialog: FloatingCardDialogController {
         view.endEditing(true)
         setErrorMessage(nil)
         acceptButton.isEnabled = false
+        cancelButton.isEnabled = false
         submitIndicator.startAnimating()
         guard let submit else {
             submitIndicator.stopAnimating()
@@ -155,22 +155,15 @@ open class ManagementDialog: FloatingCardDialogController {
                 guard let self else { return }
                 self.submitIndicator.stopAnimating()
                 self.acceptButton.isEnabled = true
-                if self.cancelling {
-                    self.cancelling = false
-                    self.didResolve = true
-                    let onCancel = self.cancelled
-                    self.accepted = nil
-                    self.cancelled = nil
-                    self.dismissSelf(animated: true) { onCancel?() }
-                }
+                self.cancelButton.isEnabled = true
             },
             onError: { [weak self] error in
-                guard let self, !self.cancelling else { return }
+                guard let self else { return }
                 self.setErrorMessage(error.localizedDescription)
             }
         ) { [weak self] in
             if try await submit() {
-                guard let self, !self.cancelling else { return }
+                guard let self else { return }
                 self.didResolve = true
                 let onAccept = self.accepted
                 self.accepted = nil
@@ -181,13 +174,7 @@ open class ManagementDialog: FloatingCardDialogController {
     }
 
     open override func requestDismiss() {
-        guard !didResolve else { return }
-        if hasActiveDialogTask(key: "submit") {
-            cancelling = true
-            cancelButton.isEnabled = false
-            cancelDialogTask(key: "submit")
-            return
-        }
+        guard !didResolve, !hasActiveDialogTask(key: "submit") else { return }
         didResolve = true
         let onCancel = cancelled
         accepted = nil

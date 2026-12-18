@@ -197,10 +197,15 @@ public final class AudioDecoder: @unchecked Sendable {
         let result = meow_audio_decoder_info(native, &value)
         guard result == 0 else { throw failure(result) }
         guard value.sample_rate == 48_000, value.channels == 2 else { throw AudioCoreError.invalidMedia }
+        let codec = withUnsafeBytes(of: value.codec) { raw in String(bytes: raw.bindMemory(to: UInt8.self).prefix { $0 != 0 }, encoding: .utf8) ?? "" }
         return .init(duration: value.duration.isFinite && value.duration > 0 ? value.duration : nil,
                      sampleRate: Int(value.sample_rate), channels: Int(value.channels), seekable: value.seekable != 0,
                      sourceSampleRate: Int(value.source_sample_rate), sourceChannels: Int(value.source_channels),
-                     decodedSourceFrames: value.decoded_source_frames, isComplete: value.complete != 0)
+                     decodedSourceFrames: value.decoded_source_frames, isComplete: value.complete != 0, codec: codec, lossless: value.lossless != 0, bitDepth: Int(value.bit_depth), bitrate: value.bitrate)
+    }
+
+    func currentInformation() async throws -> AudioStreamInformation {
+        try await run { try self.readInformation() }
     }
 
     private func failure(_ code: Int32) -> Error {

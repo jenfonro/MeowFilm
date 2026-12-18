@@ -103,7 +103,8 @@ public final class MusicQueueController: ObservableObject {
         try await syncTracks(for: next)
         queueState = next
         preferences = try await services.preferences.playbackPreferences()
-        try await services.recommendations.restore()
+        do { try await services.recommendations.restore() }
+        catch { if MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription } }
         try await refreshRecommendations()
         try await loadHistory()
         guard recommendationObservation == nil else { return }
@@ -163,7 +164,7 @@ public final class MusicQueueController: ObservableObject {
                 try permission.check()
                 let before = try await services.queue.state()
                 try permission.check()
-                let value = try await withTaskCancellationHandler { try await operation(before.revision, permission) } onCancel: { permission.revoke() }
+                let value = try await operation(before.revision, permission)
                 return (before, value)
             }
             mutationTail = Task { @MainActor in _ = try? await mutation.value }

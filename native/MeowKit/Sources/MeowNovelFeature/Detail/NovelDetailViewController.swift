@@ -17,7 +17,6 @@ public final class NovelDetailViewController: PageViewController {
     public init(book: NovelBook, feature: NovelFeature, themeProvider: any PageThemeProviding) {
         self.book = book; self.feature = feature; super.init(themeProvider: themeProvider)
     }
-    deinit { coverTask?.cancel() }
     public override func viewDidLoad() {
         pageTitle = "书籍详情"; super.viewDidLoad(); view.accessibilityIdentifier = "novel.detail"
         titleLabel.font = .preferredFont(forTextStyle: .title1); titleLabel.numberOfLines = 0
@@ -69,19 +68,17 @@ public final class NovelDetailViewController: PageViewController {
             guard let self else { return }
             let source = try feature.source(for: book)
             let result = try await feature.sourcesClient.detail(book, source: source)
-            guard !Task.isCancelled, feature.accepts(source) else { return }
+            guard isPageActive, feature.accepts(source) else { return }
             book = result; metadataLoaded = true; render()
         }
     }
     public override func pageDidBecomeInactive() {
-        feature.web.suspend(); cancelPageTask(key: "detail")
-        coverTask?.cancel(); coverTask = nil
+        feature.web.suspend()
     }
     public override func pageDidBecomeHidden() {
         guard !isCoveredByOwnedNovelWeb(feature) else { return }
         if navigationController?.topViewController !== self || UIApplication.shared.applicationState != .active {
             feature.web.suspend()
-            cancelPageTask(key: "detail")
         }
     }
     public override func applyTheme() {
@@ -105,14 +102,14 @@ public final class NovelDetailViewController: PageViewController {
         let nextCover = book.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedCover = nextCover.isEmpty ? nil : nextCover
         if coverURL != normalizedCover {
-            coverTask?.cancel(); coverTask = nil
+            coverTask = nil
             coverURL = normalizedCover
             cover.image = nil; coverPlaceholder.isHidden = false
             if let url = normalizedCover, let source = try? feature.source(for: book) {
                 let currentBook = book
                 coverTask = Task { [weak self, images = feature.images] in
                     let image = try? await images.read(source: source, book: currentBook, url: url, kind: "cover")
-                    guard let self, !Task.isCancelled, self.coverURL == url else { return }
+                    guard let self, self.coverURL == url else { return }
                     self.cover.image = image
                     self.coverPlaceholder.isHidden = image != nil
                 }

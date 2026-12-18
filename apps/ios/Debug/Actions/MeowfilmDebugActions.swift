@@ -429,7 +429,7 @@ extension MeowfilmDebugHost {
                         }
                     }
                     let saved = try await panService.replace(provider, credentials: .object(credObj))
-                    assembly.filmSettings?.pan.start()
+                    assembly.filmSettings?.pan.reload()
                     return .object([ "executed": .bool(true), "command": .string(cmd),
                         "provider": .string(provider.rawValue), "configured": .bool(saved.configured == true),
                         "revision": .optional(saved.revision.map(Int.init))

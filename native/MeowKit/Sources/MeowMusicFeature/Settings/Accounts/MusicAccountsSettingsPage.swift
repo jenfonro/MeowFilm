@@ -108,6 +108,9 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             closeDetailIfSignedOut()
             render()
         }
+        observeDistinct(model.accounts.$displaySnapshots.dropFirst().eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.render()
+        }
         observeDistinct(accounts.$isBusy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(accounts.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showFailure() }
         observeDistinct(sync.$state.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -157,7 +160,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     func render() {
         guard isViewLoaded else { return }
         let accountRows = MusicAccountPlatform.allCases.map { platform in
-            let account = model.accounts.snapshots[platform]?.status
+            let account = (model.accounts.displaySnapshots[platform] ?? model.accounts.snapshots[platform])?.status
             let summary = account.map { MusicAccountSettingsSummary(account: $0).detail(at: Date()) }
             let loading = account == nil && accounts.isBusy
             let text = loading ? "读取账号" : summary.map {
@@ -431,6 +434,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
                 var summary = MusicAccountImportSummary()
                 summary.imported = receipt.imported
                 summary.skipped = receipt.skipped
+                summary.failed = receipt.failed
                 selectionCancelled()
                 accounts.reload()
                 showTransferResult(summary.message)

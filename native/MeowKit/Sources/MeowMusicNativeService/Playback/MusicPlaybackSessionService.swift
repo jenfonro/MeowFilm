@@ -325,22 +325,23 @@ public actor MusicPlaybackSessionService {
     }
     public func revoke(platform: MusicAccountPlatform) async throws {
         let provider = "official:"
-        for (id, value) in prepared where value.source.resolvedSelection.siteId == platform.rawValue && value.source.resolvedSelection.installationId.hasPrefix(provider) {
+        for (id, value) in prepared where !value.armed && value.source.resolvedSelection.siteId == platform.rawValue && value.source.resolvedSelection.installationId.hasPrefix(provider) {
             discardSource(attemptID: id)
         }
-        if let attempt, attempt.selection.siteId == platform.rawValue, attempt.selection.installationId.hasPrefix(provider) { try cancel(attemptID: attempt.id) }
         try await officialAudio.revoke(platform: platform)
     }
     public func revoke(scriptInstallationID id: String) throws {
-        for (attemptID, value) in prepared where value.source.resolvedSelection.installationId == id && value.file == nil {
+        for (attemptID, value) in prepared where !value.armed && value.source.resolvedSelection.installationId == id && value.file == nil {
             discardSource(attemptID: attemptID)
         }
-        if let active, active.source.resolvedSelection.installationId == id && active.file == nil {
-            try cancel(attemptID: active.source.attemptId)
-        }
-        if let attempt, attempt.selection.installationId == id, active?.source.attemptId != attempt.id {
-            try cancel(attemptID: attempt.id)
-        }
+    }
+    public func recordMeasuredDelivery(attemptID: String, delivery: MusicAudioDelivery) async {
+        let match = (active?.source.attemptId == attemptID ? active : nil) ?? prepared[attemptID]
+        guard let match, match.source.resolvedSelection.installationId.hasPrefix("official:"),
+              let source = match.song.sources.first(where: { $0.sourceKey == match.source.resolvedSelection.sourceKey }),
+              let platform = MusicAccountPlatform(rawValue: source.platform) else { return }
+        await officialAudio.updateMeasuredDelivery(platform: platform, nativeID: source.nativeID,
+            quality: match.source.resolvedSelection.quality, delivery: delivery)
     }
     public func close() async throws {
         try cancel()

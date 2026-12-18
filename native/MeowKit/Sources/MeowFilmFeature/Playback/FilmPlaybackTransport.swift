@@ -117,6 +117,7 @@ extension FilmPlaybackError {
         if let error = error as? FilmSettingsStorageError {
             switch error {
             case .invalidData: return .init(code: "INVALID_DATA", detail: error.localizedDescription)
+            case .invalidPanCredentials: return .init(code: "INVALID_PAN_CREDENTIALS", detail: error.localizedDescription)
             case .conflict: return .init(code: "STORAGE_CONFLICT", detail: error.localizedDescription)
             case .corruptStorage: return .init(code: "CORRUPT_STORAGE", detail: error.localizedDescription)
             case .closed: return .init(code: "STORAGE_CLOSED", detail: error.localizedDescription)

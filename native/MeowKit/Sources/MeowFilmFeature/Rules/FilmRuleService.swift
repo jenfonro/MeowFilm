@@ -184,7 +184,7 @@ public actor FilmRuleService {
         cancellations[id] = { work.cancel() }
         settingsTail = Task { _ = await work.result }
         defer { cancellations.removeValue(forKey: id) }
-        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        return try await work.value
     }
 
     /// Only real previews share this cancellable runtime tail.
@@ -202,11 +202,7 @@ public actor FilmRuleService {
         cancellations[id] = { work.cancel() }
         tail = Task { _ = await work.result }
         defer { cancellations.removeValue(forKey: id) }
-        return try await withTaskCancellationHandler {
-            try await work.value
-        } onCancel: {
-            work.cancel()
-        }
+        return try await work.value
     }
 
     private func beginPreparation() -> Task<Void, Never> {

@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 
 public enum AudioSeekOrigin: Sendable { case start, current, end }
 public enum AudioByteSeek: Sendable {
@@ -50,6 +51,8 @@ public struct AudioStreamInformation: Sendable {
     public let sourceChannels: Int
     public let decodedSourceFrames: Int64
     public let isComplete: Bool
+    public let codec: String; public let lossless: Bool; public let bitDepth: Int; public let bitrate: Int64
+    public var measured: AudioMeasuredStreamInfo { .init(codec: codec, lossless: lossless, sampleRate: sourceSampleRate, bitDepth: bitDepth, channels: sourceChannels, bitrate: bitrate, duration: duration) }
 }
 
 /// Planar 48 kHz stereo float32 PCM chunk directly ready for AVAudioPCMBuffer copies.

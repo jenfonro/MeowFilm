@@ -107,9 +107,13 @@ public actor MusicOfficialAudioClient {
     public func revoke(platform: MusicAccountPlatform) async throws {
         let pending = work.filter { $0.value.platform == platform }
         for entry in pending.values { entry.cancel() }
-        authorizations.removeValue(forKey: platform)?.revoke()
         try urlCache.clear(platform: platform)
         for (id, entry) in pending where !MusicDomainWork.runIDs.contains(id) { await entry.drain() }
+    }
+    public func updateMeasuredDelivery(platform: MusicAccountPlatform, nativeID: String, quality: String, delivery: MusicAudioDelivery) async {
+        guard let account = try? await accountSessions.acquireSession(platform: platform, authenticated: false) else { return }
+        let scope = account.scope ?? "guest:" + platform.rawValue
+        try? urlCache.updateMeasured(scope: scope, platform: platform.rawValue, nativeID: nativeID, quality: quality, delivery: delivery)
     }
     public func debugCacheStats() throws -> DebugJSONValue { try urlCache.debugStats() }
     public func close() async {

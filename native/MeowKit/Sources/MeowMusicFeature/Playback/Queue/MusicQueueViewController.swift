@@ -241,6 +241,7 @@ public final class MusicQueueViewController: MusicPageViewController,
     public override func pageDidBecomeInactive() {
         reorder?.cancel()
         dragIntent = nil
+        pager.invalidateCachedPages()
         for card in histories.values { PageViewController.invalidatePages(in: card) }
         histories.removeAll()
     }
@@ -617,11 +618,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         return card
     }
 
-    isolated deinit {
-        MainActor.assumeIsolated {
-            for card in histories.values { PageViewController.invalidatePages(in: card) }
-        }
-    }
+    nonisolated deinit {}
 }
 
 @MainActor

@@ -123,7 +123,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             accounts.$rows.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$isBusy.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$error.map { _ -> Void in }.eraseToAnyPublisher(),
-            access.$snapshots.map { _ -> Void in }.eraseToAnyPublisher(),
+            access.$displaySnapshots.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$state.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$selections.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$busy.map { _ -> Void in }.eraseToAnyPublisher(),
@@ -133,6 +133,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        render()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -176,7 +177,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         subscriptions.removeAll()
     }
     var summary: MusicAccountSettingsSummary? {
-        access.snapshots[platform].map { MusicAccountSettingsSummary(account: $0.status) }
+        access.displaySnapshots[platform].map { MusicAccountSettingsSummary(account: $0.status) }
     }
     var canResetSync: Bool {
         sync.state.phase == .blocked && (sync.state.hasUnresolvedFences || sync.state.issues.contains {
@@ -225,7 +226,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             ([.pulling, .pushing].contains(sync.state.phase) ? sync.state.phase.title : nil)
         syncStatusLabel.text = syncStatus
         syncStatusLabel.isHidden = syncStatus == nil
-        refreshProfileButton.isEnabled = signedIn && !accounts.isBusy
+        refreshProfileButton.isEnabled = (signedIn || account.phase == .requiresValidation) && !accounts.isBusy
         logoutButton.isEnabled = !accounts.isBusy
         let canRefresh = accounts.canRefreshSession(platform)
         if displayedAccount != account || displayedSync != selection || displayedBusy != sync.busy ||

@@ -40,7 +40,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private let bodyTap = UITapGestureRecognizer()
     private let titlePan = UIPanGestureRecognizer()
     private var subscriptions: [AnyCancellable] = []
-    private var observers: [NSObjectProtocol] = []
     private var foreground = false
     private var outsideInteraction: MusicDockInteractionObserver?
     public var moreAnchor: UIView { controls.moreAnchor }
@@ -110,13 +109,13 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileTitleSwipe() }
         ]
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
-                [weak self] notification in
-                MainActor.assumeIsolated {
+            NotificationCenter.default.publisher(for: name)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] notification in
                     self?.foreground = notification.name == UIApplication.didBecomeActiveNotification
                     self?.updateVisibility()
                 }
-            })
+                .store(in: &subscriptions)
         }
         updateArtwork()
         updateBackground()
@@ -357,27 +356,53 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             duration: duration,
             controlPoint1: CGPoint(x: curve.x1, y: curve.y1), controlPoint2: CGPoint(x: curve.x2, y: curve.y2))
         morphAnimator = animator
+        let expanding = target == .card
+        UIView.performWithoutAnimation {
+            self.controls.setLayout(expanding ? .card : .compact, compatibleWith: self.traitCollection, updateAlpha: duration == 0)
+            for (button, visible) in [(self.cover, !expanding), (self.cardCover, expanding)] {
+                button.isUserInteractionEnabled = visible
+                button.accessibilityElementsHidden = !visible
+                if duration == 0 { button.alpha = visible ? 1 : 0 }
+            }
+        }
         animator.addAnimations { [weak self] in
             guard let self else { return }
             self.form = target
-            self.controls.setLayout(target == .card ? .card : .compact, compatibleWith: self.traitCollection)
-            for (button, visible) in [(self.cover, target == .compact), (self.cardCover, target == .card)] {
-                button.alpha = visible ? 1 : 0
-                button.isUserInteractionEnabled = visible
-                button.accessibilityElementsHidden = !visible
-            }
-            self.cardBackground.alpha = target == .card ? 1 : 0
+            self.cardBackground.alpha = expanding ? 1 : 0
             self.onDockLayoutChange?()
             self.setNeedsLayout()
             self.layoutIfNeeded()
-            if duration > 0, let shadow {
-                let animation = CABasicAnimation(keyPath: "shadowPath")
-                animation.fromValue = shadow
-                animation.toValue = self.layer.shadowPath
-                animation.duration = duration
-                animation.timingFunction = CAMediaTimingFunction(
-                    controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
-                self.layer.add(animation, forKey: "dock.shadow")
+            if duration > 0 {
+                UIView.animateKeyframes(withDuration: 0, delay: 0, options: [], animations: {
+                    if expanding {
+                        UIView.addKeyframe(withRelativeStartTime: 0.0, relativeDuration: 0.30) {
+                            self.cover.alpha = 0
+                            self.controls.setMiniChromeAlpha(compact: 0)
+                        }
+                        UIView.addKeyframe(withRelativeStartTime: 0.42, relativeDuration: 0.55) {
+                            self.cardCover.alpha = 1
+                            self.controls.setMiniChromeAlpha(card: 1)
+                        }
+                    } else {
+                        UIView.addKeyframe(withRelativeStartTime: 0.0, relativeDuration: 0.28) {
+                            self.cardCover.alpha = 0
+                            self.controls.setMiniChromeAlpha(card: 0)
+                        }
+                        UIView.addKeyframe(withRelativeStartTime: 0.58, relativeDuration: 0.42) {
+                            self.cover.alpha = 1
+                            self.controls.setMiniChromeAlpha(compact: 1)
+                        }
+                    }
+                })
+                if let shadow {
+                    let animation = CABasicAnimation(keyPath: "shadowPath")
+                    animation.fromValue = shadow
+                    animation.toValue = self.layer.shadowPath
+                    animation.duration = duration
+                    animation.timingFunction = CAMediaTimingFunction(
+                        controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
+                    self.layer.add(animation, forKey: "dock.shadow")
+                }
             }
         }
         animator.addCompletion { [weak self, weak animator] _ in
@@ -421,14 +446,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             dark: isDark,
             animated: foreground && window != nil && !isHidden && presentation.appearance.animatesPaletteChanges
         )
-    }
-
-    isolated deinit {
-        MainActor.assumeIsolated {
-            morphAnimator?.stopAnimation(true)
-            morphAnimator = nil
-            for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        }
     }
 }
 

@@ -213,7 +213,6 @@ final class MusicArtworkView: ArtworkView {
         }
     }
 
-    deinit { selectionTask?.cancel() }
 }
 
 enum MusicPagingTabTransition {

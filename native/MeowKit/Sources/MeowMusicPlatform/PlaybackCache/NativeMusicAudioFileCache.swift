@@ -11,6 +11,7 @@ public actor NativeMusicAudioFileCache {
     private let inspector: NativeMusicAudioCacheInspector
     private var directory: NativeMusicAudioCacheDirectory?
     private var pending: [UUID: Pending] = [:]
+    private var detached: [UUID: Pending] = [:]
     private var activeReadLeases: [String: Int] = [:]
     private var pendingDeletes: [String: Int64] = [:]
     private var closed = false
@@ -58,7 +59,8 @@ public actor NativeMusicAudioFileCache {
         let value = try NativeMusicAudioCacheDirectory(url: rootURL)
         try prune(value)
         let files = try database.readSync { try $0.query("SELECT file FROM ios_music_audio_files") { try $0.text(0) } }
-        try value.recover(keeping: Set(files), activeTemporaries: [], strict: true)
+        let activeTemps = Set(pending.values.map(\.sink.name)).union(detached.values.map(\.sink.name))
+        try value.recover(keeping: Set(files), activeTemporaries: activeTemps, strict: true)
         directory = value; return value
     }
     private func prune(_ directory: NativeMusicAudioCacheDirectory) throws {
@@ -140,6 +142,7 @@ public actor NativeMusicAudioFileCache {
         pending[id]?.task = task; sink.attach(task); return sink
     }
     private func reserve(_ id: UUID, bytes: Int64) throws {
+        if detached[id] != nil { return }
         guard let value = pending[id], value.reserved == 0, bytes > 0, bytes <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
         try value.authorization.check()
         let directory = try open(); try prune(directory)
@@ -185,23 +188,33 @@ public actor NativeMusicAudioFileCache {
         try removeRows(rows(" WHERE cache_key=? AND file=?", [.text(Self.key(identity)), .text(version)]), directory: directory)
     }
     private func finished(_ id: UUID) {
-        guard let value = pending[id], value.sink.finishCapture() == false else { return }
-        pending.removeValue(forKey: id)
+        if let value = pending[id] {
+            if value.sink.finishCapture() == false { pending.removeValue(forKey: id) }
+        } else if let value = detached[id] {
+            if value.sink.finishCapture() == false { detached.removeValue(forKey: id) }
+        }
     }
     public func cancelPending() async {
-        let active = Array(pending.values)
+        let active = Array(pending.values) + Array(detached.values)
         for value in active { value.authorization.revoke(); value.sink.cancel(); value.task?.cancel() }
         for value in active { _ = await value.task?.value }
+        pending.removeAll()
+        detached.removeAll()
     }
     public func clear() async throws {
-        await cancelPending()
+        for (id, value) in pending {
+            detached[id] = value
+        }
+        pending.removeAll()
         let directory = try open(); try removeRows(rows(), directory: directory)
-        try directory.recover(keeping: Set(activeReadLeases.keys).union(pendingDeletes.keys), activeTemporaries: [], strict: true)
+        let activeTemps = Set(pending.values.map(\.sink.name)).union(detached.values.map(\.sink.name))
+        try directory.recover(keeping: Set(activeReadLeases.keys).union(pendingDeletes.keys), activeTemporaries: activeTemps, strict: true)
     }
     public func clearOfficial() async throws {
-        let active = Array(pending.values).filter { $0.identity.isOfficial }
-        for value in active { value.authorization.revoke(); value.sink.cancel(); value.task?.cancel() }
-        for value in active { _ = await value.task?.value }
+        for (id, value) in pending where value.identity.isOfficial {
+            detached[id] = value
+            pending.removeValue(forKey: id)
+        }
         let directory = try open()
         try removeRows(rows(" WHERE provider LIKE 'official:%'"), directory: directory)
     }

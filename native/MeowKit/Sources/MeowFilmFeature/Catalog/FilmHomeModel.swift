@@ -62,8 +62,9 @@ public final class FilmHomeModel: ObservableObject {
         return loadIfNeeded()
     }
 
-    public func close() {
+    public func close() async {
         isClosed = true
+        for task in Array(loads.values) { await task.value }
     }
 
     private func startLoad(refresh: Bool = false) -> Task<Void, Never>? {

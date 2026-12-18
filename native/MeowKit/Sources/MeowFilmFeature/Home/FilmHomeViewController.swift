@@ -40,11 +40,6 @@ public final class FilmHomeViewController: PosterHomeViewController {
         super.pageDidBecomeVisible()
     }
 
-    public override func pageDidBecomeInactive() {
-        super.pageDidBecomeInactive()
-        model.close()
-    }
-
     public override func didRequestRefresh() {
         clearErrorSource("home")
         model.refresh()

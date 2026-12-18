@@ -321,7 +321,7 @@ public final class NovelReadingSession: ObservableObject {
     }
     public func cancelSourceSelection() { sourceSelection = nil }
     func ownImageTask(_ task: Task<Void, Never>, id: UUID) {
-        guard !closed else { task.cancel(); return }
+        guard !closed else { return }
         imageTasks[id] = task
     }
     func imageTaskFinished(_ id: UUID) { imageTasks[id] = nil }
@@ -479,7 +479,7 @@ public final class NovelReadingSession: ObservableObject {
         }
         if (source != nil && !feature.accepts(source!)) || initialStartInvalidated {
             initialLoad = nil
-            cancel(); automatic = false; error = "当前书源已更新或停用，请重新载入"
+            operationTarget = nil; feature.web.suspend(); automatic = false; error = "当前书源已更新或停用，请重新载入"
         }
     }
     public func flush() async { savePosition(); await saving?.value }
@@ -549,6 +549,11 @@ public final class NovelReadingSession: ObservableObject {
         operationTarget = nil
         for task in running.values { task.cancel() }
         feature.web.suspend()
+    }
+    public func leave() async {
+        closed = true; initialLoad = nil; operationTarget = nil; feature.web.suspend()
+        await saving?.value
+        content = nil; original = nil; paidContext = nil; feature.releaseReader(self)
     }
     public func close() async {
         if let closeTask { await closeTask.value; return }

@@ -29,6 +29,7 @@ final class MusicPlaybackControlsView: UIView {
     var onCollapse: (() -> Void)?
     private let presentation: MusicPlayerPresentationController
     private let title = LoopingTextView()
+    private let cardTitle = LoopingTextView()
     private(set) lazy var titleSwipe = MusicMiniPlayerTitleSwipeView(title: title)
     private let artist = UILabel(), lyricPreview = UILabel()
     private let elapsed = UILabel(), durationLabel = UILabel()
@@ -49,6 +50,7 @@ final class MusicPlaybackControlsView: UIView {
     private var fullViewportHeight: CGFloat?
     private var fullSafeHeight: CGFloat?
     private var compactTitleFont = UIFont.systemFont(ofSize: 14)
+    private var cardTitleFont = UIFont.systemFont(ofSize: 16)
     private var titleFont = UIFont.systemFont(ofSize: 14)
     private var displayedTheme: PageTheme?
     private struct ModeMenuState: Equatable {
@@ -78,7 +80,7 @@ final class MusicPlaybackControlsView: UIView {
     var moreAnchor: UIView { more }
     var miniLayout: MusicMiniPlayerLayout {
         .init(compactTitleLineHeight: Double(compactTitleFont.lineHeight),
-              titleLineHeight: Double(titleFont.lineHeight), artistLineHeight: Double(artist.font.lineHeight),
+              titleLineHeight: Double(cardTitleFont.lineHeight), artistLineHeight: Double(artist.font.lineHeight),
               lyricLineHeight: Double(lyricPreview.font.lineHeight + 4))
     }
     var fullHeight: CGFloat {
@@ -96,7 +98,7 @@ final class MusicPlaybackControlsView: UIView {
             addSubview(item)
         }
         if layout == .full { addSubview(title) }
-        else { addSubview(titleSwipe) }
+        else { addSubview(titleSwipe); addSubview(cardTitle) }
         for ring in [compactTrack, compactProgress, playOutline] {
             ring.fillColor = UIColor.clear.cgColor
             ring.lineCap = .round
@@ -108,6 +110,7 @@ final class MusicPlaybackControlsView: UIView {
         compactProgress.strokeEnd = 0
         playOutline.name = "play.outline"
         title.isUserInteractionEnabled = false
+        cardTitle.isUserInteractionEnabled = false
         elapsed.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         durationLabel.font = elapsed.font
         durationLabel.textAlignment = .right
@@ -192,6 +195,7 @@ final class MusicPlaybackControlsView: UIView {
             presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.playback.$activeAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.metadata.$track.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMetadata() },
             presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
             presentation.metadata.$chorus.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
@@ -221,24 +225,40 @@ final class MusicPlaybackControlsView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func setLayout(_ layout: Layout, compatibleWith traits: UITraitCollection) {
+    private var compactChromeViews: [UIView] { [titleSwipe, compactPlay, compactQueue] }
+    private var cardChromeViews: [UIView] {
+        [cardTitle, artist, lyricPreview, collapse, progress, elapsed, durationLabel,
+         favorite, previous, play, nextButton, queue]
+    }
+
+    func setMiniChromeAlpha(compact: CGFloat? = nil, card: CGFloat? = nil) {
+        if let compact { for item in compactChromeViews { item.alpha = compact } }
+        if let card { for item in cardChromeViews { item.alpha = card } }
+    }
+
+    func setLayout(_ layout: Layout, compatibleWith traits: UITraitCollection, updateAlpha: Bool = true) {
         if self.layout == .full, layout != .full {
             titleSwipe.attachTitle()
             addSubview(titleSwipe)
+            addSubview(cardTitle)
         } else if self.layout != .full, layout == .full {
             titleSwipe.cancel()
             titleSwipe.removeFromSuperview()
+            cardTitle.removeFromSuperview()
             addSubview(title)
         }
         self.layout = layout
         updateFonts(compatibleWith: traits)
         if layout == .compact { scrubFence = nil }
         for item in [artist, progress, elapsed, durationLabel, play, queue, previous, nextButton, favorite] {
-            setVisible(item, layout != .compact)
+            setVisible(item, layout != .compact, updateAlpha: updateAlpha || layout == .full)
         }
-        for item in [compactPlay, compactQueue] { setVisible(item, layout == .compact) }
-        setVisible(lyricPreview, layout == .card)
-        setVisible(collapse, layout == .card)
+        for item in compactChromeViews {
+            setVisible(item, layout == .compact, updateAlpha: updateAlpha || layout == .full)
+        }
+        for item in [cardTitle, lyricPreview, collapse] {
+            setVisible(item, layout == .card, updateAlpha: updateAlpha || layout == .full)
+        }
         for item in [mode, more, quality] { setVisible(item, layout == .full) }
         for (button, kind, size) in [
             (previous, PageIcon.Kind.previous, layout == .full ? CGFloat(25) : 26),
@@ -331,24 +351,29 @@ final class MusicPlaybackControlsView: UIView {
             layoutPlayRing()
             return
         }
-        let compact = layout == .compact
-        let titleX: CGFloat = compact ? 62 : 112
-        let copyWidth = max(0, width - titleX - (compact ? 96 : 16))
-        titleSwipe.frame = CGRect(x: titleX, y: compact ? (height - titleFont.lineHeight) / 2 : 16,
-                                  width: compact ? copyWidth : max(0, copyWidth - 40),
-                                  height: titleFont.lineHeight)
-        artist.frame = CGRect(x: titleX, y: titleSwipe.frame.maxY + 6,
-                              width: titleSwipe.frame.width, height: artist.font.lineHeight)
-        lyricPreview.frame = CGRect(x: titleX, y: artist.frame.maxY + 8,
-                                    width: copyWidth, height: lyricPreview.font.lineHeight + 4)
+        let metrics = miniLayout
+        let compactHeight = CGFloat(metrics.compactHeight)
+        let compactTop = height - compactHeight
+        let compactCopyWidth = max(0, width - 62 - 96)
+        titleSwipe.frame = CGRect(
+            x: 62,
+            y: compactTop + (compactHeight - compactTitleFont.lineHeight) / 2,
+            width: compactCopyWidth,
+            height: compactTitleFont.lineHeight
+        )
+        let cardCopyWidth = max(0, width - 112 - 16)
+        cardTitle.frame = CGRect(x: 112, y: 16, width: max(0, cardCopyWidth - 40), height: cardTitleFont.lineHeight)
+        artist.frame = CGRect(x: 112, y: cardTitle.frame.maxY + 6,
+                              width: cardTitle.frame.width, height: artist.font.lineHeight)
+        lyricPreview.frame = CGRect(x: 112, y: artist.frame.maxY + 8,
+                                    width: cardCopyWidth, height: lyricPreview.font.lineHeight + 4)
         collapse.frame = CGRect(x: width - 56, y: 6, width: 44, height: 44)
-        let seekTop = CGFloat(miniLayout.seekTop)
+        let seekTop = CGFloat(metrics.seekTop)
         progress.frame = CGRect(x: 16, y: seekTop, width: max(0, width - 32), height: 28)
         elapsed.frame = CGRect(x: 16, y: seekTop + 28, width: 80, height: 18)
         durationLabel.frame = CGRect(x: width - 96, y: seekTop + 28, width: 80, height: 18)
-        let metrics = miniLayout
         let frame = metrics.compactControlFrame(width: Double(width))
-            .offsetBy(dx: 0, dy: height - CGFloat(metrics.compactHeight))
+            .offsetBy(dx: 0, dy: compactTop)
         compactPlay.frame = CGRect(x: frame.minX, y: frame.minY, width: 44, height: 44)
         compactQueue.frame = CGRect(x: frame.minX + 44, y: frame.minY, width: 44, height: 44)
         // Transport follows the same moving top edge as metadata and progress.
@@ -379,8 +404,8 @@ final class MusicPlaybackControlsView: UIView {
                                  transportHeight: 56, bottomSpace: fullSafeHeight * 0.027)
     }
 
-    private func setVisible(_ view: UIView, _ visible: Bool) {
-        view.alpha = visible ? 1 : 0
+    private func setVisible(_ view: UIView, _ visible: Bool, updateAlpha: Bool = true) {
+        if updateAlpha { view.alpha = visible ? 1 : 0 }
         view.isUserInteractionEnabled = visible
         view.accessibilityElementsHidden = !visible
     }
@@ -388,7 +413,7 @@ final class MusicPlaybackControlsView: UIView {
     private func updatePlayback() {
         let open = !presentation.playback.isClosed
         if scrubFence?.admits(presentation.fence, permitted: open) == false { cancelSeek() }
-        let playing = presentation.playback.phase == .playing
+        let playing = presentation.playback.phase == .playing || (presentation.playback.phase == .buffering && presentation.playback.wantsPlayback)
         let playKind: PageIcon.Kind = layout == .full
             ? (playing ? .playerPause : .playerPlay) : (playing ? .pause : .play)
         play.setImage(PageIcon.image(playKind, size: layout == .full ? 34 : 28),
@@ -559,17 +584,30 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private func configureTitle(suspending: Bool = false) {
-        guard layout == .full || !titleSwipe.isSwiping else { return }
         let track = presentation.metadata.track
-        let text = layout == .compact ? MusicMiniPlayerText.compactTitle(track) : track?.title ?? "暂无播放"
         let theme = currentTheme
-        let colorRanges = layout == .compact ? compactTitleColors(track, text: text) : []
-        title.configure(text: text,
-                        font: titleFont, color: UIColor(theme.ink),
-                        colorRanges: colorRanges,
-                        allowsMotion: !UIAccessibility.isReduceMotionEnabled,
-                        running: rendering && !suspending,
-                        gap: layout == .full ? 40 : 28, pointsPerSecond: 24, minimumDuration: 0)
+        let allowsMotion = !UIAccessibility.isReduceMotionEnabled
+        if layout == .full {
+            title.configure(text: track?.title ?? "暂无播放",
+                            font: titleFont, color: UIColor(theme.ink),
+                            colorRanges: [], allowsMotion: allowsMotion,
+                            running: rendering && !suspending,
+                            gap: 40, pointsPerSecond: 24, minimumDuration: 0)
+            return
+        }
+        cardTitle.configure(text: track?.title ?? "暂无播放",
+                            font: cardTitleFont, color: UIColor(theme.ink),
+                            colorRanges: [], allowsMotion: allowsMotion,
+                            running: rendering && layout == .card && !suspending,
+                            gap: 28, pointsPerSecond: 24, minimumDuration: 0)
+        guard !titleSwipe.isSwiping else { return }
+        let compactText = MusicMiniPlayerText.compactTitle(track)
+        title.configure(text: compactText,
+                        font: compactTitleFont, color: UIColor(theme.ink),
+                        colorRanges: compactTitleColors(track, text: compactText),
+                        allowsMotion: allowsMotion,
+                        running: rendering && layout == .compact && !suspending,
+                        gap: 28, pointsPerSecond: 24, minimumDuration: 0)
     }
 
     private func compactTitleColors(_ track: MusicSong?, text: String) -> [(NSRange, UIColor)] {
@@ -600,9 +638,9 @@ final class MusicPlaybackControlsView: UIView {
         let metrics = UIFontMetrics(forTextStyle: .subheadline)
         compactTitleFont = metrics.scaledFont(
             for: .systemFont(ofSize: 14), compatibleWith: traits)
-        titleFont = layout == .compact ? compactTitleFont : metrics.scaledFont(
-            for: .systemFont(ofSize: 16),
-            compatibleWith: traits)
+        cardTitleFont = metrics.scaledFont(
+            for: .systemFont(ofSize: 16), compatibleWith: traits)
+        titleFont = layout == .compact ? compactTitleFont : cardTitleFont
         artist.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
             for: .systemFont(ofSize: layout == .full ? 13 : 12), compatibleWith: traits)
         lyricPreview.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
@@ -636,11 +674,9 @@ final class MusicPlaybackControlsView: UIView {
         let theme = currentTheme
         let ink = UIColor(theme.ink)
         let muted = UIColor(theme.muted)
-        let card = layout == .card
-        progress.minimumTrackTintColor = layout == .full
-            ? muted : (card ? ink : UIColor(theme.accent))
+        progress.minimumTrackTintColor = layout == .full ? muted : ink
         progress.tintColor = progress.minimumTrackTintColor
-        progress.maximumTrackTintColor = muted.withAlphaComponent(layout == .full ? 0.18 : card ? 0.22 : 0.15)
+        progress.maximumTrackTintColor = muted.withAlphaComponent(layout == .full ? 0.18 : 0.22)
         progress.thumbColor = layout == .full ? muted : ink
         CATransaction.begin()
         CATransaction.setDisableActions(true)

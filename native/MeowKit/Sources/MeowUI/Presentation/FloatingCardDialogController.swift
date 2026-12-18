@@ -291,7 +291,8 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         PageViewController.reconcileWindowModalCoverage(from: presentingViewController)
         if !didNotifyClose, (isBeingDismissed || presentingViewController == nil) {
             didNotifyClose = true
-            cancelDialogTasks()
+            taskScope.retireAll()
+            taskScope.cancelAllCancellable()
             dialogWillClose()
         }
     }
@@ -320,14 +321,17 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         onError: (@MainActor (Error) -> Void)? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
     ) {
-        runDialogTask(key: key) { [weak self] in
-            defer { onFinally?() }
+        taskScope.run(key: key) { [weak self] isCurrent in
+            guard let self, isCurrent() else { return }
+            defer {
+                if isCurrent() { onFinally?() }
+            }
             do {
                 try await operation()
             } catch is CancellationError {
             } catch {
                 if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
-                guard let self else { return }
+                guard isCurrent() else { return }
                 if let onError {
                     onError(error)
                 } else {
@@ -337,21 +341,14 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         }
     }
 
-    public func cancelDialogTask(key: String) {
-        taskScope.cancel(key: key)
-    }
-
-    public func cancelDialogTasks() {
-        taskScope.cancelAll()
-    }
-
     public func hasActiveDialogTask(key: String) -> Bool {
         taskScope.hasActiveTask(key: key)
     }
 
     nonisolated deinit {
         MainActor.assumeIsolated {
-            taskScope.cancelAll()
+            taskScope.retireAll()
+            taskScope.cancelAllCancellable()
         }
     }
 

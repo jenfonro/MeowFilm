@@ -9,6 +9,8 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
     let preferences: MusicPreferencesService
     let metadata: MusicMetadataController
     var value: MusicMetadataPreferences?
+    private var loaded = false
+    private var dirty = false
     override var allowsRowReordering: Bool { true }
 
     init(preferences: MusicPreferencesService, metadata: MusicMetadataController,
@@ -19,14 +21,31 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
         pageTitle = "歌词／封面设置"
     }
 
+    override func pageDidBecomeActive() {
+        super.pageDidBecomeActive()
+        runObservationTask(key: "music.metadata.changes") { [weak self] in
+            guard let self else { return }
+            for await _ in preferences.changes() {
+                guard !Task.isCancelled else { return }
+                if isPageVisible {
+                    reload()
+                } else {
+                    dirty = true
+                }
+            }
+        }
+    }
+
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        reload()
+        if !loaded || dirty { reload() }
     }
 
     func reload() {
+        dirty = false
         runPageTask { [self] in
             value = try await preferences.metadataPreferences()
+            loaded = true
             render()
         }
     }
@@ -48,6 +67,7 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
         runPageTask(onFinally: { [weak self] in self?.render() }) { [self] in
             do {
                 value = try await preferences.updateMetadataPreferences(change)
+                loaded = true
                 metadata.reloadPreferences()
             } catch {
                 value = try? await preferences.metadataPreferences()

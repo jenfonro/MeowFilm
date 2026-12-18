@@ -109,7 +109,7 @@ struct MeowfilmResources: Sendable {
             runtimeSourceRoot: root.appendingPathComponent("cat"),
             observeConnection: { await scriptSession.connectionIfStarted() },
             notifySettingsChanged: { [scriptSession] change in await scriptSession.notifySettingsChanged(change) })
-        let accountSessions = MusicAccountSessionService(database: database, platformClient: musicPlatform)
+        let accountSessions = MusicAccountSessionService(database: database, cacheDatabase: cacheDatabase, platformClient: musicPlatform)
         self.accountSessions = accountSessions
         let accountTransfers = MusicAccountTransferService(sessions: accountSessions)
         self.accountTransfers = accountTransfers

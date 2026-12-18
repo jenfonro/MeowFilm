@@ -18,7 +18,7 @@
 | `PUT /v1/{music\|cat\|source}/sources/{installationId}/{sourceRevision}?basename=...` | `application/octet-stream` 原始源码；Cat 无 basename | `{installationId,sourceRevision,sourceBytes,contentHash}` |
 | `POST /v1/{module}/{operation}` | `application/json`，body 即业务参数 | 业务值；`sources.list`、`library.invoke` 等是字面 operation 段 |
 | `POST /v1/settings/changed` | `{block, ...details}`（字段见下文），仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
-| `POST /v1/settings/changed` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
+| `POST /v1/close` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
 
 设置通知由原生客户端通过 HTTP 发送，不传设置值或凭据；对应运行器 owner 直接读取共享 SQLite，具体格式与生效边界见下文。
 

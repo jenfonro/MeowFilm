@@ -116,7 +116,7 @@ final class FilmPanInterceptionViewController: SettingsListViewController {
     override func pageDidBecomeActive() { load() }
 
     private func load() {
-        guard isPageActive, !busy else { return }
+        guard isPageActive, !busy, saved == nil else { return }
         busy = true; update()
         runPageTask(
             key: "load",

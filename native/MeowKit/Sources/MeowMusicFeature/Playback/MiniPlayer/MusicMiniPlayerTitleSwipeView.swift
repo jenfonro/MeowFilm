@@ -101,13 +101,6 @@ final class MusicMiniPlayerTitleSwipeView: UIView {
         if window == nil { cancel() }
     }
 
-    isolated deinit {
-        MainActor.assumeIsolated {
-            animator?.stopAnimation(true)
-            animator = nil
-        }
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         track.bounds = bounds

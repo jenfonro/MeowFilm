@@ -149,10 +149,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public override func pageDidBecomeInactive() {
         commitScrollAnchor()
         session.suspend(); stopClock(); cancelImages(clearLoaded: true)
-        cancelPageTask(key: "backdropDecode")
-        closing = Task { [session, tasks = Array(runningImages.values)] in
-            for task in tasks { await task.value }; await session.close()
-        }
+        cancelObservationTask(key: "backdropDecode")
+        closing = Task { [session] in await session.leave() }
     }
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
         !animating && (settings.mode == .scroll || currentPage == 0)
@@ -229,7 +227,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     private func updateBackdropImage(_ data: Data?) {
         guard renderedBackdropData != data else { return }
-        cancelPageTask(key: "backdropDecode")
+        cancelObservationTask(key: "backdropDecode")
         guard let data, !data.isEmpty else {
             renderedBackdropData = data
             backdrop.image = nil
@@ -237,7 +235,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         guard isPageActive else { return }
         renderedBackdropData = data
-        runPageTask(key: "backdropDecode") { [weak self] in
+        runObservationTask(key: "backdropDecode") { [weak self] in
             let decoded = await Task.detached(priority: .userInitiated) {
                 ArtworkImageDecoder.decode(data, maxPixelSize: 2_048, requireCompleteContainer: false)
             }.value

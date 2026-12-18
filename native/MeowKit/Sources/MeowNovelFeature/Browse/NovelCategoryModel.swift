@@ -91,8 +91,6 @@ public final class NovelCategoryModel: ObservableObject {
         closed = true
         sourceObservation = nil
         task = nil
-        for task in running.values { task.cancel() }
-        for task in Array(running.values) { await task.value }
     }
 
     private func acceptsSource() -> Bool {
@@ -109,7 +107,6 @@ public final class NovelCategoryModel: ObservableObject {
         if !stillValid {
             currentTarget = nil
             task = nil
-            for task in running.values { task.cancel() }
             isLoading = false
             hasMore = false
             error = NovelError.noSource.localizedDescription

@@ -143,7 +143,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     public override func pageDidBecomeActive() { activateCatalogue() }
     public override func pageDidBecomeInactive() {
         loadingSkeleton.setDisplayVisible(false)
-        cancelPageTask(key: "observeHome"); observingHome = false
+        cancelObservationTask(key: "observeHome"); observingHome = false
         catalogue?.disappear()
         for page in pages.values { PageViewController.invalidatePages(in: page) }
         pages.removeAll()
@@ -235,7 +235,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         catalogue.setDisplayVisible(isPageVisible)
         if !observingHome {
             observingHome = true
-            runPageTask(key: "observeHome") { await catalogue.observeHomeChanges() }
+            runObservationTask(key: "observeHome") { await catalogue.observeHomeChanges() }
         }
         if isPageVisible, !catalogue.loaded, !catalogue.isLoading, catalogue.error == nil {
             runPageTask { [weak self] in

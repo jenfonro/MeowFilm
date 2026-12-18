@@ -29,10 +29,15 @@ final class FilmPlaybackLibraryController: SettingsListViewController {
             owner.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
         ).eraseToAnyPublisher()
         observe(changes, whenVisible: true) { [weak self] in self?.update() }
+        observe(owner.libraryDidMutate.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+            guard let self else { return }
+            self.run { [owner = self.owner, area = self.area] in try await owner.loadLibrary(area: area) }
+        }
         update()
     }
 
     override func pageDidBecomeVisible() {
+        update()
         run { [owner, area] in try await owner.loadLibrary(area: area) }
     }
 

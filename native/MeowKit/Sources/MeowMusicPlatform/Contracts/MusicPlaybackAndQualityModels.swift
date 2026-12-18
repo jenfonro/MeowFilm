@@ -59,7 +59,7 @@ public struct MusicLyricsResult: Sendable {
 public enum MusicQualityPolicy {
     public static func canonical(_ value: String) -> String { ["standard": "128k", "higher": "192k", "exhigh": "320k", "lossless": "flac", "hires": "flac24bit"][value] ?? value }
     public static let qualities = ["128k", "192k", "320k", "flac", "flac24bit", "master", "jyeffect", "dolby", "sky", "vivid"]
-    public static let inspectionQualities = ["320k", "192k", "flac", "flac24bit", "master", "128k",
+    public static let inspectionQualities = ["master", "flac24bit", "flac", "320k", "192k", "128k",
                                              "dolby", "sky", "vivid", "jyeffect"]
     public static let groups = ["master", "spatial", "enhanced", "hires", "lossless", "high", "standard"]
     public static let spatialTypes = ["dolby", "dts_x", "sony360", "sky", "vivid", "qq_atmos", "viper_atmos"]
@@ -248,7 +248,7 @@ public struct MusicPlaybackCandidate: Sendable {
 }
 
 public struct MusicAudioDelivery: Codable, Sendable, Equatable {
-    public enum Evidence: String, Codable, Sendable { case officialResponse, decodedFile }
+    public enum Evidence: String, Codable, Sendable { case officialResponse, decodedFile, decodedStream }
     public let quality: String
     public let evidence: Evidence
     public let bitrate: Double?

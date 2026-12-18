@@ -294,6 +294,7 @@ private final class MusicTimedLyricView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { stopClock() }
         reconcileVisibility()
     }
 
@@ -321,10 +322,6 @@ private final class MusicTimedLyricView: UIView {
             stopClock()
             settledAtLineEnd = false
         }
-    }
-
-    isolated deinit {
-        boundaryTask?.cancel()
     }
 
     func reset() {

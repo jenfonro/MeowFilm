@@ -23,6 +23,10 @@ typedef struct MeowAudioInfo {
     int source_channels;
     int64_t decoded_source_frames;
     int complete;
+    char codec[32];
+    int bit_depth;
+    int64_t bitrate;
+    int lossless;
 } MeowAudioInfo;
 
 #define MEOW_AUDIO_API __attribute__((visibility("default")))

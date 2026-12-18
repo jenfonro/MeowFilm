@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -133,6 +134,11 @@ static int interrupted(void *opaque)
     MeowAudioDecoder *d = opaque;
     return atomic_load_explicit(&d->cancelled, memory_order_acquire) ||
         (d->input.interrupted && d->input.interrupted(d->input.opaque));
+}
+static void refresh_stream_info(MeowAudioDecoder *d) {
+    if (d->info.source_sample_rate <= 0) d->info.source_sample_rate = d->codec->sample_rate;
+    if (d->info.source_channels <= 0) d->info.source_channels = d->codec->ch_layout.nb_channels;
+    if (d->info.lossless && d->info.bit_depth <= 0) d->info.bit_depth = d->codec->bits_per_raw_sample > 0 ? d->codec->bits_per_raw_sample : av_get_bytes_per_sample(d->codec->sample_fmt) * 8;
 }
 
 static int failure(MeowAudioDecoder *d, int code)
@@ -340,8 +346,14 @@ MeowAudioDecoder *meow_audio_decoder_create(MeowAudioInput input, int sample_rat
     d->codec->err_recognition = d->format->error_recognition;
     if (rc >= 0) rc = avcodec_open2(d->codec, codec, NULL);
     if (rc < 0) { result = failure(d, rc); goto fail; }
-    d->info.source_sample_rate = d->codec->sample_rate;
-    d->info.source_channels = d->codec->ch_layout.nb_channels;
+    snprintf(d->info.codec, sizeof(d->info.codec), "%s", codec->name ? codec->name : "");
+    d->info.lossless = !strcmp(codec->name, "flac") || !strcmp(codec->name, "alac") || !strcmp(codec->name, "ape") || !strcmp(codec->name, "wavpack") || !strcmp(codec->name, "wmalossless") || !strncmp(codec->name, "pcm_", 4) || !strncmp(codec->name, "dsd_", 4);
+    d->info.source_sample_rate = stream->codecpar->sample_rate > 0 ? stream->codecpar->sample_rate : d->codec->sample_rate;
+    d->info.source_channels = stream->codecpar->ch_layout.nb_channels > 0 ? stream->codecpar->ch_layout.nb_channels : d->codec->ch_layout.nb_channels;
+    d->info.bit_depth = stream->codecpar->bits_per_raw_sample > 0 ? stream->codecpar->bits_per_raw_sample : stream->codecpar->bits_per_coded_sample;
+    if (d->info.bit_depth <= 0 && d->info.lossless) d->info.bit_depth = av_get_bits_per_sample(stream->codecpar->codec_id);
+    if (d->info.bit_depth <= 0 && d->info.lossless) d->info.bit_depth = av_get_bytes_per_sample(d->codec->sample_fmt) * 8;
+    d->info.bitrate = stream->codecpar->bit_rate > 0 ? stream->codecpar->bit_rate : (d->format->bit_rate > 0 ? d->format->bit_rate : 0);
     if (!strncmp(codec->name, "pcm_", 4) && !strstr(codec->name, "_planar")) {
         int bits = av_get_exact_bits_per_sample(codec->id);
         int channels = d->codec->ch_layout.nb_channels;
@@ -507,6 +519,7 @@ int meow_audio_decoder_read(MeowAudioDecoder *d, float *left, float *right,
         d->pcm_offset = 0;
         int rc = d->codec_ended ? 0 : decode_frame(d);
         if (rc < 0) return rc;
+        if (rc) refresh_stream_info(d);
         int converted = convert_frame(d, rc ? d->frame : NULL);
         if (rc) av_frame_unref(d->frame);
         if (converted < 0) return converted;

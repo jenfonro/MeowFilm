@@ -76,6 +76,16 @@ public struct MusicNativeAccountURLCache: Sendable {
             }
         }
     }
+    public func updateMeasured(scope: String, platform: String, nativeID: String, quality: String, delivery: MusicAudioDelivery) throws {
+        try database.transactionSync { db in
+            try db.execute("UPDATE ios_music_audio_urls SET actual_quality=?,bitrate=?,sample_rate=?,duration=? WHERE scope=? AND platform=? AND native_id=? AND quality=?",
+                [.optional(delivery.quality.isEmpty ? nil : delivery.quality),
+                 delivery.bitrate.map(SQLiteValue.real) ?? .null,
+                 delivery.sampleRate.map(SQLiteValue.real) ?? .null,
+                 delivery.duration.map(SQLiteValue.real) ?? .null,
+                 .text(scope), .text(platform), .text(nativeID), .text(quality)])
+        }
+    }
     package mutating func reject(_ url: URL, for key: Key, at now: Date = Date()) throws {
         trimRejections(at: now)
         var values = rejected[key, default: []].filter { $0.url != url }; values.append((url, now)); rejected[key] = Array(values.suffix(8))

@@ -9,11 +9,12 @@ public enum FilmSettingsBlock: String, CaseIterable, Sendable {
 }
 
 public enum FilmSettingsStorageError: Error, LocalizedError, Equatable, Sendable {
-    case invalidData, conflict, corruptStorage, closed, storageFailure
+    case invalidData, invalidPanCredentials, conflict, corruptStorage, closed, storageFailure
 
     public var errorDescription: String? {
         switch self {
         case .invalidData: return "配置数据格式无效"
+        case .invalidPanCredentials: return "网盘凭据不得包含换行符"
         case .conflict: return "本地配置已被其他操作修改"
         case .corruptStorage: return "本地配置数据已损坏"
         case .closed: return "本地配置存储已关闭"
@@ -705,14 +706,21 @@ public final class FilmSettingsRepository: @unchecked Sendable {
             if Task.isCancelled { return }
             let allowed = Set(PanProvider.all.first { $0.id == provider }!.credentialFields)
             let entry = accounts[provider.rawValue] ?? nil
-            let cookie: String? = if allowed.contains(.cookie), let c = entry?.cookie, !c.isEmpty,
-                !c.utf8.contains(0), !c.utf8.contains(10), !c.utf8.contains(13) { c } else { nil }
-            let username: String? = if allowed.contains(.username), let u = entry?.username, !u.isEmpty,
-                !u.utf8.contains(0), !u.utf8.contains(10), !u.utf8.contains(13) { u } else { nil }
+            for (field, value) in [(PanCredentialField.cookie, entry?.cookie), (.username, entry?.username), (.authorization, entry?.authorization)] {
+                if allowed.contains(field), let value, value.utf8.contains(10) || value.utf8.contains(13) {
+                    throw FilmSettingsStorageError.invalidPanCredentials
+                }
+            }
+            func trimmedField(_ field: PanCredentialField, _ raw: String?) -> String? {
+                guard allowed.contains(field), let raw, !raw.utf8.contains(0) else { return nil }
+                let trimmed = FilmInputWhitespace.trim(raw)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            let cookie = trimmedField(.cookie, entry?.cookie)
+            let username = trimmedField(.username, entry?.username)
             let password: String? = if allowed.contains(.password), let p = entry?.password, !p.isEmpty,
                 !p.utf8.contains(0) { p } else { nil }
-            let authorization: String? = if allowed.contains(.authorization), let a = entry?.authorization, !a.isEmpty,
-                !a.utf8.contains(0), !a.utf8.contains(10), !a.utf8.contains(13) { a } else { nil }
+            let authorization = trimmedField(.authorization, entry?.authorization)
             let refreshedAtMs: Int64? = if allowed.contains(.refreshedAt), let r = entry?.refreshedAtMs,
                 (0...9_007_199_254_740_991).contains(r) { r } else { nil }
             let expected = try await readPanRevisions(provider: provider.rawValue)
@@ -793,8 +801,9 @@ extension FilmSettingsRepository {
             let password = JSONObject.str(creds["password"])
             let authorization = JSONObject.str(creds["authorization"])
             let refreshedAt = JSONObject.int64(creds["refreshedAt"])
-            let hasAny = (cookie?.isEmpty == false) || (username?.isEmpty == false) ||
-                (password?.isEmpty == false) || (authorization?.isEmpty == false) || refreshedAt != nil
+            let hasAny = (cookie.map { !FilmInputWhitespace.trim($0).isEmpty } == true) ||
+                (username.map { !FilmInputWhitespace.trim($0).isEmpty } == true) ||
+                (password?.isEmpty == false) || (authorization.map { !FilmInputWhitespace.trim($0).isEmpty } == true) || refreshedAt != nil
             map[provider] = hasAny ? ExportedPanAccountRecord(
                 provider: provider,
                 cookie: cookie,

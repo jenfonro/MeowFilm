@@ -18,6 +18,7 @@ public final class PlaybackPreparedReplacement {
     nonisolated(unsafe) var cancelled = false
     private var closing: Task<Void, Error>?
     public var duration: Double? { media.duration }
+    public var measuredStreamInfo: AudioMeasuredStreamInfo? { media.information?.measured }
     var position: Double { media.position }
 
     init(resource: PlaybackResource, replacing: PlayAttempt?, owner: String, admission: UUID, autoplay: Bool,

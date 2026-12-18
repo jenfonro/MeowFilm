@@ -74,7 +74,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
 - `RuntimeHTTPClient` 普通调用默认 30s；仅 `source/rules.process` 按需复用专用
   HTTP session，request／resource timeout 均以 URLSession 的 0 语义关闭。
   Node 的共享串行队列可先执行其他合法批次，客户端不计算预算或增加批次总时限；
-  逐条执行预算仍由 Node 控制。调用方取消停止实际 task，客户端关闭立即撤权、
+  逐条执行预算仍由 Node 控制。调用方离页或切换仅退休前端接纳、不取消已在途短请求，客户端关闭立即撤权、
   取消并等待专用 session 的真实 invalidation；不延长其他 source 方法。
 - 阅读器提供覆盖／平移／无动画分页／连续滚动。页号是派生状态，文字 UTF-16／组合
   字形与图片相对锚点才是重排事实；字体、字重、边距、Safe Area 和高清图片晚到
@@ -84,7 +84,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   刷新候选的 book／variable、目录、正文、章节序号及锚点在完整准备且实际会话仍有效后同步提交；
   下载／处理失败或取消保留原显示及可保存进度，目录缩短或重排不提前替换当前章节。
 - 只有实际展示正文／锚点变化才接受进度写入，静止重绘不重复落盘。隐藏／后台暂停
-  自动阅读并保存；后台保存借用系统 background task。关闭排空接受的保存与图片任务。
+  自动阅读并保存；后台保存借用系统 background task。阅读页退出经 `leave()` 退休页面意图、挂起 WebBroker SSE 并等待已发起的位置保存落盘，不取消或阻塞等待已在途短 RPC 与图片读取；仅应用关闭与重置走 `NovelFeature.close()` 全量排空。
   首载、补作者及候选换源／刷新在准备阶段取得与 book 准确对应的 Node identity，
   随成功正文一起接受；换源准备不提前保存新来源，失败／取消保留旧来源与进度。
   新正文实际展示后，保存 owner 捕获已接受的 book／identity／锚点，一次本地原子 record，
@@ -105,8 +105,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   每次受控 Web 使用全新 nonpersistent `WKWebsiteDataStore`，以 owner 的 cookies
   精确播种，不拆 Cookie header 或扩大 Path／Domain。基线与最终 WK store 比较，
   按 Cookie origin 回传新增／修改／删除；取消、源退休不回传完成结果。
-  URL 正则通过同一处理器的固定 matchUrl RPC 执行；页面关闭只取消并排空自己的请求，
-  不关闭共享处理器。等待远端匹配期间取消或退休同样禁止 Cookie 回写。
+  URL 正则通过同一处理器的固定 matchUrl RPC 执行；页面关闭仅退休页面意图并阻止迟到结果回写 Cookie，不取消已在途短请求，也不关闭共享处理器。等待远端匹配期间取消或退休同样禁止 Cookie 回写。
   Foundation 把 SameSite=None 与未声明都投影为 nil：仅在 name／domain／hostOnly／path
   全部相同、实际策略不可见时，从 seed 延续已知 None 到基线，再从基线延续到最终快照；
   实际 Lax／Strict 优先，其余 nil 保持未声明。快照只枚举实际 store，不复活删除项。

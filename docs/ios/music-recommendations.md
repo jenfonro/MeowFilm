@@ -8,13 +8,13 @@
 - `MusicPlatformCatalog` 通过共享平台客户端取得规范歌曲、FM 和推荐批次；授权请求由 `MusicAccountSessionService` 追踪并在账号切换时物理排空。
 - `MusicQueueController` 将用户播放意图交给领域服务，搜索单曲保留固定种子，批量列表与普通单曲保持各自来源语义。搜索“下一首播放”解析真实录音后走队列插队事务。
 - 入口资格读取仓库已有网易定位，不为菜单补搜。普通网络／本地歌单不据名称取得心动来源资格；当前 occurrence 和真实入口来源由原生区分，Node 负责实际喜欢歌单定位及请求，不验证旧完整成员快照。仅缺登录的有效入口由执行时统一提示登录。
-- `MusicAccountSessionService` 经平台适配器使用原始账号 lease，挂起前后校验账号、访问代次和授权，不刷新后换账号接着提交。FM 使用独立的当前首页 binding。
+- `MusicAccountSessionService` 经平台适配器使用原始账号 lease，挂起前后校验账号、访问目标身份和授权，不刷新后换账号接着提交。FM 使用独立的当前首页 binding。
 
 ## UIKit
 
 `MusicPlaybackControlsView` 将来源模式与普通三方式合并到播放模式按钮，收藏左侧不再放独立 ∞ 或保留其占位。图标、菜单顺序、退出资格和续播互斥遵循共同契约；循环图形保留原造型并增加纵向弧度。顶部私人 FM 入口显示当前具体频道／场景，菜单不重复频道项。
 
-`MusicPlaybackControlsView`、`MusicPlayerPresentationController`、队列页和更多菜单消费同一播放会话投影；`MusicQueueController` 投影推荐与队列，`MusicSourceSessionController` 协调选源，`MusicPlaybackController` 接纳播放事实与命令，`MeowPlayback.MusicPlaybackCoordinator` 管理媒体输出。模式回调绑定 occurrence、attempt、队列／设置 revision、账号、来源快照、命令代次及当前菜单状态；隐藏、布局切换或身份失效的旧菜单不能执行。队列页保留真实候选、分组、错误重试和适用的返回按钮，不提供独立续播控件。真实失败使用统一错误提醒并以 `errorID` 去重。
+`MusicPlaybackControlsView`、`MusicPlayerPresentationController`、队列页和更多菜单消费同一播放会话投影；`MusicQueueController` 投影推荐与队列，`MusicSourceSessionController` 协调选源，`MusicPlaybackController` 接纳播放事实与命令，`MeowPlayback.MusicPlaybackCoordinator` 管理媒体输出。模式回调绑定 occurrence、attempt、队列／设置 revision、账号、来源快照、命令目标身份及当前菜单状态；隐藏、布局切换或身份失效的旧菜单不能执行。队列页保留真实候选、分组、错误重试和适用的返回按钮，不提供独立续播控件。真实失败使用统一错误提醒并以 `errorID` 去重。
 
 私人漫游选择页 `MusicFMSettingsViewController` 使用共享 `VerticalPageTransition(edge: .top)`；全屏播放器仍从底部进入。两者均接收唯一 `PageAppearanceStore` 提供的 `PageThemeProviding`，随系统深浅色动态刷新。页头为当前频道名、15pt 常规字（Regular），背景使用 `MusicPlayerBackgroundView(.full)` 与播放器有效调色，贯穿全高，页头不叠加通用短渐变。主模式与场景卡片保留排列，显示边框和选中标记；旋转、交互取消、账号失效与关闭继续走既有页面生命周期。播放器的星光材质和实例纹理缓存、seek 后歌词居中及临时歌曲持久化边界见[音乐能力](music.md#播放与音质)。
 

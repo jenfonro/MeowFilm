@@ -284,7 +284,6 @@ public final class FilmPlaybackChapterModel: ObservableObject {
     private(set) var task: Task<Void, Never>?
 
     public init(transport: FilmPlaybackTransport) { self.transport = transport }
-    deinit { task?.cancel() }
 
     public func update(sessionID: UUID?, occurrenceID: String?, chapters: [PlaybackVideoChapter], enabled: Bool) {
         let next: Input?
@@ -292,24 +291,21 @@ public final class FilmPlaybackChapterModel: ObservableObject {
             next = Input(sessionID: sessionID, occurrenceID: occurrenceID, chapters: chapters)
         } else { next = nil }
         guard next != input else { return }
-        let previousTask = task
-        previousTask?.cancel()
         input = next
         segments = []; error = nil
         guard let next else {
-            task = Task { await previousTask?.value }
+            task = nil
             return
         }
         guard !next.occurrenceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               chapters.allSatisfy({ $0.start.isFinite && $0.start >= 0 && $0.end.isFinite && $0.end > $0.start }) else {
             error = .init(code: "INVALID_REQUEST")
-            task = Task { await previousTask?.value }
+            task = nil
             return
         }
         let transport = transport
         task = Task { [weak self] in
-            await previousTask?.value
-            guard !Task.isCancelled, let self, self.input == next else { return }
+            guard let self, self.input == next else { return }
             guard !chapters.isEmpty else { return }
             do {
                 let value = try await transport.call("play.chapters", parameters: .object([
@@ -319,12 +315,11 @@ public final class FilmPlaybackChapterModel: ObservableObject {
                         .object(["title": .string($0.title), "start": .number($0.start), "end": .number($0.end)])
                     }),
                 ]))
-                try Task.checkCancellation()
                 let result = try Self.decode(value, chapters: chapters)
-                guard !Task.isCancelled, self.input == next else { return }
+                guard self.input == next else { return }
                 self.segments = result
             } catch {
-                guard !Task.isCancelled, self.input == next else { return }
+                guard self.input == next else { return }
                 if !FilmPlaybackError.isCancelled(error), (error as? FilmPlaybackError)?.code != "STALE_SESSION" { self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR") }
             }
         }
@@ -333,7 +328,6 @@ public final class FilmPlaybackChapterModel: ObservableObject {
     func invalidate() async {
         input = nil; segments = []; error = nil
         let activeTask = task
-        activeTask?.cancel()
         await activeTask?.value
         if input == nil { task = nil }
     }

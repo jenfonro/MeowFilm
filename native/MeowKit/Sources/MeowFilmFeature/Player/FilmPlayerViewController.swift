@@ -747,8 +747,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if keepsControlsVisible || !visible || !isPageVisible {
             cancelAutoHide()
-        } else if !hasActivePageTask(key: "hideControls") {
-            runPageTask(key: "hideControls") { [weak self] in
+        } else if !hasActiveObservationTask(key: "hideControls") {
+            runObservationTask(key: "hideControls") { [weak self] in
                 do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
                 guard let self, self.isPageVisible, !self.keepsControlsVisible else { return }
                 self.controlsRequested = false
@@ -757,7 +757,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
     }
 
-    private func cancelAutoHide() { cancelPageTask(key: "hideControls") }
+    private func cancelAutoHide() { cancelObservationTask(key: "hideControls") }
 
     @objc func toggleControls() {
         if hasOpenOverlayPanel {

@@ -438,38 +438,46 @@ open class PageViewController: UIViewController {
         }
     }
 
-    /// Runs a page-scoped async task cancelled automatically when the page becomes inactive.
-    /// Passing a `key` cancels and replaces any previously running task for that same key.
+    /// Runs a page-scoped non-cancelling short async task.
+    /// Replacing a `key` or invalidating the page retires active acceptance without cancelling in-flight short work.
     public func runPageTask(
         key: String? = nil,
         _ operation: @escaping @MainActor () async -> Void
     ) {
         guard isPageActive else { return }
-        taskScope.run(key: key) { [weak self] in
-            guard !Task.isCancelled, self?.isPageActive == true else { return }
+        taskScope.run(key: key) { [weak self] isCurrent in
+            guard let self, self.isPageActive, isCurrent() else { return }
             await operation()
-            if let self, self.taskScope.isEmpty {
+            if self.taskScope.isEmpty {
                 Self.postLifecycleEvent(.tasksDidSettle)
             }
         }
     }
 
-    /// Runs a throwing page-scoped async task. Centrally ignores `CancellationError`,
-    /// cancelled `URLError`, routing real failures to the injected notice host.
+    /// Runs a throwing page-scoped short async task. Stale or post-invalidation completions skip `onFinally` and error notices.
     public func runPageTask(
         key: String? = nil,
         mapError: (@MainActor (Error) -> String)? = nil,
         onFinally: (@MainActor () -> Void)? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
     ) {
-        runPageTask(key: key) { [weak self] in
-            defer { onFinally?() }
+        guard isPageActive else { return }
+        taskScope.run(key: key) { [weak self] isCurrent in
+            guard let self, self.isPageActive, isCurrent() else { return }
+            defer {
+                if self.isPageActive, isCurrent() {
+                    onFinally?()
+                }
+                if self.taskScope.isEmpty {
+                    Self.postLifecycleEvent(.tasksDidSettle)
+                }
+            }
             do {
                 try await operation()
             } catch is CancellationError {
             } catch {
                 if Task.isCancelled || Self.isCancellationError(error) { return }
-                guard let self else { return }
+                guard self.isPageActive, isCurrent() else { return }
                 let message = mapError?(error) ?? error.localizedDescription
                 self.enqueueError(message)
             }
@@ -485,12 +493,24 @@ open class PageViewController: UIViewController {
             (error as? any CancellationErrorRepresentable)?.isCancellationError == true
     }
 
-    public func cancelPageTask(key: String) {
-        taskScope.cancel(key: key)
-    }
-
     public func hasActivePageTask(key: String) -> Bool {
         taskScope.hasActiveTask(key: key)
+    }
+
+    @discardableResult
+    public func runObservationTask(
+        key: String? = nil,
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        taskScope.runCancellable(key: key, operation)
+    }
+
+    public func cancelObservationTask(key: String) {
+        taskScope.cancelCancellable(key: key)
+    }
+
+    public func hasActiveObservationTask(key: String) -> Bool {
+        taskScope.hasActiveCancellableTask(key: key)
     }
 
     // MARK: - Unified Feedback & Error-Source Queue
@@ -758,7 +778,7 @@ open class PageViewController: UIViewController {
         themeObservation = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        taskScope.cancelAll()
+        taskScope.retireAll(); taskScope.cancelAllCancellable()
         if wasActive { pageDidBecomeInactive() }
     }
 
@@ -770,7 +790,7 @@ open class PageViewController: UIViewController {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             themeObservation?.cancel()
             for subscription in subscriptions { subscription.cancel() }
-            taskScope.cancelAll()
+            taskScope.retireAll(); taskScope.cancelAllCancellable()
         }
     }
 }

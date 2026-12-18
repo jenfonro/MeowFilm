@@ -100,7 +100,7 @@ public actor MusicNativeApplication {
         await accountSessions.registerDrain(drainID) { [recommendations, sync, playbackSession, feedback, officialAudio,
                                                        chorusCache, audioFileCache, homeSnapshot, catalog] platform in
             await recommendations.revoke(platform: platform)
-            await sync.revoke(platform: platform)
+            try await sync.resetSyncAccount(platform: platform)
             try await playbackSession.revoke(platform: platform)
             try await feedback.revoke(platform: platform)
             try await officialAudio.revoke(platform: platform)
