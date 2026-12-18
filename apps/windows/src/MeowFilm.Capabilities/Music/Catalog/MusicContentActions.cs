@@ -12,8 +12,8 @@ internal interface IMusicContentActions
     MusicCatalogPlaybackState CatalogPlayback { get; }
     Task PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context = null,
         MusicQueueSourceRecord? source = null, bool searchDirect = false);
-    /// <summary>Insert the songs immediately after the selected queue occurrence.</summary>
-    Task AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context = null);
+    /// <summary>Append songs to the queue tail unless next requests insertion after the selected occurrence.</summary>
+    Task AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context = null, bool next = true);
     /// <summary>Restore queue occurrences, contexts and traversal state, stop owned playback and reveal the queue.</summary>
     Task RestoreQueueAsync(MusicHistoryPlaylistRecord archive);
     /// <summary>Select and grant local audio files; an ordinary user cancellation returns an empty list.</summary>

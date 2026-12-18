@@ -58,7 +58,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     return { signal: session.controller.signal, canSchedule: () => active(session, runToken) };
   }
   function canLoadMore(session) {
-    return session.cursors.some(cursor => !cursor.ended && !cursor.failed);
+    return session.siteState !== 'failed' &&
+      session.cursors.some(cursor => !cursor.ended && !cursor.failed);
   }
   function snapshot(session) {
     return {
@@ -196,9 +197,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
             session.identities.add(key); session.siteItems.push(item); added++;
           }
           cursor.confirmedPage = cursor.page;
-          cursor.failed = false;
           cursor.ended = !mapped.hasMore || !mapped.explicitPageCount && added === 0;
-          cursor.page++; cursor.recovery = false; succeeded++;
+          cursor.failed = false; cursor.page++; cursor.recovery = false; succeeded++;
           await display(session, runToken);
         } catch (error) {
           admitted(session, runToken);
@@ -326,7 +326,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     session.work = track((async () => {
       try {
         const cursors = session.cursors.filter(cursor => !cursor.ended &&
-          (mode === 'resume' ? cursor.recovery : !cursor.failed));
+          (mode !== 'resume' || cursor.recovery));
         const metadataPending = ['idle', 'loading', 'cancelled'].includes(session.metadataState) ||
           mode === 'more' && session.metadataState === 'failed';
         await settle([readPages(session, runToken, cursors),

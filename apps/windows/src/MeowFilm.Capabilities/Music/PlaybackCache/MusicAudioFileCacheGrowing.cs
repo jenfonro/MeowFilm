@@ -1,4 +1,5 @@
 using System.IO;
+using Microsoft.Win32.SafeHandles;
 using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities.PlaybackCache;
@@ -7,20 +8,40 @@ internal sealed partial class MusicAudioFileCache
 {
     internal sealed partial class PreparedFile
     {
+        private const long RangeAheadThreshold = 256 * 1024;
         private readonly object bytesGate = new();
         private readonly TaskCompletionSource<(string Path, long Length)?> Available =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private TaskCompletionSource changed = NewSignal();
         private readonly ManualResetEventSlim dataSignal = new(false);
+        private readonly List<(long Start, long End)> intervals = [];
         private string? path;
         private string? publishedName;
         private string? leasedFinalName;
         private long length, received, visiblePrefix;
         private int readers;
-        private bool bodyComplete, published, workFinished;
+        private bool bodyComplete, published, workFinished, supportsRanges;
         private volatile bool detached;
+        private SafeFileHandle? partHandle;
+        private Uri? rangeUri;
+        private IReadOnlyDictionary<string, string>? rangeHeaders;
+        private CancellationTokenSource? rangeCancellation;
+        private Task? rangeTask;
+        private long rangePosition = -1;
+        private long rangeFrontier = -1;
+        private readonly HashSet<Task> activeRangeTasks = [];
+        private readonly HashSet<CancellationTokenSource> activeRangeCancellations = [];
         internal bool Detached { get => detached; set => detached = value; }
         internal long TotalLength { get { lock (bytesGate) return length; } }
+        internal bool SupportsRanges { get { lock (bytesGate) return supportsRanges; } }
+        internal bool IsComplete
+        {
+            get
+            {
+                lock (bytesGate)
+                    return length > 0 && intervals.Count == 1 && intervals[0].Start == 0 && intervals[0].End == length;
+            }
+        }
         private bool transferStarted;
         internal bool KeepsFile { get { lock (bytesGate) return bodyComplete && ((disposed == 0 && !detached) || readers > 0); } }
         private Exception? failure;
@@ -33,13 +54,18 @@ internal sealed partial class MusicAudioFileCache
 
         internal void BeginTransfer() { lock (bytesGate) transferStarted = true; }
 
-        internal void BeginFile(string file, long? total)
+        internal void BeginFile(string file, SafeFileHandle handle, Uri uri, IReadOnlyDictionary<string, string> headers,
+            NativeHttpStreamMetadata metadata)
         {
             lock (bytesGate)
             {
                 path = file;
-                length = total ?? 0;
-                if (total is { } known) Available.TrySetResult((file, known));
+                partHandle = handle;
+                rangeUri = uri;
+                rangeHeaders = headers;
+                length = metadata.TotalLength ?? 0;
+                supportsRanges = metadata.AcceptRangesBytes;
+                if (metadata.TotalLength is { } known) Available.TrySetResult((file, known));
             }
             Pulse();
         }
@@ -48,7 +74,8 @@ internal sealed partial class MusicAudioFileCache
             lock (bytesGate)
             {
                 received = count;
-                if (length > 0 && count < length) visiblePrefix = count;
+                AddIntervalLocked(0, count);
+                RecomputePrefixLocked();
             }
             Pulse();
         }
@@ -56,7 +83,9 @@ internal sealed partial class MusicAudioFileCache
         {
             lock (bytesGate)
             {
+                AddIntervalLocked(0, count);
                 visiblePrefix = received = length = count; bodyComplete = true;
+                partHandle = null;
                 Available.TrySetResult((path!, count));
             }
             Pulse();
@@ -129,6 +158,157 @@ internal sealed partial class MusicAudioFileCache
                 if (failure is { } error)
                     throw error is PlaybackException known ? known : new IOException(PlaybackError.ReadFailed, error);
         }
+        private void AddIntervalLocked(long start, long end)
+        {
+            if (end <= start) return;
+            int index = 0;
+            while (index < intervals.Count && intervals[index].End < start) index++;
+            long mergedStart = start, mergedEnd = end;
+            int remove = 0;
+            while (index + remove < intervals.Count && intervals[index + remove].Start <= mergedEnd)
+            {
+                mergedStart = Math.Min(mergedStart, intervals[index + remove].Start);
+                mergedEnd = Math.Max(mergedEnd, intervals[index + remove].End);
+                remove++;
+            }
+            intervals.RemoveRange(index, remove);
+            intervals.Insert(index, (mergedStart, mergedEnd));
+        }
+        private void RecomputePrefixLocked()
+        {
+            long prefix = intervals.Count > 0 && intervals[0].Start == 0 ? intervals[0].End : 0;
+            visiblePrefix = length > 0 ? Math.Min(prefix, length) : prefix;
+        }
+        private long AvailableFromLocked(long position)
+        {
+            foreach (var (start, end) in intervals)
+            {
+                if (position < start) return 0;
+                if (position < end) return end - position;
+            }
+            return 0;
+        }
+        private void TryStartRange(long position)
+        {
+            CancellationTokenSource? previousCancellation = null;
+            lock (bytesGate)
+            {
+                if (!supportsRanges || length <= 0 || bodyComplete || published || disposed != 0) return;
+                if (position < 0 || position >= length) return;
+                if (AvailableFromLocked(position) > 0) return;
+                if (position - received <= RangeAheadThreshold) return;
+                if (partHandle is null || rangeUri is null || rangeHeaders is null || SourceToken.IsCancellationRequested) return;
+                if (rangeTask is { IsCompleted: false } && position >= rangePosition && position - rangeFrontier <= RangeAheadThreshold) return;
+                activeRangeTasks.RemoveWhere(task => task.IsCompleted);
+                previousCancellation = rangeCancellation;
+                var cancellation = CancellationTokenSource.CreateLinkedTokenSource(SourceToken);
+                rangeCancellation = cancellation;
+                rangePosition = position;
+                rangeFrontier = position;
+                activeRangeCancellations.Add(cancellation);
+                var task = RunRangeAsync(position, cancellation);
+                rangeTask = task;
+                activeRangeTasks.Add(task);
+            }
+            if (previousCancellation is not null)
+            {
+                try { previousCancellation.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+        private async Task RunRangeAsync(long position, CancellationTokenSource cancellation)
+        {
+            await Task.Yield();
+            try
+            {
+                await FetchRangeAsync(position, cancellation).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (bytesGate)
+                {
+                    activeRangeCancellations.Remove(cancellation);
+                    activeRangeTasks.RemoveWhere(task => task.IsCompleted);
+                    if (ReferenceEquals(rangeCancellation, cancellation))
+                    {
+                        rangeCancellation = null;
+                        rangeTask = null;
+                        rangePosition = -1;
+                        rangeFrontier = -1;
+                    }
+                }
+                cancellation.Dispose();
+            }
+        }
+        private async Task FetchRangeAsync(long position, CancellationTokenSource cancellation)
+        {
+            var token = cancellation.Token;
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                await using var response = await NativeHttpMediaTransfer.OpenRangeStreamAsync(rangeUri!, rangeHeaders!, position, token)
+                    .ConfigureAwait(false);
+                if (response.StatusCode != 206 || response.RangeStart != position ||
+                    response.TotalLength is not { } total || total != length)
+                {
+                    lock (bytesGate) supportsRanges = false;
+                    return;
+                }
+                var buffer = new byte[NativeAvioHttpTransport.BufferCapacity];
+                long offset = position;
+                while (offset < length)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int limit = (int)Math.Min(buffer.Length, length - offset);
+                    int read = await response.Content.ReadAsync(buffer.AsMemory(0, limit), token).ConfigureAwait(false);
+                    if (read == 0) break;
+                    SafeFileHandle handle;
+                    lock (bytesGate)
+                    {
+                        if (partHandle is null || bodyComplete || published || disposed != 0) return;
+                        handle = partHandle!;
+                    }
+                    await RandomAccess.WriteAsync(handle, buffer.AsMemory(0, read), offset, token).ConfigureAwait(false);
+                    lock (bytesGate)
+                    {
+                        AddIntervalLocked(offset, offset + read);
+                        RecomputePrefixLocked();
+                        if (ReferenceEquals(rangeCancellation, cancellation))
+                            rangeFrontier = offset + read;
+                    }
+                    offset += read;
+                    Pulse();
+                }
+                if (offset < length) lock (bytesGate) supportsRanges = false;
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { lock (bytesGate) supportsRanges = false; }
+        }
+        internal async Task StopRangesAsync()
+        {
+            while (true)
+            {
+                CancellationTokenSource[] cancellations;
+                Task[] running;
+                lock (bytesGate)
+                {
+                    supportsRanges = false;
+                    partHandle = null;
+                    rangeCancellation = null;
+                    rangeTask = null;
+                    rangePosition = -1;
+                    rangeFrontier = -1;
+                    activeRangeTasks.RemoveWhere(task => task.IsCompleted);
+                    if (activeRangeTasks.Count == 0) return;
+                    cancellations = activeRangeCancellations.ToArray();
+                    running = activeRangeTasks.ToArray();
+                }
+                foreach (var cts in cancellations)
+                {
+                    try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                }
+                await Task.WhenAll(running).ConfigureAwait(false);
+            }
+        }
         internal void Pulse()
         {
             TaskCompletionSource previous;
@@ -200,10 +380,11 @@ internal sealed partial class MusicAudioFileCache
                     long available;
                     lock (owner.bytesGate)
                     {
-                        available = owner.received - position;
+                        available = owner.AvailableFromLocked(position);
                         if (available <= 0) owner.dataSignal.Reset();
                     }
                     if (available > 0) return ReadAvailable(destination, available, cancellationToken);
+                    owner.TryStartRange(position);
 
                     WaitHandle[] handles = cancellationToken.CanBeCanceled
                         ? [owner.dataSignal.WaitHandle, cancellationToken.WaitHandle, revoked.WaitHandle, owner.SourceToken.WaitHandle]
@@ -225,8 +406,13 @@ internal sealed partial class MusicAudioFileCache
                     owner.CheckSource();
                     long available;
                     Task signal;
-                    lock (owner.bytesGate) { available = owner.received - position; signal = owner.changed.Task; }
+                    lock (owner.bytesGate)
+                    {
+                        available = owner.AvailableFromLocked(position);
+                        signal = owner.changed.Task;
+                    }
                     if (available > 0) return ReadAvailable(buffer.Span, available, cancellationToken);
+                    owner.TryStartRange(position);
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, revoked, owner.SourceToken);
                     await signal.WaitAsync(linked.Token).ConfigureAwait(false);
                 }

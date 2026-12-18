@@ -52,7 +52,7 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         MusicContentMenus.ApplyStyles(anchor, flyout);
         flyout.Closed += (_, _) => { if (ReferenceEquals(contextMenu, flyout)) contextMenu = null; };
         contextMenu = flyout;
-        flyout.ShowAt(anchor);
+        flyout.ShowAt(anchor, new FlyoutShowOptions { Position = e.GetPosition(anchor) });
     }
 
     private async void LoadMoreSources_Click(object sender, RoutedEventArgs e) =>

@@ -30,6 +30,8 @@ public interface IDesktopModule : INotifyPropertyChanged, IAsyncDisposable
     Task LeaveNavigationAsync() => Task.CompletedTask;
     // Only fixed, user-facing business errors; never return the raw exception message.
     string OperationErrorText(Exception error) => "暂时无法完成操作";
+    // Normal process shutdown drains module durability while shared stores remain open.
+    Task PrepareShutdownAsync() => Task.CompletedTask;
 }
 
 /// <summary>UI-dispatcher snapshot of opaque locations still reachable through shell navigation.

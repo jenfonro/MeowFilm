@@ -214,7 +214,6 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
     public string ThirdPreviewIdentity => PreviewSongs.ElementAtOrDefault(2)?.Song?.Id ?? "";
     public bool IsPlaybackBusy => isPlaybackBusy;
     public bool IsPlaying => isPlaying;
-    public bool PinPlaybackButton => isPlaybackBusy || isPlaying;
     public string PlaybackActionLabel => isPlaybackBusy ? $"正在缓冲 {Title}" : isPlaying ? $"暂停 {Title}" : $"播放 {Title}";
     internal void SetPlaybackState(bool busy, bool playing)
     {
@@ -222,12 +221,10 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         if (isPlaybackBusy == busy && isPlaying == nextPlaying) return;
         bool busyChanged = isPlaybackBusy != busy;
         bool playingChanged = isPlaying != nextPlaying;
-        bool pinChanged = PinPlaybackButton != (busy || nextPlaying);
         isPlaybackBusy = busy;
         isPlaying = nextPlaying;
         if (busyChanged) PropertyChanged?.Invoke(this, new(nameof(IsPlaybackBusy)));
         if (playingChanged) PropertyChanged?.Invoke(this, new(nameof(IsPlaying)));
-        if (pinChanged) PropertyChanged?.Invoke(this, new(nameof(PinPlaybackButton)));
         PropertyChanged?.Invoke(this, new(nameof(PlaybackActionLabel)));
     }
     internal void InitializePreview(IReadOnlyList<MusicRankPreview> songs)

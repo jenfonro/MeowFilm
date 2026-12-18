@@ -2,9 +2,10 @@ import { isUtf8 } from 'node:buffer';
 import { parseJSONText, isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { fail } from './errors.mjs';
 
+export const first = (...values) => values.find(value => value !== undefined && value !== null && value !== '');
+export const text = value => typeof value === 'string' ? value : '';
 const entityLiterals = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 export function entities(value) {
-  if (typeof value !== 'string' || !value.includes('&')) return typeof value === 'string' ? value : '';
   return value.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (raw, name) => {
     const lower = name.toLowerCase();
     if (Object.hasOwn(entityLiterals, lower)) return entityLiterals[lower];
@@ -14,15 +15,10 @@ export function entities(value) {
   });
 }
 export function plainText(value) {
-  const raw = text(value);
-  if (!raw) return '';
-  const decoded = entities(raw);
-  const stripped = decoded.replace(/<\/?(?:em|strong|b|i|u|mark|span|font|sup|sub|small|br)\b[^>]*>/gi, '');
-  return stripped.includes('&') ? entities(stripped) : stripped;
+  return entities(text(value))
+    .replace(/<\/?(?:em|b|strong|i|mark|span|font)(?:\s[^>]*)?>/gi, '')
+    .trim();
 }
-
-export const first = (...values) => values.find(value => value !== undefined && value !== null && value !== '');
-export const text = value => typeof value === 'string' ? value : '';
 export const scalar = value => typeof value === 'string' ? value :
   typeof value === 'number' || typeof value === 'bigint' ? String(value) : isRawJSON(value) ? value.rawJSON : '';
 export const array = value => Array.isArray(value) ? value : [];
@@ -143,13 +139,13 @@ function sourceKey(platform, info) {
     platform === 'kg' ? scalar(first(info.hash, info.albumAudioId)).toLowerCase() : '']);
 }
 export function song(platform, id, title, artist, album, duration, cover, native = {}, artistNames) {
-  const cleanArtists = artistNames === undefined ? undefined : artistNames.map(plainText).filter(Boolean);
+  const names = artistNames === undefined ? undefined : artistNames.map(plainText).filter(Boolean);
   const info = { ...native, source: platform, songmid: scalar(id), name: plainText(title),
     singer: plainText(artist), albumName: plainText(album), duration, img: image(cover),
-    ...(cleanArtists === undefined ? {} : { artistNames: cleanArtists }) };
+    ...(names === undefined ? {} : { artistNames: names }) };
   // Permanent identity belongs to the native repository, never to a provider.
   return { title: info.name, artist: info.singer, album: info.albumName, duration,
-    cover_url: info.img, ...(cleanArtists === undefined ? {} : { artistNames: cleanArtists }),
+    cover_url: info.img, ...(names === undefined ? {} : { artistNames: names }),
     sources: info.songmid ? [{ sourceKey: sourceKey(platform, info), source: platform, musicInfo: info }] : [] };
 }
 export function wySong(raw) {
@@ -201,10 +197,10 @@ export function kgSong(s) {
     const value = { hash: scalar(h).toUpperCase(), size: scalar(size) };
     types.push({ type, ...value }); nativeTypes[type] = value;
   }
-  const milliseconds = first(s.timelen, s.timelength, audio.timelength, audio.duration, audio.duration_128);
-  const seconds = first(s.Duration, s.duration, s.time_length);
+  const seconds = durationSeconds(first(s.Duration, s.duration, s.time_length));
+  const milliseconds = first(s.timelen, s.timelength, audio.timelength, audio.duration_128);
   return song('kg', hash, title, artist, first(s.AlbumName, album.name, album.album_name, s.album_name),
-    seconds == null ? durationSeconds(milliseconds, 1000) : durationSeconds(seconds),
+    seconds ?? durationSeconds(milliseconds, 1000),
     images(s.cover, s.Image, s.trans_param?.union_cover, album.sizable_cover),
     { hash, albumId: scalar(first(s.album_id, s.AlbumID, s.base?.album_id, album.id, album.album_id)),
       albumAudioId: scalar(first(s.mixsongid, s.add_mixsongid, s.album_audio_id, s.MixSongID, s.base?.album_audio_id)),

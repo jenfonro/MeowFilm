@@ -32,6 +32,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     private MusicLyricSourceRow? selectedSource;
     private MusicLyricRow? preview;
     private Task? loading;
+    private int restoringCount;
     private bool detailOpen, closed, hasLocal, translation = true;
     private double offset;
     private double publishedLyricPosition = double.NaN;
@@ -62,8 +63,8 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public Func<Microsoft.UI.Xaml.FrameworkElement?>? ImportOwner { get; set; }
     public bool LyricsEnabled { get; private set; } = true;
     public bool IsLyrics => detailOpen;
-    public bool IsLoadingLyrics => loading is { IsCompleted: false } && Lyrics.Count == 0;
-    public string LyricStatus => LyricsEnabled ? IsLoadingLyrics || Lyrics.Count > 0 ? "" : "暂无歌词" : "歌词已关闭";
+    public bool IsLoadingLyrics => (restoringCount > 0 || loading is { IsCompleted: false }) && Lyrics.Count == 0;
+    public string LyricStatus => !LyricsEnabled ? "歌词已关闭" : IsLoadingLyrics ? "加载中" : Lyrics.Count > 0 ? "" : "暂无歌词";
     public bool CanImportLocalLyrics => !closed && playback.HasCurrent;
     public bool CanRemoveLocalLyrics => CanImportLocalLyrics && hasLocal;
     public bool ShowLyricTranslation => translation;
@@ -93,26 +94,42 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         int target = (index & 1) == (bottom ? 1 : 0) ? index : index + 1;
         return target < Lyrics.Count ? Lyrics[target] : null;
     }
-    public void SetPlayerDetailOpen(bool value) { detailOpen = value; Publish(); if (value) Observe(RestoreLyricsAsync()); }
+    public void SetPlayerDetailOpen(bool value)
+    {
+        detailOpen = value;
+        playback.SetHighFrequencyLyricsSampling(detailOpen || IsDesktopLyricsOpen);
+        Publish();
+        if (value) Observe(RestoreLyricsAsync());
+    }
     public async Task RestoreLyricsAsync()
     {
         if (closed || !detailOpen && !IsDesktopLyricsOpen || playback.CurrentSong is not { } song) return;
-        var online = await preferences.GetOnlineSettingsAsync();
-        var policy = await preferences.GetMetadataPolicyAsync();
-        if (closed || !detailOpen && !IsDesktopLyricsOpen || !ReferenceEquals(playback.CurrentSong, song)) return;
-        LyricsEnabled = online.LyricsEnabled;
-        if (!LyricsEnabled) { selected = null; Lyrics.Clear(); Publish(); return; }
-        var request = new LyricRead(song, selectedSource?.SourceKey,
-            MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled)));
-        if (selected == request)
+        restoringCount++;
+        Publish();
+        try
         {
-            if (loading is { IsCompleted: false } existing) await existing;
-            return;
+            var online = await preferences.GetOnlineSettingsAsync();
+            var policy = await preferences.GetMetadataPolicyAsync();
+            if (closed || !detailOpen && !IsDesktopLyricsOpen || !ReferenceEquals(playback.CurrentSong, song)) return;
+            LyricsEnabled = online.LyricsEnabled;
+            if (!LyricsEnabled) { selected = null; Lyrics.Clear(); Publish(); return; }
+            var request = new LyricRead(song, selectedSource?.SourceKey,
+                MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled)));
+            if (selected == request)
+            {
+                if (loading is { IsCompleted: false } existing) await existing;
+                return;
+            }
+            selected = request;
+            var task = LoadAsync(request); loading = task; reads.TryAdd(task, 0); Publish();
+            try { await task; }
+            finally { reads.TryRemove(task, out _); if (ReferenceEquals(selected, request)) { if (task.IsFaulted) selected = null; loading = null; Publish(); } }
         }
-        selected = request;
-        var task = LoadAsync(request); loading = task; reads.TryAdd(task, 0); Publish();
-        try { await task; }
-        finally { reads.TryRemove(task, out _); if (ReferenceEquals(selected, request)) { if (task.IsFaulted) selected = null; loading = null; Publish(); } }
+        finally
+        {
+            restoringCount--;
+            Publish();
+        }
     }
     private async Task LoadAsync(LyricRead request)
     {
@@ -166,8 +183,16 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public void ActivateDesktopLyricsOwner() => Desktop?.ActivateOwner();
     public Task Notify(string message) { Notice?.Invoke(message); return Task.CompletedTask; }
     internal Task ExecuteMediaShortcutAsync(MediaShortcutAction action) => playback.ExecuteMediaShortcutAsync(action);
-    internal void DesktopLyricsClosing() => Publish();
-    internal void RefreshDesktop() => Publish();
+    internal void DesktopLyricsClosing()
+    {
+        playback.SetHighFrequencyLyricsSampling(detailOpen || IsDesktopLyricsOpen);
+        Publish();
+    }
+    internal void RefreshDesktop()
+    {
+        playback.SetHighFrequencyLyricsSampling(detailOpen || IsDesktopLyricsOpen);
+        Publish();
+    }
     private void CurrentChanged()
     {
         selected = null; selectedSource = null; preview = null; offset = 0; Lyrics.Clear(); LyricSources.Clear();
@@ -199,6 +224,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     {
         closed = true; playback.CurrentChanged -= CurrentChanged; playback.Clock.PropertyChanged -= ClockChanged; playback.PropertyChanged -= PlaybackChanged;
         preferences.MetadataPolicyChanged -= PolicyChanged; preferences.OnlineSettingsChanged -= OnlineChanged; local.LocalLyricsChanged -= LocalChanged;
+        playback.SetHighFrequencyLyricsSampling(false);
         await Task.WhenAll(reads.Keys);
     }
 }

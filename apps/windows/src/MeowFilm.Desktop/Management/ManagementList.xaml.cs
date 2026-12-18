@@ -30,11 +30,23 @@ public sealed partial class ManagementList : UserControl
     private bool isPageVisible = true;
     private bool canReorder = true;
     private DataTemplate? rowTemplate;
+    private bool? useRoundCheck;
     public bool EnableRowDrag { get => enableRowDrag; set { enableRowDrag = value; UpdateDragAdmission(); } }
     public bool IsPageVisible { get => isPageVisible; set { if (isPageVisible == value) return; isPageVisible = value; UpdateDragAdmission(); } }
     public bool CanReorder { get => canReorder; set { if (canReorder == value) return; canReorder = value; UpdateDragAdmission(); } }
-    public DataTemplate? RowTemplate { get => rowTemplate; set { if (ReferenceEquals(rowTemplate, value)) return; rowTemplate = value; ColumnsChanged?.Invoke(); } }
-    internal bool UsesRoundCheck => RowTemplate is null && Header.Visibility != Visibility.Visible;
+    public DataTemplate? RowTemplate { get => rowTemplate; set { if (ReferenceEquals(rowTemplate, value)) return; rowTemplate = value; ApplyHeaderCheckStyle(); ColumnsChanged?.Invoke(); } }
+    public bool? UseRoundCheck
+    {
+        get => useRoundCheck;
+        set
+        {
+            if (useRoundCheck == value) return;
+            useRoundCheck = value;
+            ApplyHeaderCheckStyle();
+            ColumnsChanged?.Invoke();
+        }
+    }
+    internal bool UsesRoundCheck => useRoundCheck ?? (RowTemplate is null && Header.Visibility != Visibility.Visible);
     public bool ShowToolbar { get => Toolbar.Visibility == Visibility.Visible; set => Toolbar.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
     public bool ShowBulkActions
     {
@@ -53,6 +65,7 @@ public sealed partial class ManagementList : UserControl
     public ManagementList()
     {
         InitializeComponent();
+        ApplyHeaderCheckStyle();
         List.ItemsSource = items;
         var listVisual = ElementCompositionPreview.GetElementVisual(List);
         var listClip = listVisual.Compositor.CreateRoundedRectangleGeometry();
@@ -125,18 +138,30 @@ public sealed partial class ManagementList : UserControl
             title.HorizontalAlignment = columns[index].Alignment;
         }
         Header.Visibility = Visibility.Visible;
+        ApplyHeaderCheckStyle();
         ColumnsChanged?.Invoke();
     }
 
-    internal void ApplyColumns(Grid grid)
+    private void ApplyHeaderCheckStyle()
     {
-        if (grid.ColumnDefinitions.Count == 0) grid.ColumnDefinitions.Add(new() { Width = new(48) });
-        while (grid.ColumnDefinitions.Count > columns.Count + 1) grid.ColumnDefinitions.RemoveAt(grid.ColumnDefinitions.Count - 1);
-        for (int index = 0; index < columns.Count; index++)
+        HeaderAll.Style = DesktopVisual.TryAppStyle(UsesRoundCheck ? "MeowFilm.ManagementCheck.Round" : "MeowFilm.ManagementCheck");
+        HeaderAll.Padding = new Thickness(0);
+    }
+
+    internal void ApplyColumns(Grid grid) => ApplyColumnDefinitions(grid, columns, 1);
+
+    public void ApplyRowColumns(Grid grid, IReadOnlyList<ManagementColumn> definitions) =>
+        ApplyColumnDefinitions(grid, definitions, 0);
+
+    private void ApplyColumnDefinitions(Grid grid, IReadOnlyList<ManagementColumn> definitions, int offset)
+    {
+        if (offset > 0 && grid.ColumnDefinitions.Count == 0) grid.ColumnDefinitions.Add(new() { Width = new(48) });
+        while (grid.ColumnDefinitions.Count > definitions.Count + offset) grid.ColumnDefinitions.RemoveAt(grid.ColumnDefinitions.Count - 1);
+        for (int index = 0; index < definitions.Count; index++)
         {
-            var column = columns[index];
-            if (grid.ColumnDefinitions.Count <= index + 1) grid.ColumnDefinitions.Add(new());
-            var definition = grid.ColumnDefinitions[index + 1];
+            var column = definitions[index];
+            if (grid.ColumnDefinitions.Count <= index + offset) grid.ColumnDefinitions.Add(new());
+            var definition = grid.ColumnDefinitions[index + offset];
             if (narrowViewport && column.Width.IsStar)
             {
                 definition.Width = column.Width;

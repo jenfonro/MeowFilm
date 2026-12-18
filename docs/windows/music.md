@@ -36,7 +36,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 `MusicCatalogSectionDisplayCollection` 保留栏目槽，卡片按 `Card.Key` 增量更新；未变控件和图片租约复用。`Shelf` 使用原生虚拟化容器，首页推荐单曲货架按原顺序每列三首；排行榜、搜索总览单曲和歌曲列表采用 400 DIP 起步、20 DIP 间距的双列卡片面板，榜单封面货架最小卡宽为 120 DIP。标题、预览、卡片封面与歌曲封面各消费自己的材料；未知或缺少可选字段只影响该材料。`MusicCatalogOptionalReadService` 按实际可见需求合并缺图、集合摘要与预览读取，页面隐藏后停止新派发。频道内存位置缓存保留筛选、分页和滚动，账号／来源失效时退休旧发布资格。
 
-目录与搜索卡片共用无底罩透明播放按钮样式，悬停时仅做轻微缩放。`MusicCatalogPlaybackState` 归 `MusicCapability` 持有并经 `MusicCatalogContext` 分发到各布局卡片，衔接目录／推荐拉取准备态与 `MusicPlaybackCoordinator` 的打开／缓冲及播放状态：起播或缓冲期间按钮保持常驻并显示旋转进度；与当前播放匹配的单曲、歌单／专辑、日推（区分默认与风格分支）及推荐会话（优先按来源键匹配，冷启动恢复时按平台、类型与模式参数匹配）卡片常驻显示暂停图标，再次点击在原位切换暂停或恢复而不重拉重播。
+目录与搜索卡片共用无底罩透明播放按钮样式，悬停时仅做轻微缩放。`MusicCatalogPlaybackState` 归 `MusicCapability` 持有并经 `MusicCatalogContext` 分发到各布局卡片，衔接目录／推荐拉取准备态与 `MusicPlaybackCoordinator` 的打开／缓冲及播放状态：正在播放的卡片在未悬停时不常驻显示暂停按钮，悬停时播放按钮按当前状态下发播放／暂停图标；仅缓冲阶段固定显示旋转进度。与当前播放匹配的单曲、歌单／专辑、日推（区分默认与风格分支）及推荐会话（优先按来源键匹配，冷启动恢复时按平台、类型与模式参数匹配）卡片再次点击在原位切换暂停或恢复而不重拉重播。
 
 ## 首页展示快照
 
@@ -58,6 +58,8 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 历史由 `MusicPreferencesService` 保存，关键词去重置顶、不按数量截断；唯一清空入口在音乐设置，发现页单独标识搜索历史且不提供清空或取消操作。布局、控件重绑及歌单卡重排不启动搜索，滚动只在明确分页需求时调用 `NextAsync`。
 
+搜索结果由 `MusicSearchResultsView` 呈现。单曲／歌单滚动视口占满内容宽度，滚动条贴右边缘，内部边距维持 1490 DIP 内容宽度；增量结果与分页回执不恢复滚动位置，仅首次挂载、切换标签或关键词变化时恢复对应偏移。歌单网格按可用宽度计算列数、间距与行高，末列不折行。空态居中显示，分页中仅在底部显示「加载中」，不以按钮触发分页。单曲列表移除默认选中底纹，悬停只作用于当前悬停行，操作栏仅在悬停或键盘焦点时显示，在播行仅以强调色标题标识。搜索、目录卡片、歌单详情行与音源选择的右键菜单均以实际指针坐标作为 `FlyoutShowOptions.Position` 唤出。
+
 ## 曲库、歌单与歌曲持久化
 
 `MusicSongStore` 读写 `music_songs`、`music_song_artists`、`music_song_sources` 及来源资料子关系，本地授权定位位于 `windows_music_song_local_files`。`MusicSongService` 按来源键、永久 ID 和固定基线索引采用歌曲，资料变化发布受影响 ID。集合使用 `music_collections` 及成员／绑定关系；队列、历史通过 `songId` 和独立 occurrence 引用歌曲，播放上下文由 `music_play_contexts` 与 `windows_music_play_context_extras` 去重保存。
@@ -74,11 +76,11 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 `MusicLyricsCache`／`LyricsCacheStore` 使用缓存库 `cached_music_lyrics`、`cached_music_lyric_lines`、`cached_music_lyric_words` 与 `windows_cached_music_lyric_word_extras`，保留 30 天 TTL、单条 1 MiB。全局图片仍由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`；音乐清缓存保留全局图片。
 
-完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `InsetClip`，保留 WinUI 原生文本整形与 RTL；只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理，手动滚动五秒后恢复跟随，预览框不阻断滚轮输入；校正每次 0.5 秒，不永久保存每首偏移。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
+完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `RectangleClip`：活跃行裁剪上下保留 4 DIP 字形余量，底部绑定实时行高并保留 RTL 镜像；非活跃行移除裁剪并隐藏高亮层，全部非活跃行使用统一文字颜色。只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理；滚行动画由 `CompositionTarget.Rendering` 驱动 240ms 三次缓出，逐帧以 `disableAnimation` 写入 `ChangeView`，大跨度跳转直接定位，用户手滚或卸载立即停止；目标行最多提前 0.16 秒切换，且不早于上一句末字结束。手动滚动五秒后恢复跟随，预览框不阻断滚轮输入；校正每次 0.5 秒，漂移阈值 0.06 秒，不永久保存每首偏移。播放位置高频采样在完整播放器或桌面歌词消费时开启，关闭后复位。歌词加载期间完整播放器以当前句样式显示「加载中」，不叠加独立旋转进度。视口遮罩以中心对称：上缘 0→0.16→0.33 渐隐，0.33–0.67 核心三行无衰减，下缘 0.67→0.84→1 镜像渐隐。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
 
 `DesktopLyricsController` 持有至多一个置顶、无任务栏、不激活的无边框窗口。桌面歌词窗口通过 `EnableTransparentClientGlass` 与 `DwmExtendFrameIntoClientArea` 实现客户区透明，并由 `InputNonClientPointerSource` 提供四边缩放、标题拖动及工具栏穿透；关闭流程调用 `CloseForShutdown()`；锁定以 `WS_EX_TRANSPARENT` 穿透，独立解锁按钮水平居中并保持可操作，锁定期间不显示悬停工具栏。主窗口最小化不隐藏歌词，唤醒通过 Shell 原有恢复入口。歌词与完整播放器共用同一集合、实际媒体位置及译文开关，桌面不跟随完整播放器手动预览。
 
-桌面行由 Win2D `CanvasTextLayout`／`CanvasGeometry.CreateText` 绘制描边与填充，几何双槽缓存随文字、字体、尺寸与设备变化，颜色和高亮复用；Composition 裁剪推进逐字高亮。单双行、两种配色和窗口几何由偏好 owner CAS 保存，几何在 `WM_EXITSIZEMOVE` 与关窗提交，不逐帧写库。译文显隐、打开及锁定不跨重启保存。最后一个歌词消费者关闭只停发后续读取，已在途短请求结算到所属缓存。
+桌面行由 Win2D `CanvasTextLayout`／`CanvasGeometry.CreateText` 绘制描边与填充，几何双槽缓存随文字、字体、尺寸与设备变化，颜色和高亮复用；Composition 裁剪推进逐字高亮。桌面歌词工具栏与完整播放器的歌词提前／延后按钮共用 `MusicPlaybackIcon` 的 `lyric-delay`／`lyric-advance` 图标，数字 5 位于圆弧中心；完整播放器按钮外圈为 30 DIP 胶囊圆。单双行、两种配色和窗口几何由偏好 owner CAS 保存，几何在 `WM_EXITSIZEMOVE` 与关窗提交，不逐帧写库。译文显隐、打开及锁定不跨重启保存。最后一个歌词消费者关闭只停发后续读取，已在途短请求结算到所属缓存。
 
 ## 设置呈现与保存
 
@@ -102,4 +104,4 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 播放与推荐
 
-音乐输出仅由用户播放／队列替换、视频抢占或应用退出／数据重置停止；账号变更、音源管理、缓存清理与设置导入均不打断当前在播音频（详见[音源与播放](music-sources-playback.md#播放中断隔离边界)）。播放列表行由外层行容器单一拥有悬停／焦点底色与主题响应高亮，内层点击区域不再叠加状态底色。云端歌单播放上下文保存 `HeartbeatPlaylistId`；播放模式切换与心动模式沿用推荐会话生命周期。桌面歌词锁定后，解锁按钮只在歌词文字区域唤出，指针离开整个歌词窗口后隐藏。
+音乐输出仅由用户播放／队列替换、视频抢占或应用退出／数据重置停止；账号变更、音源管理、缓存清理与设置导入均不打断当前在播音频（详见[音源与播放](music-sources-playback.md#播放中断隔离边界)）。`MusicPlaylistDetailController` 显式持有歌单多选状态与选中集合；`MusicView` 单曲列表固定 `SelectionMode=None`，正常模式单击或键盘聚焦同步当前歌曲供 Enter 播放与右键菜单读取，多选模式在独立前置选择列显示表头全选与行圆形复选框。页面离开或切换歌单时退出多选并清空选择。顶部操作与批量按钮统一胶囊圆角，批量「添加到播放列表」「添加到歌单」位于「歌曲 <数量>」行并追加到当前队列末尾（`next=false`），空选不提交。播放模式菜单与底栏复用 `MusicPlaybackIcon` 的圆角弧线与描边箭头图标，单曲循环数字 1 居中。云端歌单播放上下文保存 `HeartbeatPlaylistId`；播放模式切换与心动模式沿用推荐会话生命周期。桌面歌词锁定后，解锁按钮只在歌词文字区域唤出，指针离开整个歌词窗口后隐藏。

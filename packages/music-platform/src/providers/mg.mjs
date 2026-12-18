@@ -50,7 +50,7 @@ function mgCollection(raw) {
   raw = record(raw);
   return { id: scalar(first(raw.musicListId, raw.id)), name: plainText(first(raw.title, raw.name)),
     cover: images(artwork(raw.imgItem?.img), artwork(raw.musicListPicUrl)), count: optionalNumber(raw.musicNum),
-    creator: plainText(first(raw.ownerName, raw.userName)), description: plainText(raw.summary), source: 'mg', engine: 'Migu' };
+    creator: plainText(first(raw.ownerName, raw.userName)), description: text(raw.summary), source: 'mg', engine: 'Migu' };
 }
 function request(url, query = {}, playlist = false, body) {
   return { url: url + (Object.keys(query).length ? '?' + form(query) : ''), method: body === undefined ? 'GET' : 'POST',

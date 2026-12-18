@@ -16,6 +16,7 @@ namespace MeowFilm.Capabilities;
 
 public partial class MusicPlayerDetailView : UserControl
 {
+    private const double ScrollLeadSeconds = 0.16;
     private async Task RunUiAction(Func<Task> action)
     {
         try { await action(); }
@@ -40,6 +41,7 @@ public partial class MusicPlayerDetailView : UserControl
     private bool? needlePlaying;
     private string lyricPresentationKey;
     private bool playbackSpacePressed;
+    private int lastScrollTarget = -1;
     private CompositionScopedBatch? backdropBatch;
     private CancellationTokenSource? artworkRequest;
     private IDisposable? artworkPresentation;
@@ -300,7 +302,20 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void OnLyricsChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MusicLyricCoordinator.LyricPositionSeconds)) return;
+        bool positionChanged = e.PropertyName == nameof(MusicLyricCoordinator.LyricPositionSeconds);
+        if (positionChanged || string.IsNullOrEmpty(e.PropertyName))
+        {
+            if (IsVisible && !LyricList.IsBrowsing && lyricResume is null && !Lyrics.HasLyricPreview)
+            {
+                int target = ScrollTargetIndex();
+                if (target != lastScrollTarget)
+                {
+                    lastScrollTarget = target;
+                    QueueLyricAlignment();
+                }
+            }
+            if (positionChanged) return;
+        }
         if (Lyrics.ShowLyricTranslation != lastShowTranslation || e.PropertyName == nameof(MusicLyricCoordinator.ShowLyricTranslation))
         {
             lastShowTranslation = Lyrics.ShowLyricTranslation; RefreshTranslation(); LyricList.InvalidateRowHeights();
@@ -313,6 +328,28 @@ public partial class MusicPlayerDetailView : UserControl
             if (IsVisible && !LyricList.IsBrowsing && lyricResume is null) { if (Lyrics.HasLyricPreview) LyricList.InvalidateAlignment(); QueueLyricAlignment(); }
         }
     }
+
+    private int ScrollTargetIndex()
+    {
+        if (Lyrics.HasLyricPreview) return Math.Max(0, Lyrics.LyricDisplayIndex);
+        int count = Lyrics.Lyrics.Count;
+        if (count == 0) return 0;
+        int active = Lyrics.ActiveLyricIndex;
+        if (active < 0) return 0;
+        double position = Lyrics.LyricPositionSeconds;
+        int target = active;
+        if (active + 1 < count)
+        {
+            var current = Lyrics.Lyrics[active];
+            var next = Lyrics.Lyrics[active + 1];
+            double trigger = Math.Max(LastWordEnd(current), next.Time - ScrollLeadSeconds);
+            if (position >= trigger) target = active + 1;
+        }
+        return target;
+    }
+    private static double LastWordEnd(MusicLyricRow row) => row.Words is { Count: > 0 } words
+        ? words.Max(word => word.Time + Math.Max(0, word.Duration))
+        : row.Time;
 
     private void OnLyricViewportPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
@@ -360,8 +397,9 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void AlignActiveLyric(bool? animate = null)
     {
-        int index = Math.Max(0, Lyrics.LyricDisplayIndex);
+        int index = ScrollTargetIndex();
         if (index >= Lyrics.Lyrics.Count) return;
+        lastScrollTarget = index;
         LyricList.AlignIndex(index, animate ?? Lyrics.ActiveLyricIndex >= 0);
     }
 
@@ -400,6 +438,7 @@ public partial class MusicPlayerDetailView : UserControl
         CancelLyricResume();
         Lyrics.CancelLyricPreview();
         alignQueued = false;
+        lastScrollTarget = -1;
         LyricList.StopMotion();
     }
 

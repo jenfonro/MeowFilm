@@ -17,7 +17,7 @@ namespace MeowFilm.Capabilities;
 public partial class MusicDesktopLyricLineView : UserControl
 {
     private const double BaseMainFontSize = 32.0;
-    private const double DriftRecalibrateThresholdSeconds = 0.20;
+    private const double DriftRecalibrateThresholdSeconds = 0.06;
 
     public static readonly DependencyProperty RowProperty = DependencyProperty.Register(nameof(Row),
         typeof(MusicLyricRow), typeof(MusicDesktopLyricLineView), new PropertyMetadata(null, (o, _) => ((MusicDesktopLyricLineView)o).OnRowChanged()));

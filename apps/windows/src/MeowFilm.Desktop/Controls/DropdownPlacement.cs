@@ -401,7 +401,8 @@ public static class DropdownPlacement
         mirror.Margin = presenter.Margin;
         mirror.Padding = presenter.Padding;
         mirror.HorizontalAlignment = presenter.HorizontalAlignment;
-        mirror.VerticalAlignment = presenter.VerticalAlignment;
+        mirror.VerticalAlignment = presenter.VerticalAlignment == VerticalAlignment.Stretch
+            ? combo.VerticalContentAlignment : presenter.VerticalAlignment;
         mirror.FontFamily = combo.FontFamily;
         mirror.FontSize = combo.FontSize;
         mirror.Foreground = combo.Foreground;

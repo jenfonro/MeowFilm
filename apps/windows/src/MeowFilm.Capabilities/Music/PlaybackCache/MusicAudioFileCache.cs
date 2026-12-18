@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Audio;
 using MeowFilm.Core.Media;
@@ -519,6 +520,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         string? partPath = null;
         string? committedFileName = null;
         long committedFileSize = 0;
+        SafeFileHandle? partHandle = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
@@ -558,19 +560,24 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 var headers = info.Kind == "script" && receipt.Headers.Count > 0
                     ? new Dictionary<string, string>(receipt.Headers, StringComparer.OrdinalIgnoreCase)
                     : new Dictionary<string, string>();
-                await using (var output = new FileStream(localPartPath, FileMode.CreateNew, FileAccess.Write,
-                    FileShare.Read | FileShare.Delete, 0, FileOptions.Asynchronous))
+                var handle = File.OpenHandle(localPartPath, FileMode.Create, FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
+                partHandle = handle;
+                prepared.BeginTransfer();
+                long size;
+                await using (var output = new PartWriteStream(handle))
                 {
-                    prepared.BeginTransfer();
-                    long size = await NativeHttpMediaTransfer.CopyCompleteAsync(mediaUri,
+                    size = await NativeHttpMediaTransfer.CopyCompleteAsync(mediaUri,
                         headers, output, maximum, null, ct,
                         prepared.ReceivedBytes,
-                        length => prepared.BeginFile(localPartPath, length)).ConfigureAwait(false);
-                    if (expectedSize > 0 && size != expectedSize) throw new PlaybackException(PlaybackError.HttpTruncated);
-                    await output.FlushAsync(ct).ConfigureAwait(false);
-                    output.Flush(flushToDisk: true);
-                    prepared.CompleteBody(size);
+                        metadata => prepared.BeginFile(localPartPath, handle, mediaUri, headers, metadata)).ConfigureAwait(false);
                 }
+                if (expectedSize > 0 && size != expectedSize) throw new PlaybackException(PlaybackError.HttpTruncated);
+                await prepared.StopRangesAsync().ConfigureAwait(false);
+                RandomAccess.FlushToDisk(handle);
+                handle.Dispose();
+                partHandle = null;
+                prepared.CompleteBody(size);
             }
             finally
             {
@@ -582,7 +589,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             deadline.CancelAfter(TimeSpan.FromSeconds(120));
             if (!isCurrent() || prepared.Detached) return;
 
-            long length = new FileInfo(partPath).Length;
+            if (!prepared.IsComplete) throw new PlaybackException(PlaybackError.HttpTruncated);
+            long length = prepared.TotalLength;
             var probe = await NativeAudioCacheProbe.ValidateAsync(partPath, expected, ct).ConfigureAwait(false);
             double duration = probe.DurationSeconds;
             if (!double.IsFinite(duration) || duration <= 0 || expected > 0 && Math.Abs(duration - expected) > 10) return;
@@ -648,6 +656,12 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         { prepared.SourceFailed(e); }
         finally
         {
+            await prepared.StopRangesAsync().ConfigureAwait(false);
+            if (partHandle is not null)
+            {
+                partHandle.Dispose();
+                partHandle = null;
+            }
             if (partFileName is not null && !prepared.KeepsFile)
             {
                 UnregisterTemporary(partFileName);
@@ -869,6 +883,29 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
     }
 
     private static bool OptionalFileFailure(Exception e) => e is IOException or UnauthorizedAccessException;
+
+    private sealed class PartWriteStream(SafeFileHandle handle) : Stream
+    {
+        private long position;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => position;
+        public override long Position { get => position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) =>
+            WriteAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (buffer.IsEmpty) return;
+            await RandomAccess.WriteAsync(handle, buffer, position, cancellationToken).ConfigureAwait(false);
+            position += buffer.Length;
+        }
+    }
 
     public ValueTask DisposeAsync()
     {

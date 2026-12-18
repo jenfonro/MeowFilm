@@ -12,12 +12,14 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     private readonly Func<CancellationToken, Task<IDisposable>>? _acquireOutput;
     private readonly AudioEndpointMonitor _endpointMonitor;
     private readonly SemaphoreSlim _serial = new(1, 1);
+    private readonly object _reconfigureGate = new();
     private Task _retiredDrain = Task.CompletedTask;
     private readonly IDisposable? _leaseRegistration;
 
     private Session? _session;
     private Session? _prepared;
     private CancellationTokenSource? _authority;
+    private CancellationTokenSource? _activeReconfigureCts;
     private Task? _disposal;
 
     private volatile bool _disposed;
@@ -161,17 +163,40 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             markDeviceUnavailable: true).ConfigureAwait(false);
     });
 
-    public Task SeekAsync(double seconds) => RunSerialAsync(async () =>
+    public async Task SeekAsync(double seconds)
     {
         ThrowIfDisposed();
         if (!double.IsFinite(seconds) || seconds < 0)
             throw new PlaybackException(PlaybackError.InvalidSeek);
-        if (_session is not { } current) return;
-        double dur = Volatile.Read(ref _duration);
-        double clamped = dur > 0 ? Math.Min(seconds, dur) : seconds;
-        await ReconfigureAsync(current, clamped, Volatile.Read(ref _rate), CancellationToken.None, "seek")
-            .ConfigureAwait(false);
-    });
+        var preempt = new CancellationTokenSource();
+        lock (_reconfigureGate)
+        {
+            _activeReconfigureCts?.Cancel();
+            _activeReconfigureCts = preempt;
+        }
+        try
+        {
+            await RunSerialAsync(async () =>
+            {
+                ThrowIfDisposed();
+                if (preempt.IsCancellationRequested) return;
+                if (_session is not { } current) return;
+                double dur = Volatile.Read(ref _duration);
+                double clamped = dur > 0 ? Math.Min(seconds, dur) : seconds;
+                await ReconfigureAsync(current, clamped, Volatile.Read(ref _rate), preempt.Token, "seek")
+                    .ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (preempt.IsCancellationRequested) { }
+        finally
+        {
+            lock (_reconfigureGate)
+            {
+                if (ReferenceEquals(_activeReconfigureCts, preempt)) _activeReconfigureCts = null;
+                preempt.Dispose();
+            }
+        }
+    }
 
     public Task SetRateAsync(string identity, double value, CancellationToken token = default) =>
         RunSerialAsync(async () =>
@@ -268,7 +293,19 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     public Task DiscardHandoffAsync() => RunSerialAsync(DiscardPreparedCoreAsync);
 
-    public Task StopAsync() => RunSerialAsync(StopCoreAsync);
+    public async Task StopAsync()
+    {
+        if (_disposed)
+        {
+            if (_disposal is { } pending) await pending.ConfigureAwait(false);
+            return;
+        }
+        try { await RunSerialAsync(StopCoreAsync).ConfigureAwait(false); }
+        catch (PlaybackException error) when (error.Code == PlaybackError.Disposed)
+        {
+            if (_disposal is { } pending) await pending.ConfigureAwait(false);
+        }
+    }
 
     public void StopImmediateForProcessExit()
     {
