@@ -650,8 +650,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             let formatErrors: Set<Int> = [
                 AVError.Code.fileFormatNotRecognized.rawValue,
                 AVError.Code.failedToParse.rawValue,
-                AVError.Code.decodeFailed.rawValue,
-                AVError.Code.contentIsNotPlayable.rawValue
+                AVError.Code.decodeFailed.rawValue
             ]
             if formatErrors.contains(ns.code) { return .unsupportedFormat }
         }

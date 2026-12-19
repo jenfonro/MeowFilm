@@ -97,6 +97,10 @@ open class SearchPageViewController: PageViewController {
     }
 
     private func updateSearchTargets() {
+        defer {
+            input.targetTrigger.invalidateIntrinsicContentSize()
+            input.setNeedsLayout()
+        }
         input.titleLabel.isHidden = searchTargets.count < 2
         input.chevronView.isHidden = searchTargets.count < 2
         input.dividers[0].isHidden = searchTargets.count < 2
@@ -140,10 +144,40 @@ open class SearchPageViewController: PageViewController {
 }
 
 @MainActor
+private final class SearchTargetButton: UIButton {
+    let triggerStack: UIStackView
+
+    init(icon: UIImageView, titleLabel: UILabel, chevronView: UIImageView) {
+        triggerStack = UIStackView(arrangedSubviews: [icon, titleLabel, chevronView])
+        super.init(frame: .zero)
+        triggerStack.axis = .horizontal
+        triggerStack.alignment = .center
+        triggerStack.spacing = 5
+        triggerStack.isUserInteractionEnabled = false
+        triggerStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(triggerStack)
+        NSLayoutConstraint.activate([
+            triggerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            triggerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            triggerStack.topAnchor.constraint(equalTo: topAnchor),
+            triggerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let width = triggerStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 18
+        return CGSize(width: ceil(width), height: PageLayoutMetrics.searchControl)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+@MainActor
 private final class SearchInputView: UIView {
     let field = UITextField()
     let submit = UIButton(type: .custom)
-    let targetTrigger = UIButton(type: .custom)
+    lazy var targetTrigger = SearchTargetButton(icon: icon, titleLabel: titleLabel, chevronView: chevronView)
     let icon = UIImageView(image: PageIcon.image(.search, size: 18))
     let titleLabel = UILabel()
     let chevronView = UIImageView(
@@ -184,24 +218,11 @@ private final class SearchInputView: UIView {
         targetTrigger.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         titleLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        titleLabel.lineBreakMode = .byClipping
         for view in [icon, titleLabel, chevronView] {
             view.setContentHuggingPriority(.required, for: .horizontal)
             view.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-
-        let triggerStack = UIStackView(arrangedSubviews: [icon, titleLabel, chevronView])
-        triggerStack.axis = .horizontal
-        triggerStack.alignment = .center
-        triggerStack.spacing = 5
-        triggerStack.isUserInteractionEnabled = false
-        triggerStack.translatesAutoresizingMaskIntoConstraints = false
-        targetTrigger.addSubview(triggerStack)
-        NSLayoutConstraint.activate([
-            triggerStack.leadingAnchor.constraint(equalTo: targetTrigger.leadingAnchor, constant: 12),
-            triggerStack.trailingAnchor.constraint(equalTo: targetTrigger.trailingAnchor, constant: -6),
-            triggerStack.topAnchor.constraint(equalTo: targetTrigger.topAnchor),
-            triggerStack.bottomAnchor.constraint(equalTo: targetTrigger.bottomAnchor),
-        ])
 
         submit.setTitle("搜索", for: .normal)
         submit.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)

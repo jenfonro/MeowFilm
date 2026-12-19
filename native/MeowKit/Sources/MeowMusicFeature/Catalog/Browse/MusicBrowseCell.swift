@@ -465,6 +465,9 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         let point = touch.location(in: contentView)
+        if !play.isHidden && play.alpha > 0 && play.frame.insetBy(dx: -8, dy: -8).contains(point) {
+            return false
+        }
         return !([play] + previewButtons).contains {
             !$0.isHidden && $0.alpha > 0 && $0.point(inside: $0.convert(point, from: contentView), with: nil)
         }
@@ -677,14 +680,6 @@ final class MusicBrowseRankingPreviewRow: UIView {
             ]))
         }
         song.attributedText = copy
-    }
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        if !play.isHidden {
-            let hitFrame = play.frame.insetBy(dx: -6, dy: -6)
-            if hitFrame.contains(point) { return true }
-        }
-        return super.point(inside: point, with: event)
     }
 
     override func layoutSubviews() {

@@ -32,6 +32,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private let table = UITableView(frame: .zero, style: .plain)
     private let refresh = UIRefreshControl()
     private let currentCard = UIView()
+    private let currentCardContainer = UIView()
     private let currentTitle = UILabel()
     private let currentBadge = UILabel()
     private let currentQuality = UILabel()
@@ -71,8 +72,10 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     override func viewDidLoad() {
         super.viewDidLoad()
         currentCard.layer.cornerRadius = 12
+        currentCardContainer.translatesAutoresizingMaskIntoConstraints = false
+        currentCardContainer.addSubview(currentCard)
         currentCard.translatesAutoresizingMaskIntoConstraints = false
-        let contentStack = UIStackView(arrangedSubviews: [currentCard, table])
+        let contentStack = UIStackView(arrangedSubviews: [currentCardContainer, table])
         contentStack.axis = .vertical
         contentStack.spacing = 10
         contentStack.translatesAutoresizingMaskIntoConstraints = false
@@ -111,8 +114,10 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
             contentStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
             contentStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
             contentStack.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
-            currentCard.leadingAnchor.constraint(equalTo: contentStack.leadingAnchor, constant: 16),
-            currentCard.trailingAnchor.constraint(equalTo: contentStack.trailingAnchor, constant: -16)
+            currentCard.leadingAnchor.constraint(equalTo: currentCardContainer.leadingAnchor, constant: 16),
+            currentCard.trailingAnchor.constraint(equalTo: currentCardContainer.trailingAnchor, constant: -16),
+            currentCard.topAnchor.constraint(equalTo: currentCardContainer.topAnchor),
+            currentCard.bottomAnchor.constraint(equalTo: currentCardContainer.bottomAnchor)
         ])
         dataSource = UITableViewDiffableDataSource<Int, String>(tableView: table) { [weak self] table, path, id in
             guard let self, let row = self.rowProjection[id] else { return nil }
@@ -124,8 +129,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         table.refreshControl = refresh
         footer.addSubview(spinner); footer.addSubview(more); footer.addSubview(footerLabel)
         more.setTitle("加载更多", for: .normal)
-        more.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
-        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
         more.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
         footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
         more.addAction(UIAction { [weak self] _ in self?.loadMore() }, for: .touchUpInside)
@@ -300,7 +303,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         let current = sourceSession.activeSelection
         let activeSource = (snapshot?.sources ?? []).first { $0.selection == current }
         let showCurrent = inspectingCurrent && queue.current?.songID == tracks.first(where: { $0.songID == queue.current?.songID })?.songID && activeDelivery != nil && activeSource != nil
-        currentCard.isHidden = !showCurrent
+        currentCardContainer.isHidden = !showCurrent
         if let delivery = activeDelivery, let source = activeSource {
             currentBadge.text = MusicQualityLabel.badge(delivery.quality)
             currentQuality.text = MusicQualityLabel.name(delivery.quality)
