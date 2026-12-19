@@ -32,6 +32,7 @@ public final class PlaybackVideoSurface: UIView {
         candidateView?.removeFromSuperview()
         candidateView = display
         candidateOutput = output
+        display.alpha = 0
         if let activeView { insertSubview(display, belowSubview: activeView) }
         else { addSubview(display) }
         display.frame = bounds
@@ -46,6 +47,7 @@ public final class PlaybackVideoSurface: UIView {
         activeOutput = candidateOutput
         candidateOutput = nil
         old?.removeFromSuperview()
+        display.alpha = 1
         activeOutput?.setVideoGravity(currentGravity)
     }
 

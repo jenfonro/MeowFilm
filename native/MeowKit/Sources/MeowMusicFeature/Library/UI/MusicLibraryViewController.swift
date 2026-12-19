@@ -154,14 +154,11 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     }
     public func requestCreatePlaylist() {
         let dialog = ManagementDialog(title: "新建歌单", action: "创建", themeProvider: themeProvider)
-        let form = ManagementFormView()
-        var name = ""
-        form.text("歌单名称", value: name, id: "music.library.create.name") { name = $0 }
-        form.heightAnchor.constraint(equalToConstant: 100).isActive = true
-        dialog.addBodyView(form)
-        dialog.registerThemeable(form)
+        let field = ManagementDialog.input(placeholder: "歌单名称")
+        field.accessibilityIdentifier = "music.library.create.name"
+        dialog.addInput(field, title: "歌单名称")
         dialog.submit = { [model] in
-            try await model.library.createPlaylist(name)
+            try await model.library.createPlaylist(field.text ?? "")
             return true
         }
         presentPageModal(dialog)

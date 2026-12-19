@@ -45,6 +45,8 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     }
     // The page owns the action lifetime; this identifies its originating control.
     var playbackOrigin: PlaybackOrigin?
+    var pendingOrigin: UUID?
+    var pendingPlaylistFetch: Task<[MusicSong], Error>?
     var showsSectionPlayback: Bool {
         guard let request = page?.request else { return false }
         switch request {
@@ -191,6 +193,9 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         observeDistinct(queue.$fmPlayback.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
         observeDistinct(queue.$similarMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
         observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
+        observeDistinct(playback.$wantsPlay.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackLoading() }
+        observeDistinct(queue.$isChangingQueue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackLoading() }
+        observeDistinct(sourceSession.$isResolving.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackLoading() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] values in
             guard let self else { return }
             for platform in MusicAccountPlatform.allCases where self.observedAccounts[platform] != values[platform] {
@@ -215,7 +220,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         cancelObservationTask(key: "observeHome")
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) { cell.setActive(false) }
         page?.disappear()
-        playbackOrigin = nil
+        if pendingOrigin == nil { playbackOrigin = nil }
     }
 
     public override func pageDidBecomeVisible() {
@@ -434,16 +439,33 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     func configurePlaybackLoading(_ cell: MusicBrowseCell, section: MusicPublicBrowseSection,
                                           item: MusicPublicBrowseItem) {
         let loading: MusicBrowseCell.PlaybackLoading?
-        if let origin = playbackOrigin, page?.isActing == true, page?.actionPageID == origin.page,
-           origin.section == section.id, origin.item == item {
+        if let origin = playbackOrigin, page?.actionPageID == origin.page,
+           origin.section == section.id, origin.item == item,
+           (pendingOrigin != nil || MusicPlaybackMatch.isPlaybackLoading(
+               wantsPlayback: playback.wantsPlayback,
+               isChangingQueue: queue.isChangingQueue,
+               isResolving: sourceSession.isResolving,
+               phase: playback.phase
+           )) {
             loading = origin.preview.map { .preview($0) } ?? .card
         } else { loading = nil }
         cell.setPlaybackLoading(loading, visible: isPageVisible)
     }
 
     func updateVisiblePlaybackLoading() {
+        if pendingOrigin == nil, playbackOrigin != nil,
+           !MusicPlaybackMatch.isPlaybackLoading(
+               wantsPlayback: playback.wantsPlayback,
+               isChangingQueue: queue.isChangingQueue,
+               isResolving: sourceSession.isResolving,
+               phase: playback.phase
+           ) {
+            playbackOrigin = nil
+        }
         guard dataSource != nil else { return }
-        for path in collection.indexPathsForVisibleItems {
+        var paths = Set(collection.indexPathsForVisibleItems)
+        for cell in collection.visibleCells { if let path = collection.indexPath(for: cell) { paths.insert(path) } }
+        for path in paths {
             if let row = row(at: path), let cell = collection.cellForItem(at: path) as? MusicBrowseCell {
                 configurePlaybackLoading(cell, section: row.section, item: row.item)
             }
@@ -656,16 +678,18 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
               startingAt selected: MusicSong? = nil) {
         guard let page else { return }
         let origin = PlaybackOrigin(page: page.actionPageID, section: section.id, item: item, preview: selected?.ref)
+        let pending = UUID()
+        pendingPlaylistFetch?.cancel()
+        pendingPlaylistFetch = nil
+        pendingOrigin = pending
         perform(operation: "播放歌曲") { [weak self] in
             guard let self else { return }
+            defer {
+                if self.pendingOrigin == pending { self.pendingOrigin = nil }
+                self.updateVisiblePlaybackLoading()
+            }
             self.playbackOrigin = origin
             self.updateVisiblePlaybackLoading()
-            defer {
-                if self.playbackOrigin?.id == origin.id {
-                    self.playbackOrigin = nil
-                    self.updateVisiblePlaybackLoading()
-                }
-            }
             let operation: @MainActor () async throws -> Void = {
                 if MusicPlaybackMatch.matchesBrowseItem(item, isHome: page.request == .discovery(.home), queue: self.queue),
                    (selected == nil || selected?.songID == self.queue.current?.songID) {
@@ -682,12 +706,12 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                         throw MusicServiceError.staleResult
                     }
                     if case .detail(let collection) = page.request {
-                        try await self.playCollection(collection, selected: song)
+                        try await self.playCollection(collection, selected: song, pending: pending)
                     } else {
                         try await self.queue.playDisplayed(tracks, index: index, title: section.title)
                     }
                 case .collection(let collection):
-                    try await self.playCollection(collection, selected: selected)
+                    try await self.playCollection(collection, selected: selected, pending: pending)
                 case .action(let action):
                     try await self.queue.playHomeAction(action, title: item.title)
                 case .daily(let platform):
@@ -702,13 +726,17 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         }
     }
 
-    private func playCollection(_ collection: MusicPublicBrowseCollection, selected: MusicSong?) async throws {
+    private func playCollection(_ collection: MusicPublicBrowseCollection, selected: MusicSong?, pending: UUID) async throws {
         let access = accounts.snapshots
         let own = page?.actionPageID
-        let tracks = try await catalog.collectionTracks(collection)
-        guard isPageActive, page?.actionPageID == own, accounts.snapshots == access, !Task.isCancelled else {
+        let fetch = Task { try await catalog.collectionTracks(collection) }
+        pendingPlaylistFetch = fetch
+        let tracks = try await fetch.value
+        guard isPageActive, page?.actionPageID == own, accounts.snapshots == access,
+              pendingOrigin == pending, !Task.isCancelled else {
             throw MusicServiceError.staleAccess
         }
+        pendingPlaylistFetch = nil
         let index: Int
         if let selected {
             guard let position = tracks.firstIndex(where: {
@@ -724,8 +752,19 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
 
     func perform(operation: String, kind: MusicRequestTrace.Operation = .playback,
                          _ action: @escaping @MainActor () async throws -> Void) {
-        guard let page else { return }
-        runPageTask { await page.perform(operation: operation, kind: kind, action) }
+        guard page != nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await action()
+            } catch {
+                let isCancelled = error is CancellationError ||
+                    (error as? URLError)?.code == .cancelled ||
+                    MusicServiceError.sanitized(error) == .staleAccess
+                guard !isCancelled else { return }
+                self.enqueueError(error.localizedDescription)
+            }
+        }
     }
 
     func saveCollection() {
@@ -733,9 +772,14 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let pageID = page.actionPageID
         presentPageConfirmation(title: "收藏歌单", confirmTitle: "收藏", onConfirm: { [weak self] in
             guard let self, page.actionPageID == pageID else { return }
-            self.runPageTask {
-                await page.perform(operation: "收藏歌单", kind: .library) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
                     try await self.library.saveNetworkPlaylist(collection)
+                } catch {
+                    let isCancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+                    guard !isCancelled else { return }
+                    self.enqueueError(error.localizedDescription)
                 }
             }
         })
@@ -748,7 +792,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             sourceSession: sourceSession, queue: queue, accounts: accounts, tracks: [track],
             appearance: appearance, themeProvider: themeProvider,
             originIsCurrent: { [weak page] in page?.actionPageID == request })
-        presentPageSheet(sources)
+        presentPageModal(sources)
     }
 
     func configureTags(force: Bool = false) {

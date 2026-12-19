@@ -132,6 +132,23 @@ public enum MusicQualityLabel {
         "dolby": "杜比", "sky": "天空", "vivid": "Audio Vivid", "dts_x": "DTS:X",
         "sony360": "360 Reality Audio", "qq_atmos": "臻品全景声", "viper_atmos": "蝰蛇全景声"
     ]
+    public static func badge(_ value: String) -> String {
+        switch value {
+        case "master": return "M"
+        case "flac24bit", "hires": return "HR"
+        case "flac", "lossless": return "SQ"
+        case "320k", "high": return "HQ"
+        case "192k": return "高"
+        case "128k", "standard": return "标"
+        case "dolby": return "DA"
+        case "sky": return "空"
+        case "jyeffect": return "环"
+        case "enhanced", "vivid", "spatial", "qq_atmos", "viper_atmos": return "臻"
+        default:
+            let label = symbol(value)
+            return label.isEmpty ? String(value.prefix(2)).uppercased() : label
+        }
+    }
     public static func symbol(_ value: String) -> String { symbols[value] ?? "" }
     public static func name(_ value: String) -> String { names[value] ?? value }
 }

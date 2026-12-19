@@ -18,10 +18,9 @@ open class ManagementDialog: FloatingCardDialogController {
 
     open override var dismissesOnBackdropTap: Bool { false }
     open override var showsCloseButton: Bool { false }
-    open override var showsHeaderDivider: Bool { true }
     open override var showsFooter: Bool { true }
     open override var usesCompactHeader: Bool { true }
-    open override var cardCornerRadius: CGFloat { 20 }
+    open override var cardCornerRadius: CGFloat { 18 }
 
     public init(title: String, action: String = "确定", themeProvider: any PageThemeProviding) {
         self.actionTitle = action
@@ -33,6 +32,7 @@ open class ManagementDialog: FloatingCardDialogController {
         backdropView.accessibilityIdentifier = "management.dialog.scrim"
         cardView.accessibilityIdentifier = "management.dialog.panel"
         errorLabel.accessibilityIdentifier = "management.dialog.error"
+        bodyStack.spacing = 14
         bodyStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
 
         cancelButton.setTitle("取消", for: .normal)
@@ -51,9 +51,10 @@ open class ManagementDialog: FloatingCardDialogController {
             button.titleLabel?.textAlignment = .center
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .vertical)
+            button.contentEdgeInsets = UIEdgeInsets(top: 9, left: 16, bottom: 9, right: 16)
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         }
-        footerStack.spacing = 18
+        footerStack.spacing = 10
         for child in [buttonSpacer, submitIndicator, cancelButton, acceptButton] {
             footerStack.addArrangedSubview(child)
         }
@@ -90,8 +91,17 @@ open class ManagementDialog: FloatingCardDialogController {
         super.applyTheme()
         guard isViewLoaded else { return }
         let settings = theme.settings
-        cancelButton.setTitleColor(UIColor(settings.muted), for: .normal)
-        acceptButton.setTitleColor(UIColor(settings.accent), for: .normal)
+        cancelButton.setTitleColor(UIColor(settings.ink), for: .normal)
+        cancelButton.backgroundColor = UIColor(theme.chip)
+        cancelButton.layer.borderColor = UIColor(settings.border).cgColor
+        cancelButton.layer.borderWidth = 1
+        cancelButton.layer.cornerRadius = 10
+        cancelButton.layer.cornerCurve = .continuous
+        acceptButton.setTitleColor(UIColor(settings.onAccent), for: .normal)
+        acceptButton.backgroundColor = UIColor(settings.accent)
+        acceptButton.alpha = acceptButton.isEnabled ? 1 : 0.45
+        acceptButton.layer.cornerRadius = 10
+        acceptButton.layer.cornerCurve = .continuous
         submitIndicator.color = UIColor(settings.muted)
     }
 
@@ -108,6 +118,7 @@ open class ManagementDialog: FloatingCardDialogController {
     public static func input(placeholder: String, multiline: Bool = false) -> SettingsTextField {
         let field = SettingsTextField()
         field.inputAppearance = .outlined
+        field.cornerRadiusOverride = 10
         field.placeholder = placeholder
         field.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14))
         field.adjustsFontForContentSizeCategory = true
@@ -122,7 +133,6 @@ open class ManagementDialog: FloatingCardDialogController {
     }
 
     public func addInput(_ input: UITextField, title: String) {
-        (input as? SettingsTextField)?.inputAppearance = .underline
         if input.accessibilityLabel?.isEmpty != false {
             input.accessibilityLabel = title
         }
@@ -138,6 +148,7 @@ open class ManagementDialog: FloatingCardDialogController {
         view.endEditing(true)
         setErrorMessage(nil)
         acceptButton.isEnabled = false
+        acceptButton.alpha = 0.45
         cancelButton.isEnabled = false
         submitIndicator.startAnimating()
         guard let submit else {
@@ -155,6 +166,7 @@ open class ManagementDialog: FloatingCardDialogController {
                 guard let self else { return }
                 self.submitIndicator.stopAnimating()
                 self.acceptButton.isEnabled = true
+                self.acceptButton.alpha = 1
                 self.cancelButton.isEnabled = true
             },
             onError: { [weak self] error in

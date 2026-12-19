@@ -49,7 +49,11 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
   const subscriptions = [];
   const pendingInvalidations = new Set();
   const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(() => {}); return promise; };
-  subscriptions.push(providerPorts.cat.onAccountSaved(input => trackInvalidation(invalidate({ kind: 'script-account', ...input }))));
+  subscriptions.push(providerPorts.cat.onAccountSaved(input => trackInvalidation(Promise.all([
+    data.invalidate({ kind: 'script-account', ...input }),
+    service.invalidate({ kind: 'script-account', ...input }),
+    search.invalidate({ kind: 'script-account', ...input }),
+  ]))));
   subscriptions.push(providerPorts.cat.onStateChanged(() => { trackInvalidation(observeProviderChange('cat')); }));
   subscriptions.push(providerPorts.pan.accounts.subscribe(event => {
     if (event.kind === 'account-changed') trackInvalidation(invalidate(event.provider));
@@ -118,7 +122,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     }).catch(() => {});
     return work;
   }
-  for (const moduleId of ['tmdb', 'douban']) {
+  for (const moduleId of ['cat', 'tmdb', 'douban']) {
     const work = stateQueue.then(async () => settledStates.set(moduleId, await providerState(moduleId)));
     stateQueue = work.catch(error => {
       debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.providers', event: 'provider.state.error', data: { moduleId }, error });

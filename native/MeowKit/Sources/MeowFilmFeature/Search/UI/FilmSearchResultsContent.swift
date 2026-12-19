@@ -36,6 +36,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private(set) var lastInputCards: [FilmSearchCard] = []
     private var offsets: [Bool: CGPoint] = [:]
     private var dataSource: UICollectionViewDiffableDataSource<Int, Data>!
+    private var hasAppliedInitialSnapshot = false
     private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
 
     public init(service: FilmSearchService, images: ArtworkImages, theme: PageTheme) {
@@ -199,11 +200,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             let update = projection.update(section: 0, items: entries, id: \.id) { $1.displayChanged(from: $0) }
             if update.structureChanged || !update.changedItemIDs.isEmpty {
                 let mode = raw
-                dataSource.apply(update.snapshot, animatingDifferences: false) { [weak self, weak session] in
+                dataSource.apply(update.snapshot, animatingDifferences: hasAppliedInitialSnapshot && !visible.isEmpty) { [weak self, weak session] in
                     guard let self, let session, self.session === session, self.raw == mode else { return }
                     self.restoreOffset(restoringOffset)
                 }
-            } else {
+            }
+            hasAppliedInitialSnapshot = !visible.isEmpty
+            if !update.structureChanged && update.changedItemIDs.isEmpty {
                 restoreOffset(restoringOffset)
             }
         } else {

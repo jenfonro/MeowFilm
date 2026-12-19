@@ -540,12 +540,13 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             "canSearchMore": .bool(snap?.sourceMenu.canLoadMore ?? false),
             "directoryMode": .optional(snap?.directory.mode),
             "selectedSeason": .optional(snap?.directory.selectedSeason),
+            "hasSeasons": .bool(!(snap?.directory.seasons.isEmpty ?? true)),
+            "seasonsCount": .int(snap?.directory.seasons.count ?? 0),
             "seasons": .array(seasons),
             "directoryCanLoadMore": .bool(snap?.directory.canLoadMore ?? false),
             "canLoadMoreEpisodes": .bool(snap?.directory.canLoadMore ?? false),
             "sources": .array(sources),
             "episodesCount": .int(snap?.directory.items.count ?? 0),
-            "episodeListVisible": .bool(episodeListVisible),
             "virtualizedEpisodeItems": .int(episodeCollection.currentItems.count),
             "visibleEpisodeCells": .int(episodeCollection.collectionView.visibleCells.count),
             "renderPlaybackCount": metrics["film.detail.renderPlayback"] ?? .int(0),
@@ -595,13 +596,14 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
                 return .object(["selectedSourceId": .string(id)])
             }
             throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for source selection")
-        case "episode.layout":
-            let listMode = request.params["list"]?.boolValue ?? !episodeListVisible
-            episodeListVisible = listMode
-            renderRuntimeEpisodes()
-            updateEpisodeAvailability()
-            renderEpisodeMenu()
-            return .object(["episodeListVisible": .bool(episodeListVisible)])
+        case "episodes.open":
+            guard model != nil else { throw DebugAPIError.invalidState("Film playback model unavailable") }
+            showEpisodeList(animated: false)
+            return .object(["opened": .bool(true)])
+        case "sources.open":
+            guard model != nil else { throw DebugAPIError.invalidState("Film playback model unavailable") }
+            showSourcePicker()
+            return .object(["opened": .bool(true)])
         case "setting.action":
             if request.params["command"]?.stringValue == "toggle_favorite" {
                 let fav = try await debugToggleFavorite()
@@ -623,6 +625,93 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             throw DebugAPIError.invalidState("Film directory is unavailable for the current detail")
         }
         showDirectory(animated: false)
+    }
+}
+
+// MARK: - FilmEpisodeListViewController
+
+extension FilmEpisodeListViewController: DebugPageInspectable, DebugPageActionable {
+    private var debugDirectorySnapshot: FilmPlaybackSnapshot? {
+        filmPlaybackModel?.presentation ?? filmPlaybackModel?.snapshot
+    }
+
+    private var debugEpisodeRows: [FilmDirectoryItem] {
+        debugDirectorySnapshot?.directory.items ?? []
+    }
+
+    public var debugPageStatus: DebugPageStatus {
+        let snapshot = debugDirectorySnapshot
+        let seasonLabel = snapshot?.directory.seasons
+            .first(where: { $0.season != nil && $0.season == snapshot?.directory.selectedSeason })?.label
+        let model = filmPlaybackModel
+        return DebugPageStatus(
+            target: "film.episodes",
+            moduleId: "film",
+            route: "film/episodes",
+            title: seasonLabel ?? snapshot?.work.title ?? "选集",
+            isBusy: model?.playbackStatus.busy == true || snapshot?.directory.loading == true,
+            statusText: model?.playbackStatus.title,
+            isError: model?.actionError != nil || model?.observationError != nil,
+            errorText: model?.actionError?.code ?? model?.observationError?.code
+        )
+    }
+
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let snapshot = debugDirectorySnapshot
+        let rows = debugEpisodeRows.prefix(maxItems).enumerated().map { idx, item -> DebugContentRow in
+            DebugContentRow(
+                index: idx,
+                id: item.id,
+                title: item.fileName.isEmpty ? item.title : item.fileName,
+                selected: item.active,
+                actions: ["play", "select"]
+            )
+        }
+        let detailJSON: DebugJSONValue = .object([
+            "selectedSeason": .optional(snapshot?.directory.selectedSeason),
+            "hasSeasons": .bool(!(snapshot?.directory.seasons.isEmpty ?? true)),
+            "seasonsCount": .int(snapshot?.directory.seasons.count ?? 0),
+            "directoryMode": .optional(snapshot?.directory.mode),
+            "directoryCanLoadMore": .bool(snapshot?.directory.canLoadMore ?? false),
+            "directoryLoadingMore": .bool(snapshot?.directory.loadingMore ?? false),
+            "episodesCount": .int(snapshot?.directory.items.count ?? 0)
+        ])
+        return DebugContentSnapshot(
+            target: "film.episodes",
+            kind: "list",
+            loading: debugPageStatus.isBusy,
+            error: debugPageStatus.errorText,
+            rows: rows,
+            hasMore: snapshot?.directory.canLoadMore == true,
+            detail: detailJSON
+        )
+    }
+
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        switch request.action {
+        case "list.item.invoke":
+            guard let model = filmPlaybackModel else {
+                throw DebugAPIError.invalidState("Film playback model unavailable")
+            }
+            let rows = debugEpisodeRows
+            let idx = request.params["index"]?.intValue ?? 0
+            guard rows.indices.contains(idx) else {
+                throw DebugAPIError.invalidArgument("Episode index \(idx) out of range")
+            }
+            model.selectItem(rows[idx].id)
+            if (request.params["verb"]?.stringValue ?? "play") == "play" {
+                onPresentPlayback?()
+            }
+            return .object(["selectedItemId": .string(rows[idx].id)])
+        case "list.load_more":
+            guard let model = filmPlaybackModel else {
+                throw DebugAPIError.invalidState("Film playback model unavailable")
+            }
+            model.command("episodes.more")
+            return .object(["triggered": .bool(true)])
+        default:
+            throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmEpisodeListViewController")
+        }
     }
 }
 

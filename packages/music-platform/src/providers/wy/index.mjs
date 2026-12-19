@@ -290,7 +290,10 @@ export const wyProvider = {
     const data = await c.wy('/api/song/lyric/v1', { id: input(first(id, musicInfo.songmid)), cp: false,
       tv: 0, lv: 0, rv: 0, kv: 0, yv: 0, ytv: 0, yrv: 0 }, false);
     const yrc = text(data?.yrc?.lyric), timed = /\[\d+,\d+\]/.test(yrc);
-    return { text: timed ? yrc : text(data?.lrc?.lyric),
+    const lrc = text(data?.lrc?.lyric);
+    if (!timed && !lrc && (data?.nolyric === true || data?.pureMusic === true))
+      return { text: '[00:00.00]纯音乐，请欣赏', translation: '', romanization: '' };
+    return { text: timed ? yrc : lrc,
       translation: timed && /\[\d+,\d+\]/.test(text(data?.ytlrc?.lyric)) ? data.ytlrc.lyric : text(data?.tlyric?.lyric),
       romanization: text(data?.romalrc?.lyric) };
   },

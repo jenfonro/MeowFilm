@@ -7,6 +7,120 @@ import MeowUI
 import UIKit
 
 @MainActor
+final class MusicSearchResultTabsView: UIView {
+    var onSelect: ((Int) -> Void)?
+    private let indicator = UIView()
+    private var buttons: [UIButton] = []
+    private var titles: [String] = []
+    private var titleWidths: [CGFloat] = []
+    private var theme = PageTheme()
+    private var position: CGFloat = 0
+    private var selectedIndex = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "music.search.results.tabs"
+        indicator.isUserInteractionEnabled = false
+        indicator.layer.cornerRadius = 1.5
+        indicator.accessibilityIdentifier = "music.search.results.tab.indicator"
+        addSubview(indicator)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 48) }
+
+    func setTitles(_ titles: [String], theme: PageTheme) {
+        self.theme = theme
+        if self.titles != titles {
+            self.titles = titles
+            let font = UIFont.systemFont(ofSize: 17, weight: .regular)
+            titleWidths = titles.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
+            for button in buttons { button.removeFromSuperview() }
+            buttons = titles.enumerated().map { index, title in
+                let button = MusicSearchHitButton(type: .system)
+                button.setTitle(title, for: .normal)
+                button.titleLabel?.font = font
+                button.titleLabel?.numberOfLines = 1
+                button.titleLabel?.lineBreakMode = .byClipping
+                button.accessibilityIdentifier = "music.search.results.tab.\(index)"
+                button.addAction(UIAction { [weak self] _ in self?.onSelect?(index) }, for: .touchUpInside)
+                addSubview(button)
+                return button
+            }
+            selectedIndex = min(selectedIndex, max(0, titles.count - 1))
+            position = min(position, CGFloat(max(0, titles.count - 1)))
+        }
+        applyTheme(theme)
+        setNeedsLayout()
+    }
+
+    func applyTheme(_ theme: PageTheme) {
+        self.theme = theme
+        indicator.backgroundColor = UIColor(theme.accent)
+        applyPosition()
+    }
+
+    func setSelectedIndex(_ index: Int) {
+        guard !buttons.isEmpty else { selectedIndex = 0; return }
+        selectedIndex = min(buttons.count - 1, max(0, index))
+        for (buttonIndex, button) in buttons.enumerated() {
+            button.accessibilityTraits = buttonIndex == selectedIndex ? [.button, .selected] : .button
+        }
+    }
+
+    func setPosition(_ position: CGFloat) {
+        self.position = min(CGFloat(max(0, buttons.count - 1)), max(0, position))
+        applyPosition()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let totalTitleWidth = titleWidths.reduce(CGFloat.zero, +)
+        let gaps = max(1, buttons.count - 1)
+        let spacing: CGFloat
+        if buttons.count > 1, bounds.width > 0, totalTitleWidth + CGFloat(gaps) * 32 > bounds.width {
+            spacing = max(12, floor((bounds.width - totalTitleWidth) / CGFloat(gaps)))
+        } else {
+            spacing = 32
+        }
+        var x: CGFloat = 0
+        for (index, button) in buttons.enumerated() {
+            let width = titleWidths[index]
+            button.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
+            x += width + spacing
+        }
+        applyPosition()
+    }
+
+    private func applyPosition() {
+        guard let interval = MusicPagingTabTransition.interval(position: position, count: buttons.count) else {
+            indicator.frame = .zero
+            return
+        }
+        for (index, button) in buttons.enumerated() {
+            let amount = MusicPagingTabTransition.selectionAmount(position: position, index: index)
+            button.setTitleColor(UIColor(theme.muted.mixed(with: theme.ink, ratio: Double(amount))), for: .normal)
+        }
+        guard buttons[interval.lower].bounds.width > 0 else { return }
+        let lower = indicatorFrame(for: buttons[interval.lower])
+        let upper = indicatorFrame(for: buttons[interval.upper])
+        indicator.frame = CGRect(
+            x: MusicPagingTabTransition.interpolate(lower.minX, upper.minX, progress: interval.progress),
+            y: max(0, bounds.height - 9),
+            width: MusicPagingTabTransition.interpolate(lower.width, upper.width, progress: interval.progress),
+            height: 3
+        )
+    }
+
+    private func indicatorFrame(for button: UIButton) -> CGRect {
+        CGRect(x: button.frame.midX - 10, y: 0, width: 20, height: 3)
+    }
+}
+
+
+@MainActor
 public final class MusicSearchResultsViewController: SearchPageViewController, UITableViewDelegate {
     enum Kind: Hashable {
         case all, songs, playlists, additional(String)
@@ -48,12 +162,11 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     var actionTask: Task<Void, Never>?
     private var loadingPlaylistID: String?
     private var emptyStateLabels: [Kind: UILabel] = [:]
-    var busy: Bool { actionTask != nil || library.isChangingLibrary || queue.isChangingQueue }
     var kinds: [Kind] {
         (results.preferences.searchPlaylists || !additionalCategories.isEmpty ? Kind.music : [.songs])
             + additionalCategories.map { .additional($0.target.id) }
     }
-    private let categories = SettingsSegmentedControl()
+    private let categories = MusicSearchResultTabsView()
     private var categoryTitles: [String] = []
     private lazy var pager = RetainedPagesController(pageFactories: allKinds.map { kind in
         { [unowned self] in
@@ -97,11 +210,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     public override func viewDidLoad() {
         super.viewDidLoad()
         onSubmit = { [weak self] _ in self?.submit() }
-        categories.style = .header
-        categories.addAction(UIAction { [weak self] _ in
-            guard let self, self.kinds.indices.contains(self.categories.selectedSegmentIndex) else { return }
-            self.select(self.kinds[self.categories.selectedSegmentIndex], animated: true)
-        }, for: .valueChanged)
+        categories.onSelect = { [weak self] index in guard let self, self.kinds.indices.contains(index) else { return }; self.select(self.kinds[index], animated: true) }
         additionalContents = Dictionary(uniqueKeysWithValues: additionalCategories.map { ($0.target.id, $0.makeContent()) })
         for (index, kind) in Kind.music.enumerated() {
             let page = MusicSearchTableController()
@@ -141,6 +250,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             self?.results.holdPagination()
             self?.setPlaylistVisibility(false)
         }
+        pager.onScrollProgress = { [weak self] position in self?.categories.setPosition(position) }
         pager.didSelect = { [weak self] index in
             guard let self else { return }
             let target = self.allKinds[index]
@@ -178,6 +288,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         if selected != next { select(next, animated: false) }
     }
     public override func pageDidBecomeVisible() {
+        updateVisiblePlayback()
         activateSelectedContent()
         render()
         setPlaylistVisibility(true)
@@ -185,6 +296,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     public override func pageDidBecomeHidden() {
         results.disappear()
         setPlaylistVisibility(false)
+        updateVisiblePlayback()
     }
     public override func pageDidBecomeInactive() {
         results.disappear()
@@ -267,11 +379,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }
         if categoryTitles != titles {
             categoryTitles = titles
-            categories.removeAllSegments()
-            for (index, title) in titles.enumerated() { categories.insertSegment(withTitle: title, at: index, animated: false) }
+            categories.setTitles(titles, theme: theme)
         }
         categories.applyTheme(theme)
-        categories.selectedSegmentIndex = kinds.firstIndex(of: selected)!
+        categories.setSelectedIndex(kinds.firstIndex(of: selected)!)
         songRows = Dictionary(uniqueKeysWithValues: results.songs.enumerated().map { (Data($0.element.id.utf8), ($0.element, $0.offset)) })
         for (kind, page) in pages {
             let centeredMessage = emptyStateMessage(kind)
@@ -404,8 +515,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let request = results.query
         let active = queue.current?.songID == song.track.songID
         cell.configure(song: song, active: active,
-            favorite: library.isFavorite(song.track), enabled: !busy, theme: theme,
-            playing: active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), playbackAction: { [weak self] in
+            favorite: library.isFavorite(song.track), enabled: true, theme: theme,
+            playing: isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), playbackAction: { [weak self] in
                 guard let self else { return }
                 self.perform { try await self.playback.togglePlayback() }
             },
@@ -436,7 +547,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 guard let cell = page.table.cellForRow(at: path) else { continue }
                 if case .song(let key)? = page.dataSource.itemIdentifier(for: path), let row = songRows[key], let songCell = cell as? MusicSearchSongCell {
                     let active = queue.current?.songID == row.song.track.songID
-                    songCell.setPlayback(active: active, playing: active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme)
+                    songCell.setPlayback(active: active, playing: isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme)
                 } else if case .heading(0)? = page.dataSource.itemIdentifier(for: path), let header = cell as? MusicSearchSectionHeaderCell {
                     header.setPlaying(MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
                 } else if let playlists = cell as? MusicSearchPlaylistCell {
@@ -449,7 +560,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     @discardableResult
     func perform(_ operation: @escaping @MainActor () async throws -> Void) -> Task<Void, Never>? {
-        guard isPageVisible, !busy, !playback.isClosed else { return nil }
+        guard isPageVisible, !playback.isClosed else { return nil }
         let request = results.query
         let access = accounts.snapshots
         results.holdPagination()
@@ -482,7 +593,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         if MusicPlaybackMatch.matchesCollection(collection, queue: queue) {
             perform { try await self.playback.togglePlayback() }; return
         }
-        guard loadingPlaylistID == nil, isPageVisible, !busy, !playback.isClosed else { return }
+        guard loadingPlaylistID == nil, isPageVisible, !playback.isClosed else { return }
         loadingPlaylistID = collection.id
         updateVisiblePlayback()
         let task = perform {
@@ -563,7 +674,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         guard results.songs.contains(where: { $0.id == song.id }), canPresentPageAlert else { return }
         let request = results.query
         results.holdPagination()
-        presentPageSheet(MusicSourcesViewController(resolver: resolver, exclusions: exclusions, sourceSession: sourceSession,
+        presentPageModal(MusicSourcesViewController(resolver: resolver, exclusions: exclusions, sourceSession: sourceSession,
             queue: queue, accounts: accounts, tracks: song.variants, appearance: appearance, themeProvider: themeProvider,
             originIsCurrent: { [weak results] in results?.isCurrentQuery(request) == true }))
     }

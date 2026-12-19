@@ -44,3 +44,5 @@ Stop 先同步撤销输入及输出；`AudioDecoder.close()` 严格串行化为 
 ## 完整文件校验
 
 缓存检查保持已有源结构、源位深、编码包和预期时长政策，用同一 FFmpeg decoder 解码至实际 EOF；源帧数在重采样前实际计数，不从 48 kHz 输出反向舍入。不创建输出，不将 float PCM 冒充原文件音质。
+
+`MusicAudioDriver` 以会话所有权 token 隔离状态与进度监听。异步 detach 仅能撤销其所拥有的监听；旧会话的释放晚于新会话 attach 时，不得取消新会话的订阅或进度发布。

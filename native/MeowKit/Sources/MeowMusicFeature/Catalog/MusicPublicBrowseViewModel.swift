@@ -279,11 +279,11 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
     public func perform(operation: String = "歌单操作",
                         kind: MusicRequestTrace.Operation = .library,
                         _ body: @escaping @MainActor () async throws -> Void) async {
-        guard !closed, visible, contentIsCurrent, !isActing, isHome || !isLoading else { return }
+        guard !closed, visible, contentIsCurrent, isHome || !isLoading else { return }
         let own = request, account = accounts.snapshots
         let trace = MusicRequestTrace(kind, platform: requestPlatform)
         trace.record(.started)
-        isActing = true; actionError = nil; actionDiagnosticID = nil; actionOperation = operation
+        actionError = nil; actionDiagnosticID = nil; actionOperation = operation
         let newTask = Task { @MainActor in
             try await MusicRequestTrace.$current.withValue(trace) {
                 try Task.checkCancellation()
@@ -291,14 +291,12 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
                 try await body()
             }
         }
-        actionTask = newTask
-        defer { if actionTask == newTask { isActing = false; actionTask = nil } }
         do {
             try await newTask.value
             trace.record(.completed)
         } catch {
             trace.failed(error)
-            if !closed, visible, actionTask == newTask, request == own, accounts.snapshots == account, !Task.isCancelled {
+            if !closed, visible, request == own, accounts.snapshots == account, !Task.isCancelled {
                 let safe = MusicServiceError.sanitized(error)
                 if safe != .cancelled { actionError = safe; actionDiagnosticID = trace.logicalID }
             }

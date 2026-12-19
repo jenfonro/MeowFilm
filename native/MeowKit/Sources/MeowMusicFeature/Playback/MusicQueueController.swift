@@ -8,7 +8,7 @@ import MeowContracts
 import MeowMusicNativeService
 import MeowMusicPlatform
 
-enum MusicPrimaryPlaybackContext {
+enum MusicHomePlaybackContext {
     @TaskLocal static var intent: UUID?
 }
 
@@ -32,7 +32,12 @@ public final class MusicQueueController: ObservableObject {
     private var command: MusicQueueAuthorization?
     private var mutationTail: Task<Void, Never>?
     private var closed = false
-    private var primaryPlayback: (UUID, MusicMiniPlayerPresentation, MusicMiniPlayerPlaybackIdentity?)?
+    private struct MusicHomePlaybackIntent {
+        let id: UUID
+        let presentation: MusicMiniPlayerPresentation
+        var targetOccurrenceID: String?
+    }
+    private var primaryPlayback: MusicHomePlaybackIntent?
 
     private lazy var songObserver = MusicSongProjectionObserver(songs: services.songs, apply: { [weak self] rows in
         guard let self, !self.closed else { return }
@@ -145,6 +150,7 @@ public final class MusicQueueController: ObservableObject {
                         _ operation: @escaping @MainActor (Int, MusicQueueAuthorization) async throws -> MusicQueueState) async throws {
         guard !closed else { throw MusicServiceError.closed }
         let access = accounts?.snapshots
+        if MusicHomePlaybackContext.intent != primaryPlayback?.id { cancelHomePlayback() }
         let permission = MusicQueueAuthorization()
         command?.revoke()
         command = permission
@@ -175,6 +181,7 @@ public final class MusicQueueController: ObservableObject {
             if startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
             try await syncTracks(for: value)
             queueState = value
+            bindPendingPlaybackToCurrent()
             isChangingQueue = false
             try await onCommitted?(value)
             queueNotice = nil
@@ -184,7 +191,7 @@ public final class MusicQueueController: ObservableObject {
                 queueRecommendations = nil
                 fmPlayback = nil
             }
-            if startPlayback, permission.isActive { try await playback?.prepareCurrent(automatic: automatic) }
+            if startPlayback, permission.isActive { playback?.beginPrepareCurrent(automatic: automatic) }
             lastError = nil
         } catch {
             if permission.isActive, accounts?.snapshots == access, MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription }
@@ -392,6 +399,7 @@ public final class MusicQueueController: ObservableObject {
 
     private func recommendation(_ operation: @escaping @MainActor () async throws -> MusicSimilarModeResult) async throws {
         guard !isChangingQueue else { throw MusicServiceError.busy }
+        if MusicHomePlaybackContext.intent != primaryPlayback?.id { cancelHomePlayback() }
         let permission = MusicQueueAuthorization()
         command = permission
         isChangingQueue = true
@@ -411,10 +419,11 @@ public final class MusicQueueController: ObservableObject {
         }
         try await syncTracks(for: result.state)
         queueState = result.state
+        bindPendingPlaybackToCurrent()
         if command === permission { isChangingQueue = false }
         try await refreshRecommendations()
         switch result.action {
-        case .playCurrent: try await playback?.prepareCurrent()
+        case .playCurrent: playback?.beginPrepareCurrent(automatic: false)
         case .togglePlayback: try await playback?.togglePlayback()
         case .keepCurrent, .restoreOnly: break
         }
@@ -501,35 +510,39 @@ public final class MusicQueueController: ObservableObject {
 
     public func performPrimaryPlayback(presentation: MusicMiniPlayerPresentation,
                                        operation: @escaping @MainActor () async throws -> Void) async throws {
+        cancelHomePlayback()
         let intent = presentation.beginHomePlayback()
-        if let old = primaryPlayback { old.1.cancelHomePlayback(old.0) }
-        primaryPlayback = (intent, presentation, nil)
+        primaryPlayback = MusicHomePlaybackIntent(id: intent, presentation: presentation)
         do {
-            try await MusicPrimaryPlaybackContext.$intent.withValue(intent) { try await operation() }
-            if primaryPlayback?.0 == intent, primaryPlayback?.2 == nil {
-                presentation.cancelHomePlayback(intent)
-                primaryPlayback = nil
+            // Task-local scope identifies the originating queue commit only. The
+            // receipt stays bound to its occurrence after this operation returns.
+            try await MusicHomePlaybackContext.$intent.withValue(intent) { try await operation() }
+            if primaryPlayback?.id == intent, primaryPlayback?.targetOccurrenceID == nil {
+                cancelHomePlayback()
             }
         } catch {
             presentation.cancelHomePlayback(intent)
-            if primaryPlayback?.0 == intent { primaryPlayback = nil }
+            if primaryPlayback?.id == intent { primaryPlayback = nil }
             throw error
         }
     }
 
-    func admittedPlayback(_ identity: MusicMiniPlayerPlaybackIdentity) {
-        guard let intent = MusicPrimaryPlaybackContext.intent, primaryPlayback?.0 == intent else { return }
-        primaryPlayback?.2 = identity
+    func bindPendingPlaybackToCurrent() {
+        guard let intent = MusicHomePlaybackContext.intent, primaryPlayback?.id == intent else { return }
+        primaryPlayback?.targetOccurrenceID = current?.id
     }
     func beganPlayback(_ identity: MusicMiniPlayerPlaybackIdentity) {
-        guard let pending = primaryPlayback, pending.2 == identity else { return }
-        _ = pending.1.finishHomePlayback(pending.0, playback: identity)
+        guard let pending = primaryPlayback, pending.targetOccurrenceID == identity.occurrenceID else { return }
+        _ = pending.presentation.finishHomePlayback(pending.id, playback: identity)
+        primaryPlayback = nil
+    }
+    func cancelHomePlayback() {
+        if let pending = primaryPlayback { pending.presentation.cancelHomePlayback(pending.id) }
         primaryPlayback = nil
     }
     func cancelPendingPlayback() {
         command?.revoke()
-        if let pending = primaryPlayback { pending.1.cancelHomePlayback(pending.0) }
-        primaryPlayback = nil
+        cancelHomePlayback()
     }
     func accountChanged(_ change: MusicAccountChange) async {
         cancelPendingPlayback()

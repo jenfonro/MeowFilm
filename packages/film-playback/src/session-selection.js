@@ -601,6 +601,16 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     paused,
     refresh = false,
   } = {}) {
+    const active = session.playback.current;
+    if (paused === false && session.playback.paused === true && active &&
+        (explicitCandidateId === null || explicitCandidateId === active.candidate.id) &&
+        samePlayIntent(session.playback.activePlayIntent, session.playback.playIntent) &&
+        !refresh && constraint.action === 'default') {
+      active.paused = false;
+      session.playback.paused = false;
+      runtime.publish(session);
+      return Promise.resolve();
+    }
     const requestKey = identity(session.playback.playIntent, constraint, explicitCandidateId, paused, refresh);
     if (session.playback.resolutionWork?.key === requestKey && runtime.isActive(session, 'playback', session.playback.activeResolution)) return session.playback.resolutionWork.promise;
     const token = {};
@@ -789,6 +799,12 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       requireValue(input.action === undefined || ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
         'reset_skip', 'direct'].includes(input.action), 'INVALID_REQUEST');
       let resultMode = action === 'direct' ? 'direct' : 'smart';
+      let resolutionToken;
+      const invokeStart = options => {
+        const promise = start(session, options);
+        resolutionToken = session.playback.activeResolution;
+        return promise;
+      };
       if (action === 'direct') {
         const direct = input.direct;
         const itemId = input.itemId;
@@ -900,13 +916,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           ...(candidate.episode ?? previousIntent.episode ? { episode: candidate.episode ?? previousIntent.episode } : {}),
           ...(candidate.globalEpisode ?? previousIntent.globalEpisode
             ? { globalEpisode: candidate.globalEpisode ?? previousIntent.globalEpisode } : {}) };
-        await start(session, { explicitCandidateId: candidate.id, paused: input.paused });
+        await invokeStart({ explicitCandidateId: candidate.id, paused: input.paused });
       } else if (action === 'retry' && session.playback.playIntent.mode === 'direct' && session.playback.current?.candidate) {
         const candidate = session.playback.current.candidate;
         session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
         session.candidates.items.set(candidate.id, candidate);
         resultMode = 'direct';
-        await start(session, {
+        await invokeStart({
           explicitCandidateId: candidate.id,
           paused: input.paused ?? session.playback.paused,
           refresh: true,
@@ -915,7 +931,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const candidate = session.candidates.items.get(session.playback.playIntent.candidateId);
         requireValue(candidate, 'NOT_FOUND');
         resultMode = 'direct';
-        await start(session, { explicitCandidateId: candidate.id, paused: input.paused, refresh: true });
+        await invokeStart({ explicitCandidateId: candidate.id, paused: input.paused, refresh: true });
       } else {
         requireValue(input.mode !== 'direct' && ['smart', 'play'].includes(input.mode ?? 'smart') &&
           ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous', 'reset_skip'].includes(action),
@@ -1027,16 +1043,16 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const restorePaused = input.paused ?? (action === 'retry' || action === 'play' || action === 'switch'
           ? session.playback.lastFailed?.paused : undefined);
         const failureCode = action === 'switch' ? text(input.failureCode) : '';
-        await start(session, {
+        await invokeStart({
           constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch',
           ...(action === 'switch' ? {
             feedbackFailure: failureCode ? { code: failureCode, stage: 'playback' } : session.playback.feedbackFailure,
           } : {}),
         });
       }
-      requireValue(!signal?.aborted, 'CANCELLED');
+      requireValue(!signal?.aborted && session.playback.activeResolution === resolutionToken, 'CANCELLED');
       await waitForRun(session, signal);
-      requireValue(!signal?.aborted, 'CANCELLED');
+      requireValue(!signal?.aborted && session.playback.activeResolution === resolutionToken, 'CANCELLED');
       const selected = session.playback.current;
       requireValue(selected?.play && selected.candidate && selected.token === session.playback.activeResolution,
         runtime.selectionError(session, 'MEDIA_UNAVAILABLE'));

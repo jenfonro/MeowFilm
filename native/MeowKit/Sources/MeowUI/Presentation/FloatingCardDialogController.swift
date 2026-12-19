@@ -15,6 +15,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
     public let closeButton = UIButton(type: .system)
     public let headerDivider = SettingsDividerView()
     public let scrollView = UIScrollView()
+    public let bodyContainer = UIView()
     public let bodyStack = UIStackView()
     public let errorLabel = UILabel()
     public let footerContainer = UIView()
@@ -28,6 +29,10 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
     open var showsCloseButton: Bool { true }
     open var showsHeaderDivider: Bool { false }
     open var showsFooter: Bool { false }
+    open var showsFooterDivider: Bool { false }
+    open var usesCustomBodyContainer: Bool { false }
+    open var fixedCardHeightRatio: CGFloat? { nil }
+    open var fixedCardMaxHeight: CGFloat { 540 }
     open var usesCompactHeader: Bool { false }
     open var cardMaxWidth: CGFloat { 420 }
     open var cardCornerRadius: CGFloat { 22 }
@@ -112,6 +117,13 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
             cardView.bottomAnchor.constraint(lessThanOrEqualTo: topGuide.bottomAnchor),
             cardView.widthAnchor.constraint(lessThanOrEqualToConstant: cardMaxWidth),
         ])
+        if let ratio = fixedCardHeightRatio {
+            let maxHeight = cardView.heightAnchor.constraint(lessThanOrEqualToConstant: fixedCardMaxHeight)
+            maxHeight.priority = .required
+            let ratioHeight = cardView.heightAnchor.constraint(equalTo: topGuide.heightAnchor, multiplier: ratio)
+            ratioHeight.priority = .defaultHigh
+            NSLayoutConstraint.activate([maxHeight, ratioHeight])
+        }
         let preferredWidth = cardView.widthAnchor.constraint(equalTo: topGuide.widthAnchor)
         preferredWidth.priority = .defaultHigh
         preferredWidth.isActive = true
@@ -199,6 +211,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         footerContainer.translatesAutoresizingMaskIntoConstraints = false
         footerContainer.isHidden = !showsFooter
         footerDivider.translatesAutoresizingMaskIntoConstraints = false
+        footerDivider.isHidden = !showsFooterDivider
         footerContainer.addSubview(footerDivider)
         registerThemeable(footerDivider)
         footerStack.axis = .horizontal
@@ -216,7 +229,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
             footerStack.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -18),
         ])
 
-        let rootStack = UIStackView(arrangedSubviews: [headerContainer, scrollView, errorLabelContainer(), footerContainer])
+        let rootStack = UIStackView(arrangedSubviews: [headerContainer, usesCustomBodyContainer ? bodyContainer : scrollView, errorLabelContainer(), footerContainer])
         rootStack.axis = .vertical
         rootStack.spacing = 0
         cardView.addSubview(rootStack)

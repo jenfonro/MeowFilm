@@ -127,7 +127,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         addressDialog(label: "书源地址", placeholder: "网络书源地址", load: { [feature] url in preview = try await feature.sourcesConfig.previewImport(url: url) }, completed: { [weak self] in if let preview { self?.showPreview(preview) } })
     }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
+        guard let url = urls.first else { dismissPageModal(controller); return }
         dismissPageModal(controller) { [weak self] in self?.perform { [weak self] in
             guard let self else { return }
             let text = try await Task.detached(priority: .userInitiated) {
@@ -165,5 +165,6 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
             try await Self.mutate(feature) { try await feature.sourcesConfig.updateBatch(feature.sources.filter { NovelGroups.split($0.group).contains(old) }.map { ($0, ["group": .string(NovelGroups.replacing($0.group, old: old, new: next))]) }) }
         })
     }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { dismissPageModal(controller) }
 }
 #endif

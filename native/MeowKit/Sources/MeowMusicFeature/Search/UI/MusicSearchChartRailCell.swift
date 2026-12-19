@@ -30,7 +30,6 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
     private var orderedCards: [MusicSearchChartCardView] = []
     private var onRow: ((String, String) -> Void)?
     private var onPlay: ((String) -> Void)?
-    var onScrollChanged: (() -> Void)?
     private var isLayingOut = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -95,21 +94,6 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
         return (orderedCards.map { $0.height(for: width) }.max() ?? 0) + 12
     }
 
-    func visibleMusicChartIDs(in viewport: CGRect) -> Set<String> {
-        guard !isHidden, alpha > 0.01, !contentView.isHidden, contentView.alpha > 0.01,
-              !scroll.isHidden, scroll.alpha > 0.01 else { return [] }
-        let clip = viewport.intersection(bounds)
-            .intersection(contentView.convert(contentView.bounds, to: self))
-            .intersection(scroll.convert(scroll.bounds, to: self))
-        guard !clip.isNull, !clip.isEmpty else { return [] }
-        return Set(orderedCards.compactMap { card in
-            guard card.rowsAreMusic, !card.isHidden, card.alpha > 0.01,
-                  !card.members.isHidden, card.members.alpha > 0.01 else { return nil }
-            let members = card.members.convert(card.members.bounds, to: self)
-            let visible = members.intersection(clip).intersection(card.convert(card.bounds, to: self))
-            return !visible.isNull && !visible.isEmpty ? card.id : nil
-        })
-    }
 
     override func layoutSubviews() {
         guard !isLayingOut else { return }
@@ -138,9 +122,6 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
         if scroll.contentOffset != offset { scroll.setContentOffset(offset, animated: false) }
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { if !isLayingOut { onScrollChanged?() } }
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { onScrollChanged?() }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { onScrollChanged?() } }
 
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
@@ -160,7 +141,6 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, Pag
         super.prepareForReuse()
         onRow = nil
         onPlay = nil
-        onScrollChanged = nil
     }
 
     private func cardWidth(for width: CGFloat) -> CGFloat {

@@ -21,7 +21,11 @@ extension MusicSong {
 @MainActor
 extension MusicBrowseViewController {
     func updateVisiblePlaybackState() {
-        for path in collection.indexPathsForVisibleItems {
+        var paths = Set(collection.indexPathsForVisibleItems)
+        for cell in collection.visibleCells {
+            if let path = collection.indexPath(for: cell) { paths.insert(path) }
+        }
+        for path in paths {
             guard let row = row(at: path), let cell = collection.cellForItem(at: path) as? MusicBrowseCell else { continue }
             cell.setPlaying(MusicPlaybackMatch.matchesBrowseItem(row.item, isHome: page?.request == .discovery(.home), queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
             cell.setCurrentPreviewSongID(queue.current?.songID)

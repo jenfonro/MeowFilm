@@ -128,11 +128,24 @@ async function doubanSeason(record, metadataId, recognition, signal) {
 
 function mediaValue(value) {
   requireValue(object(value), 'UPSTREAM_FORMAT');
-  const headers = { ...(object(value.header) ? value.header : {}), ...(object(value.headers) ? value.headers : {}) };
-  requireValue(Object.values(headers).every(item => typeof item === 'string'), 'UPSTREAM_FORMAT');
+  const normalizeHeader = input => {
+    if (input === undefined || input === null || input === '') return {};
+    if (typeof input === 'string') {
+      try { input = JSON.parse(input); } catch { requireValue(false, 'UPSTREAM_FORMAT'); }
+    }
+    requireValue(object(input) && !Array.isArray(input), 'UPSTREAM_FORMAT');
+    const proto = Object.getPrototypeOf(input);
+    requireValue(proto === Object.prototype || proto === null, 'UPSTREAM_FORMAT');
+    return Object.fromEntries(Object.entries(input).map(([key, item]) => {
+      requireValue(typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean', 'UPSTREAM_FORMAT');
+      return [key, String(item)];
+    }));
+  };
+  const headers = { ...normalizeHeader(value.header), ...normalizeHeader(value.headers) };
   const normalizeAddress = item => {
+    item = typeof item === 'string' ? item.trim() : item;
     requireValue(typeof item === 'string' && /^https?:\/\//i.test(item) &&
-      !/[\u0000-\u0020\u007f]/.test(item), 'MEDIA_UNAVAILABLE');
+      !/[\u0000-\u001f\u007f]/.test(item), 'MEDIA_UNAVAILABLE');
     try { return new URL(item).href; } catch { throw fail('MEDIA_UNAVAILABLE'); }
   };
   let url = value.url ?? value.playUrl ?? value.play_url;
