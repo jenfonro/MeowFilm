@@ -99,6 +99,11 @@ function normalizedCandidates(play) {
 
 function formatOf(url, format) { return manifestFormat(url, '', typeof format === 'string' ? format : ''); }
 
+function hlsContentType(value) {
+  return ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl']
+    .includes(String(value ?? '').split(';', 1)[0].trim().toLowerCase());
+}
+
 function responseValues(incoming, rewritten = false) {
   const values = { 'cache-control': 'private, no-store' };
   for (const name of responseHeaders) {
@@ -378,7 +383,7 @@ function sendDocument(request, response, bytes, headers) {
 
 function createOwner(input) {
   return { ...input, id: randomBytes(24).toString('base64url'), resources: new Map(), routes: new Map(),
-    operations: new Set(), controller: new AbortController(), tracksByRoute: new Map(),
+    operations: new Set(), controller: new AbortController(), tracksByRoute: new Map(), streamInflight: new Map(),
     revoked: false, revoking: null, progressiveStream: null };
 }
 
@@ -450,13 +455,16 @@ export function createStreamCleaner({ debug } = {}) {
     owner = owner.owner ?? owner;
     if (spec.resources) {
       const id = token(owner), resources = new Map(), templates = [];
+      const rendition = { group: true, resources, templates, initPromise: null, initResource: null };
       for (const row of spec.resources) {
         if (resources.has(row.path)) throw failure('MEDIA_MANIFEST_INVALID');
-        const resource = { url: row.url, kind: 'cenc', route: 'resource', renditionId: id };
+        const resource = { url: row.url, kind: 'cenc', route: 'resource', renditionId: id, rendition };
+        if (/(?:^|[\/. _-])(?:init|initialization)(?:[\/. _-]|$)/i.test(new URL(row.url).pathname))
+          rendition.initResource = resource;
         if (row.template) templates.push({ resolve: compileDASHTemplate(row.url, row.path), path: row.path, resource });
         else resources.set(row.path, resource);
       }
-      owner.routes.set(id, { group: true, resources, templates });
+      owner.routes.set(id, rendition);
       refresh(owner);
       return `${origin}/cenc/${owner.id}/${id}/`;
     }
@@ -483,14 +491,14 @@ export function createStreamCleaner({ debug } = {}) {
 
   function resolveResource(owner, routeId, suffix) {
     const row = owner.resources.get(routeId);
-    if (row) return { ...row, url: row.url };
+    if (row) return row;
     const group = owner.routes.get(routeId);
     if (!group || !group.group || suffix === undefined) return null;
     const direct = group.resources.get(suffix);
     if (direct) return direct;
     for (const template of group.templates) {
       const url = template.resolve(suffix);
-      if (url) return { ...template.resource, url };
+      if (url) return { ...template.resource, url, entry: template.resource };
     }
     return null;
   }
@@ -517,7 +525,7 @@ export function createStreamCleaner({ debug } = {}) {
     const hasMoof = atomList.some(box => box.type === 'moof');
     if (hasFtyp && hasMoov && hasMdat && !hasMoof) {
       const clear = await decryptProgressiveCencMp4(bytes, owner.clearKeys,
-        { signal: work.controller.signal, inPlace: true });
+        { signal: owner.controller.signal, inPlace: true });
       return { incoming, bytes: clear, url, type: 'video/mp4' };
     }
     let rendition = owner.tracksByRoute.get(resource.renditionId ?? resource.route);
@@ -529,7 +537,7 @@ export function createStreamCleaner({ debug } = {}) {
       owner.tracksByRoute.set(resource.renditionId ?? resource.route, rendition);
       if (!hasMoof) return { incoming, bytes: transformed.bytes, url, type: 'video/mp4' };
       return { incoming, bytes: decryptCencMediaSegment(transformed.bytes, rendition.tracks, owner.clearKeys,
-        { signal: work.controller.signal, trexSizes: rendition.trexSizes, resourceOffset }), url, type: 'video/mp4' };
+        { signal: owner.controller.signal, trexSizes: rendition.trexSizes, resourceOffset }), url, type: 'video/mp4' };
     }
     if (!hasMoof) {
       if (hasMdat) throw failure('MEDIA_CENC_INIT_UNAVAILABLE');
@@ -537,16 +545,19 @@ export function createStreamCleaner({ debug } = {}) {
     }
     if (!rendition) throw failure('MEDIA_CENC_INIT_UNAVAILABLE');
     return { incoming, bytes: decryptCencMediaSegment(bytes, rendition.tracks, owner.clearKeys,
-      { signal: work.controller.signal, trexSizes: rendition.trexSizes, resourceOffset }), url, type: 'video/iso.segment' };
+      { signal: owner.controller.signal, trexSizes: rendition.trexSizes, resourceOffset }), url, type: 'video/iso.segment' };
   }
 
   function importBoxes(bytes) {
     const result = [];
     for (let offset = 0; offset < bytes.length;) {
-      if (offset + 8 > bytes.length) throw failure();
+      if (offset + 8 > bytes.length) throw failure('MEDIA_CENC_SEGMENT_MALFORMED');
       const short = bytes.readUInt32BE(offset), header = short === 1 ? 16 : 8;
-      const size = short === 1 ? Number(bytes.readBigUInt64BE(offset + 8)) : short === 0 ? bytes.length - offset : short;
-      if (size < header || offset + size > bytes.length) throw failure();
+      if (short === 1 && offset + 16 > bytes.length) throw failure('MEDIA_CENC_SEGMENT_MALFORMED');
+      const wideSize = short === 1 ? bytes.readBigUInt64BE(offset + 8) : null;
+      if (wideSize !== null && wideSize > BigInt(Number.MAX_SAFE_INTEGER)) throw failure('MEDIA_CENC_SEGMENT_MALFORMED');
+      const size = short === 1 ? Number(wideSize) : short === 0 ? bytes.length - offset : short;
+      if (size < header || offset + size > bytes.length) throw failure('MEDIA_CENC_SEGMENT_MALFORMED');
       result.push({ type: bytes.toString('latin1', offset + 4, offset + 8) });
       offset += size;
     }
@@ -605,7 +616,41 @@ export function createStreamCleaner({ debug } = {}) {
       return;
     }
     if (resource.kind === 'cenc') {
-      const result = await readCencResource(work, resource, request.method, request);
+      let result;
+      const entry = resource.entry ?? resource;
+      const inflightKey = resource.url;
+      const rendition = resource.rendition;
+      if (request.method === 'GET' && rendition?.initResource && resource !== rendition.initResource) {
+        if (!rendition.initPromise) {
+          const initEntry = rendition.initResource;
+          const sharedWork = { ...work, controller: owner.controller };
+          let resolveDone;
+          sharedWork.done = new Promise(resolve => { resolveDone = resolve; });
+          owner.operations.add(sharedWork);
+          const initOperation = (async () => {
+            try {
+              const value = await readCencResource(sharedWork, initEntry, 'GET', { headers: {} });
+              initEntry.cachedResult = value;
+              return value;
+            } finally { owner.operations.delete(sharedWork); resolveDone(); }
+          })();
+          rendition.initPromise = initOperation.catch(error => { rendition.initPromise = null; throw error; });
+        }
+        await rendition.initPromise;
+      }
+      if (request.method === 'GET' && resource === rendition?.initResource && entry.cachedResult) result = entry.cachedResult;
+      else if (request.method === 'GET' && owner.streamInflight.has(inflightKey)) result = await owner.streamInflight.get(inflightKey);
+      else {
+        const operation = readCencResource(work, resource, request.method, request);
+        if (request.method === 'GET') {
+          owner.streamInflight.set(inflightKey, operation);
+          try {
+            result = await operation;
+            if (resource === rendition?.initResource) entry.cachedResult = result;
+          }
+          finally { if (owner.streamInflight.get(inflightKey) === operation) owner.streamInflight.delete(inflightKey); }
+        } else result = await operation;
+      }
       if (result.incoming.statusCode < 200 || result.incoming.statusCode >= 300) {
         response.writeHead(result.incoming.statusCode, responseValues(result.incoming));
         if (request.method === 'HEAD') { result.incoming.resume(); response.end(); }
@@ -626,7 +671,9 @@ export function createStreamCleaner({ debug } = {}) {
     const format = resource.format ?? formatOf(resource.url);
     const { incoming, url } = await upstream(work, resource.url, request.method,
       format === 'hls' ? {} : clientForwarded(request));
-    const detected = manifestFormat(url, incoming.headers['content-type'] ?? '', format ?? '');
+    const contentType = incoming.headers['content-type'] ?? '';
+    const detected = manifestFormat(url, contentType, format ?? '') ||
+      (hlsContentType(contentType) ? 'hls' : '');
     if (request.method === 'HEAD') {
       response.writeHead(incoming.statusCode, responseValues(incoming, Boolean(detected)));
       response.end();
@@ -635,6 +682,52 @@ export function createStreamCleaner({ debug } = {}) {
     if (detected && incoming.statusCode === 200) {
       const result = await rewriteManifest(work, resource, incoming, url, detected);
       sendDocument(request, response, result.body, result.headers);
+      return;
+    }
+    if (!format && incoming.statusCode === 200 && request.method === 'GET') {
+      const iterator = incoming[Symbol.asyncIterator]();
+      const prefix = [];
+      let prefixLength = 0;
+      while (prefixLength < 10) {
+        const row = await iterator.next();
+        if (row.done) break;
+        const chunk = Buffer.from(row.value);
+        prefix.push(chunk); prefixLength += chunk.length;
+      }
+      const first = Buffer.concat(prefix, prefixLength);
+      if (first.toString('utf8').replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) {
+        const chunks = [...prefix];
+        let size = prefixLength;
+        for (;;) {
+          const row = await iterator.next();
+          if (row.done) break;
+          const chunk = Buffer.from(row.value); size += chunk.length;
+          if (size > 8 * 1024 * 1024) throw failure('MEDIA_BODY_LIMIT');
+          chunks.push(chunk);
+        }
+        if (!incoming.complete) throw failure('MEDIA_UPSTREAM_ERROR');
+        const manifest = decodeManifest(Buffer.concat(chunks, size));
+        const body = Buffer.from(rewriteDocument(work, manifest, url, 'hls', resource));
+        sendDocument(request, response, body, { 'cache-control': 'private, no-store',
+          'content-type': 'application/vnd.apple.mpegurl', 'accept-ranges': 'bytes' });
+        return;
+      }
+      response.writeHead(incoming.statusCode, responseValues(incoming));
+      if (first.length) response.write(first);
+      for (;;) {
+        const row = await iterator.next();
+        if (row.done) break;
+        if (!response.write(row.value)) await new Promise((resolve, reject) => {
+          const done = () => { response.removeListener('drain', onDrain); response.removeListener('close', onClose); response.removeListener('error', onError); resolve(); };
+          const onDrain = () => done();
+          const onClose = () => { done(); reject(failure('MEDIA_CANCELLED')); };
+          const onError = error => { done(); reject(error); };
+          response.once('drain', onDrain); response.once('close', onClose); response.once('error', onError);
+          if (response.destroyed) onClose();
+        });
+      }
+      if (!incoming.complete) throw failure('MEDIA_UPSTREAM_ERROR');
+      response.end();
       return;
     }
     response.writeHead(incoming.statusCode, responseValues(incoming));
@@ -697,6 +790,14 @@ export function createStreamCleaner({ debug } = {}) {
       owner.revoking = (async () => {
         await Promise.all([...owner.operations].map(operation => operation.done));
         await streamWork?.catch(() => {});
+        owner.streamInflight.clear();
+        for (const resource of owner.resources.values()) { resource.inFlight = null; resource.cachedResult = null; }
+        for (const group of owner.routes.values()) {
+          group.initPromise = null;
+          for (const resource of group.resources.values()) { resource.inFlight = null; resource.cachedResult = null; }
+          for (const template of group.templates) { template.resource.inFlight = null; template.resource.cachedResult = null; }
+        }
+        owner.resources.clear(); owner.routes.clear(); owner.tracksByRoute.clear();
         owners.delete(owner.id);
       })();
     }
@@ -735,7 +836,7 @@ export function createStreamCleaner({ debug } = {}) {
     const url = [selected.name || (format === 'hls' ? '清洗m3u8' : '解密流'), localUrl,
       'raw', selected.url, ...remaining.flatMap((row, index) => [row.name || `原始${index + 2}`, row.url])];
     let released = false;
-    return { play: { ...play, url, headers: playableHeaders(headers) }, release() {
+    return { play: { ...play, url, header: {}, headers: {} }, release() {
       if (released) return Promise.resolve();
       released = true;
       return revoke(owner);

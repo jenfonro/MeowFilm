@@ -86,26 +86,41 @@ open class SearchPageViewController: PageViewController {
         input.backgroundColor = UIColor(theme.control)
         input.layer.borderColor = UIColor(theme.border).cgColor
         input.icon.tintColor = UIColor(theme.muted)
+        input.chevronView.tintColor = UIColor(theme.muted)
         for divider in input.dividers { divider.backgroundColor = UIColor(theme.border) }
         searchField.tintColor = UIColor(theme.accent)
         searchField.textColor = UIColor(theme.ink)
         input.submit.tintColor = UIColor(theme.ink)
         input.submit.setTitleColor(UIColor(theme.ink), for: .normal)
         input.submit.setTitleColor(UIColor(theme.muted), for: .disabled)
-        input.target.setTitleColor(UIColor(theme.ink), for: .normal)
+        input.titleLabel.textColor = UIColor(theme.ink)
     }
 
     private func updateSearchTargets() {
-        input.target.isHidden = searchTargets.count < 2
-        input.dividers[0].isHidden = input.target.isHidden
+        defer {
+            input.targetTrigger.invalidateIntrinsicContentSize()
+            input.setNeedsLayout()
+        }
+        input.titleLabel.isHidden = searchTargets.count < 2
+        input.chevronView.isHidden = searchTargets.count < 2
+        input.dividers[0].isHidden = searchTargets.count < 2
+        input.targetTrigger.isEnabled = searchTargets.count >= 2
+        guard searchTargets.count >= 2 else {
+            input.targetTrigger.setPageMenu(nil)
+            if let selected = searchTargets.first {
+                input.titleLabel.text = selected.title
+                searchField.placeholder = selected.placeholder
+            }
+            return
+        }
         guard let selected = searchTargets.first(where: { $0.id == searchTargetID }) ?? searchTargets.first else { return }
-        input.target.setTitle(selected.title + "⌄", for: .normal)
+        input.titleLabel.text = selected.title
         searchField.placeholder = selected.placeholder
-        input.target.setPageMenu(PageMenu(items: searchTargets.map { option in
+        input.targetTrigger.setPageMenu(PageMenu(items: searchTargets.map { option in
             PageMenuItem(title: option.title, isSelected: option.id == selected.id) { [weak self] in
                 self?.searchTargetID = option.id
             }
-        }))
+        }), options: { PagePopupMenu.PresentationOptions(minWidth: 96, maxWidth: 180, preferredAnchorEdge: .below, style: .centeredPill, matchAnchorWidth: true, alignToAnchorLeading: true) })
     }
 
     @objc private func submitQuery() {
@@ -129,11 +144,48 @@ open class SearchPageViewController: PageViewController {
 }
 
 @MainActor
+private final class SearchTargetButton: UIButton {
+    let triggerStack: UIStackView
+
+    init(icon: UIImageView, titleLabel: UILabel, chevronView: UIImageView) {
+        triggerStack = UIStackView(arrangedSubviews: [icon, titleLabel, chevronView])
+        super.init(frame: .zero)
+        triggerStack.axis = .horizontal
+        triggerStack.alignment = .center
+        triggerStack.spacing = 5
+        triggerStack.isUserInteractionEnabled = false
+        triggerStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(triggerStack)
+        NSLayoutConstraint.activate([
+            triggerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            triggerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            triggerStack.topAnchor.constraint(equalTo: topAnchor),
+            triggerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let width = triggerStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 18
+        return CGSize(width: ceil(width), height: PageLayoutMetrics.searchControl)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+@MainActor
 private final class SearchInputView: UIView {
     let field = UITextField()
     let submit = UIButton(type: .custom)
-    let target = UIButton(type: .system)
+    lazy var targetTrigger = SearchTargetButton(icon: icon, titleLabel: titleLabel, chevronView: chevronView)
     let icon = UIImageView(image: PageIcon.image(.search, size: 18))
+    let titleLabel = UILabel()
+    let chevronView = UIImageView(
+        image: UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        )
+    )
     let dividers = [UIView(), UIView()]
 
     override var intrinsicContentSize: CGSize {
@@ -143,9 +195,14 @@ private final class SearchInputView: UIView {
     init() {
         super.init(frame: .zero)
         layer.cornerRadius = PageLayoutMetrics.searchControl / 2
+        titleLabel.isHidden = true
+        chevronView.isHidden = true
+        dividers[0].isHidden = true
+        targetTrigger.isEnabled = false
         layer.borderWidth = 0.5
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        field.font = .systemFont(ofSize: 15)
+
+        field.font = .systemFont(ofSize: 15, weight: .regular)
         field.returnKeyType = .search
         field.enablesReturnKeyAutomatically = true
         field.autocorrectionType = .no
@@ -154,27 +211,34 @@ private final class SearchInputView: UIView {
         field.accessibilityIdentifier = "search.field"
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        targetTrigger.accessibilityIdentifier = "search.target"
+        targetTrigger.heightAnchor.constraint(equalToConstant: PageLayoutMetrics.searchControl).isActive = true
+        targetTrigger.setContentHuggingPriority(.required, for: .horizontal)
+        targetTrigger.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        titleLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        titleLabel.lineBreakMode = .byClipping
+        for view in [icon, titleLabel, chevronView] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+
         submit.setTitle("搜索", for: .normal)
-        submit.titleLabel?.font = .systemFont(ofSize: 15)
+        submit.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
         submit.accessibilityIdentifier = "search.submit"
         submit.setContentHuggingPriority(.required, for: .horizontal)
         submit.setContentCompressionResistancePriority(.required, for: .horizontal)
-        target.isHidden = true
-        dividers[0].isHidden = true
-        target.titleLabel?.font = .systemFont(ofSize: 13)
-        target.accessibilityIdentifier = "search.target"
-        target.setContentHuggingPriority(.required, for: .horizontal)
-        target.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let stack = UIStackView(arrangedSubviews: [icon, dividers[0], target, field, dividers[1], submit])
+
+        let stack = UIStackView(arrangedSubviews: [targetTrigger, dividers[0], field, dividers[1], submit])
         stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = 8
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 4)
+        stack.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 4)
         addSubview(stack)
         stack.pinEdges(to: self)
+
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 18),
             icon.heightAnchor.constraint(equalToConstant: 18),
@@ -182,8 +246,7 @@ private final class SearchInputView: UIView {
             submit.widthAnchor.constraint(equalToConstant: 60),
             submit.heightAnchor.constraint(equalToConstant: PageLayoutMetrics.searchControl),
         ] + dividers.flatMap {
-            [$0.widthAnchor.constraint(equalToConstant: 0.5),
-             $0.heightAnchor.constraint(equalToConstant: 16)]
+            [$0.widthAnchor.constraint(equalToConstant: 0.5), $0.heightAnchor.constraint(equalToConstant: 16)]
         })
     }
 

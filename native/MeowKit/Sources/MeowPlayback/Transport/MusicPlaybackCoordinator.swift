@@ -9,12 +9,14 @@ import MeowDebug
 private actor MusicAudioDriver {
     private var stateTask: Task<Void, Never>?
     private var progressTask: Task<Void, Never>?
+    private var activeToken: UUID?
 
     func attach(
-        session: AudioPlaybackSession, onState: @escaping @MainActor (AudioPlaybackSession.StateEvent) -> Void,
+        token: UUID, session: AudioPlaybackSession, onState: @escaping @MainActor (AudioPlaybackSession.StateEvent) -> Void,
         onProgress: @escaping @MainActor (Double) -> Void
     ) {
         detach()
+        activeToken = token
         stateTask = Task {
             for await event in session.stateEvents {
                 if Task.isCancelled { break }
@@ -29,7 +31,9 @@ private actor MusicAudioDriver {
         }
     }
 
-    func detach() {
+    func detach(expectedToken: UUID? = nil) {
+        if let expectedToken, activeToken != expectedToken { return }
+        activeToken = nil
         stateTask?.cancel(); stateTask = nil
         progressTask?.cancel(); progressTask = nil
     }
@@ -64,6 +68,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private let driver = MusicAudioDriver()
     private var controlsRate: Double = 1
     private var controlsVolume: Double = 1
+    private var activeDriverToken: UUID?
     private var activeMedia: PlaybackAudioMedia?
     private var preparationTask: Task<Void, Never>?
     private var seekTask: Task<Void, Never>?
@@ -475,6 +480,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         core.activeToken = nil
         preparationTask?.cancel(); preparationTask = nil
         seekTask?.cancel(); seekTask = nil
+        activeDriverToken = nil
         await driver.detach()
         for replacement in preparedReplacements.values {
             try? await replacement.close()
@@ -499,7 +505,6 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         guard activeMedia === media, core.activeToken == token else { return }
         await session.setVolume(Float(controlsVolume))
         let info = media.information
-        activeAudioStreamInfo = info?.measured
         let pos: Double
         if let initialPosition {
             pos = initialPosition
@@ -509,11 +514,9 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         let frames = await session.bufferedFrames
         let seconds = await session.bufferedSeconds
         let underruns = await session.underrunCount
-        audioStats = (frames, seconds, underruns)
-        media.updateObservedPosition(pos)
-
+        guard activeMedia === media, core.activeToken == token else { return }
         await driver.attach(
-            session: session,
+            token: token, session: session,
             onState: { [weak self, weak media] event in
                 guard let self, let media, self.activeMedia === media, self.core.activeToken == token else { return }
                 self.handleAudioEvent(event, media: media, token: token)
@@ -529,6 +532,14 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             }
         )
 
+        guard activeMedia === media, core.activeToken == token else {
+            await driver.detach(expectedToken: token)
+            return
+        }
+        activeDriverToken = token
+        activeAudioStreamInfo = info?.measured
+        audioStats = (frames, seconds, underruns)
+        media.updateObservedPosition(pos)
         core.state.ready(generation: token, duration: info?.duration, seekable: info?.seekable == true)
         core.state.progress(generation: token, position: pos)
         progressSubject.send(PlaybackProgress(position: core.state.position, duration: core.state.snapshot.duration))
@@ -654,6 +665,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         seekTask?.cancel(); seekTask = nil
         isOutputPlaying = false; actualRate = 0
         activeAudioStreamInfo = nil
+        activeDriverToken = nil
         await driver.detach()
         if let media = activeMedia {
             activeMedia = nil
@@ -667,11 +679,17 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         seekTask?.cancel(); seekTask = nil
         isOutputPlaying = false; actualRate = 0
         activeAudioStreamInfo = nil
-        let media = activeMedia
-        activeMedia = nil
-        Task { [driver] in
-            await driver.detach()
-            try? await media?.close()
+        if activeMedia != nil || activeDriverToken != nil {
+            let oldMedia = activeMedia
+            let oldToken = activeDriverToken
+            activeMedia = nil
+            activeDriverToken = nil
+            Task { [driver] in
+                if let oldToken {
+                    await driver.detach(expectedToken: oldToken)
+                }
+                try? await oldMedia?.close()
+            }
         }
         if deactivateAudio, let attempt = core.state.attempt {
             Task { [ownership = core.ownership] in

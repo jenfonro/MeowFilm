@@ -55,7 +55,7 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
     }
     private func fileImport(qr: Bool) { qrImport = qr; let picker = UIDocumentPickerViewController(forOpeningContentTypes: qr ? [.image] : [.json, .plainText], asCopy: true); picker.delegate = self; presentPageModal(picker) }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }; let qr = qrImport
+        guard let url = urls.first else { dismissPageModal(controller); return }; let qr = qrImport
         dismissPageModal(controller) { [weak self] in self?.perform { [weak self] in
             guard let self else { return }
             let parsed = try await Task.detached(priority: .userInitiated) {
@@ -126,6 +126,7 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
             try await feature.saveRules(next)
         })
     }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { dismissPageModal(controller) }
 }
 
 #endif

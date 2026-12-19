@@ -366,7 +366,7 @@ public final class MusicSourceSessionController: ObservableObject {
         preparing?.cancel()
         matching = nil
         pendingFailure = nil
-        isResolving = false
+        isResolving = recovery != nil
     }
 
     func waitForRecovery() async { await recovery?.value }

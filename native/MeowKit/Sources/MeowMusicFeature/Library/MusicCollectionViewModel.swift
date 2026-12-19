@@ -101,11 +101,11 @@ public final class MusicCollectionViewModel: ObservableObject {
     public static func filter(_ tracks: [MusicSong], query: String) -> [MusicSong] {
         tracks.filter { MusicRemoteCollectionFilter.matches($0, query: query) }
     }
-    public var canAct: Bool { visible && !isLoading && !isActing && !isMissing && collection != nil }
+    public var canAct: Bool { visible && !isLoading && !isMissing && collection != nil }
     public var canEdit: Bool { canAct && collection?.canEdit == true }
     public var canRename: Bool { canEdit && collection?.kind == "playlist" }
     public var isCurrentCollection: Bool { searchQuery.isEmpty && queue.queueState.source?.sourceId == collectionID }
-    public var isPlayingCollection: Bool { isCurrentCollection && (playback.phase == .playing || playback.phase == .buffering) }
+    public var isPlayingCollection: Bool { isCurrentCollection && (playback.phase == .playing) }
     public var playAllTitle: String { isPlayingCollection ? "暂停播放" : isCurrentCollection ? "继续播放" : "播放全部" }
 
     @discardableResult
@@ -174,7 +174,15 @@ public final class MusicCollectionViewModel: ObservableObject {
     public func isFavorite(_ song: MusicSong) -> Bool { library.isFavorite(song) }
     @discardableResult
     public func toggleFavorite(_ song: MusicSong) -> Task<Void, Never>? {
-        run { try await self.library.toggleFavorite(song) }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.library.toggleFavorite(song)
+            } catch {
+                guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+                self.error = MusicServiceError.sanitized(error)
+            }
+        }
     }
     public func beginEditing() -> MusicCollectionEditorDraft? {
         guard canEdit, let collection else { return nil }
@@ -209,10 +217,16 @@ public final class MusicCollectionViewModel: ObservableObject {
         let filtered = filteredTracks
         guard filtered.indices.contains(index), let collection else { return nil }
         let toggle = toggleCurrent && isCurrentCollection
-        return run {
-            if toggle { try await self.playback.togglePlayback() }
-            else if self.searchQuery.isEmpty { try await self.queue.play(collection, index: index) }
-            else { try await self.queue.playDisplayed(filtered, index: index, title: collection.title) }
+        return Task { [weak self] in
+            guard let self else { return }
+            do {
+                if toggle { try await self.playback.togglePlayback() }
+                else if self.searchQuery.isEmpty { try await self.queue.play(collection, index: index) }
+                else { try await self.queue.playDisplayed(filtered, index: index, title: collection.title) }
+            } catch {
+                guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+                self.error = MusicServiceError.sanitized(error)
+            }
         }
     }
     @discardableResult

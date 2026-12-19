@@ -333,6 +333,7 @@ public actor NativeMusicScriptService {
                   actions.allSatisfy({ $0.scriptText != nil }), qualities.allSatisfy({ $0.scriptText != nil }) else {
                 throw MusicServiceError.invalidResponse
             }
+            guard actions.contains(where: { $0.scriptText == "musicUrl" }) else { return nil }
             return .init(siteID: platform.rawValue, title: value["name"]?.scriptText ?? "",
                          actions: actions.compactMap(\.scriptText), qualities: qualities.compactMap(\.scriptText))
         }

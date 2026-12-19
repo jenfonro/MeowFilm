@@ -141,13 +141,11 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     public var canStartPlayback: Bool {
-        guard executionStage != nil, !playbackStatus.busy, !restoringRead, let snapshot,
-              !snapshot.noSources, snapshot.stage != "error" else { return false }
+        guard executionStage != nil, !restoringRead, let snapshot, !snapshot.noSources else { return false }
         if snapshot.current != nil { return true }
-        if !snapshot.directory.items.isEmpty {
-            return snapshot.directory.items.contains(where: \.isPlayable)
-        }
-        return snapshot.work.kind == .movie || snapshot.sourceMenu.canLoadMore || !snapshot.sourceMenu.options.isEmpty
+        if snapshot.directory.loading && snapshot.directory.items.isEmpty { return false }
+        if snapshot.directory.items.isEmpty { return snapshot.work.kind == .movie && !snapshot.directory.loading }
+        return snapshot.directory.items.contains(where: \.isPlayable)
     }
 
     public var canSelectFromPresentation: Bool {
@@ -174,6 +172,7 @@ public final class FilmPlaybackModel: ObservableObject {
     }
     public var sessionID: UUID? { allocatedSessionID }
     public internal(set) var liveResolution: FilmPlayResolution?
+    private var committingResolution: FilmPlayResolution?
     public var hasPlayableResolution: Bool { liveResolution != nil }
     var restoringRead: Bool { restorePresentation != nil }
     public var executionStage: String? {
@@ -292,6 +291,7 @@ public final class FilmPlaybackModel: ObservableObject {
         acknowledgedErrorTokens.removeAll()
         if runtimeClosed { return recoverRuntime() }
         if closingTask != nil { return reopenAfterDrain() }
+        if snapshot != nil && (liveResolution != nil || autoPrepareTriggered || opening), observationTask != nil { return openingTask }
         if let openingTask { return openingTask }
         guard !closed else { return nil }
         if snapshot != nil {
@@ -994,8 +994,7 @@ extension FilmPlaybackModel {
             else if request["mode"] == nil { request["mode"] = .string("smart") }
             do {
                 let parameters = RuntimeValue.object(request)
-                let resolveTask = Task { [transport] in try await transport.call("play.resolve", parameters: parameters) }
-                let value = try await resolveTask.value
+                let value = try await transport.call("play.resolve", parameters: parameters)
                 try Task.checkCancellation()
                 guard self.allocatedSessionID == sessionID,
                       !Task.isCancelled else { throw CancellationError() }
@@ -1018,6 +1017,8 @@ extension FilmPlaybackModel {
                 let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
                     self?.receiveMedia(event, resolution: resolution)
                 }
+                committingResolution = resolution
+                defer { if committingResolution?.occurrenceID == resolution.occurrenceID { committingResolution = nil } }
                 do {
                     try await media.play(resolution, inputs: payload.inputs, paused: paused, model: self,
                                          preservePosition: preservePosition, receive: receive)
@@ -1030,7 +1031,7 @@ extension FilmPlaybackModel {
                     resolveAction = "switch"
                     resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
                                          "failureCode": .string(FilmPlaybackError.from(error).code),
-                                         "paused": .bool(mediaState.paused)]
+                                         "paused": .bool(requestedPaused)]
                     continue
                 }
                 guard self.allocatedSessionID == sessionID, !Task.isCancelled,
@@ -1040,11 +1041,14 @@ extension FilmPlaybackModel {
                 liveResolution = resolution
                 mediaStopped = false
                 if let state = media.state(sessionID: sessionID, occurrenceID: resolution.occurrenceID) { mediaState = state }
-                nativeStatus = paused ? .paused : .playing
-                if !paused { await reportProgressWithFeedback() }
+                nativeStatus = mediaState.paused ? .paused : .playing
+                if !mediaState.paused { await reportProgressWithFeedback() }
                 return resolution.snapshot
             } catch {
-                if FilmPlaybackError.isCancelled(error) || (error as? FilmPlaybackError)?.code == "STALE_SESSION" { throw error }
+                if FilmPlaybackError.isCancelled(error) || (error as? FilmPlaybackError)?.code == "STALE_SESSION" {
+                    if liveResolution == nil { nativeStatus = nil }
+                    throw error
+                }
                 let resolvedError = FilmPlaybackError.from(error)
                 let finalError = (resolvedError.code == "NO_MATCH" || resolvedError.code == "MEDIA_UNAVAILABLE") && lastMediaError != nil
                     ? FilmPlaybackError.from(lastMediaError!) : resolvedError
@@ -1081,7 +1085,7 @@ extension FilmPlaybackModel {
     }
 
     private func receiveMedia(_ event: FilmMediaEvent, resolution: FilmPlayResolution) {
-        guard liveResolution?.occurrenceID == resolution.occurrenceID,
+        guard (liveResolution?.occurrenceID == resolution.occurrenceID || committingResolution?.occurrenceID == resolution.occurrenceID),
               allocatedSessionID == resolution.sessionID else { return }
         switch event {
         case .state(let state):
@@ -1179,6 +1183,19 @@ extension FilmPlaybackModel {
         }
         mediaStopped = true
         await chapterModel.drain()
+    }
+
+    public func activatePlayback() {
+        guard !runtimeClosed else { return }
+        if let resolution = liveResolution {
+            if mediaState.paused { media.resume(sessionID: resolution.sessionID, userInitiated: true) }
+            return
+        }
+        if let sessionID = mediaState.sessionID, let occurrenceID = mediaState.occurrenceID, media.isCurrent(sessionID: sessionID, occurrenceID: occurrenceID) {
+            media.resume(sessionID: sessionID, userInitiated: true)
+        } else if let preparing = committingResolution, media.isCurrent(sessionID: preparing.sessionID, occurrenceID: preparing.occurrenceID) {
+            media.resume(sessionID: preparing.sessionID, userInitiated: true)
+        } else if canStartPlayback { _ = send("play", parameters: ["paused": .bool(false)]) }
     }
 
     public func pauseOrResume() {
@@ -1340,29 +1357,14 @@ enum FilmPlaybackPresentation {
 
     static func episode(from item: FilmDirectoryItem, mode: String, fallbackArtworkURL: URL?) -> FilmEpisode {
         let artworkURL = artwork(.string(item.still)) ?? fallbackArtworkURL
-        if mode == "episodes" {
-            let subParts = [item.duration, item.airDate, item.quality, item.sourceLabel]
-                .filter { !$0.isEmpty }
-            let summaryText = !item.summary.isEmpty
-                ? item.summary
-                : subParts.joined(separator: " · ")
-            return FilmEpisode(
-                id: item.id,
-                title: item.title,
-                number: nil,
-                summary: summaryText,
-                artworkURL: artworkURL,
-                releaseDate: item.airDate.isEmpty ? nil : item.airDate
-            )
-        }
-        let subParts = [item.quality, item.sourceLabel, item.duration].filter { !$0.isEmpty }
         return FilmEpisode(
             id: item.id,
-            title: item.fileName.isEmpty ? item.title : item.fileName,
-            number: item.episode,
-            summary: subParts.joined(separator: " · "),
+            title: mode == "episodes" ? item.title : (item.fileName.isEmpty ? item.title : item.fileName),
+            number: mode == "episodes" ? nil : item.episode,
+            summary: item.summary,
             artworkURL: artworkURL,
-            releaseDate: nil
+            releaseDate: item.airDate.isEmpty ? nil : item.airDate,
+            duration: item.duration.isEmpty ? nil : item.duration
         )
     }
 

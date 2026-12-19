@@ -42,6 +42,9 @@ extension FilmPlayerViewController {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canUseVideoGestures else { return false }
+        if isInteractionLocked {
+            return gestureRecognizer === singleTap
+        }
         if hasOpenOverlayPanel { return gestureRecognizer === singleTap }
         if gestureRecognizer === hold || gestureRecognizer === videoPan {
             guard model.controlIdentity != nil else { return false }
@@ -62,6 +65,10 @@ extension FilmPlayerViewController {
     var hasOpenOverlayPanel: Bool { !settingsPanel.isHidden || !infoPanel.isHidden }
 
     @objc private func tapVideo(_ gesture: UITapGestureRecognizer) {
+        if isInteractionLocked {
+            toggleLockButtonVisibility()
+            return
+        }
         guard gesture.state == .ended, canUseVideoGestures else { return }
         if hasOpenOverlayPanel { toggleControls(); return }
         let region = FilmPlayerScreenRegion(x: Double(gesture.location(in: video).x), width: Double(video.bounds.width))

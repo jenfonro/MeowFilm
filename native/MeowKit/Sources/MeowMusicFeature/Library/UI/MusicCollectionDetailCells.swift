@@ -81,6 +81,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     static let reuseIdentifier = "MusicCollectionTrackCell"
     private(set) var representedReference: MusicReference?
     private(set) var representedActive = false
+    private(set) var representedPlaying = false
 
     private let info = UIButton(type: .custom)
     private let trackContent = MusicCollectionTrackContentView()
@@ -127,6 +128,8 @@ final class MusicCollectionTrackCell: UITableViewCell {
 
         representedReference = nil
         representedActive = false
+        representedPlaying = false
+        trackContent.setPlayback(active: false, playing: false)
         configuredTrack = nil
         configuredRow = nil
         configuredActionRevision = nil
@@ -136,11 +139,16 @@ final class MusicCollectionTrackCell: UITableViewCell {
         hasMenu = false
         more.setPageMenu(nil)
     }
+    func pausePlaybackAnimation() {
+        representedPlaying = false
+        trackContent.setPlayback(active: representedActive, playing: false)
+    }
 
 
     func configure(
         track: MusicSong,
         active: Bool,
+        playing: Bool,
         isFavorite: Bool,
         favoriteEnabled: Bool,
         actionsEnabled: Bool,
@@ -155,7 +163,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     ) {
         let contentChanged = configuredTrack != track
         let actionsChanged = configuredRow != row || configuredActionRevision != actionRevision
-        let stateChanged = representedActive != active || favoriteSelected != isFavorite ||
+        let stateChanged = representedActive != active || representedPlaying != playing || favoriteSelected != isFavorite ||
             favorite.isEnabled != favoriteEnabled || info.isEnabled != actionsEnabled ||
             currentTheme != theme
         self.onPlay = onPlay
@@ -164,6 +172,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         guard contentChanged || actionsChanged || stateChanged else { return }
         representedReference = track.ref
         representedActive = active
+        representedPlaying = playing
         if contentChanged {
             configuredTrack = track
             trackContent.configure(track, images: images)
@@ -199,6 +208,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         more.isEnabled = actionsEnabled && hasMenu
         more.alpha = more.isEnabled ? 1 : 0.38
 
+        trackContent.setPlayback(active: active, playing: playing)
         applyTheme(theme, active: active)
         setNeedsLayout()
     }
@@ -232,6 +242,8 @@ final class MusicCollectionTrackCell: UITableViewCell {
 @MainActor
 final class MusicCollectionTrackContentView: UIView {
     private let artwork = MusicArtworkView(size: 0)
+    private let coverScrim = UIView()
+    private let playingBars = PlayingBarsView()
     private let title = UILabel()
     private let subtitle = UILabel()
     private var song: MusicSong?
@@ -241,6 +253,13 @@ final class MusicCollectionTrackContentView: UIView {
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         artwork.layer.cornerRadius = 6
+        artwork.clipsToBounds = true
+        coverScrim.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+        coverScrim.isHidden = true
+        playingBars.barColor = .white
+        playingBars.isHidden = true
+        artwork.addSubview(coverScrim)
+        artwork.addSubview(playingBars)
         title.font = .systemFont(ofSize: 16, weight: .regular)
         subtitle.font = .systemFont(ofSize: 12, weight: .regular)
         for view in [artwork, title, subtitle] {
@@ -264,9 +283,16 @@ final class MusicCollectionTrackContentView: UIView {
         title.textColor = UIColor(active ? theme.accent : theme.ink)
         subtitle.textColor = UIColor(theme.muted)
     }
+    func setPlayback(active: Bool, playing: Bool) {
+        coverScrim.isHidden = !active
+        playingBars.isHidden = !active
+        playingBars.setAnimating(active && playing)
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         artwork.frame = CGRect(x: 0, y: (bounds.height - 42) / 2, width: 42, height: 42)
+        coverScrim.frame = artwork.bounds
+        playingBars.frame = CGRect(x: (artwork.bounds.width - 12) / 2, y: (artwork.bounds.height - 13) / 2, width: 12, height: 13)
         let width = max(0, bounds.width - 54)
         title.frame = CGRect(x: 54, y: (bounds.height - (subtitle.isHidden ? 26 : 46)) / 2, width: width, height: 26)
         subtitle.frame = CGRect(x: 54, y: title.frame.maxY, width: width, height: 20)

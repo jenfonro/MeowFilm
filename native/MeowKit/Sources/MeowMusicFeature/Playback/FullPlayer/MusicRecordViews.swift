@@ -247,8 +247,6 @@ fileprivate final class MusicRecordRotorView: UIView {
     var textures = MusicRecordTextureCache()
     private var theme = PageTheme()
     private var image: UIImage?
-    private var stars: [CAShapeLayer] = []
-    private var twinkling = false
 
     fileprivate struct Fleck {
         let rect: CGRect
@@ -281,13 +279,6 @@ fileprivate final class MusicRecordRotorView: UIView {
         isOpaque = false
         isUserInteractionEnabled = false
         contentMode = .redraw
-        stars = (0..<24).map { index in
-            let star = CAShapeLayer()
-            star.fillColor = UIColor(theme.accent.mixed(with: theme.surface, ratio: 0.65)).cgColor
-            star.opacity = Float(0.3 + Double(index % 5) * 0.1)
-            layer.addSublayer(star)
-            return star
-        }
     }
 
     @available(*, unavailable)
@@ -297,50 +288,7 @@ fileprivate final class MusicRecordRotorView: UIView {
         guard self.theme != theme || self.image !== image else { return }
         self.theme = theme
         self.image = image
-        for star in stars { star.fillColor = UIColor(theme.accent.mixed(with: theme.surface, ratio: 0.65)).cgColor }
         setNeedsDisplay()
-    }
-
-    func setTwinkling(_ enabled: Bool) {
-        let enabled = enabled && !UIAccessibility.isReduceMotionEnabled
-        guard twinkling != enabled else { return }
-        twinkling = enabled
-        for (index, star) in stars.enumerated() {
-            star.removeAnimation(forKey: "record.star")
-            guard enabled else { continue }
-            let pulse = CAKeyframeAnimation(keyPath: "opacity")
-            pulse.values = [0.18, 0.88, 0.28, 0.18]
-            pulse.keyTimes = [0, 0.35, 0.72, 1]
-            pulse.duration = 2.1 + Double(index % 7) * 0.37
-            pulse.timeOffset = Double(index) * 0.43
-            pulse.repeatCount = .infinity
-            pulse.calculationMode = .cubic
-            star.add(pulse, forKey: "record.star")
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (index, star) in stars.enumerated() {
-            let angle = CGFloat(index) * .pi * 2 / 24 + CGFloat(index % 3) * 0.07
-            let radius = bounds.width * (0.33 + CGFloat((index * 7) % 11) * 0.014)
-            let center = CGPoint(x: bounds.midX + cos(angle) * radius, y: bounds.midY + sin(angle) * radius)
-            let size = max(1.5, bounds.width * (0.007 + CGFloat(index % 3) * 0.0015))
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: center.x, y: center.y - size))
-            path.addLine(to: CGPoint(x: center.x + size * 0.24, y: center.y - size * 0.24))
-            path.addLine(to: CGPoint(x: center.x + size, y: center.y))
-            path.addLine(to: CGPoint(x: center.x + size * 0.24, y: center.y + size * 0.24))
-            path.addLine(to: CGPoint(x: center.x, y: center.y + size))
-            path.addLine(to: CGPoint(x: center.x - size * 0.24, y: center.y + size * 0.24))
-            path.addLine(to: CGPoint(x: center.x - size, y: center.y))
-            path.addLine(to: CGPoint(x: center.x - size * 0.24, y: center.y - size * 0.24))
-            path.close()
-            star.frame = bounds; star.path = path.cgPath
-        }
-        CATransaction.commit()
     }
 
     override func draw(_ rect: CGRect) {
@@ -359,10 +307,12 @@ fileprivate final class MusicRecordRotorView: UIView {
         context.addRect(bounds)
         context.addEllipse(in: cover)
         context.clip(using: .evenOdd)
-        // A pearl separator, without an inner drop shadow or a dark colored spread.
+        context.setShadow(offset: CGSize(width: 0, height: 3), blur: 12,
+                          color: UIColor(PageColor(rgba: theme.dark ? 0x09061144 : 0x68547724)).cgColor)
         context.setFillColor(UIColor(PageColor(rgba: theme.dark ? 0xffffff22 : 0xffffff55)).cgColor)
         context.fillEllipse(in: cover.insetBy(dx: -10, dy: -10))
-        context.setFillColor(UIColor(theme.top).withAlphaComponent(theme.dark ? 0.08 : 0.18).cgColor)
+        context.setShadow(offset: .zero, blur: 0, color: nil)
+        context.setFillColor(UIColor(PageColor(rgba: theme.dark ? 0xb7a1c514 : 0xb7a1c526)).cgColor)
         context.fillEllipse(in: cover.insetBy(dx: -9, dy: -9))
         context.restoreGState()
 
@@ -396,6 +346,15 @@ final class MusicRecordDiscView: UIView {
     var textures = MusicRecordTextureCache() { didSet { coverHost.textures = textures } }
     private let sheen = CAGradientLayer()
     private let sheenMask = CALayer()
+    private let glintsLayer = CALayer()
+    private let glintsMask = CALayer()
+    private struct Star {
+        let layer: CALayer
+        let halo: CAGradientLayer
+        let shape: CAShapeLayer
+    }
+    private var stars: [Star] = []
+    private var twinkling = false
     private var theme = PageTheme()
     private var rotating = false
     private var suspended = false
@@ -418,6 +377,30 @@ final class MusicRecordDiscView: UIView {
         shadowMask.fillRule = .evenOdd
         addSubview(coverHost)
         layer.addSublayer(sheen)
+        layer.addSublayer(glintsLayer)
+        glintsLayer.mask = glintsMask
+        stars = (0..<24).map { _ in
+            let star = CALayer()
+            star.opacity = 0.72
+            let halo = CAGradientLayer()
+            halo.type = .radial
+            halo.startPoint = CGPoint(x: 0.5, y: 0.5)
+            halo.endPoint = CGPoint(x: 1, y: 1)
+            halo.colors = [UIColor.white.withAlphaComponent(0.72).cgColor,
+                           UIColor.white.withAlphaComponent(0.23).cgColor,
+                           UIColor.white.withAlphaComponent(0).cgColor]
+            halo.locations = [0, 0.3, 1]
+            star.addSublayer(halo)
+            let shape = CAShapeLayer()
+            shape.fillColor = UIColor(PageColor(rgb: 0xffffef)).cgColor
+            shape.shadowColor = UIColor(PageColor(rgb: 0xffffdf)).cgColor
+            shape.shadowOpacity = 0.55
+            shape.shadowRadius = 4
+            shape.shadowOffset = .zero
+            star.addSublayer(shape)
+            glintsLayer.addSublayer(star)
+            return Star(layer: star, halo: halo, shape: shape)
+        }
 
         sheen.type = .conic
         sheen.startPoint = CGPoint(x: 0.5, y: 0.5)
@@ -431,6 +414,9 @@ final class MusicRecordDiscView: UIView {
         NotificationCenter.default.addObserver(
             self, selector: #selector(resumeRotation),
             name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateMotionPreference),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         configure(theme: theme, image: nil)
     }
 
@@ -492,7 +478,7 @@ final class MusicRecordDiscView: UIView {
     /// Entering, cancellation, artwork updates and visibility changes never reset it.
     func resetAfterDeparture() {
         rotating = false
-        coverHost.setTwinkling(false)
+        setTwinkling(false)
         freezeRotation()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -517,9 +503,37 @@ final class MusicRecordDiscView: UIView {
         updateRotation()
     }
 
+    @objc private func updateMotionPreference() { updateRotation() }
+
+    private func setTwinkling(_ enabled: Bool) {
+        guard twinkling != enabled else { return }
+        twinkling = enabled
+        for (index, glint) in stars.enumerated() {
+            let star = glint.layer
+            star.removeAnimation(forKey: "record.star")
+            guard enabled else { continue }
+            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+            scale.values = [0.65, 1.45, 0.65]
+            scale.keyTimes = [0, 0.5, 1]
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = [0.32, 0.96, 0.32]
+            opacity.keyTimes = [0, 0.5, 1]
+            let pulse = CAAnimationGroup()
+            pulse.animations = [scale, opacity]
+            pulse.duration = 3.4 + Double(index % 7) * 0.43
+            scale.duration = pulse.duration
+            opacity.duration = pulse.duration
+            pulse.timeOffset = Double(index) * 0.43
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            star.add(pulse, forKey: "record.star")
+        }
+    }
+
     private func updateRotation() {
-        coverHost.setTwinkling(rotating && window != nil && !isHidden && !suspended)
-        guard rotating, window != nil, !isHidden, !suspended else {
+        let animate = rotating && window != nil && !isHidden && !suspended && !UIAccessibility.isReduceMotionEnabled
+        setTwinkling(animate)
+        guard animate else {
             freezeRotation()
             return
         }
@@ -587,11 +601,36 @@ final class MusicRecordDiscView: UIView {
         coverHost.bounds = CGRect(origin: .zero, size: bounds.size)
         coverHost.center = CGPoint(x: bounds.midX, y: bounds.midY)
         sheen.frame = bounds
+        glintsLayer.frame = bounds
+        glintsMask.frame = bounds
+        for (index, glint) in stars.enumerated() {
+            let star = glint.layer
+            let angle = CGFloat(index) * 2.399963 + 0.45
+            let radius = bounds.width * (0.312 + CGFloat((index * 47) % 160) / 1000)
+            let size = bounds.width * (0.017 + CGFloat(index % 5) * 0.0045)
+            star.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            star.position = CGPoint(x: bounds.midX + cos(angle) * radius, y: bounds.midY + sin(angle) * radius)
+            glint.halo.frame = star.bounds.insetBy(dx: -size * 0.6, dy: -size * 0.6)
+            let shape = glint.shape
+            shape.frame = star.bounds
+            let points: [CGPoint] = [
+                CGPoint(x: 0.5, y: 0), CGPoint(x: 0.6, y: 0.39),
+                CGPoint(x: 1, y: 0.5), CGPoint(x: 0.6, y: 0.6),
+                CGPoint(x: 0.5, y: 1), CGPoint(x: 0.4, y: 0.6),
+                CGPoint(x: 0, y: 0.5), CGPoint(x: 0.4, y: 0.39)
+            ]
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: points[0].x * size, y: points[0].y * size))
+            for point in points.dropFirst() { path.addLine(to: CGPoint(x: point.x * size, y: point.y * size)) }
+            path.close()
+            shape.path = path.cgPath
+        }
         let maskChanged = sheenMask.bounds.size != bounds.size || scaleChanged || sheenMask.contents == nil
         sheenMask.frame = bounds
         if maskChanged, bounds.width > 0, bounds.height > 0,
            let maskCG = textures.cachedRingMask(bounds: bounds, scale: traitCollection.displayScale) {
             sheenMask.contents = maskCG
+            glintsMask.contents = maskCG
         }
         // CSS outer box-shadow excludes the disc interior, even through transparent covers.
         let shadowPadding = outerShadow.shadowRadius * 3 + abs(outerShadow.shadowOffset.height)
@@ -609,14 +648,11 @@ final class MusicRecordDiscView: UIView {
         guard let context = UIGraphicsGetCurrentContext(),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
         let material = MusicRecordMaterials(colors: theme.palette, dark: theme.dark)
-        // Keep the reference colored glass. Lift only its inner edge toward the
-        // page color, so removing the dark collar does not erase the whole disc.
-        let ring = UIColor(PageColor(rgb: material.ring.mixed(with: theme.surface, ratio: 0.55).rgb,
-                                      alpha: material.ring.alpha))
+        let ring = UIColor(material.ring)
         let colors = [ring.withAlphaComponent(0), ring, UIColor(material.tone), UIColor(material.mist),
                       UIColor(material.mist).withAlphaComponent(0)].map(\.cgColor)
         guard let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray,
-                                        locations: [0.36, 0.43, 0.53, 0.63, 0.71]) else { return }
+                                        locations: [0.36, 0.41, 0.53, 0.63, 0.71]) else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         context.saveGState()
         context.addEllipse(in: bounds)

@@ -89,11 +89,11 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
+        guard let url = urls.first else { dismissPageModal(controller); return }
         dismissPageModal(controller) { [weak self] in self?.readFile(url) }
     }
 
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {}
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { dismissPageModal(controller) }
 
     func readFile(_ url: URL) {
         guard !busy else { return }

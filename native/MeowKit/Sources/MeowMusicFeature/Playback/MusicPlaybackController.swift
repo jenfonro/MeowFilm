@@ -45,7 +45,8 @@ public final class MusicPlaybackController: ObservableObject {
     private var navigation: Task<Void, Never>?
     private var navigationIdentity: AnyObject?
     private var byteUpdates: Task<Void, Never>?
-    private var wantsPlay = false
+    @Published public private(set) var wantsPlay = false
+    private var preparation: Task<Void, Never>?
     private var automatic = false
     private var streamSubscription: AnyCancellable?
 
@@ -102,6 +103,18 @@ public final class MusicPlaybackController: ObservableObject {
         !isClosed && !isClosing && !queue.isChangingQueue
     }
 
+    public func beginPrepareCurrent(automatic: Bool = true) {
+        preparation?.cancel()
+        wantsPlay = true
+        preparation = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do { try await self.prepareCurrent(automatic: automatic) }
+            catch {
+                if !Task.isCancelled, !(error is CancellationError) { self.report(error) }
+            }
+        }
+    }
+
     public func prepareCurrent(automatic: Bool = false) async throws {
         guard !isClosed, !isClosing else { throw MusicServiceError.closed }
         wantsPlay = true
@@ -126,7 +139,6 @@ public final class MusicPlaybackController: ObservableObject {
         pendingResourceID = nil
         syncActiveAudioDelivery(stream: transport.activeAudioStreamInfo)
         clock.position = value.startPosition
-        queue.admittedPlayback(.init(occurrenceID: value.occurrenceId, nativeAttemptID: native.id))
         metadata?.selectCurrent()
         observeBytes(value)
     }
@@ -161,6 +173,7 @@ public final class MusicPlaybackController: ObservableObject {
             return
         }
         wantsPlay = true
+        queue.bindPendingPlaybackToCurrent()
         if let nativeAttempt, terminalAttemptID == nil {
             try candidate?.fileAuthorization?.check()
             try candidate?.playbackAuthorization?.check()
@@ -169,11 +182,12 @@ public final class MusicPlaybackController: ObservableObject {
                    provider: selection.installationId, platform: selection.siteId) {
                 try await sourceSession.select(.quality(selection.quality))
             } else { transport.resume(attempt: nativeAttempt) }
-        } else { try await prepareCurrent() }
+        } else { beginPrepareCurrent(automatic: false) }
     }
 
     private func pause() {
         wantsPlay = false
+        preparation?.cancel()
         queue.cancelPendingPlayback()
         if !sourceSession.pausePending(), let nativeAttempt { transport.pause(attempt: nativeAttempt) }
         phase = .paused
@@ -305,6 +319,7 @@ public final class MusicPlaybackController: ObservableObject {
         clock.duration = event.snapshot.duration
         clock.rate = event.rate
         if kind == .paused || kind == .stopped || (kind == .ready && !event.wantsPlayback) { wantsPlay = false }
+        if kind == .paused || kind == .failed { queue.cancelHomePlayback() }
         if kind == .playing {
             queue.beganPlayback(.init(occurrenceID: candidate.occurrenceId, nativeAttemptID: event.attempt.id))
         }
@@ -362,6 +377,7 @@ public final class MusicPlaybackController: ObservableObject {
 
     func finishFailedFact(_ fact: MusicPlaybackFact) { enqueue(fact, event: nil) }
     func sourceFailed(_ error: Error) {
+        queue.cancelHomePlayback()
         phase = .failed
         report(error)
         if let occurrence = selectionIdentity, queue.canExtendRecommendationTail {
@@ -385,7 +401,11 @@ public final class MusicPlaybackController: ObservableObject {
     }
 
     func retireSelection(reason: MusicPlaybackFeedbackReport.Reason, rejecting: Bool = false) {
+        preparation?.cancel()
         sourceSession.cancelSelection()
+        clock.position = 0
+        clock.buffers = []
+        clock.duration = nil
         feedback.invalidate(rejecting: rejecting, reason: reason)
         let old = nativeAttempt
         nativeAttempt = nil
@@ -413,6 +433,7 @@ public final class MusicPlaybackController: ObservableObject {
     }
 
     public func stopForMediaHandoff() {
+        preparation?.cancel()
         wantsPlay = false
         navigation = nil
         queue.cancelPendingPlayback()

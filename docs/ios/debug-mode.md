@@ -82,6 +82,8 @@ iOS `POST /debug/v1/ui/action` 通过 `capabilities.actions` 声明自定义弹�
 - `apps/ios/Debug/` 按职责拆分为 `Host/`、`Navigation/`、`Inspection/`、`Actions/` 四个子目录，分别承载生命周期与诊断桥接、路由导航、内容与视图树检查、以及语义动作执行。
 - **语义退出（`app.quit`）**：`POST /debug/v1/ui/action` `{"action":"app.quit"}` 在主线程执行 `MeowfilmAssembly` 完整拓扑排空（业务会话、内嵌 `NodeMobile` 与双 SQLite 库），并在 HTTP 200 响应发送完成后执行 `MeowfilmDebugHost.shutdown(...)` 将 `session.json` 更新为 `status: "exited"`（附带 `endedAt` 与 `exitSummary`）、刷盘关闭全部日志后退出进程。
 
+影视详情页通过 `film.detail` 检查 `hasSeasons` 与 `seasonsCount`，并通过 `episodes.open` 和 `sources.open` 打开选集列表与来源选择。选集列表以独立的 `film.episodes` 页面呈现并实现 `DebugPageInspectable`；来源选择通过固定高度浮动对话框呈现，按通用 `dialog` 操控契约检查与操作。
+
 ## 5. 底层诊断与 Node 透传降级
 
 - **`diag/summary`**：通过 Mach `task_info(TASK_VM_INFO)` 报告真实 `physFootprintBytes`（iOS jetsam 计费内存）、`residentBytes`、`virtualBytes`、`compressedBytes`、`task_threads` 线程数、`/dev/fd` 打开句柄数，以及 `native.leases` 下的 `playback`（`PlaybackController`）、三域图片缓存（`filmImagesCache` / `musicImagesCache` / `novelImagesCache`）、`artworkCache`（`SQLiteArtworkByteCache.debugStats()`）、`uiMetrics`（`DebugUIMetrics`：歌词动画重建次数、详情页渲染统计等）、`activeFilmModelsCount`、`musicAudioFileCache`（`NativeMusicAudioFileCache`）与 `runtimeSession`（`RuntimeSession`）活跃租约计数。

@@ -109,21 +109,22 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         if !presentPageModal(picker) { updatingID = nil }
     }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        dismissPageModal(controller)
         if let id = updatingID, let file = urls.first { state.update(id, file: file) }
         else { state.importFiles(urls) }
         updatingID = nil
     }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { updatingID = nil }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        dismissPageModal(controller)
+        updatingID = nil
+    }
     func openURL() {
         let dialog = ManagementDialog(title: "网络导入", action: "导入", themeProvider: themeProvider)
-        let form = ManagementFormView()
-        var address = ""
-        let input = form.text("网络地址", value: address, id: "music.sources.url") { address = $0 }
-        (input as? UITextField)?.keyboardType = .URL
-        form.heightAnchor.constraint(equalToConstant: 100).isActive = true
-        dialog.addBodyView(form)
-        dialog.registerThemeable(form)
-        dialog.accepted = { [weak state] in state?.download(address) }
+        let input = ManagementDialog.input(placeholder: "网络地址")
+        input.accessibilityIdentifier = "music.sources.url"
+        input.keyboardType = .URL
+        dialog.addInput(input, title: "网络地址")
+        dialog.accepted = { [weak state] in state?.download(input.text ?? "") }
         presentPageModal(dialog)
     }
     func update(_ id: String) {
@@ -136,18 +137,19 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
             let detail = try await state.services.scripts.scriptSourceDetail(id)
             guard isPageVisible else { return }
             let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: themeProvider)
-            let form = ManagementFormView()
-            var name = detail.item.name
-            var address = detail.networkURL
-            form.text("名称", value: name, id: "music.sources.edit.name") { name = $0 }
-            if let url = address {
-                let input = form.text("网络地址", value: url, id: "music.sources.edit.url") { address = $0 }
-                (input as? UITextField)?.keyboardType = .URL
+            let name = ManagementDialog.input(placeholder: "名称")
+            name.text = detail.item.name
+            name.accessibilityIdentifier = "music.sources.edit.name"
+            dialog.addInput(name, title: "名称")
+            let address = detail.networkURL.map { url in
+                let input = ManagementDialog.input(placeholder: "网络地址")
+                input.text = url
+                input.accessibilityIdentifier = "music.sources.edit.url"
+                input.keyboardType = .URL
+                dialog.addInput(input, title: "网络地址")
+                return input
             }
-            form.heightAnchor.constraint(equalToConstant: address == nil ? 100 : 184).isActive = true
-            dialog.addBodyView(form)
-            dialog.registerThemeable(form)
-            dialog.accepted = { [weak state] in state?.edit(id, name: name, url: address) }
+            dialog.accepted = { [weak state] in state?.edit(id, name: name.text ?? "", url: address?.text) }
             presentPageModal(dialog)
         }
     }
@@ -172,6 +174,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         case "ok": "正常"
         case "abnormal": "异常"
         case "failed": "失败"
+        case "unsupported": "不支持"
         default: "未检测"
         }
     }
@@ -225,7 +228,9 @@ final class MusicScriptSourceDetailViewController: SettingsListViewController {
             SettingsListSection(id: "info", rows: info.filter { !$0.2.isEmpty }.map {
                 SettingsListRow(id: "music.sources.detail." + $0.0, title: $0.1, detail: $0.2)
             }),
-            SettingsListSection(id: "checks", title: "平台检测", rows: MusicPlatformID.allCases.map {
+            SettingsListSection(id: "checks", title: "平台检测", rows: MusicPlatformID.allCases.filter {
+                item.platforms.contains($0) || item.check?.platforms[$0.rawValue] != nil
+            }.map {
                 SettingsListRow(id: "music.sources.detail.check." + $0.rawValue, title: $0.title,
                     detail: MusicSourceManagementViewController.healthName(item.check?.platforms[$0.rawValue]))
             })

@@ -194,8 +194,8 @@ const preCleanForRules = (value) => stripEmojiSymbols(sanitizeDisplayTitle(value
 
 const stripSeasonMarkers = (value) =>
   String(value || '')
-    .replace(/第\s*(?:[0-9０-９]{1,3}|[一二三四五六七八九十百千两零〇]{1,10})\s*季/gi, ' ')
-    .replace(/(?:^|\s)([0-9０-９]{1,3})\s*季(?![度节])/gi, ' ')
+    .replace(/第\s*(?:[0-9０-９]{1,3}|[一二三四五六七八九十百千两零〇]{1,10})\s*[部篇季]/gi, ' ')
+    .replace(/(?:^|\s|(?<=\p{Script=Han}))([0-9０-９]{1,3})\s*季(?![度节])/giu, ' ')
     .replace(/\bS\s*\d{1,2}\b/gi, ' ')
     .replace(/\bSeason\s*\d{1,2}\b/gi, ' ')
     .replace(/\s+/g, ' ')
@@ -213,9 +213,12 @@ const stripSeriesVariantMarkers = (value) =>
 const stripTrailingSeriesDigits = (value, { contentKind = 'tv' } = {}) => {
   const kind = normalizeString(contentKind).toLowerCase();
   const base = sanitizeDisplayTitle(value);
-  if (!base || kind === 'movie') return base;
+  if (!base) return base;
   return String(base)
-    .replace(/\s*[0-9０-９]{1,2}\s*$/g, ' ')
+    .replace(/(?:更新至|更新到|全)\s*\d+\s*集?\s*$/gi, ' ')
+    .replace(/\b(?:4K|HD|HDR)\s*$/gi, ' ')
+    .replace(/(?:19|20)\d{2}\s*$/g, ' ')
+    .replace(/\s*(?<![0-9０-９])[0-9０-９]{1,2}\s*$/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 };
@@ -224,16 +227,15 @@ const stripSearchAliasMarkers = (value, { contentKind = 'tv' } = {}) => {
   const kind = normalizeString(contentKind).toLowerCase();
   const base = sanitizeDisplayTitle(value);
   if (!base) return '';
-  if (kind === 'movie') return base;
   return stripTrailingSeriesDigits(stripSeriesVariantMarkers(base), { contentKind: kind || 'tv' }) || base;
 };
 
 const resolveCanonicalSearchVariants = (value, { contentKind = 'tv' } = {}) => {
   const raw = sanitizeDisplayTitle(value);
   const kind = normalizeString(contentKind).toLowerCase() || 'tv';
-  const seasonStripped = kind === 'movie' ? raw : (stripSeriesVariantMarkers(raw) || raw);
-  const digitsStripped = kind === 'movie' ? seasonStripped : (stripTrailingSeriesDigits(seasonStripped, { contentKind: kind }) || seasonStripped);
-  const canonical = kind === 'movie' ? raw : (digitsStripped || seasonStripped || raw);
+  const seasonStripped = stripSeriesVariantMarkers(raw) || raw;
+  const digitsStripped = stripTrailingSeriesDigits(seasonStripped, { contentKind: kind }) || seasonStripped;
+  const canonical = digitsStripped || seasonStripped || raw;
   return {
     raw,
     seasonStripped,
@@ -435,10 +437,10 @@ const applyTMDBAggregateIntoCards = (tmdbByGroup, groups) => {
 const buildCanonicalSearchTitle = (title, compiledRules, { queryTrailingDigits = '', contentKind = 'tv' } = {}) => {
   const base = sanitizeDisplayTitle(title);
   if (!base) return '';
-  if (normalizeString(contentKind) === 'movie') return normalizeDisplayTitle(base) || base;
   const preCleaned = preCleanForRules(base) || base;
+  const aliasCleaned = stripSearchAliasMarkers(preCleaned, { contentKind });
   const cleaned = sanitizeDisplayTitle(
-    applyCleanRules(preCleaned, compiledRules, {
+    applyCleanRules(aliasCleaned || preCleaned, compiledRules, {
       skipTrailingDigitsRule: !!normalizeString(queryTrailingDigits),
       queryTrailingDigits,
     }) || preCleaned

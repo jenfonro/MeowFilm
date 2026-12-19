@@ -15,6 +15,10 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
     private var prefix = ""
     private var expanded = true
     private var capsule = false
+    private var emptyText: String?
+    private var actionSuffix = ".rotate"
+    private var actionAccessibilityLabel = "换一组推荐关键词"
+    private var reservesEmptyHeight = true
     private var theme = PageTheme()
     private var keyword: ((String) -> Void)?
     private var headerAction: (() -> Void)?
@@ -38,13 +42,17 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(words: [String], title: String, symbol: String, prefix: String, capsule: Bool, expanded: Bool,
+    func configure(words: [String], title: String, symbol: String, prefix: String, capsule: Bool, emptyText: Optional<String>, actionSuffix: String, actionAccessibilityLabel: String, reservesEmptyHeight: Bool, expanded: Bool,
                    theme: PageTheme, keyword: @escaping (String) -> Void, action: @escaping () -> Void,
                    toggle: (() -> Void)? = nil) {
         self.title = title
         self.symbol = symbol
         self.prefix = prefix
         self.capsule = capsule
+        self.emptyText = emptyText
+        self.actionSuffix = actionSuffix
+        self.actionAccessibilityLabel = actionAccessibilityLabel
+        self.reservesEmptyHeight = reservesEmptyHeight
         self.expanded = expanded
         self.keyword = keyword
         headerAction = action
@@ -72,18 +80,18 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
         heading.text = title
         heading.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16), compatibleWith: traitCollection)
         heading.textColor = UIColor(theme.ink)
-        action.setImage(UIImage(systemName: symbol), for: .normal)
+        action.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection), scale: .medium)), for: .normal)
         action.tintColor = UIColor(theme.muted)
-        toggle.setImage(UIImage(systemName: expanded ? "chevron.up" : "chevron.down"), for: .normal)
+        toggle.setImage(UIImage(systemName: expanded ? "chevron.up" : "chevron.down", withConfiguration: UIImage.SymbolConfiguration(font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 12, weight: .regular), compatibleWith: traitCollection), scale: .medium)), for: .normal)
         toggle.tintColor = UIColor(theme.muted)
-        empty.text = capsule ? nil : "暂无推荐关键词"
+        empty.text = emptyText
         empty.font = font
         empty.textColor = UIColor(theme.muted)
         empty.isHidden = !ordered.isEmpty
         accessibilityIdentifier = prefix
         heading.accessibilityIdentifier = prefix + ".title"
-        action.accessibilityIdentifier = prefix + (capsule ? ".clear" : ".rotate")
-        action.accessibilityLabel = capsule ? "清空搜索历史" : "换一组推荐关键词"
+        action.accessibilityIdentifier = prefix + actionSuffix
+        action.accessibilityLabel = actionAccessibilityLabel
         toggle.accessibilityIdentifier = prefix + ".toggle"
         toggle.accessibilityLabel = expanded ? "收起搜索历史" : "展开搜索历史"
         for button in ordered {
@@ -100,7 +108,7 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
     func height(for width: CGFloat) -> CGFloat {
         let geometry = rows(width: width)
         let body = expanded ? geometry.size.height : geometry.frames.first?.height ?? 0
-        return headerHeight + max(body, capsule ? 0 : 44) + 12
+        return headerHeight + max(body, reservesEmptyHeight ? 44 : 0) + 12
     }
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -122,7 +130,7 @@ final class MusicSearchHistoryCell: MusicSearchKeywordCell {
     func configure(entries: [SearchHistoryEntry], expanded: Bool, theme: PageTheme,
                    onKeyword: @escaping (String) -> Void, onToggle: @escaping () -> Void, onClear: @escaping () -> Void) {
         configure(words: entries.map(\.text), title: "搜索历史", symbol: "trash", prefix: "music.search.history",
-            capsule: true, expanded: expanded, theme: theme, keyword: onKeyword, action: onClear, toggle: onToggle)
+            capsule: true, emptyText: nil, actionSuffix: ".clear", actionAccessibilityLabel: "清空搜索历史", reservesEmptyHeight: false, expanded: expanded, theme: theme, keyword: onKeyword, action: onClear, toggle: onToggle)
     }
 }
 
@@ -132,7 +140,7 @@ final class MusicSearchSuggestionsCell: MusicSearchKeywordCell {
         var seen = Set<Data>()
         let words = Array(keywords.filter { !$0.isEmpty && seen.insert(Data($0.utf8)).inserted }.prefix(6))
         configure(words: words, title: "猜你喜欢", symbol: "arrow.clockwise", prefix: "music.search.suggestions",
-            capsule: false, expanded: true, theme: theme, keyword: onKeyword, action: onRotate)
+            capsule: true, emptyText: "暂无推荐关键词", actionSuffix: ".rotate", actionAccessibilityLabel: "换一组推荐关键词", reservesEmptyHeight: true, expanded: true, theme: theme, keyword: onKeyword, action: onRotate)
     }
 }
 

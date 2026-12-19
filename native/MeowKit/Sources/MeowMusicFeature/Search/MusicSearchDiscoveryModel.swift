@@ -40,7 +40,6 @@ final class MusicSearchDiscoveryModel: ObservableObject {
     private let accounts: MusicAccountAccessStore
     private var access: [MusicAccountPlatform: MusicAccountSnapshot]
     private var visible = false, closed = false
-    private var visibleCharts: Set<String> = []
     private var discoveryTask: Task<Void, Never>?
     private var memberTask: Task<Void, Never>?
     private var hotPlaybackTask: Task<[MusicSong], Error>?
@@ -89,12 +88,11 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         reconcileAccess()
         observeSongs()
         loadMissingDiscovery()
-        loadVisibleMembers()
+        loadAllMembers()
     }
 
     func disappear() {
         visible = false
-        visibleCharts = []
         hotPlaybackTask = nil
         isPreparingPlayback = false
         // Already admitted display reads remain valid while this retained page
@@ -106,14 +104,6 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         closed = true
         visible = false
         invalidate()
-    }
-
-    func setVisibleCharts(_ ids: Set<String>) {
-        guard visible, !closed else { return }
-        let current = ids.intersection(Set(charts.map(\.id)))
-        guard current != visibleCharts else { return }
-        visibleCharts = current
-        loadVisibleMembers()
     }
 
     func members(of chartID: String) -> [MusicSong] {
@@ -145,7 +135,7 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         for chart in charts where targets.contains(.members(chart.id)) {
             if case .failed = chartContent[chart.id] { chartContent[chart.id] = .idle }
         }
-        loadVisibleMembers()
+        loadAllMembers()
     }
 
     func preparePlayback(chartID: String, nativeID: String?) async throws -> Playback {
@@ -213,9 +203,8 @@ final class MusicSearchDiscoveryModel: ObservableObject {
                     self.charts = uniqueCharts
                     self.loadedComponents.insert(.charts)
                     self.chartContent = self.chartContent.filter { seenCharts.contains($0.key) }
-                    self.visibleCharts.formIntersection(seenCharts)
                 }
-                self.loadVisibleMembers()
+                self.loadAllMembers()
             } catch {
                 guard let self, !self.closed, self.access == access, self.accounts.snapshots == access, self.discoveryTask == work else { return }
                 let failure = MusicServiceError.sanitized(error)
@@ -225,10 +214,9 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         discoveryTask = work
     }
 
-    private func loadVisibleMembers() {
+    private func loadAllMembers() {
         guard visible, !closed, memberTask == nil,
               let chart = charts.first(where: {
-                  guard visibleCharts.contains($0.id) else { return false }
                   if case .idle = chartContent[$0.id] ?? .idle { return true }
                   return false
               }) else { return }
@@ -240,7 +228,7 @@ final class MusicSearchDiscoveryModel: ObservableObject {
             defer {
                 if let self, !self.closed, self.memberTask == work {
                     self.memberTask = nil
-                    self.loadVisibleMembers()
+                    self.loadAllMembers()
                 }
             }
             do {
@@ -268,7 +256,6 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         hot = []
         charts = []
         chartContent = [:]
-        visibleCharts = []
         loadedComponents = []
         componentFailures = [:]
         loadingComponents = []

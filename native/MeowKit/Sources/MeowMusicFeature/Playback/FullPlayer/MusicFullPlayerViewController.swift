@@ -164,7 +164,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
 
     private func loadSources() {
         guard let song = presentation.metadata.track, isPageVisible, presentedViewController == nil else { return }
-        presentPageSheet(MusicSourcesViewController(
+        presentPageModal(MusicSourcesViewController(
             resolver: presentation.sourceSession.resolver, exclusions: presentation.sourceSession.exclusions,
             sourceSession: presentation.sourceSession, queue: presentation.queue, accounts: presentation.accounts,
             tracks: [song], appearance: appearance, themeProvider: themeProvider

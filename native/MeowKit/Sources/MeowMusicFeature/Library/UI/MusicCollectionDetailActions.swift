@@ -20,7 +20,7 @@ extension MusicCollectionViewController {
         clearErrorSource("read")
     }
     func selectDailyBranch() {
-        guard let page = remotePage, !page.isActing else { return }
+        guard let page = remotePage else { return }
         let branch: MusicHomeAction.DailyBranch = dailyBranches.selectedSegmentIndex == 1 ? .style : .default
         guard page.request.dailyBranch != branch else { return }
         prepareDailyBranchSwitch()
@@ -99,7 +99,7 @@ extension MusicCollectionViewController {
             })
     }
     func canActRemotely(_ page: MusicPublicBrowseViewModel) -> Bool {
-        page === remotePage && page.loaded && page.contentIsCurrent && !page.isLoading && !page.isActing
+        page === remotePage && page.loaded && page.contentIsCurrent && !page.isLoading
     }
     private func remotePlaybackIdentity(for page: MusicPublicBrowseViewModel) -> (sourceType: String, reference: MusicNetworkPlaylistReference?, dailyBranch: String?) {
         switch page.request {
@@ -172,7 +172,7 @@ extension MusicCollectionViewController {
         let sources = MusicSourcesViewController(resolver: model.services.resolver, exclusions: model.services.exclusions,
             sourceSession: model.sourceSession, queue: model.queue, accounts: model.accounts, tracks: [song],
             appearance: appearance, themeProvider: themeProvider)
-        presentPageSheet(sources)
+        presentPageModal(sources)
     }
     func saveRemoteCollection() {
         guard let page = remotePage, let collection = page.networkSaveCollection else { return }
@@ -188,7 +188,15 @@ extension MusicCollectionViewController {
                        kind: MusicRequestTrace.Operation = .playback,
                        _ action: @escaping @MainActor () async throws -> Void) {
         guard page === remotePage else { return }
-        runPageTask { await page.perform(operation: operation, kind: kind, action) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await action()
+            } catch {
+                guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+                self.enqueueError(error.localizedDescription)
+            }
+        }
     }
 
     func loadAutomaticRemoteNextPage() {
@@ -275,15 +283,13 @@ extension MusicCollectionViewController {
     func rename() {
         guard let page = localPage, page.canRename, let collection = page.collection else { return }
         let dialog = ManagementDialog(title: "重命名歌单", action: "保存", themeProvider: themeProvider)
-        let form = ManagementFormView()
-        var name = collection.title
-        form.text("歌单名称", value: name, id: "music.collection.rename") { name = $0 }
-        form.heightAnchor.constraint(equalToConstant: 100).isActive = true
-        dialog.addBodyView(form)
-        dialog.registerThemeable(form)
+        let field = ManagementDialog.input(placeholder: "歌单名称")
+        field.text = collection.title
+        field.accessibilityIdentifier = "music.collection.rename"
+        dialog.addInput(field, title: "歌单名称")
         dialog.accepted = { [weak page] in
             guard let page, page.collection == collection else { return }
-            page.rename(name)
+            page.rename(field.text ?? "")
         }
         presentPageModal(dialog)
     }

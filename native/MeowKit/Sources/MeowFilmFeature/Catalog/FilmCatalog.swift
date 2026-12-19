@@ -149,15 +149,17 @@ public struct FilmEpisode: Equatable, Sendable {
     public let summary: String
     public let artworkURL: URL?
     public let releaseDate: String?
+    public let duration: String?
 
     public init(id: String, title: String, number: Int? = nil, summary: String = "",
-                artworkURL: URL? = nil, releaseDate: String? = nil) {
+                artworkURL: URL? = nil, releaseDate: String? = nil, duration: String? = nil) {
         self.id = id
         self.title = title
         self.number = number
         self.summary = summary
         self.artworkURL = artworkURL
         self.releaseDate = releaseDate
+        self.duration = duration
     }
 }
 

@@ -48,6 +48,22 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     let model: FilmPlaybackModel
     let video = UIView()
     private let top = UIStackView(), bottom = UIStackView()
+    private let topGradientView = UIView(), bottomGradientView = UIView()
+    private var topLeading: NSLayoutConstraint!, topTrailing: NSLayoutConstraint!, topTop: NSLayoutConstraint!, bottomLeading: NSLayoutConstraint!, bottomTrailing: NSLayoutConstraint!, bottomBottom: NSLayoutConstraint!
+    private let rotateButton = FilmPlayerButton(type: .system), lockButton = FilmPlayerButton(type: .system)
+    private enum OrientationPreference { case landscape, portrait }
+    private var orientationPreference: OrientationPreference = .landscape
+    private var isScreenLocked = false
+    private var lockedOrientationMask: UIInterfaceOrientationMask?
+    private var lockFadeTask: Task<Void, Never>?
+    private var edgeLeading: CGFloat = 16
+    private var edgeTrailing: CGFloat = 16
+    private var rotateLeading: NSLayoutConstraint!
+    private var lockTrailing: NSLayoutConstraint!
+    private var topGradientBottom: NSLayoutConstraint!
+    private var bottomGradientTop: NSLayoutConstraint!
+    private let topGradientLayer = CAGradientLayer()
+    private let bottomGradientLayer = CAGradientLayer()
     private let transport = UIStackView(), sourceControls = UIStackView(), controlGroups = UIStackView()
     private let titleLabel = UILabel(), sourceLabel = UILabel(), stateLabel = UILabel()
     private let activity = UIActivityIndicatorView(style: .large)
@@ -72,7 +88,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private var rateGridValues: [Double] = []
     private let pan = FilmPlayerMenuButton(type: .system), quality = FilmPlayerMenuButton(type: .system)
     private let change = FilmPlayerButton(type: .system), block = FilmPlayerButton(type: .system)
-    private let retryMedia = FilmPlayerButton(type: .system)
     let settingsPanel = UIScrollView()
     let infoPanel = UIView()
     private let infoRows = UIStackView()
@@ -112,14 +127,18 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     /// Capture the page orientation before UIKit rotates its scene for playback.
-    public func present(from presenter: UIViewController, animated: Bool = true, completion: (() -> Void)? = nil) {
+    public func present(from presenter: UIViewController, animated: Bool = false, completion: (() -> Void)? = nil) {
         returnOrientation = presenter.viewIfLoaded?.window?.windowScene?.interfaceOrientation ??
             presenter.preferredInterfaceOrientationForPresentation
         presenter.present(self, animated: animated, completion: completion)
     }
 
     public override var usesPageHeader: Bool { false }
-    public override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        if isScreenLocked { return lockedOrientationMask ?? currentOrientationMask() }
+        return orientationPreference == .portrait ? .portrait : .landscape
+    }
+    var isInteractionLocked: Bool { isScreenLocked }
     public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
     public override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     public override var prefersStatusBarHidden: Bool { true }
@@ -132,7 +151,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override func pageDidBecomeVisible() {
         model.setPresentationVisible(true, owner: presentationOwner)
-        model.open()
+        if model.executionStage == nil { _ = model.open() }
         controlsRequested = true
         controlsHiddenByTap = false
         render()
@@ -140,6 +159,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override func pageDidBecomeHidden() {
         model.setPresentationVisible(false, owner: presentationOwner)
+        resetScreenLock()
         cancelVideoGestures()
         restoreBrightness()
         cancelAutoHide()
@@ -208,6 +228,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureBottom()
         configureSettings()
         configureInfoPanel()
+        configureSideButtons()
+        configureGradients()
         configureVideoGestures()
         observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
@@ -244,13 +266,157 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         top.spacing = 8
         top.accessibilityIdentifier = "film.player.top-controls"
         top.translatesAutoresizingMaskIntoConstraints = false
+        topLeading = top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
+        topTrailing = top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        topTop = top.topAnchor.constraint(equalTo: view.topAnchor, constant: 8)
         view.addSubview(top)
         NSLayoutConstraint.activate([
-            top.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            top.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            top.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topLeading, topTrailing, topTop,
             top.heightAnchor.constraint(equalToConstant: 50),
         ])
+    }
+
+    private func configureGradients() {
+        for gradient in [topGradientView, bottomGradientView] {
+            gradient.isUserInteractionEnabled = false
+            gradient.translatesAutoresizingMaskIntoConstraints = false
+            view.insertSubview(gradient, at: 1)
+        }
+        topGradientView.accessibilityIdentifier = "film.player.top-gradient"
+        bottomGradientView.accessibilityIdentifier = "film.player.bottom-gradient"
+        topGradientLayer.colors = [UIColor.black.withAlphaComponent(0.62).cgColor, UIColor.clear.cgColor]
+        topGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); topGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        bottomGradientLayer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.72).cgColor]
+        bottomGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); bottomGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        topGradientView.layer.addSublayer(topGradientLayer); bottomGradientView.layer.addSublayer(bottomGradientLayer)
+        topGradientBottom = topGradientView.bottomAnchor.constraint(equalTo: top.bottomAnchor)
+        bottomGradientTop = bottomGradientView.topAnchor.constraint(equalTo: bottom.topAnchor)
+        NSLayoutConstraint.activate([
+            topGradientView.leadingAnchor.constraint(equalTo: view.leadingAnchor), topGradientView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topGradientView.topAnchor.constraint(equalTo: view.topAnchor), topGradientBottom,
+            bottomGradientView.leadingAnchor.constraint(equalTo: view.leadingAnchor), bottomGradientView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomGradientTop, bottomGradientView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    private func configureSideButtons() {
+        let rotateImage = UIImage(systemName: "rectangle.portrait.rotate", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
+        rotateButton.setImage(rotateImage, for: .normal)
+        rotateButton.tintColor = .white; rotateButton.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        rotateButton.layer.cornerRadius = 22; rotateButton.accessibilityIdentifier = "film.player.rotate"
+        rotateButton.accessibilityLabel = "旋转屏幕"; rotateButton.translatesAutoresizingMaskIntoConstraints = false
+        rotateButton.addAction(UIAction { [weak self] _ in self?.toggleOrientationPreference() }, for: .touchUpInside)
+        view.addSubview(rotateButton)
+        lockButton.tintColor = .white; lockButton.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        lockButton.layer.cornerRadius = 22; lockButton.accessibilityIdentifier = "film.player.lock"
+        lockButton.translatesAutoresizingMaskIntoConstraints = false
+        lockButton.addAction(UIAction { [weak self] _ in self?.toggleScreenLock() }, for: .touchUpInside)
+        view.addSubview(lockButton)
+        rotateLeading = rotateButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: edgeLeading)
+        lockTrailing = lockButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -edgeTrailing)
+        NSLayoutConstraint.activate([
+            rotateLeading, rotateButton.centerYAnchor.constraint(equalTo: view.centerYAnchor), rotateButton.widthAnchor.constraint(equalToConstant: 44), rotateButton.heightAnchor.constraint(equalToConstant: 44),
+            lockTrailing, lockButton.centerYAnchor.constraint(equalTo: view.centerYAnchor), lockButton.widthAnchor.constraint(equalToConstant: 44), lockButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        updateLockButton()
+    }
+
+    private func updateEdgeInsets() {
+        guard isViewLoaded, topLeading != nil else { return }
+        let inset = view.safeAreaInsets
+        let landscape = view.bounds.width > view.bounds.height
+        edgeLeading = landscape ? (inset.left > 24 ? max(18, inset.left - 14) : 18) : 16
+        edgeTrailing = landscape ? (inset.right > 24 ? max(18, inset.right - 14) : 18) : 16
+        topLeading.constant = edgeLeading; bottomLeading.constant = edgeLeading
+        topTrailing.constant = -edgeTrailing; bottomTrailing.constant = -edgeTrailing
+        topTop.constant = max(8, inset.top)
+        bottomBottom.constant = -(landscape ? max(10, inset.bottom - 8) : max(12, inset.bottom))
+        if rotateLeading != nil { rotateLeading.constant = edgeLeading; lockTrailing.constant = -edgeTrailing }
+    }
+
+    private func currentOrientationMask() -> UIInterfaceOrientationMask {
+        return switch view.window?.windowScene?.interfaceOrientation {
+        case .portrait: .portrait
+        case .portraitUpsideDown: .portraitUpsideDown
+        case .landscapeLeft: .landscapeLeft
+        case .landscapeRight: .landscapeRight
+        default: orientationPreference == .portrait ? .portrait : .landscape
+        }
+    }
+
+    private func requestOrientationUpdate() {
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: supportedInterfaceOrientations))
+    }
+
+    private func toggleOrientationPreference() {
+        orientationPreference = orientationPreference == .landscape ? .portrait : .landscape
+        requestOrientationUpdate()
+    }
+
+    private func toggleScreenLock() {
+        isScreenLocked.toggle()
+        lastControlsVisible = nil
+        if isScreenLocked {
+            lockedOrientationMask = currentOrientationMask()
+            settingsPanel.isHidden = true; infoPanel.isHidden = true
+            settings.isSelected = false; infoButton.isSelected = false
+            PagePopupMenu.dismissActive(animated: false); openMenus.removeAll()
+            controlsRequested = false; controlsHiddenByTap = true
+            top.alpha = 0; bottom.alpha = 0; topGradientView.alpha = 0; bottomGradientView.alpha = 0; rotateButton.alpha = 0
+            top.isUserInteractionEnabled = false; bottom.isUserInteractionEnabled = false; rotateButton.isUserInteractionEnabled = false
+            lockButton.alpha = 1; lockButton.isUserInteractionEnabled = true; lockButton.accessibilityElementsHidden = false
+            cancelAutoHide(); requestOrientationUpdate(); scheduleLockButtonFade()
+        } else {
+            lockedOrientationMask = nil; lockFadeTask?.cancel(); lockFadeTask = nil
+            lockButton.alpha = 1; lockButton.isUserInteractionEnabled = true; lockButton.accessibilityElementsHidden = false
+            controlsRequested = true; controlsHiddenByTap = false
+            requestOrientationUpdate(); updateControls()
+        }
+        updateLockButton()
+    }
+
+    private func updateLockButton() {
+        let symbol = isScreenLocked ? "lock.fill" : "lock.open"
+        lockButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        lockButton.accessibilityLabel = isScreenLocked ? "解锁屏幕" : "锁定屏幕"
+    }
+
+    private func scheduleLockButtonFade() {
+        lockFadeTask?.cancel()
+        lockFadeTask = Task { [weak self] in
+            do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
+            guard let self, isScreenLocked else { return }
+            UIView.animate(withDuration: 0.25, animations: {
+                self.lockButton.alpha = 0
+            }, completion: { _ in
+                self.lockButton.isUserInteractionEnabled = false
+                self.lockButton.accessibilityElementsHidden = true
+            })
+        }
+    }
+
+    func toggleLockButtonVisibility() {
+        guard isScreenLocked else { return }
+        lockFadeTask?.cancel()
+        if lockButton.alpha < 0.01 {
+            lockButton.alpha = 1; lockButton.isUserInteractionEnabled = true
+            lockButton.accessibilityElementsHidden = false; scheduleLockButtonFade()
+        } else {
+            lockButton.isUserInteractionEnabled = false
+            lockButton.accessibilityElementsHidden = true
+            UIView.animate(withDuration: 0.25) { self.lockButton.alpha = 0 }
+            lockFadeTask?.cancel(); lockFadeTask = nil
+        }
+    }
+
+    private func resetScreenLock() {
+        guard isScreenLocked else { return }
+        isScreenLocked = false; lockedOrientationMask = nil
+        lastControlsVisible = nil
+        lockFadeTask?.cancel(); lockFadeTask = nil
+        lockButton.alpha = 1; rotateButton.isUserInteractionEnabled = true
+        requestOrientationUpdate(); updateLockButton()
     }
 
     private func configureTransport() {
@@ -277,8 +443,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         time.spacing = 4
         time.isLayoutMarginsRelativeArrangement = true
         time.directionalLayoutMargins = .init(top: 0, leading: 6, bottom: 0, trailing: 6)
-        for child in [play, previous, nextButton, sound, time] { transport.addArrangedSubview(child) }
+        for child in [previous, play, nextButton, sound, time] { transport.addArrangedSubview(child) }
         configureCapsule(transport)
+        transport.backgroundColor = .clear; transport.layer.cornerRadius = 0
         transport.accessibilityIdentifier = "film.player.transport-controls"
     }
 
@@ -379,6 +546,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         for child in [pan, quality, change, block, pip, settings] { sourceControls.addArrangedSubview(child) }
         configureCapsule(sourceControls)
+        sourceControls.backgroundColor = .clear; sourceControls.layer.cornerRadius = 0
         sourceControls.accessibilityIdentifier = "film.player.source-controls"
         controlGroups.axis = .horizontal; controlGroups.alignment = .center
         controlGroups.distribution = .equalSpacing; controlGroups.spacing = 12
@@ -387,13 +555,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         bottom.addArrangedSubview(controlGroups)
         bottom.accessibilityIdentifier = "film.player.bottom-controls"
         bottom.translatesAutoresizingMaskIntoConstraints = false
+        bottomLeading = bottom.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
+        bottomTrailing = bottom.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        bottomBottom = bottom.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12)
         view.addSubview(bottom)
+        NSLayoutConstraint.activate([bottomLeading, bottomTrailing, bottomBottom])
         skipChapter.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(skipChapter)
         NSLayoutConstraint.activate([
-            bottom.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            bottom.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
             skipChapter.trailingAnchor.constraint(equalTo: bottom.trailingAnchor),
             skipChapter.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -8),
             skipChapter.topAnchor.constraint(greaterThanOrEqualTo: top.bottomAnchor, constant: 8),
@@ -404,7 +573,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         super.viewWillLayoutSubviews()
         let width = transport.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width +
             sourceControls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 12
-        let available = view.bounds.width - view.safeAreaInsets.left - view.safeAreaInsets.right - 24
+        updateEdgeInsets()
+        let available = view.bounds.width - edgeLeading - edgeTrailing
         let axis: NSLayoutConstraint.Axis = width <= available ? .horizontal : .vertical
         guard controlGroups.axis != axis else { return }
         controlGroups.axis = axis
@@ -412,8 +582,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         controlGroups.distribution = axis == .horizontal ? .equalSpacing : .fill
     }
 
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        updateEdgeInsets()
+        view.setNeedsLayout()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        topGradientLayer.frame = topGradientView.bounds
+        bottomGradientLayer.frame = bottomGradientView.bounds
         stateProgressWidth.constant = stateProgress.bounds.width * stageProgress(for: model.playbackStatus)
         stateProgressGradient.frame = stateProgressFill.bounds
         let fraction = CGFloat(seek.value)
@@ -460,10 +638,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard let model, let snapshot = model.snapshot else { return }
             model.command("shortvideo", parameters: ["enabled": .bool(!snapshot.player.shortVideo)])
         }
-        configure(retryMedia, title: "重试地址", id: "retry-media", symbol: nil) { [weak model] in model?.command("media.retry") }
         let content = UIStackView(arrangedSubviews: [
             rateTitle, rateGrid, scaleTitle, scaleGrid,
-            settingRow("音量", volume), row([shortVideo, retryMedia], equal: true),
+            settingRow("音量", volume), row([shortVideo], equal: true),
         ])
         content.axis = .vertical
         content.spacing = 8
@@ -647,8 +824,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         pip.isEnabled = state.pictureInPicture || playing && state.pictureInPictureAvailable
         pip.isSelected = state.pictureInPicture
         pip.accessibilityLabel = state.pictureInPicture ? "退出画中画" : "画中画"
-        previous.isEnabled = model.executionStage != nil && snapshot?.player.canPrevious == true
-        nextButton.isEnabled = model.executionStage != nil && snapshot?.player.canNext == true
+        previous.isHidden = !(model.executionStage != nil && snapshot?.player.canPrevious == true)
+        nextButton.isHidden = !(model.executionStage != nil && snapshot?.player.canNext == true)
+        previous.isEnabled = !previous.isHidden
+        nextButton.isEnabled = !nextButton.isHidden
         shortVideo.isSelected = snapshot?.player.shortVideo == true
         setTitle(shortVideo.isSelected ? "短视频：开" : "短视频", on: shortVideo)
         shortVideo.isEnabled = model.executionStage != nil && kind != .movie && model.playbackStatus != .unavailable
@@ -662,7 +841,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         pan.isEnabled = selected; quality.isEnabled = selected
         change.isEnabled = snapshot?.player.canSwitchSource == true
         block.isEnabled = snapshot?.player.canBlockSource == true
-        retryMedia.isEnabled = model.canRetryMedia
         let panTitle = (snapshot?.player.activePan).flatMap(FilmPanProvider.init(rawValue:))?.title ??
             activeSource?.provider.flatMap(FilmPanProvider.init(rawValue:))?.title ?? "网盘"
         let qualityTitle = (snapshot?.player.activeQuality).flatMap(FilmResourceQuality.init(rawValue:))?.title ??
@@ -679,7 +857,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let showCentralStatus = busy || isPlaybackError
         centralStatus.isHidden = !showCentralStatus
         stateProgress.isHidden = !showCentralStatus
-        let nextStateText = model.playbackStatus == .playing ? nil : model.playbackStatus.title
+        let nextStateText = model.playbackStatus == .playing ? nil : (model.detailStatusTitle ?? model.playbackStatus.title)
         if stateLabel.text != nextStateText { stateLabel.text = nextStateText }
         stateLabel.isHidden = !showCentralStatus
         stateLabel.textColor = isPlaybackError
@@ -721,18 +899,31 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func updateControls() {
-        let visible = !controlsHiddenByTap && (controlsRequested || keepsControlsVisible)
+        let visible = !isScreenLocked && !controlsHiddenByTap && (controlsRequested || keepsControlsVisible)
         skipChapter.isHidden = model.skipSegment == nil || hasOpenOverlayPanel
-        for overlay in [top, bottom, skipChapter] {
-            overlay.alpha = visible ? 1 : 0
+        let controlsAlpha: CGFloat = visible ? 1 : 0
+        if lastControlsVisible != visible {
+            UIView.animate(withDuration: 0.22) {
+                for overlay in [self.top, self.bottom, self.skipChapter, self.topGradientView, self.bottomGradientView, self.rotateButton] {
+                    overlay.alpha = controlsAlpha
+                }
+                if !self.isScreenLocked { self.lockButton.alpha = controlsAlpha }
+            }
+        }
+        for overlay in [top, bottom, skipChapter, topGradientView, bottomGradientView, rotateButton] {
             overlay.isUserInteractionEnabled = visible
             overlay.accessibilityElementsHidden = !visible
+        }
+        if !isScreenLocked {
+            lockButton.alpha = controlsAlpha
+            lockButton.isUserInteractionEnabled = visible
+            lockButton.accessibilityElementsHidden = !visible
         }
         if lastControlsVisible != visible {
             lastControlsVisible = visible
             setNeedsUpdateOfHomeIndicatorAutoHidden()
         }
-        if keepsControlsVisible || !visible || !isPageVisible {
+        if isScreenLocked || keepsControlsVisible || !visible || !isPageVisible {
             cancelAutoHide()
         } else if !hasActiveObservationTask(key: "hideControls") {
             runObservationTask(key: "hideControls") { [weak self] in
@@ -879,6 +1070,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func dismissPlayer() {
         guard !dismissing else { return }
+        resetScreenLock()
         cancelVideoGestures()
         restoreBrightness()
         dismissing = true; cancelAutoHide()
@@ -910,7 +1102,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 }
                 self?.notifyDismiss()
             }
-            dismissSelf(animated: true, completion: finish)
+            dismissSelf(animated: false, completion: finish)
         }
     }
 
@@ -1003,7 +1195,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if let symbol {
             configuration.image = UIImage(systemName: symbol)
-            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
             button.widthAnchor.constraint(equalToConstant: 44).isActive = true
         } else { configuration.title = title }
         button.configuration = configuration
