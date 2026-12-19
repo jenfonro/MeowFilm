@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities">
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities"
+ xmlns:desktop="using:MeowFilm.Desktop">
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
    <SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/>
@@ -42,8 +43,12 @@
   <Setter Property="Margin" Value="0"/><Setter Property="FontSize" Value="13"/><Setter Property="CornerRadius" Value="10"/>
  </Style>
  <Style x:Key="Settings.PopupClose" TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}">
-  <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="Padding" Value="0"/>
+  <Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/><Setter Property="MinWidth" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="0"/>
+  <Setter Property="CornerRadius" Value="8"/>
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/>
   <Setter Property="FontFamily" Value="{StaticResource MeowFilm.Font.Icons}"/>
+  <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
  </Style>
  <Style x:Key="Settings.PrimaryButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.PrimaryButton}">
   <Setter Property="MinHeight" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="12,5"/><Setter Property="FontSize" Value="13"/>
@@ -71,6 +76,7 @@
   <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled"/>
  </Style>
  <Style x:Key="Settings.ListItem" TargetType="ListViewItem">
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="BorderThickness" Value="1"/>
   <Setter Property="FontWeight" Value="Normal"/>
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
@@ -94,6 +100,7 @@
   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
  </Style>
  <Style x:Key="Settings.Grip" TargetType="Thumb">
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
   <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="IsTabStop" Value="True"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="Transparent" CornerRadius="6">
    <Path Width="14" Height="10" Data="M 0,1 H 14 M 0,5 H 14 M 0,9 H 14" Stroke="{ThemeResource MeowFilm.Brush.Muted}" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center"/>

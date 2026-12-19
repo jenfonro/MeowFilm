@@ -130,7 +130,12 @@ public partial class MusicCatalogView : UserControl
     private void Channel_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.Hide(); if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogCard card }) Run(() => explore.SelectChannelAsync(card)); }
     private void ChannelMore_Click(object sender, RoutedEventArgs args)
     { ChannelMoreButton.IsChecked = MoreChannels.Any(tab => tab.IsSelected); ChannelMorePopup.ShowAt(ChannelMoreButton); }
-    private void ChannelMore_Opened(object sender, object args) { ChannelMoreChevron.Angle = 180; }
+    private void ChannelMore_Opened(object sender, object args)
+    {
+        ChannelMoreChevron.Angle = 180;
+        double available = Math.Max(280, ActualWidth - 80);
+        ChannelMoreContent.Width = Math.Min(480, available);
+    }
     private void ChannelMore_Closed(object sender, object args) { ChannelMoreChevron.Angle = 0; }
     private static SolidColorBrush? signDayAccentBrush, signDaySignedBackgroundBrush;
     private void SignDay_Loaded(object sender, RoutedEventArgs args) => UpdateSignDay(sender);

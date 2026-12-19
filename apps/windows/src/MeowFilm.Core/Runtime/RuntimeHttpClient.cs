@@ -441,27 +441,36 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
         }
         catch (HttpRequestException ex)
         {
+            var code = lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED";
             if (DebugLog.IsEnabled && debugStarted != 0)
-                LogRpcError(path, method, "CLOSED", ex, debugOpId, debugTraceId, debugStarted);
-            throw new BridgeException("CLOSED");
+                LogRpcError(path, method, code, ex, debugOpId, debugTraceId, debugStarted);
+            throw new BridgeException(code);
         }
         catch (IOException ex)
         {
+            var code = lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED";
             if (DebugLog.IsEnabled && debugStarted != 0)
-                LogRpcError(path, method, "CLOSED", ex, debugOpId, debugTraceId, debugStarted);
-            throw new BridgeException("CLOSED");
+                LogRpcError(path, method, code, ex, debugOpId, debugTraceId, debugStarted);
+            throw new BridgeException(code);
         }
         catch (ObjectDisposedException ex)
         {
+            var code = lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED";
             if (DebugLog.IsEnabled && debugStarted != 0)
-                LogRpcError(path, method, "CLOSED", ex, debugOpId, debugTraceId, debugStarted);
-            throw new BridgeException("CLOSED");
+                LogRpcError(path, method, code, ex, debugOpId, debugTraceId, debugStarted);
+            throw new BridgeException(code);
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             if (DebugLog.IsEnabled && debugStarted != 0)
                 LogRpcError(path, method, "INVALID_RESPONSE", ex, debugOpId, debugTraceId, debugStarted);
             throw new BridgeException("INVALID_RESPONSE");
+        }
+        catch (Exception ex)
+        {
+            if (DebugLog.IsEnabled && debugStarted != 0)
+                LogRpcError(path, method, "TRANSPORT_ERROR", ex, debugOpId, debugTraceId, debugStarted);
+            throw new BridgeException("TRANSPORT_ERROR");
         }
         finally { EndPending(owner); }
     }

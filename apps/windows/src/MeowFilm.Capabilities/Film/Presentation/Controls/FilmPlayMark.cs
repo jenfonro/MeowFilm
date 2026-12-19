@@ -10,35 +10,59 @@ using Windows.UI;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Film card play affordance, in the same composition tree as the artwork.</summary>
-public sealed class FilmPlayMark : Grid
+public sealed class FilmPlayMark : Viewbox
 {
+    public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(nameof(IsActive), typeof(bool),
+        typeof(FilmPlayMark), new PropertyMetadata(false, (owner, _) => ((FilmPlayMark)owner).Refresh()));
+    public static readonly DependencyProperty IsPlayingProperty = DependencyProperty.Register(nameof(IsPlaying), typeof(bool),
+        typeof(FilmPlayMark), new PropertyMetadata(false, (owner, _) => ((FilmPlayMark)owner).Refresh()));
+
     [ThreadStatic] private static SolidColorBrush? activeFillBrush;
+    private readonly Ellipse ring;
+    private readonly Microsoft.UI.Xaml.Shapes.Path glyph;
+    private readonly ScaleTransform scale = new();
+    private readonly Geometry playGeometry;
+    private readonly Geometry pauseGeometry;
+    private bool hovered;
+
+    public bool IsActive { get => (bool)GetValue(IsActiveProperty); set => SetValue(IsActiveProperty, value); }
+    public bool IsPlaying { get => (bool)GetValue(IsPlayingProperty); set => SetValue(IsPlayingProperty, value); }
 
     public FilmPlayMark()
     {
         Width = Height = 50;
+        Stretch = Stretch.Uniform;
         HorizontalAlignment = HorizontalAlignment.Center;
         VerticalAlignment = VerticalAlignment.Center;
-        var scale = new ScaleTransform();
-        RenderTransform = scale; RenderTransformOrigin = new Point(.5, .5);
+        RenderTransform = scale;
+        RenderTransformOrigin = new Point(.5, .5);
+        var root = new Grid { Width = 50, Height = 50 };
         var stroke = DesktopVisual.WhiteBrush;
-        var ring = new Ellipse { Margin = new Thickness(2), Stroke = stroke, StrokeThickness = .8 };
-        var glyph = new Microsoft.UI.Xaml.Shapes.Path
+        ring = new Ellipse { Margin = new Thickness(2), Stroke = stroke, StrokeThickness = .8 };
+        playGeometry = DesktopVisual.Geometry("M20,15 L34,25 L20,35 Z");
+        pauseGeometry = DesktopVisual.Geometry("M19,15 H24 V35 H19 Z M27,15 H32 V35 H27 Z");
+        glyph = new Microsoft.UI.Xaml.Shapes.Path
         {
-            Data = DesktopVisual.Geometry("M20,15 L34,25 L20,35 Z"),
             Stroke = stroke, StrokeThickness = .8, StrokeLineJoin = PenLineJoin.Round
         };
-        Children.Add(ring); Children.Add(glyph);
-        void Update(bool active)
-        {
-            ring.Fill = glyph.Fill = active
-                ? activeFillBrush ??= new SolidColorBrush(Color.FromArgb(255, 34, 197, 94))
-                : DesktopVisual.TransparentBrush;
-            scale.ScaleX = scale.ScaleY = active ? 1.1 : 1;
-        }
-        PointerEntered += (_, _) => Update(true);
-        PointerExited += (_, _) => Update(false);
-        Update(false);
+        root.Children.Add(ring); root.Children.Add(glyph);
+        Child = root;
+        PointerEntered += (_, _) => { hovered = true; Refresh(); };
+        PointerExited += (_, _) => { hovered = false; Refresh(); };
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        bool active = IsActive;
+        bool highlighted = active || hovered;
+        ring.Fill = highlighted
+            ? activeFillBrush ??= new SolidColorBrush(Color.FromArgb(255, 34, 197, 94))
+            : DesktopVisual.TransparentBrush;
+        // The glyph always stays white; only the backing disc carries the green highlight.
+        glyph.Fill = DesktopVisual.WhiteBrush;
+        glyph.Data = active && IsPlaying ? pauseGeometry : playGeometry;
+        scale.ScaleX = scale.ScaleY = highlighted ? 1.1 : 1;
     }
 }
 

@@ -5,6 +5,14 @@ import { createRecognitionRules, providerFamily, qualityKey } from './rules.js';
 import { clone, codeOf, identity, isIdentifier, normalizeWorkKey,
   resultDetailId, text } from './identity.js';
 import { extractMaxEpisodeFromRemark, manualIdentity } from './session-helpers.js';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
+
+const PLAYBACK_IO_TIMEOUT_MS = 15_000;
+
+function lineHasUnexpandedShare(line) {
+  return Boolean(line && !line.expanded && line.episodes?.some(item =>
+    item.share && parseShare(item.playId) !== null));
+}
 
 export function createSessionCandidates({ runtime, metadata }) {
   const { data, library, sourceRegistry, debug } = runtime;
@@ -89,6 +97,51 @@ export function createSessionCandidates({ runtime, metadata }) {
     return true;
   }
 
+  function recognitionCacheInput(session, result, interceptionRev) {
+    const manual = result.manualId ? runtime.currentManual(session, result) : null;
+    const manualKey = manual ? manualIdentity(manual) : '';
+    const effectiveManualSeason = manual?.seasonHint ?? result.source.manualSeasonHint;
+    const titleSeasonHint = result.seasonHint > 0 ? result.seasonHint : undefined;
+    const panInfo = sourceRegistry.panMappingsInfo();
+    return {
+      manual, manualKey, effectiveManualSeason, titleSeasonHint, panMappings: panInfo.mappings,
+      sig: {
+        linesRef: result.detail?.lines,
+        rulesRev: session.candidates.rules.revision,
+        kind: session.identity.kind,
+        metadataRef: metadata.playbackMetadata(session),
+        baselineRef: metadata.baselineMetadata(session),
+        panRev: panInfo.revision,
+        interceptionRev,
+        manualKey,
+        manualSeason: effectiveManualSeason,
+        titleSeasonHint,
+      },
+    };
+  }
+
+  function matchesRecognitionCache(prev, sig) {
+    return Boolean(prev &&
+      prev.linesRef === sig.linesRef &&
+      prev.rulesRev === sig.rulesRev &&
+      prev.kind === sig.kind &&
+      prev.metadataRef === sig.metadataRef &&
+      prev.baselineRef === sig.baselineRef &&
+      prev.panRev === sig.panRev &&
+      prev.interceptionRev === sig.interceptionRev &&
+      prev.manualKey === sig.manualKey &&
+      prev.manualSeason === sig.manualSeason &&
+      prev.titleSeasonHint === sig.titleSeasonHint);
+  }
+
+  /** Synchronous recognition-cache validity check for zero-await browse fast paths. */
+  function hasValidRecognitionCache(session, result) {
+    if (!result?.detail || !result.recognitionCache) return false;
+    if (runtime.isClosed() || session.playback.released || !runtime.currentSource(session, result.source)) return false;
+    return matchesRecognitionCache(result.recognitionCache,
+      recognitionCacheInput(session, result, data.cachedInterceptionRevision()).sig);
+  }
+
   /**
    * Single-pass recognition cache shared by directory browsing, `智能列表`, and smart playback.
    */
@@ -100,39 +153,11 @@ export function createSessionCandidates({ runtime, metadata }) {
     const linesRef = detail.lines;
     const playbackMetadata = metadata.playbackMetadata(session);
     const baseline = metadata.baselineMetadata(session);
-    const panInfo = sourceRegistry.panMappingsInfo();
     const interceptionInfo = await data.interceptionSettings();
-    const manual = result.manualId ? runtime.currentManual(session, result) : null;
-    const manualKey = manual ? manualIdentity(manual) : '';
-    const effectiveManualSeason = manual?.seasonHint ?? result.source.manualSeasonHint;
-    const titleSeasonHint = result.seasonHint > 0 ? result.seasonHint : undefined;
-
-    const cacheSig = {
-      linesRef,
-      rulesRev: session.candidates.rules.revision,
-      kind: session.identity.kind,
-      metadataRef: playbackMetadata,
-      baselineRef: baseline,
-      panRev: panInfo.revision,
-      interceptionRev: interceptionInfo.revision,
-      manualKey,
-      manualSeason: effectiveManualSeason,
-      titleSeasonHint,
-    };
+    const { manual, manualKey, effectiveManualSeason, titleSeasonHint, panMappings, sig: cacheSig } =
+      recognitionCacheInput(session, result, interceptionInfo.revision);
     const prev = result.recognitionCache;
-    if (prev &&
-        prev.linesRef === cacheSig.linesRef &&
-        prev.rulesRev === cacheSig.rulesRev &&
-        prev.kind === cacheSig.kind &&
-        prev.metadataRef === cacheSig.metadataRef &&
-        prev.baselineRef === cacheSig.baselineRef &&
-        prev.panRev === cacheSig.panRev &&
-        prev.interceptionRev === cacheSig.interceptionRev &&
-        prev.manualKey === cacheSig.manualKey &&
-        prev.manualSeason === cacheSig.manualSeason &&
-        prev.titleSeasonHint === cacheSig.titleSeasonHint) {
-      return prev.candidates;
-    }
+    if (matchesRecognitionCache(prev, cacheSig)) return prev.candidates;
 
     const source = { ...result.source };
     if (effectiveManualSeason !== undefined) source.manualSeasonHint = effectiveManualSeason;
@@ -144,7 +169,7 @@ export function createSessionCandidates({ runtime, metadata }) {
         metadata: playbackMetadata,
         baselineMetadata: baseline,
         rules: session.candidates.rules,
-      panMappings: panInfo.mappings,
+      panMappings,
         panSettings: interceptionInfo,
         titleSeasonHint,
         rawTitle: result.rawTitle || result.title,
@@ -174,6 +199,16 @@ export function createSessionCandidates({ runtime, metadata }) {
     return frozen;
   }
 
+  function candidateMatchesSeason(session, candidate, targetSeason) {
+    if (candidate.implicitSeason) return false;
+    if (candidate.season === targetSeason && candidate.episode > 0) return true;
+    if (candidate.globalEpisode === undefined) return false;
+    const metadataValue = metadata.playbackMetadata(session);
+    if (!metadataValue) return false;
+    return metadata.episodeProjection(session, metadataValue).map.some(row =>
+      row.globalEpisode === candidate.globalEpisode && row.season === targetSeason);
+  }
+
   async function smartResultEligible(session, result, targetSeason) {
     if (!result || result.attachedDisplayOnly) return false;
     const blocks = library.read().blocks;
@@ -186,6 +221,20 @@ export function createSessionCandidates({ runtime, metadata }) {
       const seasons = metadataValue?.doubanSeasons ?? metadataValue?.seasons ?? [];
       if (!metadataValue || seasons.filter(s => (s.season_number ?? s.season) > 0).length !== 1) {
         return false;
+      }
+    }
+    if (metadata.isMultiSeasonSession(session) && targetSeason > 1) {
+      const recognized = Boolean(result.detail && result.recognitionCache);
+      const pendingShare = Boolean(result.detail?.lines?.some(lineHasUnexpandedShare));
+      if (recognized && !pendingShare) {
+        if (!result.recognitionCache.candidates.some(candidate =>
+          candidateMatchesSeason(session, candidate, targetSeason))) return false;
+      } else if (result.seasonHint === 0) {
+        const hasSeasonSplitCard = session.candidates.results.some(other =>
+          other !== result && other.source.key === result.source.key &&
+          !other.attachedDisplayOnly && other.seasonHint > 1 &&
+          !isItemBlocked(blocks, session.identity.targetId, other.source.key, other.source.detailId));
+        if (hasSeasonSplitCard) return false;
       }
     }
     const metadataValue = metadata.playbackMetadata(session);
@@ -283,7 +332,9 @@ export function createSessionCandidates({ runtime, metadata }) {
     }
     result.state = 'loading'; result.error = null; runtime.publish(session);
     try {
-      const read = () => data.detailEntry(result.source, result.source.detailId, { canSchedule: admitted, refresh });
+      const read = () => data.detailEntry(result.source, result.source.detailId, {
+        canSchedule: admitted, refresh, ...(forBrowse ? {} : { timeoutMs: PLAYBACK_IO_TIMEOUT_MS }),
+      });
       const value = await read();
       if (!admitted()) return null;
       if (!result.detail || result.detailEntry !== value &&
@@ -312,7 +363,7 @@ export function createSessionCandidates({ runtime, metadata }) {
     }
   }
 
-  async function searchPage(session, source, searchToken = session.candidates.activeSearch) {
+  async function searchPage(session, source, searchToken = session.candidates.activeSearch, { timeoutMs } = {}) {
     if (!source || source.enabled === false || source.searchable === false) return false;
     const state = session.candidates.search.get(source.key);
     if (!state || state.completed) return false;
@@ -322,7 +373,8 @@ export function createSessionCandidates({ runtime, metadata }) {
     const work = (async () => {
       state.loading = true; state.error = null; runtime.publish(session);
       try {
-        const page = await data.search(source, session.identity.keyword, state.page + 1, { canSchedule: admitted });
+        const page = await data.search(source, session.identity.keyword, state.page + 1,
+          { canSchedule: admitted, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
         if (!admitted()) return false;
         const alreadyConfirmed = page.page <= state.page;
         const hasNewRaw = page.items.some(raw => {
@@ -374,7 +426,9 @@ export function createSessionCandidates({ runtime, metadata }) {
 
       // 2. Season hint alignment when multi-season
       if (session.identity.kind === 'tv' && targetSeason > 0 && multiSeason) {
-        const sRank = item => item.seasonHint === targetSeason ? 2 : item.seasonHint === 0 ? 1 : 0;
+        const sRank = item => targetSeason === 1
+          ? item.seasonHint === 1 ? 3 : item.seasonHint === 0 ? 2 : 0
+          : item.seasonHint === targetSeason ? 2 : item.seasonHint === 0 ? 1 : 0;
         if (sRank(a) !== sRank(b)) return sRank(b) - sRank(a);
       }
 
@@ -396,6 +450,7 @@ export function createSessionCandidates({ runtime, metadata }) {
   return {
     addResults,
     ensureRecognized,
+    hasValidRecognitionCache,
     smartResultEligible,
     candidateAllowed,
     loadDetail,

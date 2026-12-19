@@ -158,7 +158,7 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         }
         catch (Exception error)
         {
-            string code = MusicErrors.ErrorCode(error) ?? "INVALID_RESPONSE";
+            string code = MusicErrors.ErrorCode(error) ?? (error is JsonException ? "INVALID_RESPONSE" : "TRANSPORT_ERROR");
             lock (gate)
             {
                 provider.Error = code;

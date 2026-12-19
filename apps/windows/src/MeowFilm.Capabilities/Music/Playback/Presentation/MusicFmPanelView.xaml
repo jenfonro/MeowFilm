@@ -3,6 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
+ MinWidth="340" MaxWidth="380"
  RequestedTheme="Dark">
  <UserControl.Resources>
   <ResourceDictionary>
@@ -47,7 +48,7 @@
     <Setter Property="HorizontalAlignment" Value="Stretch"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
-    <Setter Property="CornerRadius" Value="9"/>
+    <Setter Property="CornerRadius" Value="10"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="BorderBrush" Value="{ThemeResource Fm.Brush.BorderDefault}"/>
     <Setter Property="Foreground" Value="{ThemeResource Fm.Brush.FgNormal}"/>
@@ -58,7 +59,7 @@
    </Style>
   </ResourceDictionary>
  </UserControl.Resources>
- <Border x:Name="PanelBorder" Width="368" Padding="14" CornerRadius="14" BorderThickness="{ThemeResource Fm.PanelBorderThickness}" BorderBrush="{ThemeResource Fm.Brush.PanelBorder}" Translation="0,0,24" TabFocusNavigation="Cycle">
+ <Border x:Name="PanelBorder" Padding="20" CornerRadius="12" BorderThickness="{ThemeResource Fm.PanelBorderThickness}" BorderBrush="{ThemeResource Fm.Brush.PanelBorder}" Translation="0,0,24" TabFocusNavigation="Cycle">
   <Border.Shadow><ThemeShadow/></Border.Shadow>
   <Grid>
    <Grid.RowDefinitions>
@@ -66,24 +67,24 @@
     <RowDefinition Height="*"/>
    </Grid.RowDefinitions>
    <Grid Margin="0,0,0,12">
-    <TextBlock x:Name="FmTitle" Text="{x:Bind Queue.PlaybackFmTitle, Mode=OneWay}" FontSize="14" Foreground="{ThemeResource Fm.Brush.FgMuted}" VerticalAlignment="Center" TextAlignment="Center"/>
-    <Button x:Name="CloseFmButton" Style="{StaticResource MeowFilm.IconButton}" Width="28" Height="28" MinWidth="28" MinHeight="28" CornerRadius="6" Foreground="{ThemeResource Fm.Brush.FgNormal}" HorizontalAlignment="Right" Content="&#xE711;" Click="CloseFm_Click" AutomationProperties.Name="关闭频道选择"/>
+    <TextBlock x:Name="FmTitle" Text="{x:Bind Queue.PlaybackFmTitle, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.SectionTitle}" Foreground="{ThemeResource Fm.Brush.FgMuted}" VerticalAlignment="Center" TextAlignment="Center"/>
+    <Button x:Name="CloseFmButton" Style="{StaticResource MeowFilm.ModalCloseButton}" Foreground="{ThemeResource Fm.Brush.FgNormal}" HorizontalAlignment="Right" Click="CloseFm_Click" AutomationProperties.Name="关闭频道选择"/>
    </Grid>
-   <ScrollViewer x:Name="FmScroll" Grid.Row="1" Style="{StaticResource MeowFilm.OverlayScrollViewer}" MaxHeight="520">
+   <ScrollViewer x:Name="FmScroll" Grid.Row="1" Style="{StaticResource MeowFilm.OverlayScrollViewer}">
     <StackPanel>
      <ItemsControl x:Name="FmModeChoices" ItemsSource="{x:Bind ModeChoices}">
       <ItemsControl.ItemTemplate>
        <DataTemplate x:DataType="local:MusicFmChoiceItem">
         <ToggleButton Tag="{x:Bind}" IsChecked="{x:Bind IsSelected}" Style="{StaticResource Player.FmChoiceBase}"
-         MinHeight="64" Margin="0,0,0,10" Padding="12" FontSize="16"
+         MinHeight="46" Margin="0,0,0,10" Padding="12" FontSize="{StaticResource MeowFilm.Font.Size.Body}"
          AutomationProperties.Name="{x:Bind Name}" AutomationProperties.ItemStatus="{x:Bind ItemStatus}"
          Loaded="Choice_Loaded" Unloaded="Choice_Unloaded" Click="Choice_Click">
-         <TextBlock Text="{x:Bind Name}" FontSize="16" Foreground="{ThemeResource Fm.Brush.FgNormal}" TextAlignment="Center" TextWrapping="Wrap"/>
+         <TextBlock Text="{x:Bind Name}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" Foreground="{ThemeResource Fm.Brush.FgNormal}" TextAlignment="Center" TextWrapping="Wrap"/>
         </ToggleButton>
        </DataTemplate>
       </ItemsControl.ItemTemplate>
      </ItemsControl>
-     <TextBlock x:Name="FmSceneCaption" Text="场景模式" FontSize="13" Foreground="{ThemeResource Fm.Brush.FgMuted}" Margin="0,12,0,12"/>
+     <TextBlock x:Name="FmSceneCaption" Text="场景模式" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource Fm.Brush.FgMuted}" Margin="0,12,0,12"/>
      <Border x:Name="FmSceneSurface" CornerRadius="12" Padding="6" Background="{ThemeResource Fm.Brush.SceneSurface}">
       <ItemsControl x:Name="FmSceneChoices" ItemsSource="{x:Bind SceneChoices}">
        <ItemsControl.ItemsPanel>
@@ -94,12 +95,12 @@
        <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="local:MusicFmChoiceItem">
          <ToggleButton Tag="{x:Bind}" IsChecked="{x:Bind IsSelected}" Style="{StaticResource Player.FmSceneChoice}"
-          MinHeight="84" Margin="2" Padding="2,10,2,10" FontSize="12"
+          MinHeight="68" Margin="2" Padding="2,8,2,8" FontSize="{StaticResource MeowFilm.Font.Size.Caption}"
           AutomationProperties.Name="{x:Bind Name}" AutomationProperties.ItemStatus="{x:Bind ItemStatus}"
           Loaded="Choice_Loaded" Unloaded="Choice_Unloaded" Click="Choice_Click">
           <StackPanel Spacing="10">
-           <local:MusicPlaybackIcon Key="{x:Bind IconKey}" Width="25" Height="25" HorizontalAlignment="Center" Foreground="{ThemeResource Fm.Brush.FgNormal}"/>
-           <TextBlock Text="{x:Bind Name}" FontSize="12" Foreground="{ThemeResource Fm.Brush.FgNormal}" TextAlignment="Center" TextWrapping="Wrap"/>
+           <local:MusicPlaybackIcon Key="{x:Bind IconKey}" Width="22" Height="22" HorizontalAlignment="Center" Foreground="{ThemeResource Fm.Brush.FgNormal}"/>
+           <TextBlock Text="{x:Bind Name}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource Fm.Brush.FgNormal}" TextAlignment="Center" TextWrapping="Wrap"/>
           </StackPanel>
          </ToggleButton>
         </DataTemplate>

@@ -137,7 +137,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     'session.command': input => service.command(input),
     'session.snapshot': input => service.snapshot(input),
     'session.release': input => service.release(input),
-    'play.resolve': input => service.resolvePlay(input),
+    'play.resolve': (input, context) => service.resolvePlay(input, { signal: context?.signal }),
     'play.progress': input => service.reportProgress(input),
     'play.block': input => service.blockSource(input),
     'play.chapters': input => service.recognizeMediaChapters(input),
@@ -149,7 +149,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     'manual.update': input => service.updateManual(input),
     'rules.group.preview': input => rules.previewGroup(input),
     'rules.preview': input => rules.preview(input),
-    'search.open': input => search.open(input),
+    'search.open': (input, context) => search.open(input, { signal: context?.signal }),
     'search.snapshot': input => search.snapshot(input),
     'search.command': input => search.command(input),
     'search.release': input => search.release(input),
@@ -171,14 +171,14 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
         await moduleReady;
         if (closed) throw fail('CLOSED');
         if (context?.signal?.aborted) throw fail('CANCELLED');
-        if (!debug) return { ok: true, contract: spec.contract, value: await handler(input) };
+        if (!debug) return { ok: true, contract: spec.contract, value: await handler(input, context) };
         const startedAt = performance.now();
         const cat = operation.startsWith('search.') || operation === 'data.search' ? 'search'
           : operation.startsWith('data.') ? 'film-catalog' : 'film-playback';
         const sub = `film.${operation}`;
         debug.emit({ level: 'debug', cat, sub, event: 'film.call.start', data: { operation, input } });
         try {
-          const value = await handler(input);
+          const value = await handler(input, context);
           debug.emit({ level: 'debug', cat, sub, event: 'film.call.end', durationMs: performance.now() - startedAt, data: { operation, value } });
           return { ok: true, contract: spec.contract, value };
         } catch (error) {

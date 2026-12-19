@@ -34,7 +34,7 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
     [
         nameof(IsLoggedIn), nameof(ShowLogin), nameof(CanLogin), nameof(CanEditFeedback),
         nameof(CanEditSync), nameof(ShowActionDash), nameof(DisplayName), nameof(Membership),
-        nameof(Avatar), nameof(CanRefresh), nameof(CanLogout), nameof(RefreshText), nameof(DetailsStatus),
+        nameof(Avatar), nameof(CanRefresh), nameof(CanLogout), nameof(IsRefreshing), nameof(DetailsStatus),
         nameof(FeedbackEnabled), nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled)
     ];
     private static readonly string[] FeedbackProperties = [nameof(FeedbackEnabled), nameof(CanEditFeedback)];
@@ -57,7 +57,7 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
     public string Avatar => IsLoggedIn ? SafeAvatar(details.Avatar.Length > 0 ? details.Avatar : Account.Avatar) : "";
     public bool CanRefresh => IsLoggedIn && owner.CanEdit && !owner.AccountBusy && details.CanRefresh;
     public bool CanLogout => owner.CanEdit && owner.CanLogoutAccount(Account);
-    public string RefreshText => details.IsBusy ? "刷新中" : "刷新资料";
+    public bool IsRefreshing => details.IsBusy;
     public string DetailsStatus => details.Status;
     public bool FeedbackEnabled => feedback.Enabled;
     public bool FavoritesSyncEnabled => sync.Favorites;
@@ -101,7 +101,7 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
                 nameof(MusicAccountDetailsViewModel.MembershipSummary) => nameof(Membership),
                 nameof(MusicAccountDetailsViewModel.Avatar) => nameof(Avatar),
                 nameof(MusicAccountDetailsViewModel.CanRefresh) => nameof(CanRefresh),
-                nameof(MusicAccountDetailsViewModel.IsBusy) => nameof(RefreshText),
+                nameof(MusicAccountDetailsViewModel.IsBusy) => nameof(IsRefreshing),
                 nameof(MusicAccountDetailsViewModel.Status) => nameof(DetailsStatus),
                 _ => null
             };

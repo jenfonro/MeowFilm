@@ -117,7 +117,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
                 detail.Page = page; detail.More = MusicCatalogDto.Boolean(reply, "more", false); detail.Loaded = true;
                 detail.Continuation = MusicCatalogDto.Field(reply, "continuation") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } next ? next.Clone() : null;
                 if (MusicCatalogDto.Text(reply, "name") is { Length: > 0 } name) detail.Name = name;
-                if (MusicCatalogDto.Text(reply, "cover") is { Length: > 0 } cover) detail.Cover = cover;
+                if (string.IsNullOrEmpty(detail.Cover) && MusicCatalogDto.Text(reply, "cover") is { Length: > 0 } cover) detail.Cover = cover;
                 detail.Count = MusicCatalogDto.Number(reply, "total") ?? target.Count;
                 if (MusicCatalogDto.Text(reply, "description") is { Length: > 0 } description) detail.Subtitle = description;
                 if (IsActive && active == identity && ReferenceEquals(Current, detail)) Publish(detail);

@@ -35,7 +35,10 @@ public sealed class MusicSearchController : MusicContentController
     public bool IsSearchPlaylists => ActiveTab == "playlists";
     public bool SearchSongsLoading => (loadingKinds > 0 && IsActive && ActiveTab is "overview" or "songs") || starts.ContainsKey(ActiveQuery + "\0songs\0" + signature) || snapshots.GetValueOrDefault("songs") is { Loading: true, Cancelled: false };
     public bool SearchPlaylistsLoading => (loadingKinds > 0 && IsActive && ActiveTab is "overview" or "playlists") || starts.ContainsKey(ActiveQuery + "\0playlists\0" + signature) || snapshots.GetValueOrDefault("playlists") is { Loading: true, Cancelled: false };
-    public bool ShowSearchLoading => IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count == 0;
+    public bool ShowSearchLoading => IsActive && (
+        IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count == 0 ||
+        IsSearchPlaylists && SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) == 0 ||
+        IsSearchOverview && (SearchSongsLoading || SearchPlaylistsLoading) && OverviewSections.All(section => section.Items.Count == 0));
     public bool ShowSearchLoadingMore => IsActive && ((IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count > 0) ||
         (IsSearchPlaylists && SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) > 0));
     public bool ShowSearchEmpty => IsActive && ((IsSearchSongs && !SearchSongsLoading && SearchSongsSource.Count == 0) ||

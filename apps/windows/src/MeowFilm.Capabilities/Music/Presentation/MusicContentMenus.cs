@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
@@ -13,7 +12,6 @@ internal static class MusicContentMenus
         menu.XamlRoot = host.XamlRoot;
         menu.MenuFlyoutPresenterStyle = (Style)DesktopVisual.Resource(host, "MeowFilm.ContextMenu");
         var itemStyle = (Style)DesktopVisual.Resource(host, "MeowFilm.MenuItem");
-        var text = (Brush)DesktopVisual.Resource(host, "MeowFilm.Brush.Text");
         var font = DesktopTypography.AutoFontFamily;
         foreach (var item in menu.Items) Apply(item);
         void Apply(MenuFlyoutItemBase item)
@@ -21,7 +19,6 @@ internal static class MusicContentMenus
             if (item is MenuFlyoutItem action) action.Style = itemStyle;
             item.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
             item.FontFamily = font;
-            item.Foreground = text;
             if (item is MenuFlyoutSubItem submenu)
                 foreach (var child in submenu.Items) Apply(child);
         }

@@ -8,8 +8,21 @@ namespace MeowFilm.Capabilities;
 public partial class CatalogShelf : UserControl
 {
     private object? boundContext;
+    private CatalogCardMetrics cardMetrics = CatalogCardMetrics.Default;
     public CatalogHomeSection? Section => DataContext as CatalogHomeSection;
     internal Shelf ShelfControl => Cards;
+    public CatalogCardMetrics CardMetrics
+    {
+        get => cardMetrics;
+        set
+        {
+            cardMetrics = value;
+            Cards.MinimumCardWidth = value.MinimumCardWidth;
+            Cards.MaximumCardWidth = value.MaximumCardWidth;
+            Cards.CardGap = value.CardGap;
+            InvalidateMeasure();
+        }
+    }
 
     public event EventHandler<CatalogCardActivatedEventArgs>? ItemActivated;
     public event EventHandler? RetryRequested;
@@ -17,6 +30,9 @@ public partial class CatalogShelf : UserControl
     public CatalogShelf()
     {
         InitializeComponent();
+        Cards.MinimumCardWidth = cardMetrics.MinimumCardWidth;
+        Cards.MaximumCardWidth = cardMetrics.MaximumCardWidth;
+        Cards.CardGap = cardMetrics.CardGap;
         DataContextChanged += (_, _) => SyncBindings();
         Loaded += (_, _) => SyncBindings();
         Cards.SetArtworkItemKeySelector(item => ((ICatalogCardDisplay)item).Id);
@@ -31,7 +47,7 @@ public partial class CatalogShelf : UserControl
         double Round(double value) => UseLayoutRounding ? Math.Floor(value * scale + 0.5) / scale : value;
         var (target, gap) = Cards.LayoutMetrics();
         var (_, pitch) = Shelf.MeasureCards(Math.Max(0, availableSize.Width - Cards.Margin.Left - Cards.Margin.Right), target, gap);
-        double cardWidth = Round(Math.Clamp(Round(Math.Max(1, pitch)) - Round(gap), 0, 176));
+        double cardWidth = Round(Math.Clamp(Round(Math.Max(1, pitch)) - Round(gap), 0, cardMetrics.MaximumCardWidth));
         return new(measured.Width, Math.Max(measured.Height,
             FilmCard.MeasureHeight(cardWidth, includeSubtitle: false, scale, UseLayoutRounding)));
     }

@@ -14,13 +14,20 @@ public sealed class FilmPlaybackException(string code) : Exception(code)
 }
 internal static class FilmPlaybackError
 {
-    internal static string Message(Exception error, string failure) => Message(error switch
+    internal static string Code(Exception error) => error switch
     {
         FilmPlaybackException film => film.Code,
         BridgeException bridge => bridge.Code,
         PlaybackException media => media.Code,
+        OperationCanceledException => "CANCELLED",
         _ => ""
-    }, failure);
+    };
+
+    internal static bool IsCancelled(string? code) => code is "CANCELLED" or "MEDIA_CANCELLED";
+
+    internal static bool IsCancelled(Exception error) => IsCancelled(Code(error));
+
+    internal static string Message(Exception error, string failure) => Message(Code(error), failure);
 
     internal static string Message(string code, string failure) => code switch
     {
@@ -337,7 +344,8 @@ internal static class FilmJson
     }
 }
 
-public sealed record FilmSelection(string Id, string Label, string Kind = "", int? Season = null, string? Provider = null);
+public sealed record FilmSelection(string Id, string Label, string Kind = "", int? Season = null, string? Provider = null,
+    string TriggerLabel = "");
 
 internal sealed record FilmWorkSnapshot(
     string TargetId,
@@ -604,8 +612,13 @@ internal sealed record FilmSourceMenuSnapshot(string? SelectedId, string Placeho
         FilmJson.Text(value, "selectedId") is { Length: > 0 } id ? id : null,
         FilmJson.Text(value, "placeholder") is { Length: > 0 } placeholder ? placeholder : "选择站点源",
         FilmJson.Bool(value, "disabled"), FilmJson.Bool(value, "canLoadMore"), FilmJson.Bool(value, "loadingMore"),
-        FilmJson.Array(value, "options").Select(option => new FilmSelection(FilmJson.RequiredText(option, "id"),
-            FilmJson.Text(option, "label"), Kind: FilmJson.Text(option, "kind"))).ToArray());
+        FilmJson.Array(value, "options").Select(option =>
+        {
+            string label = FilmJson.Text(option, "label");
+            string trigger = FilmJson.Text(option, "triggerLabel");
+            return new FilmSelection(FilmJson.RequiredText(option, "id"), label,
+                Kind: FilmJson.Text(option, "kind"), TriggerLabel: trigger.Length > 0 ? trigger : label);
+        }).ToArray());
     internal bool SameContent(FilmSourceMenuSnapshot other) =>
         (SelectedId, Placeholder, Disabled, CanLoadMore, LoadingMore) ==
         (other.SelectedId, other.Placeholder, other.Disabled, other.CanLoadMore, other.LoadingMore) && Options.SequenceEqual(other.Options);
@@ -615,8 +628,14 @@ internal sealed record FilmLineMenuSnapshot(bool Visible, string? SelectedId, IR
 {
     internal static FilmLineMenuSnapshot Read(JsonElement value) => new(FilmJson.Bool(value, "visible"),
         FilmJson.Text(value, "selectedId") is { Length: > 0 } id ? id : null,
-        FilmJson.Array(value, "options").Select(option => new FilmSelection(FilmJson.RequiredText(option, "id"), FilmJson.Text(option, "label"),
-            Provider: FilmJson.Text(option, "provider") is { Length: > 0 } provider ? provider : null)).ToArray());
+        FilmJson.Array(value, "options").Select(option =>
+        {
+            string label = FilmJson.Text(option, "label");
+            string trigger = FilmJson.Text(option, "triggerLabel");
+            return new FilmSelection(FilmJson.RequiredText(option, "id"), label,
+                Provider: FilmJson.Text(option, "provider") is { Length: > 0 } provider ? provider : null,
+                TriggerLabel: trigger.Length > 0 ? trigger : label);
+        }).ToArray());
     internal bool SameContent(FilmLineMenuSnapshot other) => Visible == other.Visible && SelectedId == other.SelectedId && Options.SequenceEqual(other.Options);
 }
 
@@ -633,7 +652,9 @@ internal sealed record FilmDirectorySnapshot(string Mode, bool Loading, bool Ref
         {
             int number = FilmJson.Integer(season, "season") ?? 1;
             string label = FilmJson.Text(season, "label") is { Length: > 0 } text ? text : $"第{number}季";
-            return new FilmSelection($"season:{number}", label, Kind: "season", Season: number);
+            string trigger = FilmJson.Text(season, "triggerLabel");
+            return new FilmSelection($"season:{number}", label, Kind: "season", Season: number,
+                TriggerLabel: trigger.Length > 0 ? trigger : label);
         }).ToArray(), FilmJson.Copy(FilmJson.Member(value, "items")), FilmJson.Copy(FilmJson.Member(value, "rawItems")));
     internal bool SameContent(FilmDirectorySnapshot other) =>
         (Mode, Loading, Refreshing, Error, SelectedSeason, CanLoadMore, LoadingMore, PreviewEpisodes, CanTogglePreview) ==
@@ -697,7 +718,7 @@ public sealed record FilmCandidateItem(string Id, string Name, string Path, stri
         string quality = FilmJson.Text(row, "quality");
         string sourceLabel = FilmJson.Text(row, "sourceLabel");
         string displayLabel = quality.Length > 0 && sourceLabel.Length > 0
-            ? $"{quality} · {sourceLabel}"
+            ? $"{quality} - {sourceLabel}"
             : quality.Length > 0 ? quality : sourceLabel.Length > 0 ? sourceLabel : "未知画质";
         return new(id, name, FilmJson.Text(row, "path"), quality, sourceLabel, poster, overview)
         {

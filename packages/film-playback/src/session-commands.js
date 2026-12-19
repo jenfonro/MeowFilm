@@ -1,6 +1,9 @@
 import { recognizeChapters } from './chapters.js';
+import { mapWithConcurrency } from './concurrency.js';
 import { codeOf, fail, isIdentifier, object, playbackTime, requireValue, text } from './identity.js';
 import { cancelled } from './session-helpers.js';
+
+const SEARCH_MORE_CONCURRENCY = 5;
 
 export function createSessionCommands({ runtime, metadata, candidates, browsing, selection, lifecycle, snapshot }) {
   const { library } = runtime;
@@ -55,10 +58,12 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
           await session.entry.initialization;
           const token = {};
           session.candidates.activeSearch = token;
-          for (const source of session.candidates.sources.filter(value => value.enabled !== false && value.searchable !== false)) {
-            if (!runtime.isActive(session, 'search', token)) break;
+          const sources = session.candidates.sources
+            .filter(value => value.enabled !== false && value.searchable !== false);
+          await mapWithConcurrency(sources, SEARCH_MORE_CONCURRENCY, async source => {
+            if (!runtime.isActive(session, 'search', token)) return;
             await candidates.searchPage(session, source, token);
-          }
+          }, { shouldContinue: () => runtime.isActive(session, 'search', token) });
           if (runtime.isActive(session, 'search', token) && session.metadata.sources.length === 0 &&
               !session.browsing.userBrowsedSource && browsing.hasSmartList(session) && session.browsing.sourceId !== 'smart') {
             await browsing.selectSource(session, 'smart');

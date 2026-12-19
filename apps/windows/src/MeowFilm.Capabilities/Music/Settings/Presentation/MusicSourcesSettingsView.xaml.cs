@@ -12,6 +12,7 @@ public sealed partial class MusicSourcesSettingsView : UserControl
     private bool narrow;
     private readonly HashSet<Grid> rowGrids = [];
     private MusicSourceRow? editing;
+    private bool savingNetwork, savingEdit;
     public MusicSourcesSettingsController Settings { get; private set; } = null!;
     public MusicSourcesSettingsView()
     {
@@ -39,7 +40,7 @@ public sealed partial class MusicSourcesSettingsView : UserControl
             new("启用", narrow ? new(56) : new(64)),
             new("名称", star, 120, Alignment: HorizontalAlignment.Left),
             new("类型", new(64)),
-            new("状态", new(84)),
+            new("状态", new(100)),
             new("平台", compact ? new(0) : new(304)),
             new("操作", new(208))
         ];
@@ -99,7 +100,16 @@ public sealed partial class MusicSourcesSettingsView : UserControl
     private async void ImportNetwork_Click(object sender, RoutedEventArgs e) { NetworkName.Text = NetworkAddress.Text = ""; await DesktopModalHost.ShowSurfaceAsync(this, NetworkPopupSurface, onOpened: () => NetworkName.Focus(FocusState.Programmatic)); }
     private void NetworkCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, NetworkPopupSurface);
     private async void Download_Click(object sender, RoutedEventArgs e)
-    { if (await RunAsync("music.sources", () => Settings.AddNetworkAsync(NetworkName.Text, NetworkAddress.Text))) DesktopModalHost.CloseFor(this, NetworkPopupSurface); }
+    {
+        if (savingNetwork) return;
+        savingNetwork = true; DesktopButton.SetIsBusy(NetworkAddButton, true);
+        try
+        {
+            if (await RunAsync("music.sources", () => Settings.AddNetworkAsync(NetworkName.Text, NetworkAddress.Text)))
+                DesktopModalHost.CloseFor(this, NetworkPopupSurface);
+        }
+        finally { savingNetwork = false; DesktopButton.SetIsBusy(NetworkAddButton, false); }
+    }
     private async void Edit_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: MusicSourceRow row }) return;
@@ -109,7 +119,17 @@ public sealed partial class MusicSourcesSettingsView : UserControl
     }
     private void EditName_TextChanged(object sender, TextChangedEventArgs e) => EditSave.IsEnabled = EditName.Text.Trim().Length > 0;
     private async void EditSave_Click(object sender, RoutedEventArgs e)
-    { var row = editing; DesktopModalHost.CloseFor(this, EditPopupSurface); if (row is not null) await RunAsync("music.sources", () => Settings.EditAsync(row, EditName.Text, EditAddress.Text)); }
+    {
+        if (savingEdit) return;
+        var row = editing;
+        savingEdit = true; DesktopButton.SetIsBusy(EditSave, true);
+        try
+        {
+            if (row is not null && await RunAsync("music.sources", () => Settings.EditAsync(row, EditName.Text, EditAddress.Text)))
+                DesktopModalHost.CloseFor(this, EditPopupSurface);
+        }
+        finally { savingEdit = false; DesktopButton.SetIsBusy(EditSave, false); }
+    }
     private async void EditRollback_Click(object sender, RoutedEventArgs e)
     { var row = editing; DesktopModalHost.CloseFor(this, EditPopupSurface); if (row is not null) await RunAsync("music.sources", () => Settings.RollbackAsync(row)); }
     private void EditCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, EditPopupSurface);

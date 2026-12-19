@@ -315,11 +315,16 @@ public partial class GeneralSettingsView : UserControl
                 return true;
             }
         };
-        if (await DesktopModalHost.ShowDialogAsync(this, request) == DesktopDialogResult.Primary)
+        DesktopButton.SetIsBusy(ClearImageCacheButton, true);
+        try
         {
-            NoticeOutlet.Clear(windowRoot, cachePreferences);
-            NoticeOutlet.Post(this, "已清空图片缓存");
+            if (await DesktopModalHost.ShowDialogAsync(this, request) == DesktopDialogResult.Primary)
+            {
+                NoticeOutlet.Clear(windowRoot, cachePreferences);
+                NoticeOutlet.Post(this, "已清空图片缓存");
+            }
         }
+        finally { DesktopButton.SetIsBusy(ClearImageCacheButton, false); }
     }
     private void SetDataTransferEnabled(bool enabled)
     {
@@ -330,8 +335,8 @@ public partial class GeneralSettingsView : UserControl
     private void ImportSettings_Click(object sender, RoutedEventArgs e)
     {
         if (dataManagement is null || dataManagement.IsBusy) return;
-        SetDataTransferEnabled(false);
-        _ = RunDataTransferAsync(
+        BeginDataTransfer(ImportSettingsButton);
+        _ = RunDataTransferAsync(ImportSettingsButton,
             async () =>
             {
                 bool completed = await dataManagement.ImportAsync(this);
@@ -348,8 +353,8 @@ public partial class GeneralSettingsView : UserControl
     private void ExportSettings_Click(object sender, RoutedEventArgs e)
     {
         if (dataManagement is null || dataManagement.IsBusy) return;
-        SetDataTransferEnabled(false);
-        _ = RunDataTransferAsync(
+        BeginDataTransfer(ExportSettingsButton);
+        _ = RunDataTransferAsync(ExportSettingsButton,
             async () =>
             {
                 bool completed = await dataManagement.ExportAsync(this);
@@ -358,7 +363,13 @@ public partial class GeneralSettingsView : UserControl
             },
             "导出失败，请检查目标路径权限后重试");
     }
-    private async Task RunDataTransferAsync(Func<Task> action, string errorMessage)
+    private void BeginDataTransfer(Button trigger)
+    {
+        SetDataTransferEnabled(false);
+        trigger.IsEnabled = true;
+        DesktopButton.SetIsBusy(trigger, true);
+    }
+    private async Task RunDataTransferAsync(Button trigger, Func<Task> action, string errorMessage)
     {
         try { await action(); }
         catch (OperationCanceledException) { }
@@ -372,6 +383,7 @@ public partial class GeneralSettingsView : UserControl
         }
         finally
         {
+            DesktopButton.SetIsBusy(trigger, false);
             SetDataTransferEnabled(true);
         }
     }

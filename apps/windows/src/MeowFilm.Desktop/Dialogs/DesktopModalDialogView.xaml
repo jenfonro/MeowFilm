@@ -17,7 +17,6 @@
    <ScrollViewer x:Name="BodyScroller" Grid.Row="1" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Visibility="Collapsed"/>
    <TextBlock x:Name="ErrorSlot" Grid.Row="2" Style="{StaticResource MeowFilm.ErrorText}" Margin="0,14,0,0" Visibility="Collapsed" TextWrapping="Wrap"/>
    <StackPanel x:Name="ActionsRow" Margin="0,14,0,0" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-    <ProgressRing x:Name="SubmitRing" Style="{StaticResource MeowFilm.LoadingRing}" Width="16" Height="16" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,4,0"/>
     <Button x:Name="CloseButton" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72" Visibility="Collapsed" Click="OnCloseClick"/>
     <Button x:Name="SecondaryButton" Style="{StaticResource MeowFilm.Button}" MinWidth="72" Visibility="Collapsed" Click="OnSecondaryClick"/>
     <Button x:Name="PrimaryButton" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="72" Visibility="Collapsed" Click="OnPrimaryClick"/>

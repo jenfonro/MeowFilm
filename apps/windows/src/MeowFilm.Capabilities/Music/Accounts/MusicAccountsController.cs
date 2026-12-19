@@ -80,10 +80,13 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     internal bool CanEditFeedback => feedback is not null && !disposed;
     public MusicPlatformAccount? SelectedAccount { get => selectedAccount; set { selectedAccount = value; AccountBindings(); } }
     public string AccountStatus => accountStatus;
-    private bool accountMutationBusy;
+    private bool accountMutationBusy, sendingAccountSms, loggingInAccountSms;
     public bool AccountBusy => accountMutationBusy;
+    public bool IsSendingAccountSms => sendingAccountSms;
+    public bool IsLoggingInAccountSms => loggingInAccountSms;
     public bool CanManageAccount => !disposed && selectedAccount is not null && !accountTransferBusy && !accountMutationBusy;
     public WriteableBitmap? AccountQrImage => accountQrImage;
+    public bool IsAccountQrLoading => qrLoading;
     public bool HasAccountQr => accountQrImage is not null;
     public bool CanSaveAccountQr => HasAccountQr && CanBeginAccountQr;
     public bool CanBeginAccountQr => CanManageAccount && !qrLoading;
@@ -220,11 +223,52 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
             accountStatus = "";
             await CancelQrCoreAsync();
             if (SelectedAccount is not { } selected || disposed) return;
-            var cancellation = new CancellationTokenSource();
-            qrCancellation = cancellation; qrPlatform = selected.Platform;
-            qrWork = RunQrAsync(selected.Platform, cancellation);
+            StartQrPolling(selected.Platform);
         }
         finally { qrTransitions.Release(); }
+    }
+
+    /// <summary>Switching back to the QR tab resumes an unexpired challenge instead of requesting a new code.</summary>
+    public async Task ResumeAccountQrAsync()
+    {
+        if (!CanBeginAccountQr) return;
+        await qrTransitions.WaitAsync();
+        try
+        {
+            LeaveAccountSms();
+            if (SelectedAccount is not { } selected || disposed) return;
+            if (qrChallenge is not null && qrPlatform == selected.Platform)
+            {
+                if (!qrWork.IsCompleted) await qrWork;
+                if (qrChallenge is { } challenge && qrPlatform == selected.Platform &&
+                    challenge.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                {
+                    accountStatus = "等待扫码";
+                    StartQrPolling(selected.Platform);
+                    AccountBindings();
+                    return;
+                }
+            }
+            await CancelQrCoreAsync();
+            accountStatus = "";
+            StartQrPolling(selected.Platform);
+        }
+        finally { qrTransitions.Release(); }
+    }
+
+    /// <summary>Tab switch pauses polling only; the unexpired challenge and QR image are preserved.</summary>
+    internal void PauseAccountQr()
+    {
+        var cancellation = qrCancellation;
+        qrCancellation = null;
+        cancellation?.Cancel();
+    }
+
+    private void StartQrPolling(string platform)
+    {
+        var cancellation = new CancellationTokenSource();
+        qrCancellation = cancellation; qrPlatform = platform;
+        qrWork = RunQrAsync(platform, cancellation);
     }
 
     public async Task SaveAccountQrAsync()
@@ -252,14 +296,18 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         var token = cancellation.Token;
         try
         {
-            qrLoading = true;
-            AccountBindings();
-            var challenge = await accounts.BeginQrAsync(platform, token);
-            token.ThrowIfCancellationRequested();
-            qrChallenge = challenge;
-            accountQrImage = challenge.DisplayKind == "png" ? MusicAccountQrImage.DecodePng(challenge.ImageBase64!) : MusicAccountQrImage.Create(challenge.Url!);
-            qrLoading = false;
-            accountStatus = "等待扫码"; AccountBindings();
+            var challenge = qrChallenge;
+            if (challenge is null)
+            {
+                qrLoading = true;
+                AccountBindings();
+                challenge = await accounts.BeginQrAsync(platform, token);
+                token.ThrowIfCancellationRequested();
+                qrChallenge = challenge;
+                accountQrImage = challenge.DisplayKind == "png" ? MusicAccountQrImage.DecodePng(challenge.ImageBase64!) : MusicAccountQrImage.Create(challenge.Url!);
+                qrLoading = false;
+                accountStatus = "等待扫码"; AccountBindings();
+            }
             while (!token.IsCancellationRequested)
             {
                 long remainingToExpiresAtMs = challenge.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -289,15 +337,15 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     private async Task CancelQrCoreAsync()
     {
         var cancellation = qrCancellation;
-        if (cancellation is null) return;
-        cancellation.Cancel();
+        if (cancellation is null && qrPlatform is null && qrChallenge is null) return;
+        cancellation?.Cancel();
         var active = qrWork;
         var cancel = qrPlatform is { } platform ? accounts.CancelAccountAsync(platform) : Task.CompletedTask;
         try { await Task.WhenAll(active, cancel); }
         finally
         {
             if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; qrChallenge = null; accountQrImage = null; }
-            cancellation.Dispose(); AccountBindings();
+            cancellation?.Dispose(); AccountBindings();
         }
     }
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());

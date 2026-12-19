@@ -54,6 +54,13 @@ public sealed class NativeHttpMediaOptions
         () => BuildClient(TimeSpan.FromSeconds(15)),
         LazyThreadSafetyMode.ExecutionAndPublication);
 
+    private static readonly Lazy<HttpClient> SharedProbeClient = new(
+        () => BuildClient(TimeSpan.FromSeconds(5)),
+        LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>Shared short connect-timeout client for bounded range probes.</summary>
+    internal static HttpClient ProbeClient => SharedProbeClient.Value;
+
     internal (HttpClient Client, bool OwnsClient) AcquireClient() =>
         RequestTimeout == TimeSpan.FromSeconds(15)
             ? (SharedDefaultClient.Value, false)

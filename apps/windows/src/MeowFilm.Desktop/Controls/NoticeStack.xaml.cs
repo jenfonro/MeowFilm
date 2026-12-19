@@ -14,15 +14,11 @@ internal sealed class NoticeEntry(
     object source,
     string message,
     bool persistent,
-    string level,
-    string? actionText = null,
-    Action? action = null) : INotifyPropertyChanged
+    string level) : INotifyPropertyChanged
 {
     private string message = message;
     private string level = level;
     private bool persistent = persistent;
-    private string? actionText = actionText;
-    private Action? action = action;
 
     public string Id { get; } = Guid.NewGuid().ToString("N");
     public object Source { get; } = source;
@@ -67,26 +63,13 @@ internal sealed class NoticeEntry(
         }
     }
 
-    public string ActionText => actionText ?? "";
     public void RefreshCardLevel()
     {
         if (Card is not { } card) return;
         card.Background = (Brush)DesktopVisual.Resource(card, Level == "error" ? "MeowFilm.Brush.ErrorSurface" : "MeowFilm.Brush.FloatingSurface");
         card.BorderBrush = (Brush)DesktopVisual.Resource(card, Level == "error" ? "MeowFilm.Brush.Error" : "MeowFilm.Brush.Border");
     }
-    public Action? Action => action;
     public Visibility DismissVisibility => Visibility.Visible;
-    public Visibility ActionVisibility => action is not null && !string.IsNullOrWhiteSpace(actionText) ? Visibility.Visible : Visibility.Collapsed;
-
-    public void UpdateAction(string? nextActionText, Action? nextAction)
-    {
-        bool changed = actionText != nextActionText || !Equals(action, nextAction);
-        if (!changed) return;
-        actionText = nextActionText;
-        action = nextAction;
-        PropertyChanged?.Invoke(this, new(nameof(ActionText)));
-        PropertyChanged?.Invoke(this, new(nameof(ActionVisibility)));
-    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 }
@@ -114,9 +97,7 @@ public sealed partial class NoticeStack : UserControl
         object source,
         string message,
         bool persistent = false,
-        string? level = null,
-        string? actionText = null,
-        Action? action = null)
+        string? level = null)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
         string resolvedLevel = string.IsNullOrWhiteSpace(level) ? (persistent ? "error" : "info") : level;
@@ -126,7 +107,6 @@ public sealed partial class NoticeStack : UserControl
             existing.Message = message;
             existing.Level = resolvedLevel;
             existing.Persistent = persistent;
-            existing.UpdateAction(actionText, action);
             existing.ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(8);
             SyncTimer();
             RaiseLiveRegion(existing.MessageElement);
@@ -142,7 +122,7 @@ public sealed partial class NoticeStack : UserControl
                 RemoveCore(items.First(item => !item.Persistent));
         }
 
-        var entry = new NoticeEntry(source, message, persistent, resolvedLevel, actionText, action);
+        var entry = new NoticeEntry(source, message, persistent, resolvedLevel);
         items.Add(entry);
         SyncTimer();
         NoticesChanged?.Invoke(this, EventArgs.Empty);
@@ -229,16 +209,6 @@ public sealed partial class NoticeStack : UserControl
     private void OnCardPointerExited(object sender, PointerRoutedEventArgs e)
     {
         if (sender is Border { DataContext: NoticeEntry entry }) entry.Hovered = false;
-    }
-
-    private void OnActionClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: NoticeEntry entry })
-        {
-            var action = entry.Action;
-            Remove(entry);
-            action?.Invoke();
-        }
     }
 
     private void OnDismissClick(object sender, RoutedEventArgs e)

@@ -36,11 +36,18 @@ public sealed class ArtworkItemsScope
         view.GetValue(ItemResourcesSelectorProperty) as Func<object, IEnumerable<ArtworkItemResource>>;
 
     private readonly ListViewBase list;
-    private readonly Dictionary<ItemIdentity, (INotifyPropertyChanged Item, PropertyChangedEventHandler Handler)> observed = [];
+    private readonly Dictionary<ItemIdentity, Observation> observed = [];
     private readonly Dictionary<DependencyObject, Dictionary<ArtworkImage, Binding>> bindings = [];
     private INotifyCollectionChanged? sourceNotifications;
     private readonly long sourceCallback;
     private bool retired;
+
+    private sealed class Observation(INotifyPropertyChanged item, ArtworkItemResource[] resources)
+    {
+        public INotifyPropertyChanged Item { get; } = item;
+        public ArtworkItemResource[] Resources { get; set; } = resources;
+        public PropertyChangedEventHandler Handler { get; set; } = null!;
+    }
 
     internal readonly struct ItemIdentity(object value, bool stable) : IEquatable<ItemIdentity>
     {
@@ -133,9 +140,13 @@ public sealed class ArtworkItemsScope
         if (observed.TryGetValue(key, out var prior) && ReferenceEquals(prior.Item, item)) return;
         StopObserving(key);
         if (item is not INotifyPropertyChanged notification) return;
-        PropertyChangedEventHandler changed = (sender, _) =>
+        var observation = new Observation(notification, ResolveResources(item));
+        observation.Handler = (sender, _) =>
         {
             if (!observed.TryGetValue(key, out var current) || !ReferenceEquals(current.Item, sender)) return;
+            var resources = ResolveResources(item);
+            if (current.Resources.SequenceEqual(resources)) return;
+            current.Resources = resources;
             foreach (var images in bindings.Values)
             {
                 foreach (var (image, binding) in images)
@@ -145,9 +156,12 @@ public sealed class ArtworkItemsScope
                 }
             }
         };
-        notification.PropertyChanged += changed;
-        observed.Add(key, (notification, changed));
+        notification.PropertyChanged += observation.Handler;
+        observed.Add(key, observation);
     }
+
+    private ArtworkItemResource[] ResolveResources(object item) =>
+        GetItemResourcesSelector(list) is { } selector ? selector(item).ToArray() : [];
 
     private void StopObserving(ItemIdentity key)
     {

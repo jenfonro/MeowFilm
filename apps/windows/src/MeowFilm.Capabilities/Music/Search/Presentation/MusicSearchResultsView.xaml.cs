@@ -55,7 +55,10 @@ public partial class MusicSearchResultsView : UserControl
     }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) RefreshSongRows();
+        if (string.IsNullOrEmpty(args.PropertyName) ||
+            args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey) or
+                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy))
+            RefreshSongRows();
     }
     private void Refresh()
     {
@@ -74,7 +77,7 @@ public partial class MusicSearchResultsView : UserControl
             lastTab = Search.ActiveTab;
             lastQuery = Search.ActiveQuery;
         }
-        OverviewScroll.Visibility = Search.IsSearchOverview ? Visibility.Visible : Visibility.Collapsed;
+        OverviewScroll.Visibility = Search.IsSearchOverview && !Search.ShowSearchLoading ? Visibility.Visible : Visibility.Collapsed;
         SongsPage.Visibility = Search.IsSearchSongs ? Visibility.Visible : Visibility.Collapsed;
         PlaylistsList.Visibility = Search.IsSearchPlaylists ? Visibility.Visible : Visibility.Collapsed;
         RefreshPlaylists();
@@ -95,7 +98,13 @@ public partial class MusicSearchResultsView : UserControl
     private async void Run(Func<Task> action)
     { try { await action(); } catch (Exception error) { Search.ReportUiError(error); } }
     private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
-    { if (args.OriginalSource is DependencyObject d) { while (d is not null && d is not ButtonBase) d = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(d); if (d is ButtonBase) return; } if (sender is FrameworkElement { DataContext: SongRow song }) { Search.SearchSelectedSong = song; args.Handled = true; Run(() => Search.PlaySongAsync(song)); } }
+    {
+        if (args.OriginalSource is DependencyObject d) { while (d is not null && d is not ButtonBase) d = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(d); if (d is ButtonBase) return; }
+        if (sender is not FrameworkElement { DataContext: SongRow song }) return;
+        Search.SearchSelectedSong = song; args.Handled = true;
+        if (!string.IsNullOrEmpty(song.Id) && playback.CurrentSongId == song.Id) Run(playback.TogglePlaybackAsync);
+        else Run(() => Search.PlaySongAsync(song));
+    }
     private void SongRow_PointerEntered(object sender, PointerRoutedEventArgs args)
     { if (sender is FrameworkElement row) { hoveredSongRow = row; RefreshSongRows(); } }
     private void SongRow_PointerExited(object sender, PointerRoutedEventArgs args)
@@ -114,12 +123,19 @@ public partial class MusicSearchResultsView : UserControl
             if (SongsList.ContainerFromIndex(index) is ListViewItem item && item.ContentTemplateRoot is FrameworkElement root)
             {
                 var song = item.Content as SongRow;
-                bool playing = song is not null && !string.IsNullOrEmpty(song.Id) && playback.CurrentSongId == song.Id;
+                bool current = song is not null && !string.IsNullOrEmpty(song.Id) && playback.CurrentSongId == song.Id;
+                bool playing = current && playback.IsPlaying;
                 bool hovered = ReferenceEquals(hoveredSongRow, root);
                 if (root is Grid row)
                     row.Background = hovered ? (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.ItemHover") : DesktopVisual.TransparentBrush;
-                if (root.FindName("SongTitle") is TextBlock title) title.Foreground = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, playing ? "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text");
-                AutomationProperties.SetItemStatus(item, playing ? "正在播放" : "");
+                if (root.FindName("SongTitle") is TextBlock title) title.Foreground = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, current ? "MeowFilm.Brush.Accent" : "MeowFilm.Brush.Text");
+                if (root.FindName("SongBars") is MusicEqualizerBars bars)
+                {
+                    bars.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
+                    bars.BarBrush = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Accent");
+                    bars.IsPlaying = playing;
+                }
+                AutomationProperties.SetItemStatus(item, current ? playing ? "正在播放" : "已暂停" : "");
                 bool visible = hovered || root.FocusState == FocusState.Keyboard;
                 if (root.FindName("SongActions") is StackPanel actions) { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }
                 if (visible && song is not null && root.FindName("SongFavoriteButton") is FavoriteButton fav) _ = UpdateFavoriteAsync(item, song, fav);

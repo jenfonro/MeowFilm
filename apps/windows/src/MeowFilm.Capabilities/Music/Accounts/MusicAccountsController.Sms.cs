@@ -15,11 +15,10 @@ public sealed partial class MusicAccountsController
 
     internal async Task BeginAccountSmsAsync()
     {
-        qrCancellation?.Cancel();
         await qrTransitions.WaitAsync();
         try
         {
-            await CancelQrCoreAsync();
+            PauseAccountQr();
             accountStatus = "";
             HasAccountSms = true;
             StartSmsTimer();
@@ -62,8 +61,8 @@ public sealed partial class MusicAccountsController
 
     public async Task SendAccountSmsAsync(string phone, string countryCode = "86")
     {
-        if (!CanSendAccountSms) return;
-        accountMutationBusy = true; AccountBindings();
+        if (!CanSendAccountSms || sendingAccountSms) return;
+        sendingAccountSms = true; AccountBindings();
         try
         {
             var reply = await accounts.SendSmsAsync("wy", phone, countryCode);
@@ -72,13 +71,13 @@ public sealed partial class MusicAccountsController
             StartSmsTimer();
             accountStatus = "验证码已发送";
         }
-        finally { accountMutationBusy = false; AccountBindings(); }
+        finally { sendingAccountSms = false; AccountBindings(); }
     }
 
     public async Task LoginAccountSmsAsync(string phone, string countryCode, string captcha)
     {
-        if (!CanLoginAccountSms) return;
-        accountMutationBusy = true; AccountBindings();
+        if (!CanLoginAccountSms || loggingInAccountSms) return;
+        loggingInAccountSms = true; AccountBindings();
         try
         {
             await accounts.LoginSmsAsync("wy", phone, countryCode, captcha);
@@ -87,6 +86,6 @@ public sealed partial class MusicAccountsController
             accountStatus = "登录成功";
             LoginSucceeded?.Invoke("wy");
         }
-        finally { accountMutationBusy = false; AccountBindings(); }
+        finally { loggingInAccountSms = false; AccountBindings(); }
     }
 }

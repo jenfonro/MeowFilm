@@ -27,6 +27,20 @@
   <Setter Property="IsTextSearchEnabled" Value="False" />
   <Setter Property="MinHeight" Value="36" />
  </Style>
+ <Style x:Key="Film.SourceTrigger" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
+  <Setter Property="MinHeight" Value="36" />
+  <Setter Property="Padding" Value="12,0" />
+  <Setter Property="HorizontalAlignment" Value="Stretch" />
+  <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+  <Setter Property="VerticalContentAlignment" Value="Center" />
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}" />
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
+  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}" />
+  <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="CornerRadius" Value="8" />
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
+ </Style>
  <Style x:Key="Film.LayoutSegment" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
   <Setter Property="MinHeight" Value="30" />
   <Setter Property="Padding" Value="10,3" />
@@ -35,6 +49,7 @@
   <Setter Property="BorderThickness" Value="0" />
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
   <Setter Property="FontWeight" Value="Normal" />
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <Style x:Key="Film.Tile" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="Background" Value="Transparent" />
@@ -48,36 +63,21 @@
   <Setter Property="HorizontalContentAlignment" Value="Stretch" />
   <Setter Property="VerticalContentAlignment" Value="Top" />
   <Setter Property="CornerRadius" Value="12" />
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <Style x:Key="Film.EpisodeLabel" TargetType="TextBlock">
   <Setter Property="TextAlignment" Value="Left" />
  </Style>
- <Style x:Key="Film.CurrentBadge" TargetType="Border">
-  <Setter Property="Background" Value="#B8000000" />
-  <Setter Property="CornerRadius" Value="11" />
-  <Setter Property="Padding" Value="8,3,10,3" />
-  <Setter Property="HorizontalAlignment" Value="Left" />
-  <Setter Property="VerticalAlignment" Value="Top" />
- </Style>
- <Style x:Key="Film.CurrentBadgeText" TargetType="TextBlock">
-  <Setter Property="Foreground" Value="White" />
-  <Setter Property="FontSize" Value="12" />
- </Style>
- <Style x:Key="Film.CurrentGlyph" TargetType="Path">
-  <Setter Property="Data" Value="M0,0 L7,4.5 L0,9 Z" />
-  <Setter Property="Width" Value="7" />
-  <Setter Property="Height" Value="9" />
-  <Setter Property="Fill" Value="#22C55E" />
-  <Setter Property="Margin" Value="0,0,6,0" />
-  <Setter Property="VerticalAlignment" Value="Center" />
- </Style>
- <Style x:Key="Film.OverviewToggle" TargetType="Button" BasedOn="{StaticResource Film.PlaybackAction}">
-  <Setter Property="Content" Value="简介" />
- </Style>
- <Style x:Key="Film.HeroPlay" TargetType="Button" BasedOn="{StaticResource MeowFilm.PrimaryButton}">
-  <Setter Property="Height" Value="44" />
-  <Setter Property="CornerRadius" Value="22" />
-  <Setter Property="Padding" Value="24,0" />
+ <Style x:Key="Film.CandidatePill" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
+  <Setter Property="Template" Value="{StaticResource MeowFilm.ContentButtonTemplate}" />
+  <Setter Property="Padding" Value="0" />
+  <Setter Property="MinWidth" Value="0" />
+  <Setter Property="MinHeight" Value="0" />
+  <Setter Property="Background" Value="Transparent" />
+  <Setter Property="BorderThickness" Value="0" />
+  <Setter Property="CornerRadius" Value="16" />
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <Style x:Key="Film.ShortVideo" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
   <Setter Property="Height" Value="44" />
@@ -87,14 +87,15 @@
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Hover}" />
   <Setter Property="BorderBrush" Value="{ThemeResource Film.ShortVideo.Border}" />
   <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <ControlTemplate x:Key="Film.PlayerButtonTemplate" TargetType="Button">
   <Grid x:Name="ButtonRoot" Background="Transparent">
    <VisualStateManager.VisualStateGroups>
     <VisualStateGroup x:Name="CommonStates">
      <VisualState x:Name="Normal" />
-     <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Interaction.Opacity" Value="0.0458" /></VisualState.Setters></VisualState>
-     <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Interaction.Opacity" Value="0.0873" /></VisualState.Setters></VisualState>
+     <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Interaction.Opacity" Value="0.18" /></VisualState.Setters></VisualState>
+     <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Interaction.Opacity" Value="0.28" /></VisualState.Setters></VisualState>
      <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ButtonRoot.Opacity" Value="0.45" /></VisualState.Setters></VisualState>
     </VisualStateGroup>
    </VisualStateManager.VisualStateGroups>
@@ -109,14 +110,15 @@
   <Setter Property="Width" Value="34" /><Setter Property="Height" Value="34" />
   <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="0" />
   <Setter Property="Padding" Value="0" /><Setter Property="CornerRadius" Value="17" />
-  <Setter Property="Background" Value="#0FFFFFFF" /><Setter Property="Foreground" Value="#EBFFFFFF" />
-  <Setter Property="BorderBrush" Value="#14FFFFFF" /><Setter Property="BorderThickness" Value="1" />
+  <Setter Property="Background" Value="#14FFFFFF" /><Setter Property="Foreground" Value="#EBFFFFFF" />
+  <Setter Property="BorderBrush" Value="#24FFFFFF" /><Setter Property="BorderThickness" Value="1" />
   <Setter Property="FontWeight" Value="Normal" /><Setter Property="FontSize" Value="12" />
   <Setter Property="Template" Value="{StaticResource Film.PlayerButtonTemplate}" />
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <Style x:Key="Film.PlayerTextButton" TargetType="Button" BasedOn="{StaticResource Film.PlayerButton}">
   <Setter Property="Width" Value="Auto" /><Setter Property="Padding" Value="12,0" />
-  <Setter Property="BorderBrush" Value="#1FFFFFFF" />
+  <Setter Property="BorderBrush" Value="#20FFFFFF" />
  </Style>
  <Style x:Key="Film.PlayerIcon" TargetType="Path">
   <Setter Property="Width" Value="24" /><Setter Property="Height" Value="24" />
@@ -131,7 +133,7 @@
   <Setter Property="FontWeight" Value="Normal" /><Setter Property="Typography.NumeralAlignment" Value="Tabular" />
  </Style>
  <Style x:Key="Film.PlayerStatus" TargetType="TextBlock">
-  <Setter Property="Foreground" Value="#F5F8FAFC" /><Setter Property="FontSize" Value="22" />
+  <Setter Property="Foreground" Value="#F5F8FAFC" /><Setter Property="FontSize" Value="15" />
   <Setter Property="FontWeight" Value="Normal" /><Setter Property="TextWrapping" Value="Wrap" />
  </Style>
  <Style x:Key="Film.PlayerSeek" TargetType="local:FilmBufferedSlider">
@@ -152,7 +154,8 @@
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
      <Rectangle x:Name="HorizontalTrackRect" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Background}" VerticalAlignment="Center" />
      <Rectangle x:Name="BufferTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="#99FFFFFF" Width="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" />
-     <Rectangle x:Name="HorizontalDecreaseRect" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" VerticalAlignment="Center" />
+     <Rectangle x:Name="PlayedTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" Width="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" />
+     <Rectangle x:Name="HorizontalDecreaseRect" Grid.Column="0" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="Transparent" VerticalAlignment="Center" />
      <Thumb x:Name="HorizontalThumb" Grid.Column="1" Width="{TemplateBinding ThumbSize}" Height="{TemplateBinding ThumbSize}" Background="{TemplateBinding Foreground}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
       <Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="{TemplateBinding Background}" /></ControlTemplate></Thumb.Template>
      </Thumb>
@@ -165,7 +168,7 @@
   <Setter Property="Width" Value="86" /><Setter Property="MinWidth" Value="0" /><Setter Property="Foreground" Value="#E6FFFFFF" />
  </Style>
  <Style x:Key="Film.PlayerSettingsPanel" TargetType="Border">
-  <Setter Property="Background" Value="#EB121212" /><Setter Property="CornerRadius" Value="14" />
+  <Setter Property="Background" Value="#EB121212" /><Setter Property="CornerRadius" Value="12" />
   <Setter Property="BorderBrush" Value="#1FFFFFFF" /><Setter Property="BorderThickness" Value="1" />
   <Setter Property="Padding" Value="10" /><Setter Property="MinWidth" Value="240" /><Setter Property="MaxWidth" Value="300" />
  </Style>
@@ -180,5 +183,46 @@
   <Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Stretch" />
   <Setter Property="Height" Value="34" /><Setter Property="Padding" Value="10,0" /><Setter Property="Margin" Value="0,0,0,8" />
   <Setter Property="CornerRadius" Value="12" /><Setter Property="BorderBrush" Value="#1AFFFFFF" /><Setter Property="FontSize" Value="13" />
+ </Style>
+ <Style x:Key="Film.PlayerContextMenu" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}">
+  <Setter Property="RequestedTheme" Value="Dark" />
+  <Setter Property="Background" Value="#EB121212" />
+  <Setter Property="BorderBrush" Value="#1FFFFFFF" />
+  <Setter Property="BorderThickness" Value="1" />
+  <Setter Property="CornerRadius" Value="12" />
+  <Setter Property="MinWidth" Value="0" />
+  <Setter Property="MinHeight" Value="0" />
+  <Setter Property="Padding" Value="0,4" />
+  <Setter Property="UseLayoutRounding" Value="True" />
+  <Setter Property="Foreground" Value="#F5FFFFFF" />
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}" />
+ </Style>
+ <ControlTemplate x:Key="Film.PlayerToggleMenuItemTemplate" TargetType="ToggleMenuFlyoutItem">
+  <Grid x:Name="LayoutRoot" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+   <VisualStateManager.VisualStateGroups>
+    <VisualStateGroup x:Name="CommonStates">
+     <VisualState x:Name="Normal" />
+     <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="LayoutRoot.Background" Value="#14FFFFFF" /><Setter Target="TextBlock.Foreground" Value="White" /></VisualState.Setters></VisualState>
+     <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="LayoutRoot.Background" Value="#1FFFFFFF" /><Setter Target="TextBlock.Foreground" Value="White" /></VisualState.Setters></VisualState>
+     <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="TextBlock.Foreground" Value="#66FFFFFF" /></VisualState.Setters></VisualState>
+    </VisualStateGroup>
+    <VisualStateGroup x:Name="CheckStates">
+     <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Visible" /></VisualState.Setters></VisualState>
+     <VisualState x:Name="Unchecked"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Collapsed" /></VisualState.Setters></VisualState>
+     <VisualState x:Name="Indeterminate"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Collapsed" /></VisualState.Setters></VisualState>
+    </VisualStateGroup>
+   </VisualStateManager.VisualStateGroups>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+   <FontIcon x:Name="CheckGlyph" Glyph="&#xE73E;" FontSize="12" Foreground="#22C55E" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" />
+   <TextBlock x:Name="TextBlock" Grid.Column="1" Margin="6,0,0,0" Text="{TemplateBinding Text}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+  </Grid>
+ </ControlTemplate>
+ <Style x:Key="Film.PlayerToggleMenuItem" TargetType="ToggleMenuFlyoutItem" BasedOn="{StaticResource MeowFilm.ToggleMenuItem}">
+  <Setter Property="Foreground" Value="#F5FFFFFF" />
+  <Setter Property="Background" Value="Transparent" />
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}" />
+  <Setter Property="FontWeight" Value="Normal" />
+  <Setter Property="Padding" Value="8,7" />
+  <Setter Property="Template" Value="{StaticResource Film.PlayerToggleMenuItemTemplate}" />
  </Style>
 </ResourceDictionary>

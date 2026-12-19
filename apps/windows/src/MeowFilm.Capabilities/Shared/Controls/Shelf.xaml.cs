@@ -32,6 +32,9 @@ public partial class Shelf : UserControl
     public static readonly DependencyProperty MinimumCardWidthProperty = DependencyProperty.Register(nameof(MinimumCardWidth), typeof(double), typeof(Shelf), new PropertyMetadata(150d, Changed));
     public static readonly DependencyProperty HorizontalOffsetProperty = DependencyProperty.Register(nameof(HorizontalOffset), typeof(double), typeof(Shelf), new PropertyMetadata(0d, Changed));
     public static readonly DependencyProperty IsBannerProperty = DependencyProperty.Register(nameof(IsBanner), typeof(bool), typeof(Shelf), new PropertyMetadata(false, Changed));
+    public static readonly DependencyProperty ImageAspectRatioProperty = DependencyProperty.Register(nameof(ImageAspectRatio), typeof(double), typeof(Shelf), new PropertyMetadata(0d, Changed));
+    public static readonly DependencyProperty MaximumCardWidthProperty = DependencyProperty.Register(nameof(MaximumCardWidth), typeof(double), typeof(Shelf), new PropertyMetadata(double.PositiveInfinity, Changed));
+    public static readonly DependencyProperty CardGapProperty = DependencyProperty.Register(nameof(CardGap), typeof(double), typeof(Shelf), new PropertyMetadata(16d, Changed));
 
     public DataTemplate? CardTemplate { get => (DataTemplate?)GetValue(CardTemplateProperty); set => SetValue(CardTemplateProperty, value); }
     public IEnumerable? ItemsSource { get => (IEnumerable?)GetValue(ItemsSourceProperty); set => SetValue(ItemsSourceProperty, value); }
@@ -39,7 +42,11 @@ public partial class Shelf : UserControl
     public double MinimumCardWidth { get => (double)GetValue(MinimumCardWidthProperty); set => SetValue(MinimumCardWidthProperty, value); }
     public double HorizontalOffset { get => (double)GetValue(HorizontalOffsetProperty); set => SetValue(HorizontalOffsetProperty, value); }
     public bool IsBanner { get => (bool)GetValue(IsBannerProperty); set => SetValue(IsBannerProperty, value); }
+    public double ImageAspectRatio { get => (double)GetValue(ImageAspectRatioProperty); set => SetValue(ImageAspectRatioProperty, value); }
+    public double MaximumCardWidth { get => (double)GetValue(MaximumCardWidthProperty); set => SetValue(MaximumCardWidthProperty, value); }
+    public double CardGap { get => (double)GetValue(CardGapProperty); set => SetValue(CardGapProperty, value); }
     public event EventHandler<double>? HorizontalOffsetCommitted;
+    public event EventHandler? NearEndReached;
 
     private int rowsPerColumn = 1;
     public int RowsPerColumn
@@ -76,6 +83,10 @@ public partial class Shelf : UserControl
     private Point pointerOrigin;
     private double dragOffset;
     private bool dragging;
+    private bool shelfHovered, arrowHovered, arrowFocused;
+    private int? pendingScrollItemIndex;
+    private double nearEndOffset = double.NegativeInfinity;
+    private const double ArrowButtonSize = 40;
     internal ScrollViewer? ScrollHost => rail;
 
     internal void SetArtworkItemKeySelector(Func<object, object> selector) =>
@@ -112,8 +123,16 @@ public partial class Shelf : UserControl
         };
         SizeChanged += (_, e) => OnShelfSizeChanged(e);
         ItemsHost.ContainerContentChanging += (_, e) => SizeCard(e.ItemContainer);
-        CardMotion.SetEnabled(this, true);
-        RegisterPropertyChangedCallback(CardMotion.ProgressProperty, (_, _) => UpdateArrowOpacity());
+        ShelfCanvas.PointerEntered += (_, _) => SetShelfHovered(true);
+        ShelfCanvas.PointerExited += (_, _) => SetShelfHovered(false);
+        ShelfCanvas.SizeChanged += (_, _) => PositionArrows();
+        foreach (var arrow in new[] { Previous, Next })
+        {
+            arrow.PointerEntered += (_, _) => SetArrowHovered(true);
+            arrow.PointerExited += (_, _) => SetArrowHovered(false);
+            arrow.GotFocus += (_, _) => SetArrowFocused(true);
+            arrow.LostFocus += (_, _) => SetArrowFocused(false);
+        }
         KeyDown += (_, e) =>
         {
             if (DesktopVisual.Modifiers != VirtualKeyModifiers.None) return;
@@ -134,6 +153,7 @@ public partial class Shelf : UserControl
         if (rail is not null) rail.ViewChanged += Scrolled;
         UpdateLayoutMetrics();
         Restore();
+        ApplyPendingScroll();
     }
 
     private void OnVisibilityChanged(bool visible)
@@ -239,7 +259,7 @@ public partial class Shelf : UserControl
 
     private void ItemsChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateLayoutMetrics();
 
-    internal (double Target, double Gap) LayoutMetrics() => IsBanner ? (260, 20) : (MinimumCardWidth, 16);
+    internal (double Target, double Gap) LayoutMetrics() => IsBanner ? (260, 20) : (MinimumCardWidth, Math.Max(0, CardGap));
 
     internal static (int Count, double Width) MeasureCards(double width, double target, double gap, bool banner = false)
     { int count = banner ? 2 : Math.Max(1, (int)Math.Floor((width + gap) / (target + gap))); return (count, Math.Max(1, (width + gap) / count)); }
@@ -249,6 +269,8 @@ public partial class Shelf : UserControl
         if (!IsLoaded || !DesktopVisual.IsVisible(this) || hostWidth <= 0) return false;
         var (target, gap) = LayoutMetrics();
         var (count, pitch) = MeasureCards(hostWidth, target, gap, IsBanner);
+        if (!IsBanner && MaximumCardWidth > 0 && double.IsFinite(MaximumCardWidth))
+            pitch = Math.Min(pitch, MaximumCardWidth + gap);
         if (ItemsHost.ItemsPanelRoot is ItemsWrapGrid grid) grid.ItemWidth = pitch;
         if (count == visibleCards && Math.Abs(pitch - CardWidth) <= 0.01) return false;
         visibleCards = count; CardWidth = pitch;
@@ -260,17 +282,17 @@ public partial class Shelf : UserControl
     {
         if (!IsLoaded || !DesktopVisual.IsVisible(this) || e.NewSize.Width <= 0) return;
         double hostWidth = ItemsHost.ActualWidth > 0 ? ItemsHost.ActualWidth : e.NewSize.Width;
+        double previousPitch = CardWidth, oldMaximum = MaximumOffset;
         ApplyCardMetrics(hostWidth);
         if (e.PreviousSize.Width > 0 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.01)
         {
-            var (target, gap) = LayoutMetrics();
-            var (prevCount, prevPitch) = MeasureCards(e.PreviousSize.Width, target, gap, IsBanner);
-            double oldMaximum = Math.Max(0, (ColumnCount - prevCount) * prevPitch);
             double old = targetOffset ?? PresentedOffset;
-            double next = oldMaximum > .5 && oldMaximum - old < .5 ? MaximumOffset : Math.Round(old / prevPitch) * CardWidth;
+            double next = oldMaximum > .5 && oldMaximum - old < .5 ? MaximumOffset
+                : Math.Round(old / Math.Max(1, previousPitch)) * CardWidth;
             targetOffset = null;
             rail?.ChangeView(Math.Clamp(next, 0, MaximumOffset), null, null, true);
         }
+        PositionArrows();
         UpdateButtons();
     }
 
@@ -281,10 +303,12 @@ public partial class Shelf : UserControl
         if (ApplyCardMetrics(ItemsHost.ActualWidth))
         {
             double old = targetOffset ?? PresentedOffset;
-            double next = oldMaximum > .5 && oldMaximum - old < .5 ? MaximumOffset : Math.Round(old / previous) * CardWidth;
+            double next = oldMaximum > .5 && oldMaximum - old < .5 ? MaximumOffset
+                : Math.Round(old / Math.Max(1, previous)) * CardWidth;
             targetOffset = null;
             rail?.ChangeView(Math.Clamp(next, 0, MaximumOffset), null, null, true);
         }
+        ApplyPendingScroll();
         UpdateButtons();
     }
 
@@ -309,6 +333,7 @@ public partial class Shelf : UserControl
     {
         if (dragging) { UpdateButtons(); return; }
         SetSettled(!e.IsIntermediate); UpdateButtons();
+        CheckNearEnd(targetOffset ?? PresentedOffset);
         if (e.IsIntermediate || restoring) return;
         if (targetOffset is { } target && Math.Abs(PresentedOffset - target) < .5) targetOffset = null;
         if (targetOffset is null) Snap();
@@ -420,15 +445,18 @@ public partial class Shelf : UserControl
         if (rail is null || restoring) return;
         double offset = Math.Clamp(targetOffset ?? NearestOffset(PresentedOffset, MaximumOffset, CardWidth), 0, MaximumOffset);
         committing = true; HorizontalOffset = offset; committing = false;
+        CheckNearEnd(offset);
         HorizontalOffsetCommitted?.Invoke(this, offset);
     }
 
     private void UpdateButtons()
     {
         bool visible = IsEnabled && DesktopVisual.IsVisible(this);
-        Previous.IsEnabled = visible && PageTarget(-1).HasValue; Next.IsEnabled = visible && PageTarget(1).HasValue;
-        Previous.Visibility = PageTarget(-1).HasValue ? Visibility.Visible : Visibility.Collapsed;
-        Next.Visibility = PageTarget(1).HasValue ? Visibility.Visible : Visibility.Collapsed;
+        bool showPrevious = PageTarget(-1).HasValue, showNext = PageTarget(1).HasValue;
+        Previous.IsEnabled = visible && showPrevious; Next.IsEnabled = visible && showNext;
+        Previous.Visibility = showPrevious ? Visibility.Visible : Visibility.Collapsed;
+        Next.Visibility = showNext ? Visibility.Visible : Visibility.Collapsed;
+        PositionArrows();
         UpdateArrowOpacity();
         if (!IsBanner)
         {
@@ -446,9 +474,68 @@ public partial class Shelf : UserControl
 
     private void UpdateArrowOpacity()
     {
-        bool active = CardMotion.GetProgress(this) > 0;
+        bool active = shelfHovered || arrowHovered || arrowFocused;
         Previous.Opacity = Next.Opacity = active ? 1 : 0;
         Previous.IsHitTestVisible = Next.IsHitTestVisible = active;
+    }
+
+    private void SetShelfHovered(bool hovered) { shelfHovered = hovered; UpdateArrowOpacity(); }
+    private void SetArrowHovered(bool hovered) { arrowHovered = hovered; UpdateArrowOpacity(); }
+    private void SetArrowFocused(bool focused) { arrowFocused = focused; UpdateArrowOpacity(); }
+
+    private void PositionArrows()
+    {
+        if (ShelfCanvas.ActualHeight <= 0 || CardWidth <= 0) return;
+        double top = Math.Max(0, (ShelfCanvas.ActualHeight - ArrowButtonSize) / 2);
+        if (ImageAspectRatio > 0)
+        {
+            double imageHeight = Math.Max(1, CardWidth - LayoutMetrics().Gap) / ImageAspectRatio;
+            top = Math.Max(0, imageHeight / 2 - ArrowButtonSize / 2);
+        }
+        Previous.Margin = new Thickness(8, top, 0, 0);
+        Next.Margin = new Thickness(0, top, 8, 0);
+    }
+
+    public void ScrollToItemPage(int index, bool animate = true)
+    {
+        if (index < 0) return;
+        if (rail is null || !IsLoaded || CardWidth <= 0)
+        {
+            pendingScrollItemIndex = index;
+            return;
+        }
+        pendingScrollItemIndex = null;
+        int page = index / Math.Max(1, visibleCards);
+        double target = Math.Clamp(page * visibleCards * CardWidth, 0, MaximumOffset);
+        if (Math.Abs(PresentedOffset - target) < .5) { SetSettled(true); CommitOffset(); return; }
+        targetOffset = target;
+        SetSettled(false);
+        if (!rail.ChangeView(target, null, null, !animate || !DesktopVisual.CanAnimate(this)))
+        {
+            targetOffset = null;
+            SetSettled(true);
+        }
+        UpdateButtons();
+    }
+
+    private void ApplyPendingScroll()
+    {
+        if (pendingScrollItemIndex is not { } index || rail is null || CardWidth <= 0) return;
+        pendingScrollItemIndex = null;
+        int page = index / Math.Max(1, visibleCards);
+        double target = Math.Clamp(page * visibleCards * CardWidth, 0, MaximumOffset);
+        targetOffset = target;
+        rail.ChangeView(target, null, null, true);
+    }
+
+    private void CheckNearEnd(double offset)
+    {
+        double remaining = MaximumOffset - offset;
+        double threshold = Math.Max(CardWidth * 2, visibleCards * CardWidth * 0.5);
+        if (remaining > threshold) { nearEndOffset = double.NegativeInfinity; return; }
+        if (Math.Abs(nearEndOffset - MaximumOffset) < .5) return;
+        nearEndOffset = MaximumOffset;
+        NearEndReached?.Invoke(this, EventArgs.Empty);
     }
 
     private void Previous_Click(object sender, RoutedEventArgs e) => Page(-1);

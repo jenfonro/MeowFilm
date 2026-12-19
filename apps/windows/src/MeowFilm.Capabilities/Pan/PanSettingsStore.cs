@@ -1,6 +1,4 @@
 using System.Text.Json;
-using System.Security.Cryptography;
-using System.Text;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 
@@ -8,7 +6,7 @@ namespace MeowFilm.Capabilities;
 
 internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase database)
 {
-    private readonly Dictionary<string, string> verified = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Provider, long Revision), string> verified = new();
     private readonly object verificationLock = new();
     private readonly PanCredentialRepository repository = new(database);
 
@@ -76,18 +74,36 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         return ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider));
     }
 
-    internal async Task SetVerifiedAsync(PanAccountSnapshot account, CancellationToken token)
+    internal void SetVerified(PanAccountSnapshot account)
     {
-        var record = await repository.ReadOneAsync(account.Provider, token).ConfigureAwait(false);
-        string? fingerprint = Fingerprint(account.Provider, record);
-        if (fingerprint is null || account.Status is not { Length: > 0 } status) return;
-        lock (verificationLock) verified[fingerprint] = status;
+        if (account.Revision is not > 0 || account.Status is not ("signedIn" or "expired")) return;
+        lock (verificationLock) verified[(account.Provider, account.Revision.Value)] = account.Status;
+    }
+
+    /// <summary>Mirrors runtime-observed expiry for the exact account revision; other statuses stay local.</summary>
+    internal async Task SyncExpiredAsync(CancellationToken token)
+    {
+        var envelope = await runtime.CallAsync("pan.settings.get", new { }, token).ConfigureAwait(false);
+        if (envelope.GetProperty("contract").GetString() != "pan.runtime.v1")
+            throw new BridgeException("INVALID_RESPONSE");
+        if (!envelope.GetProperty("ok").GetBoolean())
+            throw new PanAccountException(envelope.GetProperty("code").GetString()!);
+        if (!envelope.GetProperty("value").TryGetProperty("accounts", out var accounts) ||
+            accounts.ValueKind != JsonValueKind.Array)
+            throw new BridgeException("INVALID_RESPONSE");
+        foreach (var item in accounts.EnumerateArray())
+        {
+            var snapshot = PanAccountSnapshot.Read(item);
+            if (snapshot.ErrorCode is not null || snapshot.Status != "expired" ||
+                snapshot.Revision is not { } revision || revision <= 0) continue;
+            lock (verificationLock) verified[(snapshot.Provider, revision)] = "expired";
+        }
     }
 
     private void Invalidate(string provider)
     {
         lock (verificationLock)
-            foreach (var key in verified.Keys.Where(key => key.StartsWith(provider + ":", StringComparison.Ordinal)).ToArray()) verified.Remove(key);
+            foreach (var key in verified.Keys.Where(key => key.Provider == provider).ToArray()) verified.Remove(key);
     }
 
     private static PanCredentialsInput ParseCredentials(string provider, IReadOnlyDictionary<string, object> credentials, string code) =>
@@ -155,15 +171,8 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         if (allowed.Contains("authorization") && !string.IsNullOrWhiteSpace(record.Authorization)) fields.Add("authorization");
         if (allowed.Contains("refreshedAt") && record.RefreshedAtMs is > 0) fields.Add("refreshedAt");
         string status = fields.Count > 0 ? "unverified" : "signedOut";
-        if (fields.Count > 0 && Fingerprint(provider, record) is { } fingerprint)
-            lock (verificationLock) if (verified.TryGetValue(fingerprint, out var cached)) status = cached;
+        if (fields.Count > 0)
+            lock (verificationLock) if (verified.TryGetValue((provider, record.AccountRevision), out var cached)) status = cached;
         return new(provider, record.AccountRevision, fields.Count > 0, status, fields.ToArray());
-    }
-
-    private static string? Fingerprint(string provider, PanAccountRecord record)
-    {
-        if (record.AccountRevision <= 0) return null;
-        var value = string.Join("\0", provider, record.Cookie, record.Username, record.Password, record.Authorization, record.RefreshedAtMs?.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        return provider + ":" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     }
 }

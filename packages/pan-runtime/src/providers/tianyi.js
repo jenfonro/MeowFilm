@@ -1,6 +1,6 @@
 import { constants, publicEncrypt } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
-import { CookieJar } from '@meowfilm/runtime-bridge/cookies';
+import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
 import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, followRedirects, videoMetadata } from './shared.js';
 import { parseJSON, text } from '../values.js';
 
@@ -52,7 +52,7 @@ async function confirmCookie(ctx) {
     if (terminal.origin === authOrigin && terminal.pathname === '/api/logbox/separate/web/index.html') {
       throw new PanError('AUTH_REQUIRED');
     }
-    requireValue(terminal.origin === cloud && terminal.pathname === '/web/main', 'UPSTREAM_FORMAT');
+    requireValue(terminal.origin === cloud && /^\/web\/main\/?$/.test(terminal.pathname), 'UPSTREAM_FORMAT');
     const cookie = jar.header(`${cloud}/`);
     if (cookie && cookie !== original) await ctx.updateCredentials({ cookie });
     return { refreshed: true };
@@ -132,8 +132,15 @@ async function api(ctx, path, query, { mode, referer = `${cloud}/` } = {}) {
     if (parseError) throw parseError;
     requireValue(code !== undefined, 'UPSTREAM_FORMAT');
     if (!success) {
-      if (/accesscode|访问码|提取码|密码/i.test(message)) throw new PanError('AUTH_REQUIRED');
+      if (/accesscode|访问码|提取码|密码/i.test(message)) throw new PanError('INVALID_REQUEST');
       throw new PanError('UPSTREAM_ERROR');
+    }
+    const cookies = response.headers['set-cookie'] || [];
+    if (cookies.length) {
+      await ctx.updateCredentials(current => {
+        const next = mergeCookie(current.cookie || '', cookies);
+        return next && next !== (current.cookie || '') ? { cookie: next } : null;
+      });
     }
     return { value };
   }
@@ -191,7 +198,16 @@ export const tianyi = {
   credentialFields: { cookie: 'string', username: 'string', password: 'string' },
 
   async refresh({}, ctx) {
-    if (!canLogin(ctx.credentials)) return confirmCookie(ctx);
+    const hasCookie = typeof ctx.credentials.cookie === 'string' && ctx.credentials.cookie.trim().length > 0;
+    if (hasCookie) {
+      try {
+        return await confirmCookie(ctx);
+      } catch (error) {
+        if (error?.code !== 'AUTH_REQUIRED' || !canLogin(ctx.credentials)) throw error;
+      }
+    } else if (!canLogin(ctx.credentials)) {
+      throw new PanError('NOT_CONFIGURED');
+    }
     const { username, password } = ctx.credentials;
     const jar = new CookieJar();
     try {
@@ -247,10 +263,10 @@ export const tianyi = {
     const { value: info } = await api(ctx, '/api/open/share/getShareInfoByCodeV2.action', {
       key: 'noCache', shareCode: parsed.id, ...(accessCode ? { accessCode } : {}),
     }, { referer: parsed.url });
-    if (flag(info.needAccessCode) && !accessCode) throw new PanError('AUTH_REQUIRED');
+    if (flag(info.needAccessCode) && !accessCode) throw new PanError('INVALID_REQUEST');
     if (!shareId) {
       shareId = text(info.shareId).trim();
-      requireValue(shareId, accessCode ? 'UPSTREAM_FORMAT' : 'AUTH_REQUIRED');
+      requireValue(shareId, accessCode ? 'UPSTREAM_FORMAT' : 'INVALID_REQUEST');
     }
     const rootId = text(info.fileId).trim() || '0';
     const rootName = info.fileName;

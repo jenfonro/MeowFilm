@@ -124,7 +124,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public bool HasMore => hasMore;
     public string MetadataStatus => metadataStatus;
     public string Status => status;
-    public bool ShowFilmState => Cards.Count == 0 && Status.Length > 0;
+    public bool ShowFilmState => Cards.Count == 0 && Status.Length > 0 && !IsLoading;
+    public bool ShowFilmEmptyLoading => Cards.Count == 0 && IsLoading;
     public bool ShowFilmLoading => Cards.Count > 0 && IsLoading;
     internal void ReportNavigationError() { error = "搜索暂时不可用"; Changed(nameof(Error)); }
     public Func<FilmCardItem, CancellationToken, Task>? NavigateToPlaybackAsync { get; set; }
@@ -348,12 +349,13 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             _ => ""
         };
         if (metadataStatus != nextMetadataStatus) { metadataStatus = nextMetadataStatus; Changed(nameof(MetadataStatus)); }
-        string nextStatus = session is null ? "" : session.Loading ? "搜索中…" :
-            session.SitesState == FilmSearchChannelState.Cancelled ? "已取消" : Cards.Count > 0 ? "" :
+        string nextStatus = session is null ? "" : session.Loading ? "" :
+            Cards.Count > 0 ? "" : session.SitesState == FilmSearchChannelState.Cancelled ? "已取消" :
             session.SitesState == FilmSearchChannelState.NoSources ? "无可用搜索来源" :
             !string.IsNullOrEmpty(nextError) ? nextError : "暂无结果";
         if (status != nextStatus) { status = nextStatus; Changed(nameof(Status)); }
         Changed(nameof(ShowFilmState));
+        Changed(nameof(ShowFilmEmptyLoading));
         Changed(nameof(ShowFilmLoading));
     }
     private void RefreshTabs()

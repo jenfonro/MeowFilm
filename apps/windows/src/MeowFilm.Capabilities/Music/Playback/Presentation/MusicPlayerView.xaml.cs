@@ -125,7 +125,7 @@ public partial class MusicPlayerView : UserControl
     {
         string song = Playback.CurrentSongId;
         await Task.CompletedTask;
-        if (!IsLoaded || menuInput?.IsCurrent(QualityButton) != true || song != Playback.CurrentSongId) return;
+        if (!IsLoaded || !Playback.CanOpenQualityMenu || menuInput?.IsCurrent(QualityButton) != true || song != Playback.CurrentSongId) return;
         QualityMenu.Items.Clear();
         var sources = new MenuFlyoutItem { Text = "查看更多", IsEnabled = Playback.CanSwitchSource };
         sources.Click += (_, _) => _ = RunAsync(OpenSourcesAsync); QualityMenu.Items.Add(sources);

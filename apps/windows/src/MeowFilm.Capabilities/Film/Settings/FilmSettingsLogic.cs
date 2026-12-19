@@ -163,7 +163,12 @@ internal static class FilmSettingsLogic
 public abstract class FilmSettingsSourceRow : INotifyPropertyChanged
 {
     private bool selected;
+    private bool updating, restarting;
     public bool Selected { get => selected; set { if (selected == value) return; selected = value; Changed(); } }
+    public bool IsUpdating { get => updating; private set { if (updating == value) return; updating = value; Changed(); } }
+    public bool IsRestarting { get => restarting; private set { if (restarting == value) return; restarting = value; Changed(); } }
+    internal void SetUpdating(bool value) => IsUpdating = value;
+    internal void SetRestarting(bool value) => IsRestarting = value;
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
 }
@@ -184,6 +189,7 @@ public sealed class FilmSettingsCatRow(FilmCatSource source) : FilmSettingsSourc
     public ManagementStatusTone StateTone => Source.State switch
     {
         "ready" => ManagementStatusTone.Success,
+        "starting" or "stopping" => ManagementStatusTone.Info,
         "error" or "failed" => ManagementStatusTone.Failure,
         _ => ManagementStatusTone.Neutral
     };
@@ -198,6 +204,7 @@ public sealed class FilmSettingsCatRow(FilmCatSource source) : FilmSettingsSourc
     public ManagementStatusTone UpdateTone => Source.UpdateState switch
     {
         "updated" or "success" => ManagementStatusTone.Success,
+        "checking" or "updating" => ManagementStatusTone.Info,
         "failed" or "error" => ManagementStatusTone.Failure,
         _ => ManagementStatusTone.Neutral
     };
@@ -230,7 +237,7 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
         "valid" => "通过", "search_error" => "搜索异常", "category_error" => "分类异常",
         "invalid" => "失效", "skipped" => "跳过", null => "未检测", var state => state
     };
-    public ManagementStatusTone StateTone => Detecting ? ManagementStatusTone.Neutral : Source.Detection?.Result switch
+    public ManagementStatusTone StateTone => Detecting ? ManagementStatusTone.Info : Source.Detection?.Result switch
     {
         "valid" => ManagementStatusTone.Success,
         "invalid" or "search_error" or "category_error" => ManagementStatusTone.Failure,
@@ -245,7 +252,11 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     public string DetectAccessibleName => $"检测视频源 {Name}";
     public string DeleteAccessibleName => $"删除视频源 {Name}";
     public string MoreAccessibleName => $"视频源更多操作 {Name}";
-    public void SetDetecting(bool detecting) { Detecting = detecting; Changed(""); }
+    public void SetDetecting(bool detecting)
+    {
+        Detecting = detecting;
+        Changed(nameof(Detecting)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(HasDiagnostics));
+    }
     public void Update(FilmVideoSource source, bool canDetect)
     {
         Source = source; CanDetect = canDetect; Changed("");

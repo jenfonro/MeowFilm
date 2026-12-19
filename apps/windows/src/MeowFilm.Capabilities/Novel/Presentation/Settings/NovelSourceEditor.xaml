@@ -13,14 +13,14 @@
    <Setter Property="BorderBrush" Value="Transparent"/>
   </Style>
  </UserControl.Resources>
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="22" BorderThickness="1">
+ <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="10" BorderThickness="1">
   <Grid>
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
     <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
    </Grid.RowDefinitions>
-   <Border MinHeight="48" Padding="16,8" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="0,0,0,1">
+   <Border MinHeight="40" Padding="16,8" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="0,0,0,1">
     <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
       <TextBlock Text="类型" Style="{StaticResource MeowFilm.MutedText}" FontSize="13" VerticalAlignment="Center"/>
@@ -34,7 +34,7 @@
      </StackPanel>
     </ScrollViewer>
    </Border>
-   <Border Grid.Row="1" MinHeight="46" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="0,0,0,1">
+   <Border Grid.Row="1" MinHeight="36" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="0,0,0,1">
     <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" HorizontalContentAlignment="Center">
      <ItemsControl x:Name="Tabs" Margin="12,0" HorizontalAlignment="Center">
       <ItemsControl.ItemsPanel>
@@ -45,7 +45,7 @@
         <Grid>
          <RadioButton x:Name="Tab" GroupName="novel-source-tabs" Content="{x:Bind Title}" Tag="{x:Bind}"
                       IsChecked="{x:Bind IsSelected, Mode=TwoWay}" Style="{StaticResource Capability.UnderlineTab}"
-                      MinHeight="46" MinWidth="64" Padding="12,0" HorizontalContentAlignment="Center"
+                      MinHeight="36" MinWidth="64" Padding="12,0" HorizontalContentAlignment="Center"
                       VerticalContentAlignment="Center" AutomationProperties.Name="{x:Bind Title}" Checked="Tab_Checked"/>
          <Border Height="3" CornerRadius="1.5" Margin="14,0" VerticalAlignment="Bottom" IsHitTestVisible="False"
                  Background="{ThemeResource MeowFilm.Brush.Accent}"
@@ -59,7 +59,7 @@
    <ScrollViewer x:Name="FieldsScroller" Grid.Row="2" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Padding="12"
                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <Border Style="{StaticResource MeowFilm.FloatingSurface}" Background="{ThemeResource MeowFilm.Brush.Surface}"
-            VerticalAlignment="Top" CornerRadius="18" BorderThickness="1">
+            VerticalAlignment="Top" CornerRadius="8" BorderThickness="1">
      <ItemsControl x:Name="FieldsList">
       <ItemsControl.Resources>
        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
@@ -71,13 +71,13 @@
        <DataTemplate x:DataType="local:NovelSourceFieldItem">
         <StackPanel>
          <CheckBox Visibility="{x:Bind BoolVisibility}" Content="{x:Bind Label}" IsChecked="{x:Bind BoolValue, Mode=TwoWay}"
-                   Style="{StaticResource MeowFilm.ManagementCheck}" Margin="14,6,14,6" MinHeight="32"
+                   Style="{StaticResource MeowFilm.ManagementCheck}" Margin="12,8" MinHeight="32"
                    VerticalContentAlignment="Center" AutomationProperties.Name="{x:Bind Label}"/>
-         <StackPanel Visibility="{x:Bind TextVisibility}" Margin="14,11,14,10">
+         <StackPanel Visibility="{x:Bind TextVisibility}" Margin="12,8">
           <TextBlock Text="{x:Bind Label}" Style="{StaticResource MeowFilm.MutedText}"
                      FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0,0,0,5" TextWrapping="Wrap"/>
           <TextBox Style="{StaticResource Novel.InlineField}" Text="{x:Bind TextValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                   AcceptsReturn="{x:Bind IsMultiline}" TextWrapping="Wrap" Height="{x:Bind InputHeight}"
+                   AcceptsReturn="{x:Bind IsMultiline}" TextWrapping="Wrap" MinHeight="32" Height="{x:Bind InputHeight}"
                    VerticalContentAlignment="{x:Bind ContentAlignment}" ScrollViewer.VerticalScrollBarVisibility="{x:Bind ScrollVisibility}"
                    AutomationProperties.Name="{x:Bind Label}" AutomationProperties.AutomationId="{x:Bind AutomationId}"
                    KeyDown="TextField_KeyDown"/>

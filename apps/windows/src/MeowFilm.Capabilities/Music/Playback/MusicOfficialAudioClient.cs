@@ -52,12 +52,31 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
         void Current() { if (!accounts.IsOfficialCurrent(account)) throw new MusicOperationException("AUTH_CHANGED"); }
         Current();
         string signature = MusicRules.CanonicalTupleHash(account.Scope, song.SongId, recording.SourceKey, quality);
+        double baseline = recording.Duration is > 0 && double.IsFinite(recording.Duration.Value) ? recording.Duration.Value
+            : song.Duration is > 0 && double.IsFinite(song.Duration.Value) ? song.Duration.Value : 0d;
         var cached = await cache.ReadAsync(account.Scope, song.SongId, signature, CancellationToken.None);
         if (cached is not null)
         {
             Current();
-            return new(new Uri(cached.Url!), new Dictionary<string, string>(), candidate, account.Scope, signature,
-                Receipt(cached.ActualQuality ?? "", cached.QualityVerified == true, cached.Duration, cached.Size, cached.Full), cached.ExpiresAt, Current);
+            var cachedUri = new Uri(cached.Url!);
+            var cachedReceipt = Receipt(cached.ActualQuality ?? "", cached.QualityVerified == true, cached.Duration, cached.Size, cached.Full);
+            if (NeedsProbe(recording.Platform, cached.QualityVerified == true))
+            {
+                try { cachedReceipt = await MusicHeaderVerification.VerifyAsync(cachedReceipt, cachedUri, null, baseline, CancellationToken.None); }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    await cache.InvalidateAsync(account.Scope, song.SongId, CancellationToken.None);
+                    throw;
+                }
+                await cache.PutAsync(account.Scope, song.SongId, signature,
+                    new PlaybackSourceEntry(signature, 0, 0, 0, true, "official", recording.Platform, recording.SourceKey,
+                        account.Scope, null, quality, cachedReceipt.ActualQuality ?? "", cachedReceipt.QualityVerified == true,
+                        false, policy, signature, cachedUri.AbsoluteUri, cached.ExpiresAt, cachedReceipt.Duration,
+                        cachedReceipt.Size, cached.Full, recording.Platform + "-official", quality, null),
+                    CancellationToken.None);
+            }
+            return new(cachedUri, new Dictionary<string, string>(), candidate, account.Scope, signature,
+                cachedReceipt, cached.ExpiresAt, Current);
         }
         var value = await platform.RequestAsync(recording.Platform, "audio", new
         { id = NativeMusicSong.InfoId(recording), musicInfo = MusicNodeSongCodec.MusicInfoToElement(recording), qualities = new[] { quality } },
@@ -73,17 +92,23 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
         long size = value.GetProperty("size").GetInt64();
         bool full = value.GetProperty("full").GetBoolean();
         long? expires = value.GetProperty("expiresAt").ValueKind == System.Text.Json.JsonValueKind.Null ? null : value.GetProperty("expiresAt").GetInt64();
+        var receipt = Receipt(actual, verified, duration, size, full);
+        if (NeedsProbe(recording.Platform, verified))
+            receipt = await MusicHeaderVerification.VerifyAsync(receipt, uri, null, baseline, CancellationToken.None);
         var entry = new PlaybackSourceEntry(signature, 0, 0, 0, true, "official", recording.Platform,
-            recording.SourceKey, account.Scope, null, quality, actual, verified, false, policy, signature,
-            url, expires, duration, size, full, recording.Platform + "-official", quality, null);
+            recording.SourceKey, account.Scope, null, quality, receipt.ActualQuality ?? "", receipt.QualityVerified == true,
+            false, policy, signature, url, expires, receipt.Duration, receipt.Size, full,
+            recording.Platform + "-official", quality, null);
         await cache.PutAsync(account.Scope, song.SongId, signature, entry, CancellationToken.None);
         Current();
-        return new(uri, new Dictionary<string, string>(), candidate, account.Scope, signature,
-            Receipt(actual, verified, duration, size, full), expires, Current);
+        return new(uri, new Dictionary<string, string>(), candidate, account.Scope, signature, receipt, expires, Current);
 
         AudioFileInfoRecord Receipt(string actualQuality, bool qualityVerified, double? seconds, long? bytes, bool? complete) =>
             new("official", recording.Platform, song.SongId, recording.SourceKey, account.Scope, null, null, null,
                 quality, quality, actualQuality, qualityVerified, false, policy, signature, seconds, bytes, complete,
                 recording.Platform + "-official", null, null, null, null, null, null);
     }
+
+    /// <summary>NetEase official receipts already carry a verified actual quality; every other source is header-probed.</summary>
+    private static bool NeedsProbe(string platform, bool verified) => !(platform == "wy" && verified);
 }

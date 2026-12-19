@@ -49,6 +49,8 @@ internal sealed class MpvD3D11Renderer : IDisposable
     private int renderRequested;
     private int width, height;
     private int lastResizeWidth, lastResizeHeight;
+    private double lastDipWidth, lastDipHeight;
+    private float lastScaleX = 1, lastScaleY = 1;
     private bool committed;
     private volatile bool disposed;
     private long submittedFrames;
@@ -190,6 +192,10 @@ internal sealed class MpvD3D11Renderer : IDisposable
         height = resizedHeight;
         lastResizeWidth = resizedWidth;
         lastResizeHeight = resizedHeight;
+        lastDipWidth = initial.DipWidth;
+        lastDipHeight = initial.DipHeight;
+        lastScaleX = initial.ScaleX;
+        lastScaleY = initial.ScaleY;
     }
 
     private void RebuildSwapChain(FilmSurfaceDescription next, bool hdr)
@@ -218,6 +224,10 @@ internal sealed class MpvD3D11Renderer : IDisposable
         height = resizedHeight;
         lastResizeWidth = resizedWidth;
         lastResizeHeight = resizedHeight;
+        lastDipWidth = next.DipWidth;
+        lastDipHeight = next.DipHeight;
+        lastScaleX = next.ScaleX;
+        lastScaleY = next.ScaleY;
         displayHdr = hdr;
         if (oldSwapChain3 != 0) Marshal.Release(oldSwapChain3);
         if (oldSwapChain != 0) Marshal.Release(oldSwapChain);
@@ -245,6 +255,7 @@ internal sealed class MpvD3D11Renderer : IDisposable
             var table = Marshal.ReadIntPtr(newSwapChain);
             var resize = Marshal.GetDelegateForFunctionPointer<ResizeBuffersDelegate>(Marshal.ReadIntPtr(table, 13 * IntPtr.Size));
             Marshal.ThrowExceptionForHR(resize(newSwapChain, 0, (uint)resizedWidth, (uint)resizedHeight, 0, 0));
+            ApplyMatrixTransform(newSwapChain3, resizedWidth, resizedHeight, initial.DipWidth, initial.DipHeight);
             var textureId = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
             // libmpv's D3D11 FBO takes the ID3D11Texture2D itself, not an RTV.
             for (uint index = 0; index < newBackBuffers.Length; index++)
@@ -317,12 +328,24 @@ internal sealed class MpvD3D11Renderer : IDisposable
         }
         if (next.Width != lastResizeWidth || next.Height != lastResizeHeight || backBuffers[0] == 0 || backBuffers[1] == 0)
         {
-            ResizeTargets(next.Width, next.Height);
+            ResizeTargets(next.Width, next.Height, next.DipWidth, next.DipHeight);
+            lastScaleX = next.ScaleX;
+            lastScaleY = next.ScaleY;
+            Interlocked.Exchange(ref renderRequested, 1);
+        }
+        else if (next.DipWidth != lastDipWidth || next.DipHeight != lastDipHeight ||
+                 next.ScaleX != lastScaleX || next.ScaleY != lastScaleY)
+        {
+            lastDipWidth = next.DipWidth;
+            lastDipHeight = next.DipHeight;
+            lastScaleX = next.ScaleX;
+            lastScaleY = next.ScaleY;
+            ApplyMatrixTransform(swapChain3, width, height, next.DipWidth, next.DipHeight);
             Interlocked.Exchange(ref renderRequested, 1);
         }
     }
 
-    private void ResizeTargets(int targetWidth, int targetHeight)
+    private void ResizeTargets(int targetWidth, int targetHeight, double dipWidth, double dipHeight)
     {
         if (swapChain == 0) return;
         width = Math.Max(1, targetWidth);
@@ -338,6 +361,24 @@ internal sealed class MpvD3D11Renderer : IDisposable
             Marshal.ThrowExceptionForHR(GetBuffer(swapChain, index, in textureId, out backBuffers[index]));
         lastResizeWidth = width;
         lastResizeHeight = height;
+        lastDipWidth = dipWidth;
+        lastDipHeight = dipHeight;
+        ApplyMatrixTransform(swapChain3, width, height, dipWidth, dipHeight);
+    }
+
+    private static void ApplyMatrixTransform(nint targetSwapChain3, int bufferWidth, int bufferHeight,
+        double dipWidth, double dipHeight)
+    {
+        if (targetSwapChain3 == 0 || dipWidth <= 0 || dipHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) return;
+        var matrix = new DxgiMatrix3x2
+        {
+            _11 = (float)(dipWidth / bufferWidth),
+            _22 = (float)(dipHeight / bufferHeight)
+        };
+        var table = Marshal.ReadIntPtr(targetSwapChain3);
+        var setMatrix = Marshal.GetDelegateForFunctionPointer<SetMatrixTransformDelegate>(
+            Marshal.ReadIntPtr(table, 34 * IntPtr.Size));
+        Marshal.ThrowExceptionForHR(setMatrix(targetSwapChain3, in matrix));
     }
 
     private void ClearContextState()
@@ -496,6 +537,10 @@ internal sealed class MpvD3D11Renderer : IDisposable
         internal uint BufferUsage, BufferCount, Scaling, SwapEffect, AlphaMode, Flags;
     }
     [StructLayout(LayoutKind.Sequential)] private struct Rect { internal int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct DxgiMatrix3x2
+    {
+        internal float _11, _12, _21, _22, _31, _32;
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct DxgiOutputDesc1
     {
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string DeviceName;
@@ -518,6 +563,7 @@ internal sealed class MpvD3D11Renderer : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetMultithreadDelegate(nint multithread, int enabled);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int CheckColorSpaceDelegate(nint swapChain, int colorSpace, out uint support);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetColorSpaceDelegate(nint swapChain, int colorSpace);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetMatrixTransformDelegate(nint swapChain, in DxgiMatrix3x2 matrix);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate uint GetCurrentBackBufferIndexDelegate(nint swapChain);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int EnumAdapters1Delegate(nint factory, uint index, out nint adapter);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int EnumOutputsDelegate(nint adapter, uint index, out nint output);

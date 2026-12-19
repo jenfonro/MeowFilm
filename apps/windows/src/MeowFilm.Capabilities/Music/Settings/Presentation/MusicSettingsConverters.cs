@@ -17,6 +17,8 @@ public sealed class MusicSettingsValueConverter : IValueConverter
         "SourceTone" => (value as string) switch
         {
             "normal" => ManagementStatusTone.Success,
+            "partial" => ManagementStatusTone.Warning,
+            "checking" => ManagementStatusTone.Info,
             "abnormal" => ManagementStatusTone.Failure,
             _ => ManagementStatusTone.Neutral
         },

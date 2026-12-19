@@ -1,9 +1,13 @@
-import { isItemBlocked } from './policy.js';
+import { isItemBlocked, isLineBlocked } from './policy.js';
 import { codeOf, fail, requireValue, text } from './identity.js';
 import { formatQualityBadge, replaceLine } from './session-helpers.js';
+import { qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 
 const SMART_BATCH_SIZE = 4;
+const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '2k', '1080p', '720p'];
+const QUALITY_RANK = new Map(QUALITY_ORDER.map((key, index) => [key, QUALITY_ORDER.length - index]));
+const movieQualityRank = quality => QUALITY_RANK.get(qualityKey(quality)) ?? 0;
 
 function lineHasUnexpandedShare(line) {
   return Boolean(line && !line.expanded && line.episodes?.some(item =>
@@ -46,8 +50,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     const eligibleIds = new Set(eligible.map(r => r.id));
 
     for (const result of eligible) {
-      if (result.seasonHint > 0 && !seasonEpisodes.has(result.seasonHint)) {
-        seasonEpisodes.set(result.seasonHint, new Map());
+      if (!result.detail || !result.recognitionCache || result.detail.lines.some(lineHasUnexpandedShare)) {
+        const bucket = result.seasonHint > 0 ? result.seasonHint : 1;
+        if (!seasonEpisodes.has(bucket)) seasonEpisodes.set(bucket, new Map());
       }
       const cands = result.recognitionCache?.candidates ?? [];
       for (const cand of cands) {
@@ -222,6 +227,28 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   async function browseConcreteResult(session, result, lineId, { token, refresh = false, season } = {}) {
     const admitted = () => runtime.isActive(session, 'browsing', token) &&
       runtime.currentSource(session, result.source);
+    const pickLine = detail => lineId !== undefined && lineId !== null
+      ? detail.lines.find(l => String(l.id) === String(lineId))
+      : (detail.lines.find(l => String(l.id) === String(session.browsing.lineId)) ?? detail.lines[0]);
+    if (!refresh && result.detail && candidates.hasValidRecognitionCache(session, result)) {
+      const line = pickLine(result.detail);
+      if (line && !lineHasUnexpandedShare(line) &&
+          (result.source.engine !== 'pan' || runtime.currentManual(session, result)?.share)) {
+        result.state = 'ready';
+        result.error = null;
+        session.browsing = {
+          ...session.browsing,
+          sourceId: result.id,
+          lineId: line.id,
+          ...(season !== undefined ? { season } : {}),
+          loading: false,
+          refreshing: false,
+          error: null,
+        };
+        runtime.publish(session);
+        return;
+      }
+    }
     session.browsing = {
       ...session.browsing,
       sourceId: result.id,
@@ -314,6 +341,20 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         .filter(n => Number.isSafeInteger(n) && n > 0)
         .sort((a, b) => a - b);
       const nextSeason = season ?? (seasons.includes(session.browsing.season) ? session.browsing.season : seasons[0] ?? null);
+      const metaView = session.metadata.views.get(metaRow.id);
+      if (!refresh && (metaRow.kind !== 'tv' || nextSeason === null || metaView?.loadedSeasons.has(nextSeason))) {
+        session.browsing = {
+          ...session.browsing,
+          sourceId: metaRow.id,
+          lineId: null,
+          season: nextSeason,
+          loading: false,
+          refreshing: false,
+          error: null,
+        };
+        runtime.publish(session);
+        return;
+      }
       session.browsing = {
         ...session.browsing,
         sourceId: metaRow.id,
@@ -347,6 +388,25 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     }
 
     if (sourceId === 'smart') {
+      if (!refresh && !preferredSmartResultId && hasSmartList(session)) {
+        const { orderedSeasons, seasonEpisodes } = smartListSeasons(session);
+        const selectedSeason = orderedSeasons.includes(season) ? season
+          : orderedSeasons.includes(session.browsing.season) ? session.browsing.season
+            : (orderedSeasons[0] ?? null);
+        if (selectedSeason !== null && (seasonEpisodes.get(selectedSeason)?.size ?? 0) > 0) {
+          session.browsing = {
+            ...session.browsing,
+            sourceId: 'smart',
+            lineId: null,
+            season: selectedSeason,
+            loading: false,
+            refreshing: false,
+            error: null,
+          };
+          runtime.publish(session);
+          return;
+        }
+      }
       session.browsing = {
         ...session.browsing,
         sourceId: 'smart',
@@ -407,10 +467,35 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         };
       }
       if (metaRow.kind === 'movie') {
+        const blocks = library.read().blocks;
+        const resultOf = cand => session.candidates.results.find(r => r.source.key === cand.source.key &&
+          r.source.detailId === (cand.detailId ?? cand.source.detailId));
+        const lineOrder = cand => {
+          const lines = resultOf(cand)?.detail?.lines ?? [];
+          const index = lines.findIndex(line => String(line.id) === String(cand.lineId));
+          return index < 0 ? 0 : index;
+        };
+        const siteOrder = cand => Number.isFinite(cand.source?.order) ? cand.source.order : 999999;
         const movieCands = [...session.candidates.items.values()]
-          .filter(c => c.eligible !== false && !(c.share && parseShare(c.playId) !== null));
+          .filter(c => c.eligible !== false && !(c.share && parseShare(c.playId) !== null))
+          .filter(c => runtime.currentSource(session, c.source))
+          .filter(c => {
+            if (resultOf(c)?.attachedDisplayOnly) return false;
+            const detailId = c.detailId ?? c.source.detailId;
+            if (isItemBlocked(blocks, session.identity.targetId, c.source.key, detailId)) return false;
+            return !isLineBlocked(blocks, session.identity.targetId, c.source.key, detailId, c.lineId);
+          })
+          .sort((a, b) => siteOrder(a) - siteOrder(b) ||
+            movieQualityRank(b.quality) - movieQualityRank(a.quality) ||
+            lineOrder(a) - lineOrder(b) ||
+            (a.index ?? 0) - (b.index ?? 0));
+        const labelCounts = new Map();
         const items = movieCands.map((cand, idx) => {
-          const displayTitle = text(cand.fileName) || text(cand.name) || metaRow.title;
+          const quality = formatQualityBadge(cand.quality);
+          const sourceLabel = text(cand.source?.name) || text(cand.source?.key);
+          const base = quality ? `${quality} - ${sourceLabel}` : sourceLabel;
+          const count = (labelCounts.get(base) ?? 0) + 1;
+          labelCounts.set(base, count);
           const isActive = Boolean(activeCand && (activeCand.id === cand.id || activeCand.parentId === cand.id));
           return {
             id: `cand:${cand.id}`,
@@ -418,15 +503,15 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
             season: null,
             episode: null,
             numberLabel: String(idx + 1).padStart(2, '0'),
-            title: displayTitle,
-            fileName: displayTitle,
+            title: count > 1 ? `${base} ${count}` : base,
+            fileName: text(cand.fileName) || text(cand.name),
             path: text(cand.path),
-            sourceLabel: text(cand.source?.name) || text(cand.source?.key),
+            sourceLabel,
             summary: '',
             still: '',
             duration: '',
             airDate: '',
-            quality: formatQualityBadge(cand.quality),
+            quality,
             active: isActive,
           };
         });

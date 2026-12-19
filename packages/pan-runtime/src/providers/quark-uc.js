@@ -89,6 +89,16 @@ async function persistCookie(ctx, headers) {
   });
 }
 
+function jarCookies(jar, urls) {
+  let cookie = '';
+  for (const url of urls) {
+    const header = jar.header(url);
+    if (!header) continue;
+    cookie = mergeCookie(cookie, header.split(';').map(value => value.trim()).filter(Boolean));
+  }
+  return cookie;
+}
+
 async function webJSON(config, ctx, url, options = {}) {
   active(ctx);
   const response = await requestJSON(ctx, url, {
@@ -145,6 +155,9 @@ async function refresh(config, ctx) {
   requireRecord(value.data);
   requireValue(Object.keys(value.data).length > 0, 'AUTH_REQUIRED');
   await persistCookie(ctx, response.headers);
+  await webJSON(config, ctx, apiURL(config, 'file/sort', {
+    pdir_fid: '0', _fetch_total: '1', _size: '1', _sort: 'file_type:asc,file_name:asc',
+  }));
   return { refreshed: true };
 }
 
@@ -473,13 +486,32 @@ async function loginStart(config, ctx) {
 
 async function quarkLoginCookie(config, session, ctx, ticket, redirect) {
   const query = `st=${encodeURIComponent(ticket)}&fr=pc&platform=pc`;
-  const accountURL = redirect ? httpAddress(redirect).href : `https://drive.quark.cn/account/info?${query}`;
-  await qrRequest(config, session, ctx, accountURL, { referer: 'https://drive.quark.cn/', accept: htmlAccept });
-  const validation = qrValue(await qrRequest(config, session, ctx,
-    apiURL(config, 'file/sort', { pdir_fid: '0', _fetch_total: '1', _size: '1', _sort: 'file_type:asc,file_name:asc' }),
-    { origin: 'https://pan.quark.cn' }));
-  requireValue(stringField(validation.code) === '0', 'AUTH_FAILED');
-  const cookie = session.jar.header(config.api);
+  const candidates = [];
+  if (redirect) candidates.push(httpAddress(redirect).href);
+  candidates.push(
+    `https://drive.quark.cn/account/info?${query}`,
+    `https://pan.quark.cn/account/info?${query}`,
+    `https://drive-h.quark.cn/account/info?${query}`,
+    `https://drive.quark.cn/?${query}`,
+    `https://pan.quark.cn/?${query}`,
+  );
+  let validated = false;
+  for (const accountURL of candidates) {
+    const origin = new URL(accountURL).origin;
+    try {
+      await qrRequest(config, session, ctx, accountURL, { referer: `${origin}/`, origin, accept: htmlAccept });
+      await qrRequest(config, session, ctx, 'https://pan.quark.cn/', { referer: 'https://pan.quark.cn/' });
+      await qrRequest(config, session, ctx, 'https://drive.quark.cn/',
+        { referer: 'https://drive.quark.cn/', accept: htmlAccept });
+      const validation = qrValue(await qrRequest(config, session, ctx,
+        apiURL(config, 'file/sort', { pdir_fid: '0', _fetch_total: '1', _size: '1', _sort: 'file_type:asc,file_name:asc' }),
+        { origin: 'https://pan.quark.cn' }));
+      if (stringField(validation.code) === '0') { validated = true; break; }
+    } catch { /* try next account endpoint */ }
+  }
+  requireValue(validated, 'AUTH_FAILED');
+  const cookie = jarCookies(session.jar,
+    ['https://pan.quark.cn/', 'https://drive.quark.cn/', 'https://drive-pc.quark.cn/']);
   requireValue(cookie, 'AUTH_FAILED');
   return cookie;
 }
@@ -489,7 +521,8 @@ async function ucLoginCookie(config, session, ctx, ticket) {
     `https://drive.uc.cn/account/info?st=${encodeURIComponent(ticket)}&fr=pc&platform=pc`);
   await qrRequest(config, session, ctx, apiURL(config, 'transfer/upload/pdir'),
     { method: 'POST', json: {} });
-  const cookie = session.jar.header(config.api);
+  const cookie = jarCookies(session.jar,
+    ['https://drive.uc.cn/', 'https://api.open.uc.cn/', 'https://pc-api.uc.cn/']);
   requireValue(cookie && /(?:^|;\s*)(?:__)?pu{1,2}s=/i.test(cookie), 'AUTH_FAILED');
   return cookie;
 }

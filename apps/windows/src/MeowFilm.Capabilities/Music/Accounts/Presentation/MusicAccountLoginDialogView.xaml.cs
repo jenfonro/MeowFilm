@@ -35,7 +35,7 @@ public sealed partial class MusicAccountLoginDialogView : UserControl
         if (QrPanel.Visibility == Visibility.Visible) return;
         SmsPanel.Visibility = Visibility.Collapsed;
         QrPanel.Visibility = Visibility.Visible;
-        await RunAsync(Accounts.BeginAccountQrAsync);
+        await RunAsync(Accounts.ResumeAccountQrAsync);
     }
     private async void SmsMode_Click(object sender, RoutedEventArgs e)
     {

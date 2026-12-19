@@ -407,18 +407,21 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
 
     private FilmDoubanSettings? savedDouban;
     private bool metadataLoaded, metadataBusy, metadataFailed;
+    private string? metadataProvider;
     public bool HasMetadataSettings => metadata is not null;
     public bool MetadataLoaded => metadataLoaded;
     public bool MetadataBusy => metadataBusy;
     public bool MetadataIdle => !metadataBusy;
     public bool MetadataFailed => metadataFailed;
+    public bool TmdbSaving => metadataBusy && metadataProvider == "tmdb";
+    public bool DoubanSaving => metadataBusy && metadataProvider == "douban";
     public sealed record MetadataRoute(string Id, string Label, string Base, string Proxy = "");
     public IReadOnlyList<MetadataRoute> DoubanDataRoutes => FilmSettingsLogic.DoubanDataRoutes;
     public IReadOnlyList<MetadataRoute> DoubanImageRoutes => FilmSettingsLogic.DoubanImageRoutes;
     private void MetadataStateChanged()
     {
         foreach (string name in new[] { nameof(MetadataLoaded), nameof(MetadataBusy), nameof(MetadataIdle),
-            nameof(MetadataFailed) }) Changed(name);
+            nameof(MetadataFailed), nameof(TmdbSaving), nameof(DoubanSaving) }) Changed(name);
     }
     private void ReplaceMetadata(FilmMetadataSettings value)
     {
@@ -449,7 +452,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (!Active || metadata is null || MetadataBusy || provider is not null && !MetadataLoaded) return;
         using var operation = new CancellationTokenSource();
-        metadataBusy = true; metadataFailed = false;
+        metadataBusy = true; metadataProvider = provider; metadataFailed = false;
         MetadataStateChanged();
         try
         {
@@ -497,7 +500,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         }
         finally
         {
-            metadataBusy = false; MetadataStateChanged();
+            metadataBusy = false; metadataProvider = null; MetadataStateChanged();
         }
     }
     private async void MetadataSave_Click(object sender, RoutedEventArgs e)
@@ -743,8 +746,10 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private async void RulesRetry_Click(object sender, RoutedEventArgs e) => await LoadRulesAsync();
 
     private bool sourcesLoaded, sourcesBusy, sourcesFailed;
+    private bool detectingSelectedVideos;
     private IReadOnlyDictionary<string, bool>? panInterception;
     public bool CanEditPanInterception => panInterception is not null && !sourcesBusy;
+    public bool DetectingSelectedVideos => detectingSelectedVideos;
     public ObservableCollection<FilmSettingsCatRow> CatRows { get; } = [];
     public ObservableCollection<FilmSettingsVideoRow> VideoRows { get; } = [];
     public bool SourcesLoaded => sourcesLoaded;
@@ -754,15 +759,15 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     public bool CanEditSources => sourcesLoaded && !sourcesBusy;
     public bool CanDeleteCats => CanEditSources && CatRows.Any(row => row.Selected);
     public bool CanDeleteVideos => CanEditSources && VideoRows.Any(row => row.Selected);
-    public bool CanDetectVideos => CanEditSources && VideoRows.Any(row => row.Selected) &&
-        VideoRows.Where(row => row.Selected).All(row => row.CanDetect);
+    public bool CanDetectVideos => sourcesLoaded && VideoRows.Any(row => row.Selected) &&
+        VideoRows.Where(row => row.Selected).All(row => row.CanDetect) && (!sourcesBusy || detectingSelectedVideos);
 
     private void SourceStateChanged()
     {
         foreach (string name in new[] { nameof(SourcesLoaded), nameof(SourcesBusy), nameof(SourcesIdle),
             nameof(SourcesFailed), nameof(CanEditSources),
             nameof(CanDeleteCats), nameof(CanDeleteVideos), nameof(CanDetectVideos),
-            nameof(CanEditPanInterception) }) Changed(name);
+            nameof(CanEditPanInterception), nameof(DetectingSelectedVideos) }) Changed(name);
     }
 
     public IReadOnlyList<FilmPanRoute> PanRoutes { get; } = [new("baidu", "百度网盘"), new("quark", "夸克网盘"), new("uc", "UC 网盘"), new("tianyi", "天翼云盘"), new("yidong", "移动云盘")];
@@ -1040,17 +1045,27 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             if (path is null || !Active || section != "cats" || !CanEditSources || !CatRows.Contains(row))
                 return;
         }
-        await RunSourcesAsync(async token =>
+        row.SetUpdating(true);
+        try
         {
-            await sources.UpdateCatAsync(row.Source.InstallationId, path, token);
-        }, "猫源更新完成");
+            await RunSourcesAsync(async token =>
+            {
+                await sources.UpdateCatAsync(row.Source.InstallationId, path, token);
+            }, "猫源更新完成");
+        }
+        finally { row.SetUpdating(false); }
     }
 
     private async void RestartCat_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: FilmSettingsCatRow row } anchor || !CurrentCat(anchor, row) || !row.CanRestart) return;
-        await RunSourcesAsync(async token =>
-            await sources.RestartCatAsync(row.Source.InstallationId, token), "猫源已重启");
+        row.SetRestarting(true);
+        try
+        {
+            await RunSourcesAsync(async token =>
+                await sources.RestartCatAsync(row.Source.InstallationId, token), "猫源已重启");
+        }
+        finally { row.SetRestarting(false); }
     }
 
     private void DeleteCat_Click(object sender, RoutedEventArgs e)
@@ -1114,7 +1129,10 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     }
     private async void DetectSelectedVideos_Click(object sender, RoutedEventArgs e)
     {
-        if (CanDetectVideos) await DetectVideosAsync(VideoRows.Where(row => row.Selected).ToArray());
+        if (detectingSelectedVideos || !CanDetectVideos) return;
+        detectingSelectedVideos = true; SourceStateChanged();
+        try { await DetectVideosAsync(VideoRows.Where(row => row.Selected).ToArray()); }
+        finally { detectingSelectedVideos = false; SourceStateChanged(); }
     }
     private Task DetectVideosAsync(FilmSettingsVideoRow[] rows)
     {

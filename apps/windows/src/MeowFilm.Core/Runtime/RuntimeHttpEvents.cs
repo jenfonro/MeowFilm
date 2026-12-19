@@ -99,7 +99,9 @@ public sealed partial class RuntimeHttpClient
                 var line = await EventIO(async () => await reader.ReadLineAsync(subscription).ConfigureAwait(false),
                     caller, subscription, hasDeadline: false).ConfigureAwait(false);
                 if (line is null)
-                    throw new BridgeException(eventId is not null || eventType is not null || data is not null ? "INVALID_RESPONSE" : "CLOSED");
+                    throw new BridgeException(eventId is not null || eventType is not null || data is not null
+                        ? "INVALID_RESPONSE"
+                        : lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED");
                 if (line.Length == 0)
                 {
                     if (eventId is null && eventType is null && data is null) continue;
@@ -144,7 +146,8 @@ public sealed partial class RuntimeHttpClient
                 : new BridgeException(lifetime.IsCancellationRequested ? "CLOSED" : "CANCELLED");
         }
         catch (BridgeException error) { failure = error; }
-        catch { failure = new BridgeException("INVALID_RESPONSE"); }
+        catch (JsonException) { failure = new BridgeException("INVALID_RESPONSE"); }
+        catch { failure = new BridgeException(lifetime.IsCancellationRequested ? "CLOSED" : "TRANSPORT_ERROR"); }
         finally
         {
             if (DebugLog.IsEnabled)
@@ -168,8 +171,8 @@ public sealed partial class RuntimeHttpClient
             throw new BridgeException(lifetime.IsCancellationRequested ? "CLOSED"
                 : hasDeadline && !subscription.IsCancellationRequested ? "TIMEOUT" : "CANCELLED");
         }
-        catch (HttpRequestException) { throw new BridgeException("CLOSED"); }
-        catch (IOException) { throw new BridgeException("CLOSED"); }
-        catch (ObjectDisposedException) { throw new BridgeException("CLOSED"); }
+        catch (HttpRequestException) { throw new BridgeException(lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED"); }
+        catch (IOException) { throw new BridgeException(lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED"); }
+        catch (ObjectDisposedException) { throw new BridgeException(lifetime.IsCancellationRequested ? "CLOSED" : "DISCONNECTED"); }
     }
 }

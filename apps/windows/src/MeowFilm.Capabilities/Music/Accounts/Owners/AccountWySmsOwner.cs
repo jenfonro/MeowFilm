@@ -5,7 +5,8 @@ public sealed partial class MusicAccountOwner
 {
     private async Task<MusicAccountSmsSendResult> SendSmsCoreAsync(MusicAccountSmsInput input, CancellationToken token)
     {
-        using var op = StartLogin(input.Platform, token);
+        // Sending a code does not destroy the pending QR login identity or challenge.
+        using var op = StartLogin(input.Platform, token, preserve: true);
         try
         {
             _ = await Load(input.Platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);

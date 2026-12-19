@@ -1,7 +1,9 @@
 <UserControl x:Class="MeowFilm.Capabilities.MusicSourcePickerDialogView" RequestedTheme="Light"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- xmlns:local="using:MeowFilm.Capabilities">
+ xmlns:local="using:MeowFilm.Capabilities"
+ xmlns:desktop="using:MeowFilm.Desktop"
+ MinWidth="360" MaxWidth="440" MaxHeight="520">
  <UserControl.Resources>
   <ResourceDictionary>
    <ResourceDictionary.ThemeDictionaries>
@@ -27,17 +29,17 @@
     <Setter Property="HorizontalAlignment" Value="Stretch"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="VerticalContentAlignment" Value="Stretch"/>
-    <Setter Property="MinHeight" Value="64"/>
+    <Setter Property="MinHeight" Value="52"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="Margin" Value="0,2"/>
-    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="CornerRadius" Value="8"/>
     <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="0"/>
    </Style>
   </ResourceDictionary>
  </UserControl.Resources>
- <Border x:Name="SourcePanel" Width="410" Height="520" Padding="16" CornerRadius="20"
+ <Border x:Name="SourcePanel" CornerRadius="12" Padding="20"
   Background="{ThemeResource MeowFilm.Brush.FloatingSurface}"
   BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="1">
   <Grid RowSpacing="10">
@@ -47,25 +49,25 @@
     <RowDefinition Height="*"/>
    </Grid.RowDefinitions>
    <Grid>
-    <TextBlock Text="音源选择" FontSize="18" VerticalAlignment="Center"/>
-    <Button x:Name="CloseSourcesButton" HorizontalAlignment="Right" Content="&#xE711;" FontFamily="{StaticResource MeowFilm.Font.Icons}" Click="CloseSources_Click" AutomationProperties.Name="关闭音源选择"/>
+    <TextBlock Text="音源选择" FontSize="{StaticResource MeowFilm.Font.Size.SectionTitle}" VerticalAlignment="Center"/>
+    <Button x:Name="CloseSourcesButton" Style="{StaticResource MeowFilm.ModalCloseButton}" HorizontalAlignment="Right" Click="CloseSources_Click" AutomationProperties.Name="关闭音源选择"/>
    </Grid>
-   <Border x:Name="CurrentSourceCard" Grid.Row="1" CornerRadius="12" Padding="12,10" Background="{ThemeResource Source.ChipBg}"
+   <Border x:Name="CurrentSourceCard" Grid.Row="1" CornerRadius="10" Padding="12,10" Background="{ThemeResource Source.ChipBg}"
     Visibility="{x:Bind Playback.HasCurrentSourceSummary, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
     <StackPanel Spacing="6">
-     <TextBlock Text="当前播放" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/>
+     <TextBlock Text="当前播放" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/>
      <Grid ColumnSpacing="10">
       <Grid.ColumnDefinitions>
        <ColumnDefinition Width="Auto"/>
        <ColumnDefinition Width="Auto"/>
        <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
-      <Border Width="30" Height="30" CornerRadius="15" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
+      <Border Width="26" Height="26" CornerRadius="13" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
        Visibility="{x:Bind Playback.CurrentSourceSymbol, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-       <TextBlock Text="{x:Bind Playback.CurrentSourceSymbol, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       <TextBlock Text="{x:Bind Playback.CurrentSourceSymbol, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
-      <TextBlock Grid.Column="1" Text="{x:Bind Playback.CurrentQualityLabel, Mode=OneWay}" FontSize="14" VerticalAlignment="Center"/>
-      <TextBlock Grid.Column="2" Text="{x:Bind Playback.CurrentSourceDescription, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <TextBlock Grid.Column="1" Text="{x:Bind Playback.CurrentQualityLabel, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" VerticalAlignment="Center"/>
+      <TextBlock Grid.Column="2" Text="{x:Bind Playback.CurrentSourceDescription, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
      </Grid>
     </StackPanel>
    </Border>
@@ -77,27 +79,27 @@
         <Button x:Name="SourceChoice" Tag="{x:Bind}" Style="{StaticResource Source.Choice}" Click="SourceChoice_Click" Loaded="SourceChoice_Loaded" RightTapped="SourceChoice_RightTapped"
          IsEnabled="{x:Bind Selectable}" AutomationProperties.Name="{x:Bind Title}">
          <Grid>
-          <Border CornerRadius="12" Background="{ThemeResource Source.ActiveBg}" BorderBrush="{ThemeResource Source.ActiveBorder}" BorderThickness="1"
+          <Border CornerRadius="8" Background="{ThemeResource Source.ActiveBg}" BorderBrush="{ThemeResource Source.ActiveBorder}" BorderThickness="1"
            Visibility="{x:Bind Current, Converter={StaticResource MeowFilm.Visible}}" IsHitTestVisible="False"/>
           <Border Width="3" Margin="0,10,0,10" HorizontalAlignment="Left" CornerRadius="1.5" Background="{ThemeResource MeowFilm.Brush.Accent}"
            Visibility="{x:Bind Current, Converter={StaticResource MeowFilm.Visible}}" IsHitTestVisible="False"/>
-          <Grid Padding="12,10" ColumnSpacing="12">
+          <Grid Padding="12,8" ColumnSpacing="10">
            <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
            </Grid.ColumnDefinitions>
-           <Border Width="34" Height="34" CornerRadius="17" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
+           <Border MinWidth="36" Height="24" CornerRadius="6" Padding="6,0" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
             Visibility="{x:Bind QualitySymbol, Converter={StaticResource MeowFilm.Visible}}">
-            <TextBlock Text="{x:Bind QualitySymbol}" FontSize="10" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <TextBlock Text="{x:Bind QualitySymbol}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
            </Border>
            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-            <TextBlock Text="{x:Bind Title}" FontSize="15" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Text="{x:Bind Detail}" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{x:Bind Title}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{x:Bind Detail}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" TextTrimming="CharacterEllipsis"/>
            </StackPanel>
-           <Border Grid.Column="2" Width="22" Height="22" CornerRadius="11" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
+           <Border Grid.Column="2" Width="20" Height="20" CornerRadius="10" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
             Visibility="{x:Bind Current, Converter={StaticResource MeowFilm.Visible}}">
-            <TextBlock Text="&#xE73E;" FontFamily="{StaticResource MeowFilm.Font.Icons}" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <TextBlock Text="&#xE73E;" FontFamily="{StaticResource MeowFilm.Font.Icons}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
            </Border>
           </Grid>
          </Grid>
@@ -105,14 +107,15 @@
        </DataTemplate>
       </ItemsControl.ItemTemplate>
      </ItemsControl>
-     <Grid x:Name="SourceFooter" Height="44" Margin="0,4,0,0" HorizontalAlignment="Stretch">
+     <Grid x:Name="SourceFooter" Height="36" Margin="0,4,0,0" HorizontalAlignment="Stretch">
       <ProgressRing x:Name="SourceLoadingRing" Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center"
-       IsActive="{x:Bind Playback.IsLoadingSources, Mode=OneWay}" Visibility="{x:Bind Playback.IsLoadingSources, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
+       IsActive="{x:Bind Playback.ShowInitialSourcesLoading, Mode=OneWay}" Visibility="{x:Bind Playback.ShowInitialSourcesLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
        AutomationProperties.Name="加载音源"/>
-      <Button x:Name="LoadMoreSourcesRow" Content="加载更多" FontSize="13" Foreground="{ThemeResource MeowFilm.Brush.Muted}" Style="{StaticResource MeowFilm.GhostButton}"
-       MinWidth="0" MinHeight="32" Height="32" Padding="12,0" Margin="0" HorizontalAlignment="Center" VerticalAlignment="Center" Click="LoadMoreSources_Click"
+      <Button x:Name="LoadMoreSourcesRow" Content="加载更多" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" Style="{StaticResource MeowFilm.GhostButton}"
+       MinWidth="0" MinHeight="32" Height="32" CornerRadius="16" Padding="18,0" Margin="0" HorizontalAlignment="Center" VerticalAlignment="Center" Click="LoadMoreSources_Click"
+       desktop:DesktopButton.IsBusy="{x:Bind Playback.IsLoadingSources, Mode=OneWay, FallbackValue=False}"
        Visibility="{x:Bind Playback.ShowLoadMoreSources, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="加载更多"/>
-      <TextBlock x:Name="NoMoreSourcesText" Text="暂无更多" FontSize="13" Foreground="{ThemeResource MeowFilm.Brush.Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"
+      <TextBlock x:Name="NoMoreSourcesText" Text="暂无更多" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"
        Visibility="{x:Bind Playback.ShowNoMoreSources, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
      </Grid>
     </StackPanel></ScrollViewer>

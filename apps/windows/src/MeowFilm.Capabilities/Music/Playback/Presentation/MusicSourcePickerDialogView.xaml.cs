@@ -43,6 +43,7 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
     {
         if (sender is not ButtonBase { Tag: MusicSourceChoice choice } button) return;
         AutomationProperties.SetItemStatus(button, choice.Current ? "当前" : "");
+        DesktopCursor.SetShape(button, DesktopCursorShape.Hand);
     }
 
     private async void SourceChoice_Click(object sender, RoutedEventArgs e)
@@ -92,8 +93,11 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
             SourceChoicesScroll.VerticalOffset >= SourceChoicesScroll.ScrollableHeight - 32) TryLoadMore();
     }
 
-    private async void LoadMoreSources_Click(object sender, RoutedEventArgs e) =>
+    private async void LoadMoreSources_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Playback.CanLoadMoreSources) return;
         await RunAsync(Playback.LoadMoreSourcesAsync);
+    }
 
     private async Task RunAsync(Func<Task> work)
     {

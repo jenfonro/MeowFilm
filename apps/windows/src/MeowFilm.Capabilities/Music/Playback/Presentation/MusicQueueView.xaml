@@ -3,7 +3,7 @@
  xmlns:local="using:MeowFilm.Capabilities" xmlns:art="using:MeowFilm.Desktop.Artwork" xmlns:desktop="using:MeowFilm.Desktop">
  <Grid Margin="20,18,8,14" RowSpacing="14"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <Grid Margin="0,0,12,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-  <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="播放列表" FontSize="22"/><TextBlock Text="{x:Bind Queue.QueueSurfaceCountText,Mode=OneWay}" FontSize="12" Margin="5,2,0,0" VerticalAlignment="Center"/></StackPanel>
+  <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="播放列表" FontSize="{StaticResource MeowFilm.Font.Size.Title}"/><TextBlock Text="{x:Bind Queue.QueueSurfaceCountText,Mode=OneWay}" FontSize="12" Margin="5,2,0,0" VerticalAlignment="Center"/></StackPanel>
   <StackPanel Grid.Column="1" Orientation="Horizontal"><Button Content="收藏全部" Click="FavoriteAll_Click" IsEnabled="{x:Bind Queue.CanClearQueueSurface,Mode=OneWay}" Margin="4,0"/><Button Content="清空" Click="Clear_Click" IsEnabled="{x:Bind Queue.CanClearQueueSurface,Mode=OneWay}"/></StackPanel>
   </Grid>
  <ListView x:Name="QueueList" Grid.Row="1" ItemsSource="{x:Bind Queue.QueueSurfaceRows}" SelectionMode="None" Background="Transparent" BorderThickness="0" Padding="0"
@@ -25,7 +25,7 @@
   </ListView>
  <Grid Grid.Row="2" Margin="0,2,12,0" RowSpacing="8" Visibility="{x:Bind Queue.HasRecommendationPanel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <TextBlock Text="{x:Bind Queue.RecommendationTitle,Mode=OneWay}" FontSize="18" VerticalAlignment="Center"/>
+   <TextBlock Text="{x:Bind Queue.RecommendationTitle,Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.SectionHeading}" VerticalAlignment="Center"/>
    </Grid>
   <ListView x:Name="RecommendationList" Grid.Row="1" ItemsSource="{x:Bind Queue.RecommendationCandidates,Mode=OneWay}" MaxHeight="232" SelectionMode="None" IsEnabled="{x:Bind Queue.CanChooseRecommendation,Mode=OneWay}" AutomationProperties.Name="为你推荐候选">
     <ListView.ItemContainerStyle><Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ContentListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/></Style></ListView.ItemContainerStyle>

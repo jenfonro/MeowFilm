@@ -67,6 +67,15 @@ function success(value, allowed = []) {
   return value;
 }
 
+function loginStatusToken(login) {
+  const info = record(login.login_info);
+  const state = info.loginstate ?? login.loginstate;
+  requireValue(!(state === 0 || state === '0'), 'AUTH_REQUIRED');
+  const token = typeof info.bdstoken === 'string' ? info.bdstoken.trim() : '';
+  requireValue(token, 'AUTH_REQUIRED');
+  return token;
+}
+
 async function api(ctx, auth, path, query = {}, { allowed = [], optionalErrno = false, validate, ...options } = {}) {
   active(ctx);
   const url = new URL(path, pan);
@@ -175,7 +184,7 @@ async function transferFile(file, ctx) {
   const auth = authorization(ctx);
   const login = await api(ctx, auth, '/api/loginStatus', { clienttype: '1', web: '1', channel: 'web', version: '0' },
     { optionalErrno: true });
-  const token = id(record(login.login_info).bdstoken);
+  const token = loginStatusToken(login);
   let found = false;
   await pages(ctx, auth, '/api/list', {
     clienttype: '0', app_id: '250528', web: '1', order: 'time', desc: '1',
@@ -263,8 +272,7 @@ export const baidu = {
     const value = record(parseJSON(response.body));
     requireValue(text(value.errno) !== '-6', 'AUTH_REQUIRED');
     if (value.errno !== undefined) success(value);
-    const info = record(value.login_info);
-    requireValue(typeof info.bdstoken === 'string' && info.bdstoken.trim(), 'UPSTREAM_FORMAT');
+    loginStatusToken(value);
     const permanent = persistentSetCookies(response.headers['set-cookie']);
     if (permanent.length) {
       await ctx.updateCredentials(current => {

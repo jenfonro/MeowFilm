@@ -19,6 +19,8 @@
    <ContentPresenter x:Name="StateContent" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
     HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
     Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal"/>
+   <ProgressRing x:Name="BusyRing" Width="15" Height="15" Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" IsActive="False"
+    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
   </Grid>
  </ControlTemplate>
  <ControlTemplate x:Key="MeowFilm.ButtonTemplate" TargetType="Button">
@@ -31,6 +33,37 @@
    </VisualStateGroup></VisualStateManager.VisualStateGroups>
    <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"/>
    <ContentPresenter x:Name="Content" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal"/>
+   <ProgressRing x:Name="BusyRing" Width="15" Height="15" Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" IsActive="False"
+    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+  </Grid>
+ </ControlTemplate>
+ <ControlTemplate x:Key="MeowFilm.PrimaryButtonTemplate" TargetType="Button">
+  <Grid x:Name="Root">
+   <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates">
+    <VisualState x:Name="Normal"/>
+    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource AccentButtonBackgroundPointerOver}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource AccentButtonBorderBrushPointerOver}"/><Setter Target="Content.Foreground" Value="{ThemeResource AccentButtonForegroundPointerOver}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource AccentButtonBackgroundPressed}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource AccentButtonBorderBrushPressed}"/><Setter Target="Content.Foreground" Value="{ThemeResource AccentButtonForegroundPressed}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource AccentButtonBackgroundDisabled}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource AccentButtonBorderBrushDisabled}"/><Setter Target="Content.Foreground" Value="{ThemeResource AccentButtonForegroundDisabled}"/></VisualState.Setters></VisualState>
+   </VisualStateGroup></VisualStateManager.VisualStateGroups>
+   <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"/>
+   <ContentPresenter x:Name="Content" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal"/>
+   <ProgressRing x:Name="BusyRing" Width="15" Height="15" Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" IsActive="False"
+    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+  </Grid>
+ </ControlTemplate>
+ <ControlTemplate x:Key="MeowFilm.PlayerQualityButtonTemplate" TargetType="Button">
+  <Grid x:Name="Root">
+   <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates">
+    <VisualState x:Name="Normal"/>
+    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="StateLayer.Background" Value="{ThemeResource MeowFilm.Brush.SubtleHover}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="StateLayer.Background" Value="{ThemeResource MeowFilm.Brush.SubtlePressed}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.72"/></VisualState.Setters></VisualState>
+   </VisualStateGroup></VisualStateManager.VisualStateGroups>
+   <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"/>
+   <Border x:Name="StateLayer" Background="Transparent" BorderThickness="2" CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False"/>
+   <ContentPresenter x:Name="StateContent" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+    Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal"/>
   </Grid>
  </ControlTemplate>
  <Style x:Key="MeowFilm.ContentListItem" TargetType="ListViewItem">
@@ -42,4 +75,52 @@
     HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <ControlTemplate x:Key="MeowFilm.MenuItemTemplate" TargetType="MenuFlyoutItem">
+  <Grid x:Name="LayoutRoot" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+   <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates">
+    <VisualState x:Name="Normal"/>
+    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="LayoutRoot.Background" Value="{ThemeResource MenuFlyoutItemBackgroundPointerOver}"/><Setter Target="TextBlock.Foreground" Value="{ThemeResource MenuFlyoutItemForegroundPointerOver}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="LayoutRoot.Background" Value="{ThemeResource MenuFlyoutItemBackgroundPressed}"/><Setter Target="TextBlock.Foreground" Value="{ThemeResource MenuFlyoutItemForegroundPressed}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="TextBlock.Foreground" Value="{ThemeResource MeowFilm.Brush.Disabled}"/></VisualState.Setters></VisualState>
+   </VisualStateGroup>
+    <VisualStateGroup x:Name="CheckPlaceholderStates">
+     <VisualState x:Name="NoPlaceholder"/>
+     <VisualState x:Name="CheckPlaceholder"/>
+     <VisualState x:Name="IconPlaceholder"/>
+     <VisualState x:Name="CheckAndIconPlaceholder"/>
+    </VisualStateGroup>
+   </VisualStateManager.VisualStateGroups>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <ContentPresenter x:Name="IconContent" Content="{TemplateBinding Icon}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+   <TextBlock x:Name="TextBlock" Grid.Column="1" Margin="6,0,0,0" Text="{TemplateBinding Text}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+  </Grid>
+ </ControlTemplate>
+ <ControlTemplate x:Key="MeowFilm.ToggleMenuItemTemplate" TargetType="ToggleMenuFlyoutItem">
+  <Grid x:Name="LayoutRoot" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+   <VisualStateManager.VisualStateGroups>
+    <VisualStateGroup x:Name="CommonStates">
+     <VisualState x:Name="Normal"/>
+     <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="LayoutRoot.Background" Value="{ThemeResource MenuFlyoutItemBackgroundPointerOver}"/><Setter Target="TextBlock.Foreground" Value="{ThemeResource MenuFlyoutItemForegroundPointerOver}"/></VisualState.Setters></VisualState>
+     <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="LayoutRoot.Background" Value="{ThemeResource MenuFlyoutItemBackgroundPressed}"/><Setter Target="TextBlock.Foreground" Value="{ThemeResource MenuFlyoutItemForegroundPressed}"/></VisualState.Setters></VisualState>
+     <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="TextBlock.Foreground" Value="{ThemeResource MeowFilm.Brush.Disabled}"/></VisualState.Setters></VisualState>
+    </VisualStateGroup>
+    <VisualStateGroup x:Name="CheckPlaceholderStates">
+     <VisualState x:Name="NoPlaceholder"/>
+     <VisualState x:Name="CheckPlaceholder"/>
+     <VisualState x:Name="IconPlaceholder"/>
+     <VisualState x:Name="CheckAndIconPlaceholder"/>
+    </VisualStateGroup>
+    <VisualStateGroup x:Name="CheckStates">
+     <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+     <VisualState x:Name="Unchecked"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Collapsed"/></VisualState.Setters></VisualState>
+     <VisualState x:Name="CheckedWithIcon"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Visible"/></VisualState.Setters></VisualState>
+     <VisualState x:Name="UncheckedWithIcon"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Collapsed"/></VisualState.Setters></VisualState>
+     <VisualState x:Name="Indeterminate"><VisualState.Setters><Setter Target="CheckGlyph.Visibility" Value="Collapsed"/></VisualState.Setters></VisualState>
+    </VisualStateGroup>
+   </VisualStateManager.VisualStateGroups>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <FontIcon x:Name="CheckGlyph" FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE73E;" FontSize="12" Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+   <TextBlock x:Name="TextBlock" Grid.Column="1" Margin="6,0,0,0" Text="{TemplateBinding Text}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+  </Grid>
+ </ControlTemplate>
 </ResourceDictionary>

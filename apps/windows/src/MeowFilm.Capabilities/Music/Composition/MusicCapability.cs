@@ -71,6 +71,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         optionalReads = new(Application.Catalog, Application.Accounts, this);
         Playback.OpenDetail = OpenPlayerDetailAsync; Playback.OpenQueue = OpenPlayQueueAsync;
         Playback.MediaShortcut = ExecuteMediaShortcutAsync; Playback.AdvanceRecommendation = recommendations.AdvanceAsync;
+        Playback.IsRecommendationContinueActive = recommendations.IsRecommendationContinueActive;
         Playback.RetireRecommendationContinue = recommendations.RetireContinueAsync;
         Playback.Selected += (entry, song) => Application.Feedback.Select(new(entry.EntryId, song, entry.Context)
         { Recommendation = recommendations.GetFeedback(entry.EntryId) is { } feedback ? new(feedback, () => recommendations.GetFeedback(entry.EntryId) == feedback) : null });

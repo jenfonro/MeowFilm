@@ -54,6 +54,27 @@ public sealed partial class CatalogBrowseView : UserControl
     {
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(ICatalogBrowseController.BrowseActiveData))
             SyncDataScrollReset();
+        ApplyDataCardMetrics();
+    }
+
+    private void CatalogShelf_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is CatalogShelf shelf) ApplyCardMetrics(shelf);
+    }
+
+    private void DataPanel_Loaded(object sender, RoutedEventArgs e) => ApplyDataCardMetrics();
+    private void DataItems_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyDataCardMetrics();
+
+    private void ApplyCardMetrics(CatalogShelf shelf) => shelf.CardMetrics = controller.CardMetrics;
+
+    private void ApplyDataCardMetrics()
+    {
+        if (DataItems.ItemsPanelRoot is not AdaptiveCardPanel panel) return;
+        var metrics = controller.CardMetrics;
+        panel.MinimumCardWidth = metrics.MinimumCardWidth;
+        panel.MaximumCardWidth = metrics.MaximumCardWidth;
+        panel.CardGap = metrics.CardGap;
+        panel.RowGap = metrics.RowGap;
     }
 
     private void SyncDataScrollReset()

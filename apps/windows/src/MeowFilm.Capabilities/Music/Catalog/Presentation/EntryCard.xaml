@@ -17,16 +17,16 @@
   <Grid x:Name="TitleHeader" Visibility="{x:Bind Card.HasLabel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" Canvas.ZIndex="1" Margin="10,10,10,0" VerticalAlignment="Top" IsHitTestVisible="False"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <Grid Width="17" Height="18" Margin="0,2,6,0" VerticalAlignment="Top" Visibility="{x:Bind Card.HasCalendarDay,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
     <Border BorderBrush="{x:Bind Foreground,Mode=OneWay}" BorderThickness="1" CornerRadius="2" Margin="0,3,0,0"/><Path Data="M 0,7 L 17,7 M 4,0 L 4,5 M 13,0 L 13,5" Stroke="{x:Bind Foreground,Mode=OneWay}" StrokeThickness="1"/>
-    <TextBlock Text="{x:Bind Card.DayOfMonth,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1"/>
+    <TextBlock Text="{x:Bind Card.DayOfMonth,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1"/>
    </Grid>
-   <TextBlock Grid.Column="1" Text="{x:Bind Card.Label,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="17" LineHeight="24" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
+   <TextBlock Grid.Column="1" Text="{x:Bind Card.Label,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.SectionTitle}" LineHeight="24" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
   </Grid>
   <Grid x:Name="CoverInfo" Visibility="{x:Bind Card.HasLabel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Collapsed}" Margin="10,10,10,0" VerticalAlignment="Top" IsHitTestVisible="False">
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" Visibility="{x:Bind Card.HasPlayCount,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
     <Path Width="11" Height="12" Margin="0,1,4,0" Stretch="Uniform" Stroke="{x:Bind Foreground,Mode=OneWay}" StrokeThickness="1.4"
       Data="M 1,9 L 1,6 C 1,0 11,0 11,6 L 11,9 M 1,6 L 3,6 L 3,11 L 1,11 Z M 9,6 L 11,6 L 11,11 L 9,11 Z"/>
-    <TextBlock x:Name="PlayCount" Text="{x:Bind Card.PlayCountText,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="11"/>
+    <TextBlock x:Name="PlayCount" Text="{x:Bind Card.PlayCountText,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}"/>
    </StackPanel>
    <TextBlock x:Name="FMLabel" Grid.Column="1" Text="{x:Bind Card.CoverLabel,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="12"
      Visibility="{x:Bind Card.HasCoverLabel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" TextTrimming="CharacterEllipsis"/>

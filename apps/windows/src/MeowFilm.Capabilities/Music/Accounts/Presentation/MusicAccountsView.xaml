@@ -34,7 +34,7 @@
       </Grid>
       <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
        <TextBlock Text="{x:Bind DisplayName,Mode=OneWay}" Style="{StaticResource Settings.Text}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" LineHeight="21" TextTrimming="CharacterEllipsis"/>
-       <TextBlock Text="{x:Bind Membership,Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" FontSize="11" LineHeight="19" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Text="{x:Bind Membership,Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" LineHeight="19" TextTrimming="CharacterEllipsis"/>
       </StackPanel>
      </Grid>
      <TextBlock x:Name="AccountState" Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}" Text="{x:Bind DisplayName,Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"
@@ -57,7 +57,7 @@
        <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="146"/>
+       <ColumnDefinition Width="184"/>
       </Grid.ColumnDefinitions>
       <TextBlock Text="平台" Style="{StaticResource Settings.TableHeader}"/>
       <TextBlock Grid.Column="2" Text="账号" Style="{StaticResource Settings.TableHeader}"/>
@@ -78,7 +78,7 @@
            <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="146"/>
+           <ColumnDefinition Width="184"/>
           </Grid.ColumnDefinitions>
           <Grid VerticalAlignment="Center">
            <Grid.ColumnDefinitions><ColumnDefinition Width="26"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -114,14 +114,16 @@
           <Grid Grid.Column="10">
            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
-            <Button Tag="{x:Bind Source}" Click="RefreshDetails_Click" Style="{StaticResource Settings.QuietButton}" Content="{x:Bind Source.RefreshText,Mode=OneWay,FallbackValue=''}"
-                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=刷新资料}"/>
-            <Button Content="退出登录" Tag="{x:Bind Source}" Click="Logout_Click" Style="{StaticResource Settings.QuietButton}" Margin="8,0,0,0"
+            <Button Tag="{x:Bind Source}" Click="RefreshDetails_Click" Style="{StaticResource MeowFilm.ManagementRowButton.Primary}" Content="刷新资料"
+                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}"
+                    desktop:DesktopButton.IsBusy="{x:Bind Source.IsRefreshing,Mode=OneWay,FallbackValue=False}"
+                    AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=刷新资料}"/>
+            <Button Content="退出登录" Tag="{x:Bind Source}" Click="Logout_Click" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Margin="8,0,0,0"
                     IsEnabled="{x:Bind Source.CanLogout,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=退出账号}"/>
            </StackPanel>
-           <Button Content="登录" Tag="{x:Bind Source}" Click="Login_Click" Style="{StaticResource Settings.PrimaryButton}"
+           <Button Content="登录" Tag="{x:Bind Source}" Click="Login_Click" Style="{StaticResource MeowFilm.ManagementRowButton.Accent}"
                    Visibility="{x:Bind Source.ShowLogin,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanLogin,Mode=OneWay,FallbackValue=False}"
-                   MinWidth="70" HorizontalAlignment="Center" VerticalAlignment="Center"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
                    AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=登录}"/>
            <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.ShowActionDash,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Visible}"/>
           </Grid>

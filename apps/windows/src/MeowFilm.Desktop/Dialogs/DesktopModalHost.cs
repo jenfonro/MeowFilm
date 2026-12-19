@@ -29,8 +29,10 @@ public sealed class DesktopModalHost : Grid
         public bool DismissOnOutside;
         public bool ShowScrim;
         public bool PropagatedDataContext;
+        public object? OriginalMinWidth;
         public object? OriginalMaxWidth;
         public object? OriginalMaxHeight;
+        public double? EffectiveMaxWidth;
     }
 
     private readonly List<ActiveModal> modals = [];
@@ -107,8 +109,11 @@ public sealed class DesktopModalHost : Grid
             DismissOnOutside = dismissOnOutside,
             ShowScrim = showScrim,
             PropagatedDataContext = propagated,
+            OriginalMinWidth = content.ReadLocalValue(MinWidthProperty),
             OriginalMaxWidth = content.ReadLocalValue(MaxWidthProperty),
-            OriginalMaxHeight = content.ReadLocalValue(MaxHeightProperty)
+            OriginalMaxHeight = content.ReadLocalValue(MaxHeightProperty),
+            EffectiveMaxWidth = content.ReadLocalValue(MaxWidthProperty) == DependencyProperty.UnsetValue &&
+                double.IsFinite(content.MaxWidth) ? content.MaxWidth : null
         };
         int insertIndex = modals.Count;
         while (insertIndex > 0 && modals[insertIndex - 1].Priority > priority)
@@ -226,10 +231,16 @@ public sealed class DesktopModalHost : Grid
         {
             double maxHeight = availHeight;
             double maxWidth = availWidth;
+            double? minWidth = null;
+            if (current.OriginalMinWidth is double origMinW && !double.IsNaN(origMinW) && !double.IsPositiveInfinity(origMinW))
+                minWidth = Math.Min(origMinW, availWidth);
             if (current.OriginalMaxHeight is double origH && !double.IsNaN(origH) && !double.IsPositiveInfinity(origH))
                 maxHeight = Math.Min(maxHeight, origH);
             if (current.OriginalMaxWidth is double origW && !double.IsNaN(origW) && !double.IsPositiveInfinity(origW))
                 maxWidth = Math.Min(maxWidth, origW);
+            else if (current.EffectiveMaxWidth is { } styleMaxWidth)
+                maxWidth = Math.Min(maxWidth, styleMaxWidth);
+            if (minWidth is { } clampedMinWidth) current.Content.MinWidth = clampedMinWidth;
             current.Content.MaxHeight = maxHeight;
             current.Content.MaxWidth = maxWidth;
         }
@@ -344,6 +355,10 @@ public sealed class DesktopModalHost : Grid
         Children.Remove(current.Content);
         current.Content.IsHitTestVisible = true;
         current.Content.Opacity = 1;
+        if (current.OriginalMinWidth == DependencyProperty.UnsetValue)
+            current.Content.ClearValue(MinWidthProperty);
+        else if (current.OriginalMinWidth is double restoredMinW)
+            current.Content.MinWidth = restoredMinW;
         if (current.OriginalMaxWidth == DependencyProperty.UnsetValue)
             current.Content.ClearValue(MaxWidthProperty);
         else if (current.OriginalMaxWidth is double restoredW)

@@ -2,9 +2,9 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:desktop="using:MeowFilm.Desktop"
+ MinWidth="400" MaxWidth="480" MaxHeight="600"
  AutomationProperties.Name="分组管理">
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20"
-         Width="480" MaxHeight="600" TabFocusNavigation="Cycle">
+ <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20" TabFocusNavigation="Cycle">
   <Grid RowSpacing="12">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
@@ -18,7 +18,7 @@
             Style="{StaticResource MeowFilm.Button}" MinHeight="32" Padding="12,5"
             AutomationProperties.Name="新增分组" Click="AddGroup_Click"/>
    </Grid>
-   <Grid Grid.Row="1" MinHeight="120" MaxHeight="380">
+   <Grid Grid.Row="1" MinHeight="120">
     <ListView x:Name="GroupList" SelectionMode="None" HorizontalContentAlignment="Stretch"
               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
               ScrollViewer.VerticalScrollBarVisibility="Auto">

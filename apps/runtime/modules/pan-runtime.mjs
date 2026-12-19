@@ -1,7 +1,7 @@
 import { createPanService } from '@meowfilm/pan-runtime';
 import { contracts } from '../contracts.mjs';
 
-const PAN_OPERATIONS = Object.freeze(['login.start', 'login.poll', 'login.cancel', 'refresh']);
+const PAN_OPERATIONS = Object.freeze(['login.start', 'login.poll', 'login.cancel', 'refresh', 'settings.get']);
 
 export function createPanRuntimeModule(options) {
   const service = createPanService(options);

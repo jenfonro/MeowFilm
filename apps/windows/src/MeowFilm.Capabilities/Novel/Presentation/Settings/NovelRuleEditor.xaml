@@ -9,8 +9,7 @@
    <Button Content="粘贴规则" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,10,4" Padding="12,7"
            AutomationProperties.Name="粘贴规则" Click="Paste_Click"/>
   </desktop:WrapPanel>
-  <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="16" BorderThickness="1" Padding="16,16,16,4">
-   <StackPanel>
+  <StackPanel>
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="规则名称" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
      <TextBox x:Name="NameBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
@@ -79,7 +78,6 @@
      <TextBox x:Name="TimeoutBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
               AutomationProperties.Name="超时时间（毫秒）" AutomationProperties.AutomationId="novel.rule.field.timeoutMillisecond"/>
     </StackPanel>
-   </StackPanel>
-  </Border>
+  </StackPanel>
  </StackPanel>
 </UserControl>

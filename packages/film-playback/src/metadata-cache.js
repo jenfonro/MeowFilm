@@ -10,6 +10,7 @@ export function createMetadataCache({ dataRoot, openDatabase, cache, owner, norm
   requireValue(dataRoot === undefined || typeof dataRoot === 'string' && isAbsolute(dataRoot));
   const storage = dataRoot === undefined ? undefined : createMetadataStorage(dataRoot, openDatabase);
   const writes = new Map(), reads = new Map(), providerTokens = new Map([['tmdb', {}], ['douban', {}]]);
+  const pendingWriteKeys = new Map();
   const invalidated = new Set();
   let closed = false, closing;
   const tokenFor = provider => providerTokens.get(provider);
@@ -34,10 +35,17 @@ export function createMetadataCache({ dataRoot, openDatabase, cache, owner, norm
   function publish(state) {
     if (!storage || closed || closing) return;
     const provider = state.request.provider, token = tokenFor(provider), key = keyOf(state.request);
+    pendingWriteKeys.set(key, (pendingWriteKeys.get(key) ?? 0) + 1);
+    const settle = () => {
+      const count = (pendingWriteKeys.get(key) ?? 0) - 1;
+      if (count > 0) pendingWriteKeys.set(key, count);
+      else pendingWriteKeys.delete(key);
+    };
     const publication = enqueue(provider, async () => {
       if (!accepting(provider, token)) return;
       await storage.save(key, state);
     }, { observe: false });
+    publication.then(settle, settle);
     publication.catch(error => debug?.emit({ level: 'warn', cat: 'film-catalog', sub: 'film.metadata.cache',
       event: 'cache.io.error', data: { provider, code: error?.code ?? null }, error }));
     return publication;
@@ -47,7 +55,7 @@ export function createMetadataCache({ dataRoot, openDatabase, cache, owner, norm
     const retained = readMemory(request);
     const key = keyOf(request);
     if (retained || !storage || invalidated.has(request.provider) ||
-        writes.has(request.provider)) return retained;
+        pendingWriteKeys.has(key)) return retained;
     const token = tokenFor(request.provider);
     const work = (async () => {
       try {

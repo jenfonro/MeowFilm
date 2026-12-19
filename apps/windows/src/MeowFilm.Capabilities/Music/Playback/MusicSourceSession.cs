@@ -16,10 +16,10 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal MusicQualitySettingsResult Policy { get; } = policy;
     internal readonly ConcurrentDictionary<string, ResolvedMusic> Resolved = new(StringComparer.Ordinal);
     internal readonly ConcurrentDictionary<string, string> Failures = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<Task<ResolvedMusic>>> flights = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Key, bool Cached), Lazy<Task<ResolvedMusic>>> flights = new();
     private readonly ConcurrentDictionary<Task, byte> probes = new();
     private readonly ConcurrentDictionary<Task, byte> streams = new();
-    private readonly ConcurrentDictionary<string, byte> rejected = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Key, bool Cached), byte> rejected = new();
     private readonly ConcurrentDictionary<string, byte> excludedSourceKeys = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> excludedProviders = new(StringComparer.Ordinal);
     private MusicAudioFileCache.PreparedFile? prepared;
@@ -51,7 +51,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     }
     internal void Reject(ResolvedMusic media)
     {
-        rejected.TryAdd(media.Candidate.Key, 0);
+        rejected.TryAdd((media.Candidate.Key, media.Candidate.Cached), 0);
     }
     internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false)
     {
@@ -70,13 +70,14 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: true), selectedKey, collect) is { } added) return added;
             }
         }
-        if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key) &&
+        if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey((item.Candidate.Key, item.Candidate.Cached)) &&
             !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) && !excludedProviders.ContainsKey(item.Candidate.Provider)) is { } available) return available;
         var allCodes = Failures.Values.ToArray();
         var codes = allCodes.Where(code => code != "RATE_LIMITED").ToArray();
         string exhaustionCode = allCodes.Length > 0 && allCodes.All(c => c == "RATE_LIMITED") ? "RATE_LIMITED"
             : codes.Any(c => c is "TRIAL_ONLY" or "VIP_REQUIRED" or "PLAYBACK_RESTRICTED") ? "TRIAL_ONLY"
             : codes.Length > 0 && codes.All(c => c == "AUTH_REQUIRED") ? "AUTH_REQUIRED"
+            : codes.Length > 0 && codes.All(c => c == "VERIFICATION_REQUIRED") ? "VERIFICATION_REQUIRED"
             : codes.Length > 0 && codes.All(c => c is "NETWORK_ERROR" or "TIMEOUT")
                 ? codes.Contains("TIMEOUT") ? "TIMEOUT" : "NETWORK_ERROR"
             : codes.Length > 0 && codes.All(c => c == "UPSTREAM_ERROR") ? "UPSTREAM_ERROR"
@@ -84,8 +85,12 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         throw new MusicOperationException(exhaustionCode);
     }
     private MusicAudioCandidate[] FilterEligible(MusicAudioCandidate[] tier, bool skipAttempted) =>
-        tier.Where(item => !rejected.ContainsKey(item.Key) && !excludedSourceKeys.ContainsKey(item.SourceKey) && !excludedProviders.ContainsKey(item.Provider) &&
-            (!skipAttempted || (!flights.ContainsKey(item.Key) && skipKeys?.Contains(item.Key) != true))).ToArray();
+        tier.Where(item => !rejected.ContainsKey((item.Key, item.Cached)) &&
+            !excludedSourceKeys.ContainsKey(item.SourceKey) && !excludedProviders.ContainsKey(item.Provider) &&
+            (item.Cached
+                ? !skipAttempted || !flights.ContainsKey((item.Key, true))
+                : !Resolved.ContainsKey(item.Key) && skipKeys?.Contains(item.Key) != true &&
+                  (!skipAttempted || !flights.ContainsKey((item.Key, false))))).ToArray();
     private async Task<ResolvedMusic?> ProbeTierCandidatesAsync(MusicAudioCandidate[] candidates, string? selectedKey, bool collect)
     {
         if (selectedKey is not null) candidates = candidates.Where(item => selectedKey == item.Key).ToArray();
@@ -100,7 +105,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 var candidate = candidates[index];
                 try
                 {
-                    var result = await flights.GetOrAdd(candidate.Key, _ => new(() => Resolve(candidate),
+                    var result = await flights.GetOrAdd((candidate.Key, candidate.Cached), _ => new(() => Resolve(candidate),
                         LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                     if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
                         first.TrySetResult(result);
@@ -136,7 +141,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         if (retired) throw new OperationCanceledException();
         return null;
     }
-    internal async Task ExploreNextTierAsync()
+    internal async Task<bool> ExploreNextTierAsync(Func<ResolvedMusic, bool>? countsAsNew = null)
     {
         while (!retired && exploredTierCount < activeTiers.Length)
         {
@@ -144,10 +149,16 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             var cached = FilterEligible(tier.Cached, skipAttempted: true);
             var live = FilterEligible(tier.Live, skipAttempted: true);
             if (cached.Length == 0 && live.Length == 0) continue;
+            var before = Resolved.Keys.ToHashSet(StringComparer.Ordinal);
             if (cached.Length > 0) await ProbeTierCandidatesAsync(cached, null, collect: true);
             if (!retired && live.Length > 0) await ProbeTierCandidatesAsync(live, null, collect: true);
-            return;
+            bool produced = Resolved.Values.Any(item => !before.Contains(item.Candidate.Key) &&
+                !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) &&
+                !excludedProviders.ContainsKey(item.Candidate.Provider) &&
+                (countsAsNew is null || countsAsNew(item)));
+            if (produced) return true;
         }
+        return false;
     }
     private async Task ObserveRemainingAsync(Task pending)
     {

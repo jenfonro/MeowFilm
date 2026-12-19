@@ -76,6 +76,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
     public bool CanRetryHome => false;
     public bool CanImportHome => false;
     public CatalogDataSection BrowseActiveData => ActiveData;
+    public CatalogCardMetrics CardMetrics => domain == "film" ? CatalogCardMetrics.Film : CatalogCardMetrics.Default;
     public string DataRefreshAutomationName => "刷新";
     public string DataActionAutomationName => ActiveData.ActionText;
     public string DataListAutomationName => ActiveData.Title;
