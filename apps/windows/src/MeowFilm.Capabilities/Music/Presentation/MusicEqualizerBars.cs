@@ -65,7 +65,7 @@ public sealed class MusicEqualizerBars : Grid
 
     private void Rest()
     {
-        for (int index = 0; index < 3; index++) Scale(index, RestingScale[index]);
+        for (int index = 0; index < 3; index++) SetBarScale(index, RestingScale[index]);
     }
 
     private void Start()
@@ -96,7 +96,7 @@ public sealed class MusicEqualizerBars : Grid
                 visual.CenterPoint = new Vector3((float)(bars[index].ActualWidth / 2), (float)bars[index].ActualHeight, 0f);
     }
 
-    private void Scale(int index, double value)
+    private void SetBarScale(int index, double value)
     {
         var visual = visuals[index] ??= ElementCompositionPreview.GetElementVisual(bars[index]);
         visual.CenterPoint = new Vector3((float)(bars[index].ActualWidth / 2), (float)bars[index].ActualHeight, 0f);

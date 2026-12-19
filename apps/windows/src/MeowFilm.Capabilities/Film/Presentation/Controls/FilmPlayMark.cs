@@ -10,7 +10,7 @@ using Windows.UI;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Film card play affordance, in the same composition tree as the artwork.</summary>
-public sealed class FilmPlayMark : Viewbox
+public sealed class FilmPlayMark : Grid
 {
     public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(nameof(IsActive), typeof(bool),
         typeof(FilmPlayMark), new PropertyMetadata(false, (owner, _) => ((FilmPlayMark)owner).Refresh()));
@@ -31,12 +31,11 @@ public sealed class FilmPlayMark : Viewbox
     public FilmPlayMark()
     {
         Width = Height = 50;
-        Stretch = Stretch.Uniform;
         HorizontalAlignment = HorizontalAlignment.Center;
         VerticalAlignment = VerticalAlignment.Center;
         RenderTransform = scale;
         RenderTransformOrigin = new Point(.5, .5);
-        var root = new Grid { Width = 50, Height = 50 };
+        var canvas = new Grid { Width = 50, Height = 50 };
         var stroke = DesktopVisual.WhiteBrush;
         ring = new Ellipse { Margin = new Thickness(2), Stroke = stroke, StrokeThickness = .8 };
         playGeometry = DesktopVisual.Geometry("M20,15 L34,25 L20,35 Z");
@@ -45,8 +44,8 @@ public sealed class FilmPlayMark : Viewbox
         {
             Stroke = stroke, StrokeThickness = .8, StrokeLineJoin = PenLineJoin.Round
         };
-        root.Children.Add(ring); root.Children.Add(glyph);
-        Child = root;
+        canvas.Children.Add(ring); canvas.Children.Add(glyph);
+        Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = canvas });
         PointerEntered += (_, _) => { hovered = true; Refresh(); };
         PointerExited += (_, _) => { hovered = false; Refresh(); };
         Refresh();
