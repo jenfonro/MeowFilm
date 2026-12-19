@@ -106,7 +106,8 @@ export function discoveryCard(r, { banner = false, blockCode = '', entrance = fa
   if (/video|podcast|voice|djradio|djprogram|mv/.test(kind)) return null;
   const declared = action(first(r.action, r.url, r.orpheus, r.clickAction)) ?? action(play?.detailUrl);
   const id = scalar(first(r.rankId, r.resourceId, r.id, r.resource));
-  let cardTitle = title(r), cardSubtitle = text(first(r.subTitle, r.subtitle, r.uiElement?.subTitle?.title)), contextText = '';
+  const rawSubTitle = text(first(r.subTitle, r.subtitle, r.uiElement?.subTitle?.title));
+  let cardTitle = title(r), cardSubtitle = rawSubTitle, contextText = '';
   const singleLine = text(r.singleLineTitle);
   const swapEntrance = (entrance || blockCode === 'PAGE_RECOMMEND_COMBINATION' || blockCode === 'PAGE_RECOMMEND_RADAR') &&
     kind !== 'dragon_ball' && Boolean(cardSubtitle) && !(kind === 'dailysongs' && r.dayOfMonth != null);
@@ -117,11 +118,12 @@ export function discoveryCard(r, { banner = false, blockCode = '', entrance = fa
     contextText = context === cardTitle ? '' : context;
     cardSubtitle = singleLine || contextText;
   }
+  const missingEntryTitle = entrance && kind === 'toplist' && Boolean(singleLine) && !rawSubTitle;
   const base = {
     id, title: cardTitle, subtitle: cardSubtitle, contextText, cover: cover(r, banner),
     badge: text(array(r.tags)[0]), engine: 'Netease',
   };
-  const wrap = (card, toplist = false) => ({ card, toplist });
+  const wrap = (card, toplist = false) => ({ card, toplist, missingEntryTitle });
 
   if (kind === 'similarsong' || kind === 'similarartist' || declared?.type === 'similar') {
     return declared?.type === 'similar'
@@ -263,7 +265,7 @@ export function roots(value) {
 export function contentPage(raw, target, c, cursor = '') {
   const data = record(raw?.data ?? raw), blocks = array(data.blocks).map(record);
   const home = target === 'wy:home', isHomeOp = home || target === 'wy:featured';
-  const featureItems = [], sections = [], occurrences = new Map();
+  const featureItems = [], pendingEntryTitles = [], sections = [], occurrences = new Map();
   const isEntranceLeaf = value => {
     if (!value || typeof value !== 'object') return false;
     const ext = value.resourceExtInfo ?? {}, play = nested(value.playBtnData);
@@ -291,7 +293,11 @@ export function contentPage(raw, target, c, cursor = '') {
       const entrance = !banner && (native.some(isEntranceLeaf) || nested(block.dslData)?.dslShowTitle === false && !text(block.showType).startsWith('PLAYLIST_SQUARE_'));
       const items = native.map(value => discoveryCard(value, { banner, blockCode: code, entrance })).filter(Boolean);
       if (entrance && !banner) {
-        featureItems.push(...items.map((item, index) => entryCard(item.card, c, { key: `${base}:entry:${ri}:${index}`, home: isHomeOp })));
+        items.forEach((item, index) => {
+          const card = entryCard(item.card, c, { key: `${base}:entry:${ri}:${index}`, home: isHomeOp });
+          featureItems.push(card);
+          if (item.missingEntryTitle && card.id) pendingEntryTitles.push(card);
+        });
         return;
       }
       const gridLayout = /MULTI.*GRID|FLAT|GRID/i.test(text(block.showType)) ? 'playlist-grid' : 'playlist-rail';
@@ -311,6 +317,22 @@ export function contentPage(raw, target, c, cursor = '') {
       }
     });
   });
+  if (pendingEntryTitles.length) {
+    const knownTitles = new Map();
+    for (const section of sections) {
+      for (const item of section.items) {
+        if (item.kind === 'playlist' && item.id && item.title && !knownTitles.has(item.id))
+          knownTitles.set(item.id, item.title);
+      }
+    }
+    for (const card of pendingEntryTitles) {
+      const resolved = knownTitles.get(card.id);
+      if (!resolved || resolved === card.title) continue;
+      card.contextText = card.title;
+      card.title = resolved;
+      if (isHomeOp) card.label = resolved;
+    }
+  }
   const finalSections = [
     ...(featureItems.length ? [browseSection({ id: `${target}:entries`, title: '', layout: 'feature-rail', items: featureItems })] : []),
     ...sections.map(row => browseSection(row)),

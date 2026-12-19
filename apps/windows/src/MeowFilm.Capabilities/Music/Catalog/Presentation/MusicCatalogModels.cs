@@ -154,8 +154,9 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         (count / 100_000_000d).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "亿" : count >= 10_000 ?
         (count / 10_000d).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "万" :
         count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    public string Caption => !HasLabel ? Title : ContextText.Length == 0 ? Subtitle :
-        Kind == "fm" ? $"从「{ContextText}」开启无限漫游" : ContextText;
+    public string Caption => !HasLabel ? Title :
+        Kind == "fm" && ContextText.Length > 0 ? $"从「{ContextText}」开启无限漫游" :
+        Subtitle.Length > 0 ? Subtitle : ContextText;
     internal void FillCover(string value)
     {
         if (Cover.Length > 0 || value.Length == 0) return;
