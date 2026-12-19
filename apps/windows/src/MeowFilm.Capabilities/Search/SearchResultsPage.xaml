@@ -56,7 +56,7 @@
    <TextBlock x:Name="NovelState" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
   </Grid>
   <Grid x:Name="FilmBody" Grid.Row="1" Visibility="Collapsed">
-   <local:FilmGridView x:Name="FilmItems" ItemsSource="{x:Bind Page.Cards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="影视搜索结果" SizeChanged="Film_SizeChanged">
+   <local:FilmGridView x:Name="FilmItems" ItemsSource="{x:Bind Page.Cards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="影视搜索结果" SizeChanged="Film_SizeChanged" desktop:DesktopVisual.DisableContainerTransitions="True" ContainerContentChanging="FilmItems_ContainerContentChanging">
     <GridView.ItemContainerStyle><Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}"><Setter Property="Padding" Value="0,0,20,20"/></Style></GridView.ItemContainerStyle>
     <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" Loaded="FilmPanel_Loaded"/></ItemsPanelTemplate></GridView.ItemsPanel>
     <GridView.ItemTemplate><DataTemplate x:DataType="local:FilmSearchCardItem"><local:FilmCard Activated="Card_Activated"/></DataTemplate></GridView.ItemTemplate>

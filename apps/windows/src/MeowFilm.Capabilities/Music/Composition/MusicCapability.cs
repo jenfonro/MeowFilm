@@ -66,7 +66,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         Explore = new(Preferences, Application.Catalog, Application.Accounts, this, this, dispatcher);
         Detail = new(Application.Catalog, Application.Collections, Application.Accounts, this, dispatcher,
             platform => Application.LibrarySync.RunNetworkPlaylistsAsync(platform, default));
-        Discovery = new(Application.Discovery, Preferences, Application.Accounts, this, dispatcher);
+        Discovery = new(Application.Discovery, Application.Accounts, this, dispatcher);
         Search = new(Application.Search, Preferences, Application.Accounts, Application.Catalog, Playback, this, dispatcher);
         optionalReads = new(Application.Catalog, Application.Accounts, this);
         Playback.OpenDetail = OpenPlayerDetailAsync; Playback.OpenQueue = OpenPlayQueueAsync;

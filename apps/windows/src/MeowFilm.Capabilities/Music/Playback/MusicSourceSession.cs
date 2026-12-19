@@ -7,7 +7,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Owns candidate observations and the progressive stream, independently of pause and view lifetime.</summary>
 internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySettingsResult policy,
     MusicTierCandidates[] tiers, Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discoverMissing = null,
-    Action<string>? markPlatformRateLimited = null) : IAsyncDisposable
+    Action<string>? markPlatformRateLimited = null, IReadOnlySet<string>? skipKeys = null) : IAsyncDisposable
 {
     internal MusicSongRecord Song { get; private set; } = song;
     private MusicTierCandidates[] activeTiers = tiers;
@@ -23,10 +23,25 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     private readonly ConcurrentDictionary<string, byte> excludedSourceKeys = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> excludedProviders = new(StringComparer.Ordinal);
     private MusicAudioFileCache.PreparedFile? prepared;
+    private int exploredTierCount;
     private volatile bool retired;
     internal event Action<Exception>? Failed;
     internal event Action? CandidateResolved;
     internal bool IsActive => !retired;
+    internal bool HasMoreTiers
+    {
+        get
+        {
+            if (retired) return false;
+            for (int tierIndex = exploredTierCount; tierIndex < activeTiers.Length; tierIndex++)
+            {
+                var tier = activeTiers[tierIndex];
+                if (FilterEligible(tier.Cached, skipAttempted: true).Length > 0 ||
+                    FilterEligible(tier.Live, skipAttempted: true).Length > 0) return true;
+            }
+            return false;
+        }
+    }
     internal MusicAudioFileCache.PreparedFile? PreparedFile => prepared;
     internal void Own(MusicAudioFileCache.PreparedFile value)
     {
@@ -40,61 +55,10 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     }
     internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false)
     {
-        async Task<ResolvedMusic?> ProbeCandidates(MusicAudioCandidate[] tier)
-        {
-            var candidates = tier.Where(item => !rejected.ContainsKey(item.Key) && !excludedSourceKeys.ContainsKey(item.SourceKey) && !excludedProviders.ContainsKey(item.Provider) &&
-                (selectedKey is null || selectedKey == item.Key)).ToArray();
-            var first = new TaskCompletionSource<ResolvedMusic>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int cursor = -1;
-            async Task Probe()
-            {
-                while (!retired && (collect || !first.Task.IsCompleted))
-                {
-                    int index = Interlocked.Increment(ref cursor);
-                    if (index >= candidates.Length) return;
-                    var candidate = candidates[index];
-                    try
-                    {
-                        var result = await flights.GetOrAdd(candidate.Key, _ => new(() => Resolve(candidate),
-                            LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-                        if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
-                            first.TrySetResult(result);
-                    }
-                    catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
-                        ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
-                    {
-                        Failures[candidate.Key] = code;
-                        if (code == "RATE_LIMITED" && candidate.Provider == "official")
-                            markPlatformRateLimited?.Invoke(candidate.Platform);
-                    }
-                }
-            }
-            async Task<ResolvedMusic> Resolve(MusicAudioCandidate candidate)
-            {
-                var result = await candidate.Resolve();
-                if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
-                {
-                    Resolved[candidate.Key] = result;
-                    CandidateResolved?.Invoke();
-                }
-                return result;
-            }
-            var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
-            probes.TryAdd(completed, 0);
-            if (!collect && await Task.WhenAny(first.Task, completed) == first.Task)
-            {
-                _ = ObserveRemainingAsync(completed);
-                return await first.Task;
-            }
-            await completed;
-            if (!collect && first.Task.IsCompletedSuccessfully) return await first.Task;
-            if (retired) throw new OperationCanceledException();
-            return null;
-        }
         for (int tierIndex = 0; tierIndex < activeTiers.Length; tierIndex++)
         {
-            if (await ProbeCandidates(activeTiers[tierIndex].Cached) is { } cached) return cached;
-            if (await ProbeCandidates(activeTiers[tierIndex].Live) is { } live) return live;
+            if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Cached, skipAttempted: false), selectedKey, collect) is { } cached) return cached;
+            if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: false), selectedKey, collect) is { } live) return live;
             if (discoverMissing is not null)
             {
                 lock (discoveryGate)
@@ -103,7 +67,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 }
                 var discovered = await discoveryFlight;
                 Song = discovered.Song; activeTiers = discovered.Tiers;
-                if (await ProbeCandidates(activeTiers[tierIndex].Live.Where(candidate => !flights.ContainsKey(candidate.Key)).ToArray()) is { } added) return added;
+                if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: true), selectedKey, collect) is { } added) return added;
             }
         }
         if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key) &&
@@ -118,6 +82,72 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             : codes.Length > 0 && codes.All(c => c == "UPSTREAM_ERROR") ? "UPSTREAM_ERROR"
             : "PLAYBACK_UNAVAILABLE";
         throw new MusicOperationException(exhaustionCode);
+    }
+    private MusicAudioCandidate[] FilterEligible(MusicAudioCandidate[] tier, bool skipAttempted) =>
+        tier.Where(item => !rejected.ContainsKey(item.Key) && !excludedSourceKeys.ContainsKey(item.SourceKey) && !excludedProviders.ContainsKey(item.Provider) &&
+            (!skipAttempted || (!flights.ContainsKey(item.Key) && skipKeys?.Contains(item.Key) != true))).ToArray();
+    private async Task<ResolvedMusic?> ProbeTierCandidatesAsync(MusicAudioCandidate[] candidates, string? selectedKey, bool collect)
+    {
+        if (selectedKey is not null) candidates = candidates.Where(item => selectedKey == item.Key).ToArray();
+        var first = new TaskCompletionSource<ResolvedMusic>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int cursor = -1;
+        async Task Probe()
+        {
+            while (!retired && (collect || !first.Task.IsCompleted))
+            {
+                int index = Interlocked.Increment(ref cursor);
+                if (index >= candidates.Length) return;
+                var candidate = candidates[index];
+                try
+                {
+                    var result = await flights.GetOrAdd(candidate.Key, _ => new(() => Resolve(candidate),
+                        LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                    if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
+                        first.TrySetResult(result);
+                }
+                catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
+                    ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
+                {
+                    Failures[candidate.Key] = code;
+                    if (code == "RATE_LIMITED" && candidate.Provider == "official")
+                        markPlatformRateLimited?.Invoke(candidate.Platform);
+                }
+            }
+        }
+        async Task<ResolvedMusic> Resolve(MusicAudioCandidate candidate)
+        {
+            var result = await candidate.Resolve();
+            if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider))
+            {
+                Resolved[candidate.Key] = result;
+                CandidateResolved?.Invoke();
+            }
+            return result;
+        }
+        var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
+        probes.TryAdd(completed, 0);
+        if (!collect && await Task.WhenAny(first.Task, completed) == first.Task)
+        {
+            _ = ObserveRemainingAsync(completed);
+            return await first.Task;
+        }
+        await completed;
+        if (!collect && first.Task.IsCompletedSuccessfully) return await first.Task;
+        if (retired) throw new OperationCanceledException();
+        return null;
+    }
+    internal async Task ExploreNextTierAsync()
+    {
+        while (!retired && exploredTierCount < activeTiers.Length)
+        {
+            var tier = activeTiers[exploredTierCount++];
+            var cached = FilterEligible(tier.Cached, skipAttempted: true);
+            var live = FilterEligible(tier.Live, skipAttempted: true);
+            if (cached.Length == 0 && live.Length == 0) continue;
+            if (cached.Length > 0) await ProbeTierCandidatesAsync(cached, null, collect: true);
+            if (!retired && live.Length > 0) await ProbeTierCandidatesAsync(live, null, collect: true);
+            return;
+        }
     }
     private async Task ObserveRemainingAsync(Task pending)
     {

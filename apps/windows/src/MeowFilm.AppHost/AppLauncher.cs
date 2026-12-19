@@ -215,6 +215,7 @@ public static class AppLauncher
             AppMediaControlSettings? mediaControls = null;
             AppClosePreferences? closePreferences = null;
             AppCachePreferences? cachePreferences = null;
+            AppSearchHistory? searchHistory = null;
             IDesktopDataManagement? dataManagement = null;
             var modules = new List<IDesktopModule>();
             IAsyncDisposable? windowAttachment = null;
@@ -243,7 +244,7 @@ public static class AppLauncher
                     new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => cacheStore?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => dataStore?.DisposeAsync() ?? ValueTask.CompletedTask)
-                ], sharedParticipants: new IAsyncDisposable?[] { dataManagement as IAsyncDisposable, mediaControls, appearance, closePreferences, cachePreferences }
+                ], sharedParticipants: new IAsyncDisposable?[] { dataManagement as IAsyncDisposable, mediaControls, appearance, closePreferences, cachePreferences, searchHistory }
                     .OfType<IAsyncDisposable>());
             }
             try
@@ -293,6 +294,8 @@ public static class AppLauncher
                 await closePreferences.LoadAsync();
                 await mediaControls.LoadAsync();
                 await cachePreferences.LoadAsync();
+                searchHistory = new AppSearchHistory(dataStore);
+                await searchHistory.LoadAsync(cancellationToken);
                 artworkDiskStore = new SQLiteArtworkDiskStore(cacheStore, paths.Documents, cachePreferences.LimitBytes);
                 artwork = new ArtworkService(readTrusted: (reference, token) => ReadArtworkAsync(() => runtime.ReadImageAsync(reference, token)), diskStore: artworkDiskStore);
                 createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules, dispatcher);
@@ -322,7 +325,7 @@ public static class AppLauncher
                     () => replacing ? lifecycle.CloseAsync() : exiting ??= CloseProcessAsync(),
                     appearance, closePreferences, mediaControls: mediaControls,
                     resetUserData: ResetAsync, dataManagement: dataManagement,
-                    cachePreferences: cachePreferences, artwork: artwork) { Title = AppIdentity.Name };
+                    cachePreferences: cachePreferences, artwork: artwork, searchHistory: searchHistory) { Title = AppIdentity.Name };
                 Volatile.Write(ref activeShell, shell);
                 if (DebugLog.IsEnabled)
                 {
@@ -389,6 +392,7 @@ public static class AppLauncher
                     await RunExitStepAsync("shutdown.stop_playback_error", () => stopPlayback?.Invoke() ?? Task.CompletedTask);
                     await Task.WhenAll(modules.Select(module => RunExitStepAsync(
                         $"shutdown.module_{module.Id}_error", module.PrepareShutdownAsync)));
+                    await RunExitStepAsync("shutdown.search_history_error", () => searchHistory?.DisposeAsync().AsTask() ?? Task.CompletedTask);
                     await Task.WhenAll(
                         RunExitStepAsync("shutdown.runtime_error", () => runtime.DisposeAsync().AsTask()),
                         RunExitStepAsync("shutdown.cache_store_error", () => cacheStore.DisposeAsync().AsTask()),

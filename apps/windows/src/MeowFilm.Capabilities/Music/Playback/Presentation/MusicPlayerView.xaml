@@ -4,7 +4,10 @@
  <UserControl.Resources><ResourceDictionary>
   <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Player.Foreground}"/><Setter Property="MinWidth" Value="36"/><Setter Property="MinHeight" Value="36"/><Setter Property="Margin" Value="4,0"/><Setter Property="Padding" Value="6"/><Setter Property="CornerRadius" Value="8"/></Style>
   <Flyout x:Name="ModeMenu" Placement="Top"><Flyout.FlyoutPresenterStyle><Style TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}"><Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="0"/><Setter Property="Padding" Value="4"/></Style></Flyout.FlyoutPresenterStyle><StackPanel x:Name="ModeMenuItems" RequestedTheme="Light" Spacing="2"/></Flyout>
-  <MenuFlyout x:Name="QualityMenu" Placement="Top" MenuFlyoutPresenterStyle="{StaticResource MeowFilm.ContextMenu}"/>
+  <Style x:Key="Player.QualityMenu" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource MeowFilm.ContextMenu}">
+   <Setter Property="MinWidth" Value="0"/>
+  </Style>
+  <MenuFlyout x:Name="QualityMenu" Placement="Top" MenuFlyoutPresenterStyle="{StaticResource Player.QualityMenu}"/>
   <MenuFlyout x:Name="MoreMenu" Placement="Top" MenuFlyoutPresenterStyle="{StaticResource MeowFilm.ContextMenu}"/>
   <Flyout x:Name="PlaylistPopup" Placement="Top" FlyoutPresenterStyle="{StaticResource MeowFilm.PopupFlyoutPresenter}">
    <ScrollViewer MaxHeight="300" MinWidth="180"><ItemsControl ItemsSource="{x:Bind Playlists}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:PlaylistRow">
@@ -44,7 +47,7 @@
     <Button x:Name="QueueButton" Click="Queue_Click" AutomationProperties.Name="播放队列"><Path Data="M0,1 L4,3 0,5 Z M7,3 L18,3 M0,10 L18,10 M0,17 L18,17" Width="19" Height="19" StrokeThickness="1.3" Stroke="{x:Bind QueueButton.Foreground,Mode=OneWay}" Stretch="Uniform"/></Button>
    </StackPanel>
    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,22,0">
-    <Button x:Name="QualityButton" Width="80" Style="{StaticResource MeowFilm.PlayerQualityButton}" Click="Quality_Click" RightTapped="Quality_RightTapped" KeyDown="Quality_KeyDown" Visibility="{x:Bind Playback.HasQualityButton,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind Playback.CurrentQualityLabel,Mode=OneWay}"><TextBlock Text="{x:Bind Playback.CurrentQualityLabel,Mode=OneWay}" FontSize="10" TextAlignment="Center"/></Button>
+    <Button x:Name="QualityButton" Padding="8,3" Style="{StaticResource MeowFilm.PlayerQualityButton}" Click="Quality_Click" RightTapped="Quality_RightTapped" KeyDown="Quality_KeyDown" Visibility="{x:Bind Playback.HasQualityButton,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind Playback.CurrentQualityLabel,Mode=OneWay}"><TextBlock Text="{x:Bind Playback.CurrentQualityLabel,Mode=OneWay}" FontSize="10" TextAlignment="Center"/></Button>
     <Button x:Name="PlaylistButton" Click="PlaylistMenu_Click" IsEnabled="{x:Bind Playback.CanAddCurrentToPlaylist,Mode=OneWay}" AutomationProperties.Name="收藏到歌单"><FontIcon Glyph="&#xE710;" FontSize="20" Foreground="{x:Bind PlaylistButton.Foreground,Mode=OneWay}"/></Button>
     <Button x:Name="DesktopLyricsButton" Style="{StaticResource MeowFilm.PlayerDesktopLyricsButton}" Click="DesktopLyrics_Click" IsEnabled="{x:Bind Lyrics.CanToggleDesktopLyrics,Mode=OneWay}" AutomationProperties.Name="{x:Bind Lyrics.DesktopLyricsLabel,Mode=OneWay}"><TextBlock Text="桌" FontSize="15" Foreground="{x:Bind DesktopLyricsButton.Foreground,Mode=OneWay}"/></Button>
     <Button x:Name="VolumeButton" Click="Volume_Click" AutomationProperties.Name="音量"><FontIcon Glyph="&#xE767;" FontSize="20" Foreground="{x:Bind VolumeButton.Foreground,Mode=OneWay}"/></Button>

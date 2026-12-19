@@ -55,7 +55,8 @@ public sealed class MusicCatalogSectionView : UserControl
                 foreach (var tab in tabs)
                 {
                     var button = new Button { Content = tab.Title, Tag = tab, Style = (Style)DesktopVisual.Resource(this, "MeowFilm.Button"),
-                        FontWeight = Microsoft.UI.Text.FontWeights.Normal, Margin = new Thickness(0, 0, 8, 8), CornerRadius = new CornerRadius(8) };
+                        FontWeight = Microsoft.UI.Text.FontWeights.Normal, Margin = new Thickness(0, 0, 8, 8), Height = 32, MinHeight = 0,
+                        Padding = new Thickness(14, 2, 14, 2), CornerRadius = new CornerRadius(16) };
                     ApplySectionTabVisual(button, tab);
                     button.Click += SectionTab_Click;
                     panel.Children.Add(button);

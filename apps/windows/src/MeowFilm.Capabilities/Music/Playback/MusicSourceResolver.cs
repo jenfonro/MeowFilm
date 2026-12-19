@@ -87,7 +87,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                 info.QualityCacheSignature, media.Uri.AbsoluteUri, media.ExpiresAt, info.Duration, info.Size,
                 info.Full, info.Delivery, info.RequestedQuality, null), recording, CancellationToken.None);
     }
-    internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null, bool explore = false)
+    internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null, bool explore = false, IReadOnlySet<string>? skipKeys = null)
     {
         song = await songs.ReadSongAsync(song.SongId) ?? song;
         var policy = await preferences.GetQualityPolicyAsync();
@@ -206,6 +206,6 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                 }
                 return (current, await BuildTiersAsync(current));
             };
-        return new(song, policy, await BuildTiersAsync(song), discover, MarkRateLimited);
+        return new(song, policy, await BuildTiersAsync(song), discover, MarkRateLimited, skipKeys);
     }
 }

@@ -20,7 +20,6 @@ public sealed class MusicSearchController : MusicContentController
     private readonly Dictionary<string, MusicSearchSnapshot> snapshots = [];
     private readonly Dictionary<string, string> sessionIds = [];
     private readonly Dictionary<string, MusicCatalogCard> cards = [];
-    private readonly HashSet<Task> historyWrites = [];
     private readonly Dictionary<string, double> scrollOffsets = new(StringComparer.Ordinal);
     private readonly HashSet<(string Session, string Code)> reportedErrors = [];
     private string signature = "";
@@ -92,20 +91,8 @@ public sealed class MusicSearchController : MusicContentController
             ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []);
         }
         NotifyAll();
-        TrackHistory(word, tab);
         await LoadKindsAsync(word, tab, false);
     });
-    private void TrackHistory(string query, string tab)
-    {
-        var work = Save(); historyWrites.Add(work);
-        _ = Complete();
-        async Task Save()
-        {
-            try { await preferences.RecordSearchHistoryAsync(query, tab == "playlists" ? "playlists" : "songs"); }
-            catch (Exception error) { await Dispatcher.EnqueueAsync(() => ReportUiError(error)); }
-        }
-        async Task Complete() { try { await work; } finally { historyWrites.Remove(work); } }
-    }
     private async Task LoadKindsAsync(string query, string tab, bool refresh)
     {
         loadingKinds++; NotifyAll();
@@ -202,6 +189,6 @@ public sealed class MusicSearchController : MusicContentController
     public override async ValueTask DisposeAsync()
     {
         coordinator.Changed -= SearchChanged; preferences.SearchPolicyChanged -= PolicyChanged; accounts.SessionChanged -= AccountChanged;
-        await base.DisposeAsync(); await Task.WhenAll(historyWrites.ToArray());
+        await base.DisposeAsync();
     }
 }

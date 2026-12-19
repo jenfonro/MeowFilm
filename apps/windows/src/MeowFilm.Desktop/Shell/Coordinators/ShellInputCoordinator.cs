@@ -16,7 +16,20 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
 
     public void OnSearchKeyDown(KeyRoutedEventArgs e)
     {
-        if (e.Handled || e.Key != VirtualKey.Enter) return;
+        if (e.Handled) return;
+        if (e.Key is VirtualKey.Down or VirtualKey.Up)
+        {
+            if (shell.SearchCoordinator.IsComposing) return;
+            e.Handled = shell.SearchCoordinator.MoveHighlight(e.Key == VirtualKey.Down ? 1 : -1);
+            return;
+        }
+        if (e.Key != VirtualKey.Enter || shell.SearchCoordinator.IsComposing) return;
+        if (shell.SearchCoordinator.HighlightedQuery is { } highlighted && DesktopVisual.Modifiers == VirtualKeyModifiers.None)
+        {
+            shell.SearchCoordinator.SelectHistory(highlighted);
+            e.Handled = true;
+            return;
+        }
         e.Handled = TrySubmitSearch(DesktopVisual.Modifiers, shell.SearchCoordinator.IsComposing);
     }
 
@@ -36,17 +49,22 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
             string query = shell.SearchBox.Text.Trim();
             var page = shell.Modules.Pages.Single(item => ReferenceEquals(item.Page, searchPage));
             page.SearchDraft = shell.SearchBox.Text;
+            shell.SearchCoordinator.CloseHistory();
+            shell.SearchCoordinator.RecordHistory(query);
             return shell.Modules.ActivatePageAsync(page, token => searchPage.SubmitAsync(query, target, token));
         }
         if (shell.Modules.CurrentSession is not { } current || current.IsSettingsOpen ||
             shell.SearchCoordinator.OwnerSession is not { } owner || !shell.SearchBox.IsEnabled ||
             string.IsNullOrWhiteSpace(shell.SearchBox.Text)) return Task.CompletedTask;
+        string word = shell.SearchBox.Text.Trim();
+        shell.SearchCoordinator.CloseHistory();
+        shell.SearchCoordinator.RecordHistory(word);
         owner.SearchDrafts[owner.ActiveSearchKey] = shell.SearchBox.Text;
         owner.IsSettingsOpen = false;
         shell.Modules.SettingsReturn = null;
         if (shell.Modules.CurrentPage is not null || !ReferenceEquals(current, owner))
             shell.Modules.PreparePresentation(owner, applyPresentation: false);
-        return shell.Modules.RunRequestAsync(new(owner, new(shell.SearchBox.Text.Trim(), IsSearch: true)));
+        return shell.Modules.RunRequestAsync(new(owner, new(word, IsSearch: true)));
     }
 
     public void OnPreviewKeyDown(KeyRoutedEventArgs e)
@@ -54,6 +72,12 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
         if (e.Handled || shell.MediaControls?.IsRecording == true) return;
         if (e.Key == VirtualKey.Escape && DesktopVisual.Modifiers == VirtualKeyModifiers.None)
         {
+            if (shell.SearchCoordinator.IsHistoryOpen)
+            {
+                shell.SearchCoordinator.CloseHistory();
+                e.Handled = true;
+                return;
+            }
             if (DropdownPlacement.ActiveComboBox is { IsDropDownOpen: true } combo)
             {
                 combo.IsDropDownOpen = false;

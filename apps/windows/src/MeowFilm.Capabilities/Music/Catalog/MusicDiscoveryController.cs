@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using MeowFilm.Capabilities.Accounts;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Search;
+using MeowFilm.Desktop;
 using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
@@ -37,9 +38,9 @@ public sealed record MusicDiscoveryFailure(string Stage, string? ChartId, string
 public sealed class MusicDiscoveryController : MusicContentController
 {
     private readonly NativeMusicSearchDiscovery discovery;
-    private readonly MusicPreferencesService preferences;
     private readonly MusicAccountOwner accounts;
     private readonly IMusicContentActions actions;
+    private IDesktopSearchHistory? searchHistory;
     private Task? read;
     private bool loading;
     private MusicSearchDiscoverySnapshot? snapshot;
@@ -53,17 +54,21 @@ public sealed class MusicDiscoveryController : MusicContentController
     public bool CanRotateDiscovery => IsActive && snapshot is not null;
     public bool IsLoading => loading;
     public string DiscoveryStatus => Status;
-    internal MusicDiscoveryController(NativeMusicSearchDiscovery discovery, MusicPreferencesService preferences,
+    internal MusicDiscoveryController(NativeMusicSearchDiscovery discovery,
         MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
     {
-        (this.discovery, this.preferences, this.accounts, this.actions) = (discovery, preferences, accounts, actions);
-        preferences.SearchHistoryChanged += HistoryChanged; accounts.SessionChanged += AccountChanged;
+        (this.discovery, this.accounts, this.actions) = (discovery, accounts, actions);
+        accounts.SessionChanged += AccountChanged;
+    }
+    public void AttachSearchHistory(IDesktopSearchHistory history)
+    {
+        searchHistory = history;
+        history.Changed += HistoryChanged;
     }
     public async Task ActivateAsync()
     {
         Activate();
-        var history = await preferences.GetSearchHistoryAsync();
-        Reconcile(HistoryKeywords, history.Items.Select(item => item.Text).Distinct(StringComparer.Ordinal).ToArray(), word => word);
+        ApplyHistory();
         if (snapshot is not null) Publish(snapshot);
         else await LoadAsync(false);
     }
@@ -96,8 +101,12 @@ public sealed class MusicDiscoveryController : MusicContentController
         Reconcile(DiscoveryFailures, value.Failures.Select(failure => new MusicDiscoveryFailure(failure.Stage, failure.ChartId, failure.Code)).ToArray(), failure => (failure.Stage, failure.ChartId));
         NotifyAll();
     }
-    private void HistoryChanged(MusicSearchHistoryRecord history) => _ = Dispatcher.EnqueueAsync(() =>
-        Reconcile(HistoryKeywords, history.Items.Select(item => item.Text).Distinct(StringComparer.Ordinal).ToArray(), word => word));
+    private void ApplyHistory()
+    {
+        IReadOnlyList<DesktopSearchHistoryItem> historyItems = searchHistory?.Items ?? [];
+        Reconcile(HistoryKeywords, historyItems.Select(item => item.Query).Distinct(StringComparer.Ordinal).ToArray(), word => word);
+    }
+    private void HistoryChanged(object? sender, EventArgs args) => _ = Dispatcher.EnqueueAsync(ApplyHistory);
     private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
     { if (platform != "wy") return; snapshot = null; discovery.Invalidate(platform); if (IsActive) await LoadAsync(true); });
     public Task RotateDiscoveryAsync()
@@ -115,5 +124,5 @@ public sealed class MusicDiscoveryController : MusicContentController
     });
     internal void PublishDiscoveryError(Exception error) => ReportUiError(error);
     public override async ValueTask DisposeAsync()
-    { preferences.SearchHistoryChanged -= HistoryChanged; accounts.SessionChanged -= AccountChanged; await base.DisposeAsync(); }
+    { searchHistory?.Changed -= HistoryChanged; accounts.SessionChanged -= AccountChanged; await base.DisposeAsync(); }
 }

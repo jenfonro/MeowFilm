@@ -128,6 +128,7 @@ internal static class Program
                 var page = searchPage ?? throw new InvalidOperationException("Search page is missing.");
                 var history = historyPage ?? throw new InvalidOperationException("History page is missing.");
                 var shell = window;
+                if (window.SearchHistory is { } searchHistory) music.Discovery.AttachSearchHistory(searchHistory);
                 music.OpenSearch = async (query, tab) =>
                 {
                     await shell.OpenSearchAsync(query, "music");

@@ -62,7 +62,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 全应用交互控件契约：
 主题资源字典在 `Default`、`Light`、`Dark` 中统一覆写 WinUI 系统强调色为应用绿色；高对比度保留系统强调色。管理列表通过 `UseRoundCheck` 显式选择圆形 `MeowFilm.ManagementCheck.Round` 或方形 `MeowFilm.ManagementCheck`，表头与行共用同一列宽解析规则。标准 `ComboBox` 展开时若原选中项呈现器被清空或隐藏，`DropdownPlacement` 在触发框内显示非命中镜像文字并同步垂直对齐、外边距与内边距，避免展开时文字跳动；可见的通知均可手动关闭，含持久通知。
 - **单一优先级栈模态通道**：`DesktopModalHost`（`ShellWindow` 唯一 `ModalHost`，`Canvas.ZIndex="90"`）是全应用唯一窗口内模态通道，按 `DesktopModalPriority`（`Normal = 0`、`System = 1`）在同一宿主内堆叠业务弹层与系统确认层（`CloseWindowDialog` 与 `UserDataResetDialog` 以 `DesktopModalPriority.System` 接入，不使用双模态宿主或全局禁用门 `SetModalGatesEnabled`）。`ShowDialogAsync`（经 `DesktopModalDialog` 构建标准对话框）与 `ShowSurfaceAsync`（承载自定义表单、编辑器或预览浮层）均在主窗口内精确居中、按可用视口自动约束 `MaxWidth`/`MaxHeight`、支持叠层呈现，并在 owner 隐藏/卸载、窗口隐藏/关闭、Esc 或允许外点关闭时回收，同时在关闭交接期间通过 `canRestoreFocus` 与焦点目标的实际可见性保护焦点恢复；所属页面离开呈现时关闭其 `Normal` 级模态，不关闭 `System` 级模态。
-- **统一下拉**：`DropdownPlacement`（附加属性 `DropdownPlacement.Enabled`）、`MeowFilm.ComboBox`／`EqualWidthComboBox` 以及业务 `MenuFlyout`（`Placement="BottomEdgeAlignedLeft"`）统一全应用下拉在触发框正下方展开、等宽对齐，并登记当前活跃下拉状态供 `--debug` 核对 `activeDropdown`。
+- **统一下拉**：`DropdownPlacement`（附加属性 `DropdownPlacement.Enabled`）、`MeowFilm.ComboBox`／`EqualWidthComboBox`、业务 `MenuFlyout`（`Placement="BottomEdgeAlignedLeft"`）以及顶栏搜索历史弹层统一全应用下拉在触发框正下方展开、等宽对齐，并登记当前活跃下拉状态供 `--debug` 核对 `activeDropdown`。
 - **按钮、开关、复选框、输入框与收藏**：常规与主操作按钮、筛选／模式 `ToggleButton`、下拉框、菜单与无文本复选框（`MeowFilm.ManagementCheck`，`MinWidth="0"`）直接继承 WinUI 3 `XamlControlsResources` 对应 `Default*Style`／`AccentButtonStyle` 并通过轻量主题画刷覆盖配色；常规 `MeowFilm.Button` 使用保持平面描边的 `MeowFilm.ButtonTemplate`，状态胶囊按钮复用 `MeowFilm.StateButtonTemplate`；`MeowFilm.Switch` 采用 WinUI 3 标准 `CombinedStates` 状态组；`MeowFilm.TextBox` 基于 `DefaultTextBoxStyle` 使用标准 WinUI 3 模板，保留 `BorderElement`、`ContentElement`、`PlaceholderTextContentPresenter`、`DeleteButton` 与标准悬停／聚焦主题资源，`ContentElement` 与占位文本显式绑定 `VerticalContentAlignment` 与 `Padding`，基样式为 `MinHeight=36`、纯水平内边距 `12,0`；`MeowFilm.ComboBox` 设置 `VerticalContentAlignment=Center` 与 `Padding=12,0,0,0`；密码框继承 `DefaultPasswordBoxStyle` 且需显隐切换的场景将紧凑按钮置于右侧独立列不覆盖输入文本；`FavoriteButton` 统一全应用心形收藏图标按钮样式（未收藏 `\uEB51`，已收藏 `\uEB52` 语义红 `#FC3D49`，高对比跟随前景色）。
 - **列表与网格容器过渡**：`Theme/Theme.xaml` 的基础样式 `MeowFilm.ListView`／`MeowFilm.GridView`（及全局隐式和派生公共列表样式）通过 `DesktopVisual.DisableContainerTransitions` 清空 `ItemContainerTransitions`，全端默认关闭容器级入场、增删与重排过渡动画。
 
@@ -72,7 +72,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 
 `QueueSurface` 是同一根内的 WinUI `Border`，设置 `CornerRadius=12`、`ThemeShadow` 与 Z 平移，`QueueHost` 挂载 owner 的真实列表。圆角内容、阴影和跨层遮挡由 WinUI 合成，不使用另一个透明窗口。队列业务的行、播放和删除动作由原 owner 持有；详情、队列及模态层打开时底部播放器宿主继续挂接并复用同一 `MusicPlayerView`，仅详情关闭时归还底栏宿主；圆角与前景像素须在真实桌面运行与 `--debug` 截图中核对。
 
-全应用不提供普通文字悬停提示，包括按钮说明、歌名／片名全称、截断简介、音源信息和禁用内容说明；仅保留进度条的时间预览。控件的无障碍名称、菜单、内容预览和真实操作错误通知不受影响。
+全应用不提供普通文字悬停提示，包括按钮说明、歌名／片名全称、截断简介、音源信息和禁用内容说明；仅保留进度条的时间预览。显式例外：`FilmCard` 截断片名提供悬停 `ToolTip` 展示完整标题。控件的无障碍名称、菜单、内容预览和真实操作错误通知不受影响。
 
 普通页面由窗口提供应用渐变背景，侧栏通过静态背景镜像与轻白层区分区域并保留右分隔线，内容区和底部 `PlayerFrame` 保持透明；播放器页由其根视图提供当前封面派生背景（高对比时为系统窗口色），详情与自有底部播放控件透明。播放控件只通过 `Capability.Player.*`（前景、正文、次要正文、悬停、按下、进度轨道）适配所在底色，播放器页仅为自身底部控件替换这一组；弹层是独立浮层，保留自己的表面色。
 
@@ -81,6 +81,8 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 全应用字体默认由 Desktop 的 `Theme/Typography.xaml`／`Theme/Theme.xaml` 拥有，普通文字使用 WinUI 的 `XamlAutoFontFamily` 和常规 `Normal`，正文默认 14 DIP；代码侧权重使用 `Microsoft.UI.Text.FontWeights.Normal`。标题、按钮、选中态与歌词不加粗，层级只通过字号区分；图标使用线框 Path 或专用符号字体，正文不继承图标字族。`DesktopTypography.Install` 在窗口创建时幂等安装资源，`AttachRoot` 应用根控件默认；阅读器正文的用户字体、字号与加粗仍由阅读器负责。字体光栅化、布局取整和透明表面合成使用 WinUI，不保留 WPF `TextOptions` 或强制 ClearType／灰度策略。
 
 侧栏项保留系统焦点轮廓和绑定到实际 owner／目的地的无障碍名称。搜索输入、图标、类别选择与竖向分隔位于同一字段；`Ctrl+K` 和 `Ctrl+F` 聚焦同一输入，普通 Enter 通过唯一壳入口提交。类别选择由唯一的 `ShellSearchScope` 持有，使用 `Button` 与原生 `MenuFlyout`；入口宽 92 DIP，标签在左右等宽图标槽之间居中。放大镜是不接收输入的图形，点击图标或类别均打开同一菜单，没有独立搜索按钮；类别选择只更新 `SelectedValue`，不提交搜索或改写输入。菜单宽度跟随入口，使用 `BottomEdgeAlignedLeft` 相对整个搜索字段下置，保留 Invoke／ExpandCollapse 自动化语义，并向 `DropdownPlacement` 登记活跃态。
+- 顶栏 `SearchBox` 通过元素级 `ThemeDictionaries` 覆盖 `TextControlBorderBrushFocused` 为 `MeowFilm.Brush.Border`（`Default`／`Light`），聚焦态不再出现绿色强调边框；显式保留空 `HighContrast` 字典，高对比度沿用系统聚焦边框，不改动全局 `Theme.xaml` 的输入框聚焦资源。
+- 顶栏全局共用搜索历史由 `ShellWindow` 的 `SearchHistorySurface`（`Canvas.ZIndex="40"`、与 `SearchInput` 等宽、位于搜索字段正下方）呈现，数据来自注入的 `IDesktopSearchHistory`（`AppSearchHistory` 读写 `windows_app_search_history`），`ShellSearchCoordinator` 持有 `SearchHistoryRow` 增量同步行集合、键盘高亮、定位与画刷；`SearchHistorySurface` 登记进 `NativeCaption` 的 overlay 控件以更新 passthrough，并随展开／收起向 `DropdownPlacement` 登记 `search-history` 活跃下拉快照。
 
 全局搜索的 `SearchResultsPage` 常驻独立 `MusicSearchResultsView`，仅绑定音乐搜索状态，不抢占或重挂音乐首页 `MusicView`。公共搜索页根内容占满窗口，顶部分类栏以 1490 DIP 最大宽度居中并与下方内容左基线对齐；内容区滚动条贴齐窗口右缘，影视与小说仅以滚动触底哨兵自动分页（当前结果数为 0 时不触发），不提供「加载更多」按钮，空态与不可用状态在内容区居中显示。
 

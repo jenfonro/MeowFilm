@@ -193,7 +193,6 @@ public sealed partial class MusicSettingsView : UserControl
     }
     private void SearchAdvancedCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
     private void ExclusionCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
-    private async void ClearHistory_Click(object sender, RoutedEventArgs e) => await SaveAsync("music.searchHistory", Settings.ClearSearchHistoryAsync);
     private async void AddExclusion_Click(object sender, RoutedEventArgs e)
     {
         ExclusionSong.SelectedItem = ExclusionProvider.SelectedItem = ExclusionPlatform.SelectedItem = null;

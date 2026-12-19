@@ -22,6 +22,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
         "section.item.invoke", "section.more", "section.page", "header.action.invoke", "tab.select", "list.item.invoke",
         "list.load_more", "search.submit", "dialog.action", "setting.set", "setting.action",
         "window.close_request", "search.scope.open", "search.scope.select",
+        "search.history.open", "search.history.close", "search.history.select", "search.history.remove", "search.history.clear",
         "dropdown.open", "dropdown.select", "dropdown.close", "nonclient.refresh"
     ];
 
@@ -208,6 +209,26 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             else if (normalized == "dropdown.close")
             {
                 outcome = HandleDropdownClose();
+            }
+            else if (normalized == "search.history.open")
+            {
+                outcome = HandleSearchHistoryOpen();
+            }
+            else if (normalized == "search.history.close")
+            {
+                outcome = HandleSearchHistoryClose();
+            }
+            else if (normalized == "search.history.select")
+            {
+                outcome = HandleSearchHistorySelect(parameters);
+            }
+            else if (normalized == "search.history.remove")
+            {
+                outcome = await HandleSearchHistoryRemoveAsync(parameters);
+            }
+            else if (normalized == "search.history.clear")
+            {
+                outcome = await HandleSearchHistoryClearAsync();
             }
             else if (normalized == "nonclient.refresh")
             {
@@ -427,6 +448,11 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
     private object HandleDropdownClose()
     {
         bool closedAny = false;
+        if (shell.SearchCoordinator.IsHistoryOpen)
+        {
+            shell.SearchCoordinator.CloseHistory();
+            closedAny = true;
+        }
         if (shell.SearchTargetPicker.IsDropDownOpen)
         {
             shell.SearchTargetPicker.Close();
@@ -446,6 +472,57 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             }
         }
         return new { closed = closedAny };
+    }
+
+    private object HandleSearchHistoryOpen()
+    {
+        shell.SearchCoordinator.OpenHistory();
+        if (!shell.SearchCoordinator.IsHistoryOpen)
+            throw DebugApiException.InvalidState("Search history could not be opened.");
+        return DropdownPlacement.DescribeActiveDropdown(shell.Root)
+            ?? throw DebugApiException.InvalidState("Search history surface is not registered.");
+    }
+
+    private object HandleSearchHistoryClose()
+    {
+        bool wasOpen = shell.SearchCoordinator.IsHistoryOpen;
+        shell.SearchCoordinator.CloseHistory();
+        return new { closed = wasOpen };
+    }
+
+    private string ResolveHistoryQuery(JsonElement? parameters)
+    {
+        var query = DebugParams.GetString(parameters, "query") ?? DebugParams.GetString(parameters, "value") ?? DebugParams.GetString(parameters, "text");
+        if (string.IsNullOrWhiteSpace(query) && (DebugParams.GetInt(parameters, "index") ?? DebugParams.GetInt(parameters, "itemIndex")) is int index)
+        {
+            if (index < 0 || index >= shell.SearchCoordinator.HistoryRows.Count)
+                throw DebugApiException.NotFound($"Search history row index {index} out of range.");
+            query = shell.SearchCoordinator.HistoryRows[index].Query;
+        }
+        if (string.IsNullOrWhiteSpace(query))
+            throw DebugApiException.InvalidArgument("Search history action requires 'query' or 'index'.");
+        return shell.SearchCoordinator.HistoryRows.FirstOrDefault(row => string.Equals(row.Query, query, StringComparison.Ordinal))?.Query
+            ?? throw DebugApiException.NotFound($"Search history query '{query}' not found.");
+    }
+
+    private object HandleSearchHistorySelect(JsonElement? parameters)
+    {
+        var query = ResolveHistoryQuery(parameters);
+        shell.SearchCoordinator.SelectHistory(query);
+        return new { selected = query };
+    }
+
+    private async Task<object> HandleSearchHistoryRemoveAsync(JsonElement? parameters)
+    {
+        var query = ResolveHistoryQuery(parameters);
+        await shell.SearchCoordinator.RemoveHistoryAsync(query);
+        return new { removed = query, count = shell.SearchCoordinator.HistoryRows.Count };
+    }
+
+    private async Task<object> HandleSearchHistoryClearAsync()
+    {
+        await shell.SearchCoordinator.ClearHistoryAsync();
+        return new { cleared = true, count = shell.SearchCoordinator.HistoryRows.Count };
     }
 
     private ComboBox? FindVisibleComboBox(string? name, string? automationName, int? index)
@@ -663,6 +740,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
         var searchPage = shell.SearchCoordinator.SearchPage;
         if (searchPage is null)
             throw DebugApiException.NotFound("Search page is not registered.");
+        shell.SearchCoordinator.CloseHistory();
         if (shell.Surfaces.Detail.IsOpen) await shell.Surfaces.ClosePlayerDetailAsync();
         if (shell.Surfaces.Queue.IsOpen) await shell.Surfaces.CloseQueueAsync();
         if (shell.Modules.CurrentSession is { IsSettingsOpen: true }) await shell.Modules.GoBackAsync();
@@ -677,6 +755,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             shell.SearchTargetPicker.SelectedValue = domain;
             shell.SearchCoordinator.SetBoxText(query);
             pageSession.SearchDraft = query;
+            shell.SearchCoordinator.RecordHistory(query.Trim());
             await shell.Modules.ActivatePageAsync(pageSession, token => searchPage.SubmitAsync(query.Trim(), domain, token));
         }
         else if (!ReferenceEquals(shell.Modules.CurrentPage, pageSession))

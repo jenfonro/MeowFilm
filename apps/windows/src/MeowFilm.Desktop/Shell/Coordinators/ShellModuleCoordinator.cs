@@ -544,6 +544,11 @@ internal sealed class ShellModuleCoordinator
     {
         var session = Pages.Single(item => item.Page is IDesktopSearchPage);
         session.SearchDraft = query;
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            _shell.SearchCoordinator.RecordHistory(query.Trim());
+            _shell.SearchCoordinator.CloseHistory();
+        }
         return ActivatePageAsync(session, token => ((IDesktopSearchPage)session.Page).SubmitAsync(query, target, token));
     }
     internal async Task ActivatePageAsync(ShellPageSession session, Func<CancellationToken, Task>? operation = null,

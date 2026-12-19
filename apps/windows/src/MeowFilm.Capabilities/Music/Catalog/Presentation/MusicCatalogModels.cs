@@ -138,8 +138,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         CanRequestPreview && !HasPreview ||
         CanRequestFMArtwork ||
         CoverRef is { Kind: "playlist", Id.Length: > 0 } &&
-            (Cover.Length == 0 || Title.Length == 0 ||
-             IsPreviewEntry && (!HasLabel || ContextText.Length == 0 || PlayCount is null));
+            (Cover.Length == 0 || Title.Length == 0 || !HasLabel && IsPreviewEntry && PlayCount is null);
     private bool isSelected;
     public bool IsSelected
     {
@@ -155,8 +154,9 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         (count / 100_000_000d).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "亿" : count >= 10_000 ?
         (count / 10_000d).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "万" :
         count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    public string Caption => !HasLabel ? Title : ContextText.Length == 0 ? Subtitle :
-        Kind == "fm" ? $"从「{ContextText}」开启无限漫游" : ContextText;
+    public string Caption => !HasLabel ? Title :
+        Kind == "fm" && ContextText.Length > 0 ? $"从「{ContextText}」开启无限漫游" :
+        Subtitle.Length > 0 ? Subtitle : ContextText;
     internal void FillCover(string value)
     {
         if (Cover.Length > 0 || value.Length == 0) return;
@@ -167,17 +167,11 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
     internal void FillCollectionMetadata(string name, string artwork, long? plays)
     {
         FillCover(artwork);
-        if (!HasLabel && (IsPreviewEntry || Title.Length == 0) && name.Length > 0 && title != name)
+        if (!HasLabel && Title.Length == 0 && name.Length > 0 && title != name)
         {
             title = name;
             foreach (var property in new[] { nameof(Title), nameof(Caption), nameof(PlaybackActionLabel) })
                 PropertyChanged?.Invoke(this, new(property));
-        }
-        if (HasLabel && contextText.Length == 0 && name.Length > 0 && name != Label)
-        {
-            contextText = name;
-            PropertyChanged?.Invoke(this, new(nameof(ContextText)));
-            PropertyChanged?.Invoke(this, new(nameof(Caption)));
         }
         if (plays.HasValue && plays != playCount)
         {

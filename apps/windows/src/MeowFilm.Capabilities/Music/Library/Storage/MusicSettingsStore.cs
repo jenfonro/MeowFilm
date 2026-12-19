@@ -5,8 +5,6 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicSettingsStore
 {
-    private static string SearchHistoryRevisionOwner(string scope) => "music.search-history:" + scope;
-
     private static void EnsurePlaybackSettingsRow(DatabaseSession db, string scope) =>
         db.Execute("INSERT OR IGNORE INTO music_playback_settings(scope) VALUES($scope)", ("$scope", scope));
 
@@ -304,74 +302,6 @@ internal static class MusicSettingsStore
                 INSERT INTO music_search_policy_platforms(scope,target_kind,list_kind,position,platform)
                 VALUES($scope,$tk,$lk,$pos,$plat)
                 """, ("$scope", scope), ("$tk", targetKind), ("$lk", listKind), ("$pos", i), ("$plat", next[i]));
-    }
-
-    internal static MusicSearchHistoryRecord? ReadSearchHistory(DatabaseSession db, string scope)
-    {
-        var rev = db.Revision(SearchHistoryRevisionOwner(scope));
-        var items = db.Query("""
-            SELECT query_text,kind,used_at_ms FROM windows_music_search_history
-            WHERE scope=$scope ORDER BY position
-            """, r => new MusicSearchHistoryItemRecord(r.GetString(0), r.GetString(1), r.GetInt64(2)), ("$scope", scope)).ToArray();
-
-        if (rev.Revision == 0 && items.Length == 0) return null;
-        return new MusicSearchHistoryRecord(rev.Revision, items);
-    }
-
-    internal static void WriteSearchHistory(DatabaseSession db, string scope, MusicSearchHistoryRecord? previous, MusicSearchHistoryRecord value)
-    {
-        string owner = SearchHistoryRevisionOwner(scope);
-        if (value.Revision >= 1)
-        {
-            db.Execute("""
-                INSERT INTO owner_revisions(owner,revision) VALUES($owner,$rev)
-                ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision
-                """, ("$owner", owner), ("$rev", value.Revision));
-        }
-        else
-        {
-            db.Execute("DELETE FROM owner_revisions WHERE owner=$owner", ("$owner", owner));
-        }
-
-        if (value.Items.Length == 0)
-        {
-            db.Execute("DELETE FROM windows_music_search_history WHERE scope=$scope", ("$scope", scope));
-            return;
-        }
-        if (previous is null)
-        {
-            db.Execute("DELETE FROM windows_music_search_history WHERE scope=$scope", ("$scope", scope));
-            for (int i = 0; i < value.Items.Length; i++)
-            {
-                var item = value.Items[i];
-                db.Execute("""
-                    INSERT INTO windows_music_search_history(scope,kind,query_text,position,used_at_ms)
-                    VALUES($scope,$kind,$txt,$pos,$at)
-                    """, ("$scope", scope), ("$kind", item.Kind), ("$txt", item.Text), ("$pos", i), ("$at", item.UsedAtMs));
-            }
-            return;
-        }
-        var existing = previous.Items.Select((item, idx) => (Key: (item.Kind, item.Text), Pos: idx, UsedAt: item.UsedAtMs))
-            .ToDictionary(x => x.Key, x => (x.Pos, x.UsedAt));
-        var nextKeys = value.Items.Select(item => (item.Kind, item.Text)).ToHashSet();
-        foreach (var oldKey in existing.Keys)
-            if (!nextKeys.Contains(oldKey))
-                db.Execute("DELETE FROM windows_music_search_history WHERE scope=$scope AND kind=$kind AND query_text=$txt",
-                    ("$scope", scope), ("$kind", oldKey.Kind), ("$txt", oldKey.Text));
-        for (int i = 0; i < value.Items.Length; i++)
-        {
-            var item = value.Items[i];
-            if (existing.TryGetValue((item.Kind, item.Text), out var old) && old.Pos == i && old.UsedAt == item.UsedAtMs)
-                continue;
-            db.Execute("""
-                INSERT INTO windows_music_search_history(scope,kind,query_text,position,used_at_ms)
-                VALUES($scope,$kind,$txt,$pos,$at)
-                ON CONFLICT(scope,kind,query_text) DO UPDATE SET
-                    position=excluded.position,
-                    used_at_ms=excluded.used_at_ms
-                """,
-                ("$scope", scope), ("$kind", item.Kind), ("$txt", item.Text), ("$pos", i), ("$at", item.UsedAtMs));
-        }
     }
 
     internal static long? ReadSourceExclusionsRevision(DatabaseSession db, string scope) =>

@@ -30,12 +30,16 @@ public static class DropdownPlacement
         "ActiveScope", typeof(ShellSearchScope), typeof(DropdownPlacement), new PropertyMetadata(null));
     private static readonly DependencyProperty ActiveComboProperty = DependencyProperty.RegisterAttached(
         "ActiveCombo", typeof(ComboBox), typeof(DropdownPlacement), new PropertyMetadata(null));
+    private static readonly DependencyProperty ActiveHistoryProperty = DependencyProperty.RegisterAttached(
+        "ActiveHistory", typeof(SearchHistoryState), typeof(DropdownPlacement), new PropertyMetadata(null));
     private static readonly string[] LabelPropertyCandidates = ["Label", "Title", "Name", "Text", "DisplayName"];
     private static readonly string[] ValuePropertyCandidates = ["Id", "Key", "Value", "Code"];
 
     private static readonly List<ComboBox> mountedComboBoxes = [];
     private static ComboBox? activeComboBox;
     private static ShellSearchScope? activeSearchScope;
+
+    private sealed record SearchHistoryState(FrameworkElement Trigger, FrameworkElement Popup, Func<IReadOnlyList<string>> ItemsProvider);
 
     public static bool GetEnabled(DependencyObject element) => (bool)element.GetValue(EnabledProperty);
     public static void SetEnabled(DependencyObject element, bool value) => element.SetValue(EnabledProperty, value);
@@ -64,6 +68,20 @@ public static class DropdownPlacement
         activeSearchScope is { IsLoaded: true, IsEnabled: true, IsDropDownOpen: true } scope &&
         DesktopVisual.IsVisible(scope) ? scope : null;
 
+    internal static void NotifySearchHistoryOpened(FrameworkElement trigger, FrameworkElement popup, Func<IReadOnlyList<string>> itemsProvider)
+    {
+        if (popup.XamlRoot?.Content is FrameworkElement root)
+            root.SetValue(ActiveHistoryProperty, new SearchHistoryState(trigger, popup, itemsProvider));
+    }
+
+    internal static void NotifySearchHistoryClosed(FrameworkElement popup)
+    {
+        if (popup.XamlRoot?.Content is FrameworkElement root &&
+            root.GetValue(ActiveHistoryProperty) is SearchHistoryState state &&
+            ReferenceEquals(state.Popup, popup))
+            root.ClearValue(ActiveHistoryProperty);
+    }
+
     internal static object? DescribeActiveDropdown(FrameworkElement root)
     {
         var combo = root.GetValue(ActiveComboProperty) is ComboBox { IsDropDownOpen: true } rooted
@@ -76,8 +94,20 @@ public static class DropdownPlacement
         if (scope is { IsLoaded: true, IsEnabled: true, IsDropDownOpen: true } && DesktopVisual.IsVisible(scope))
             return DescribeSearchScope(scope, root);
 
+        if (root.GetValue(ActiveHistoryProperty) is SearchHistoryState history && DesktopVisual.IsVisible(history.Popup))
+            return DescribeSearchHistory(history, root);
+
         return null;
     }
+
+    private static object DescribeSearchHistory(SearchHistoryState state, FrameworkElement root) => new
+    {
+        open = true,
+        kind = "search-history",
+        triggerBounds = TryMeasureBounds(state.Trigger, root),
+        popupBounds = TryMeasureBounds(state.Popup, root),
+        items = state.ItemsProvider().ToArray()
+    };
 
     internal static object DescribeSearchScope(ShellSearchScope scope, FrameworkElement root)
     {

@@ -25,6 +25,7 @@ public partial class FilmCard : UserControl
     public ICatalogCardDisplay? Item => DataContext as ICatalogCardDisplay;
     public string CardId => Item?.Id ?? "";
     public string CardTitle => Item?.Title ?? "";
+    public string? CardTitleToolTip => string.IsNullOrEmpty(CardTitle) ? null : CardTitle;
     public string PosterAddress => Item?.Poster ?? "";
     public Visibility PlayMarkVisibility => Item?.ShowPlayMark == true ? Visibility.Visible : Visibility.Collapsed;
     public string CardScore => Item?.Score ?? "";
@@ -53,6 +54,7 @@ public partial class FilmCard : UserControl
             if (IsLoaded) return;
             if (observed is not null) observed.PropertyChanged -= Changed;
             observed = null;
+            boundContext = null;
         };
         PosterFrame.SizeChanged += (_, args) => TextBadge.MaxWidth = args.NewSize.Width * .7;
         SizeChanged += (_, args) => SiteLabel.MaxWidth = args.NewSize.Width;
@@ -78,6 +80,7 @@ public partial class FilmCard : UserControl
         {
             case nameof(ICatalogCardDisplay.Title):
                 TitleText.Text = item.Title;
+                ToolTipService.SetToolTip(TitleText, CardTitleToolTip);
                 AutomationProperties.SetName(HitButton, item.Title);
                 break;
             case nameof(ICatalogCardDisplay.Poster):

@@ -584,11 +584,19 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       session.playback.stage = 'unavailable';
       session.playback.error = runtime.selectionError(session,
         [...session.candidates.search.values()].find(v => v.error)?.error ?? 'NO_MATCH');
+      if (session.playback.current && !samePlayIntent(session.playback.current.intent, session.playback.playIntent)) {
+        session.playback.current.release?.();
+        session.playback.current = null;
+      }
       runtime.publish(session);
     } catch (error) {
       if (runtime.isActive(session, 'playback', token)) {
         session.playback.stage = 'error';
         session.playback.error = runtime.selectionError(session, codeOf(error));
+        if (session.playback.current && !samePlayIntent(session.playback.current.intent, session.playback.playIntent)) {
+          session.playback.current.release?.();
+          session.playback.current = null;
+        }
         runtime.publish(session);
       }
     }
@@ -974,7 +982,10 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           requireValue(selectedFailed, 'NOT_FOUND');
           runtime.excluded(session, selectedFailed);
           if (session.playback.current?.candidate.id === input.failedCandidateId) {
+            session.playback.actionCurrent = session.playback.current.candidate;
             session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
+            session.playback.current.release?.();
+            session.playback.current = null;
           }
           if (action === 'switch') {
             if (!session.playback.lastFailed?.candidate || session.playback.lastFailed.candidate.id !== selectedFailed.id) {

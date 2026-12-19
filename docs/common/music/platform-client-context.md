@@ -50,7 +50,7 @@
 
 - `layout` 为 `feature-rail/banner/playlist-rail/playlist-grid/song-columns/song-list/artist-grid/channel-grid/ranking/ranking-small/ranked-songs/artist-updates/vip-songs/vip-ranked-songs/album-ranking`。`TOP_3/ONLY_COVER/rail/list` 等上游／适配中间值不进入端侧分派。
 - `kind` 为 `song/playlist/album/artist/channel/chart/daily/fm/similar/heartbeat/song-collection/unsupported`，表达内容与动作类别，不能由 `sources`、`available` 或动作形状重算。未知／缺动作保留展示，仅不执行操作。
-- `title` 是卡片业务标题。`label` 只表达首页入口上方栏目标签；频道为空。`contextText` 独立保留动态业务文字材料，未提供时为空。Windows 首页上方显示 `label`、底栏优先采用 `contextText`（FM 按该歌曲材料组合漫游文案），缺失时使用 `subtitle`；频道底栏显示 `title`。iOS 保留自己的既有标题／副标题位置。
+- `title` 是卡片业务标题。`label` 只表达首页入口上方栏目标签；频道为空。`contextText` 独立保留动态业务文字材料，未提供时为空。Windows 首页上方显示 `label`、底栏在 FM 有 `contextText` 时按该歌曲材料组合漫游文案，其余优先采用 `subtitle`、缺失时回退 `contextText`；频道底栏显示 `title`。iOS 保留自己的既有标题／副标题位置。
 - `count` 是歌曲数量，`playCount` 是可选数值播放量，缺失为 null，真实 0 保留；两者不混用。`coverLabel` 为封面独立标识，例如频道 FM 的“欧美漫游”，不占首页 `label` 的语义。
 - `cover` 是该卡片展示图，不因 `song.cover_url`、动作目标或仓库采用而被覆盖。`coverRef` 为同一展示图的显式元数据定位；目前网易普通歌单为 `{kind:"playlist",id}`，其余为 null，banner 始终为 null。
 - 显式 `playlists` 操作接收 `{ids:[...]}`，返回 `{platform,items:[Collection]}`。客户端不为集合图读取完整成员、不取第一首歌图冒充集合图。

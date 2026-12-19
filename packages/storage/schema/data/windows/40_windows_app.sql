@@ -34,3 +34,10 @@ CREATE TABLE windows_file_grants (
 ) STRICT;
 
 CREATE INDEX idx_windows_file_grants_order ON windows_file_grants(position, grant_id);
+
+CREATE TABLE windows_app_search_history (
+    query_text TEXT PRIMARY KEY NOT NULL,
+    used_at_ms INTEGER NOT NULL CHECK (used_at_ms >= 0)
+) STRICT;
+
+CREATE INDEX idx_windows_app_search_history_recent ON windows_app_search_history(used_at_ms DESC, query_text);

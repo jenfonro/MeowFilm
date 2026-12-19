@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 
@@ -63,6 +66,10 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     private int filmColumns = 1;
     private bool novelBooksDirty = true, novelStatesDirty = true;
     private bool filmLoadingMore, novelLoadingMore;
+    private readonly HashSet<GridViewItem> animatedFilmContainers = [];
+    private Dictionary<string, int> lastFilmIndexById = new(StringComparer.Ordinal);
+    private ObservableCollection<FilmSearchCardItem>? observedFilmCards;
+    private bool filmReorderPending;
     internal ScrollViewer? FilmScroll => FilmItems.ScrollHost;
     internal ScrollViewer? NovelScroll => NovelBooks.ScrollHost;
 
@@ -81,6 +88,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         {
             page.PropertyChanged -= PageChanged;
             page.PropertyChanged += PageChanged;
+            AttachFilmCards();
             ApplyFilmCardMetrics();
             ApplyNovelPadding();
             if (page.Novel is { } module)
@@ -97,6 +105,11 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         {
             if (IsLoaded) return;
             page.PropertyChanged -= PageChanged;
+            if (observedFilmCards is not null) observedFilmCards.CollectionChanged -= FilmCards_CollectionChanged;
+            observedFilmCards = null;
+            FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
+            filmReorderPending = false;
+            ResetAllAnimatedFilmContainers();
             if (page.Novel is { } module)
             {
                 module.Search.Books.CollectionChanged -= NovelBooksChanged;
@@ -110,6 +123,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         if (e.PropertyName == nameof(SearchResultsPage.Error))
             NoticeOutlet.Post(this, page.Error, page);
+        if (e.PropertyName == nameof(SearchResultsPage.Cards) && IsLoaded) AttachFilmCards();
     }
 
     internal void RestoreFilmScroll(double offset)
@@ -155,6 +169,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
         filmColumns = columns;
+        ResetFilmOrderTracking();
 
         if (hadMetrics && scroll is { VerticalOffset: > 0 })
         {
@@ -165,6 +180,103 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     public DesktopHeaderContribution Header => new("") { SearchTargetId = page.SelectedTarget, SearchContextId = page.SelectedTab };
     public event EventHandler? HeaderChanged;
+
+    private void AttachFilmCards()
+    {
+        var cards = page.Cards;
+        if (ReferenceEquals(observedFilmCards, cards)) return;
+        if (observedFilmCards is not null) observedFilmCards.CollectionChanged -= FilmCards_CollectionChanged;
+        observedFilmCards = cards;
+        cards.CollectionChanged += FilmCards_CollectionChanged;
+        ResetFilmOrderTracking();
+    }
+
+    private void ResetFilmOrderTracking()
+    {
+        FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
+        filmReorderPending = false;
+        ResetAllAnimatedFilmContainers();
+        SnapshotFilmIndices();
+    }
+
+    private void SnapshotFilmIndices()
+    {
+        var next = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int index = 0; index < page.Cards.Count; index++)
+            next[page.Cards[index].Id] = index;
+        lastFilmIndexById = next;
+    }
+
+    private void ResetAnimatedFilmContainer(GridViewItem container)
+    {
+        if (!animatedFilmContainers.Remove(container)) return;
+        var visual = ElementCompositionPreview.GetElementVisual(container);
+        visual.StopAnimation("Translation");
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+    }
+
+    private void ResetAllAnimatedFilmContainers()
+    {
+        foreach (var container in animatedFilmContainers)
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(container);
+            visual.StopAnimation("Translation");
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
+        animatedFilmContainers.Clear();
+    }
+
+    private void FilmCards_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        if (!IsLoaded || FilmBody.Visibility != Visibility.Visible || !DesktopVisual.CanAnimate(FilmItems) ||
+            lastFilmIndexById.Count == 0 || filmColumns <= 0 ||
+            FilmItems.ItemsPanelRoot is not ItemsWrapGrid { ItemWidth: > 0, ItemHeight: > 0 })
+        {
+            SnapshotFilmIndices();
+            return;
+        }
+        if (filmReorderPending) return;
+        filmReorderPending = true;
+        FilmItems.LayoutUpdated += OnFilmReorderLayoutUpdated;
+    }
+
+    private void OnFilmReorderLayoutUpdated(object? sender, object e)
+    {
+        FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
+        filmReorderPending = false;
+        if (FilmItems.ItemsPanelRoot is ItemsWrapGrid panel && filmColumns > 0)
+        {
+            var cards = page.Cards;
+            var previous = lastFilmIndexById;
+            for (int index = 0; index < cards.Count; index++)
+            {
+                string id = cards[index].Id;
+                if (!previous.TryGetValue(id, out int oldIndex) || oldIndex == index) continue;
+                if (FilmItems.ContainerFromIndex(index) is not GridViewItem container) continue;
+                float dx = (oldIndex % filmColumns - index % filmColumns) * (float)panel.ItemWidth;
+                float dy = (oldIndex / filmColumns - index / filmColumns) * (float)panel.ItemHeight;
+                if (Math.Abs(dx) < .5 && Math.Abs(dy) < .5) continue;
+                ElementCompositionPreview.SetIsTranslationEnabled(container, true);
+                var visual = ElementCompositionPreview.GetElementVisual(container);
+                visual.StopAnimation("Translation");
+                visual.Properties.InsertVector3("Translation", Vector3.Zero);
+                var animation = visual.Compositor.CreateVector3KeyFrameAnimation();
+                animation.Duration = TimeSpan.FromMilliseconds(260);
+                var easing = visual.Compositor.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0f), new Vector2(0f, 1f));
+                animation.InsertKeyFrame(0f, new Vector3(dx, dy, 0f));
+                animation.InsertKeyFrame(1f, Vector3.Zero, easing);
+                visual.StartAnimation("Translation", animation);
+                animatedFilmContainers.Add(container);
+            }
+        }
+        SnapshotFilmIndices();
+    }
+
+    private void FilmItems_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue && args.ItemContainer is GridViewItem container)
+            ResetAnimatedFilmContainer(container);
+    }
 
     internal void Present()
     {

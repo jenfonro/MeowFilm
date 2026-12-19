@@ -377,12 +377,6 @@ public sealed record MusicSearchPolicyRecord(
     MusicSearchKindRecord Songs,
     MusicSearchKindRecord Playlists);
 
-public sealed record MusicSearchHistoryItemRecord(string Text, string Kind, long UsedAtMs);
-
-public sealed record MusicSearchHistoryRecord(
-    long Revision,
-    MusicSearchHistoryItemRecord[] Items);
-
 public sealed record MusicSourceExclusionRecord(
     string ExclusionId,
     int Ordinal,

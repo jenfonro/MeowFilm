@@ -113,6 +113,7 @@ public partial class MusicCatalogView : UserControl
         MusicContentController.Reconcile(MoreChannels, explore.ChannelTabs.Where(card => card.Placement == "more").ToArray(), card => card.Key);
         ChannelMoreButton.Visibility = MoreChannels.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var tab in explore.ChannelTabs) tab.IsSelected = tab.ActionId == explore.CurrentChannelKey;
+        ChannelMoreButton.IsChecked = MoreChannels.Any(tab => tab.IsSelected);
         if (!channels.TryGetValue(explore.ChannelSections, out var presentation))
         {
             var display = new MusicCatalogSectionDisplayCollection(); display.SetContext(exploreContext); display.Observe(explore.ChannelSections);
@@ -127,7 +128,8 @@ public partial class MusicCatalogView : UserControl
     private void VipSign_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore) Run(explore.SignVipAsync); }
     private void VipBanner_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore) Run(explore.OpenVipBannerAsync); }
     private void Channel_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.Hide(); if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogCard card }) Run(() => explore.SelectChannelAsync(card)); }
-    private void ChannelMore_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.ShowAt(ChannelMoreButton); }
+    private void ChannelMore_Click(object sender, RoutedEventArgs args)
+    { ChannelMoreButton.IsChecked = MoreChannels.Any(tab => tab.IsSelected); ChannelMorePopup.ShowAt(ChannelMoreButton); }
     private void ChannelMore_Opened(object sender, object args) { ChannelMoreChevron.Angle = 180; }
     private void ChannelMore_Closed(object sender, object args) { ChannelMoreChevron.Angle = 0; }
     private static SolidColorBrush? signDayAccentBrush, signDaySignedBackgroundBrush;

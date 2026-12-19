@@ -6,7 +6,7 @@ namespace MeowFilm.Capabilities;
 
 public enum MusicSourceKind { BuiltIn, Local, Network }
 
-/// <summary>One platform cell of a source row: ok, failed, idle (not checked) or unsupported.</summary>
+/// <summary>One platform cell of a source row: ok, failed or idle (not checked).</summary>
 public sealed record MusicSourcePlatformState(string Platform, string State)
 {
     public string Platform { get; } = Platform;
@@ -15,7 +15,7 @@ public sealed record MusicSourcePlatformState(string Platform, string State)
     public string Name => MusicSourceRow.PlatformName(Platform);
     public string StateText => State switch
     {
-        "ok" => "可用", "failed" => "不可用", "unsupported" => "不支持", _ => "未检测"
+        "ok" => "可用", "failed" => "不可用", _ => "未检测"
     };
 }
 
@@ -58,6 +58,7 @@ public sealed class MusicSourceRow : INotifyPropertyChanged
     public string ExecutionHash { get; }
     public bool IsBuiltIn => Kind == MusicSourceKind.BuiltIn;
     public bool IsScript => !IsBuiltIn;
+    public bool HasPlatforms => Platforms.Count > 0;
     public bool HasVersion => Version.Length > 0;
     public string TypeText => Kind switch { MusicSourceKind.BuiltIn => "内置", MusicSourceKind.Local => "本地", _ => "网络" };
     public string Label => IsBuiltIn ? Name : $"{Name} · {InstallationId![^8..]}";
@@ -120,21 +121,25 @@ public sealed class MusicSourceRow : INotifyPropertyChanged
     internal static string OfficialName(string platform) => platform is "wy" or "tx" or "kg"
         ? MusicPlatformInfo.DisplayName(platform) : platform;
     /// <summary>Platform cells from a check fact or none.</summary>
-    internal static IReadOnlyList<MusicSourcePlatformState> Cells(MusicScriptCheckInfo? check, Func<string, bool> declared) =>
-        AllPlatforms.Select(platform =>
+    internal static IReadOnlyList<MusicSourcePlatformState> Cells(MusicScriptCheckInfo? check, Func<string, bool> declared)
+    {
+        var cells = new List<MusicSourcePlatformState>();
+        foreach (var platform in AllPlatforms)
         {
             if (check is not null && check.Sites.TryGetValue(platform, out var site))
-                return new MusicSourcePlatformState(platform, site.State switch
-                {
-                    "ok" => "ok", "failed" => "failed", _ => "unsupported"
-                });
-            return new MusicSourcePlatformState(platform, declared(platform) ? "idle" : "unsupported");
-        }).ToArray();
+            {
+                if (site.State is "ok" or "failed") cells.Add(new MusicSourcePlatformState(platform, site.State));
+                continue;
+            }
+            if (declared(platform)) cells.Add(new MusicSourcePlatformState(platform, "idle"));
+        }
+        return cells;
+    }
     internal static MusicSourceRow FromScript(MusicScriptSourceItem item)
     {
         var kind = item.Origin.Kind == "network" ? MusicSourceKind.Network : MusicSourceKind.Local;
-        bool Declared(string platform) => item.Sites is not { } known ||
-            known.TryGetValue(platform, out var site) && site.SupportsAction("musicUrl");
+        bool Declared(string platform) =>
+            item.Sites is { } known && known.TryGetValue(platform, out var site) && site.SupportsAction("musicUrl");
         return new($"script:{item.InstallationId}", kind, item.Name, item.Version,
             item.Enabled, item.State, Cells(item.Check, Declared),
             item.Check?.Summary is { Length: > 0 } summary ? summary : "unchecked",
@@ -145,11 +150,8 @@ public sealed class MusicSourceRow : INotifyPropertyChanged
     }
     internal static MusicSourceRow BuiltIn(string platform, bool enabled, MusicSourcePlatformState? checkedState)
     {
-        var cells = AllPlatforms.Select(item => item == platform
-            ? checkedState ?? new MusicSourcePlatformState(item, "idle")
-            : new MusicSourcePlatformState(item, "unsupported")).ToArray();
         string summary = checkedState?.State switch { "ok" => "normal", "failed" => "abnormal", _ => "unchecked" };
         return new($"official:{platform}", MusicSourceKind.BuiltIn, OfficialName(platform), "", enabled, "ready",
-            cells, summary, platform: platform);
+            [], summary, platform: platform);
     }
 }
