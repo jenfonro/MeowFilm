@@ -220,7 +220,8 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 catch (Exception error) when (IsRestrictedFailure(error) && !IsPlayQueueReplaced(next) && !closed)
                 { restricted = error; }
                 if (restricted is null) return;
-                restrictedFailed.Add(next.CurrentId);
+                if (string.IsNullOrEmpty(attemptEntry)) throw restricted;
+                restrictedFailed.Add(attemptEntry);
                 var following = await SelectAfterRestrictedAsync(next, restrictedFailed);
                 if (following is null) throw restricted;
                 next = following;
@@ -318,7 +319,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             var candidate = current.Entries[i].EntryId;
             if (!failed.Contains(candidate)) return candidate;
         }
-        if (AdvanceRecommendation is null) return null;
+        if (AdvanceRecommendation is null || string.IsNullOrEmpty(current.CurrentId)) return null;
         var added = await AdvanceRecommendation(current.CurrentId, true);
         return added is not null && !failed.Contains(added) ? added : null;
     }
