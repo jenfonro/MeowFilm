@@ -192,8 +192,12 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   const lifetime = new AbortController();
   const pending = new Set();
   const cacheOwner = { domain: 'film-data', owner: randomUUID() };
-  const interception = async options => await (sourceRegistry?.panInterceptionInfo?.(options) ??
-    { providers: {}, revision: 'unavailable' });
+  let interceptionInfo = { providers: {}, revision: 'unavailable' };
+  const interception = async options => {
+    interceptionInfo = await (sourceRegistry?.panInterceptionInfo?.(options) ??
+      { providers: {}, revision: 'unavailable' });
+    return interceptionInfo;
+  };
   const metadataCache = createMetadataCache({ dataRoot, openDatabase, cache, owner: cacheOwner, normalizeError: safeError,
     decodeValue: metadataValue, debug });
   let closed = false, closing;
@@ -294,14 +298,14 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       requireValue(instance.protocol === 'cat' && source.siteId === 'source', 'UNSUPPORTED_OPERATION');
     }
   }
-  async function invoke(source, action, payload, signal, checkSchedule) {
+  async function invoke(source, action, payload, signal, checkSchedule, timeoutMs) {
     const value = await call(source.engine, 'invoke', source.engine === 'cat' ? {
       installationId: source.installationId, generation: source.generation,
       siteId: source.siteId, operation: action, payload,
     } : {
       installationId: source.installationId, revision: source.revision,
       generation: source.generation, action, payload,
-    }, signal, scriptDependencies(source), checkSchedule);
+    }, signal, scriptDependencies(source), checkSchedule, timeoutMs === undefined ? {} : { timeoutMs });
     return parseSourceValue(value);
   }
   async function catalog(source, action, payload = {}, { signal, canSchedule, refresh = false } = {}) {
@@ -316,7 +320,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       return clone(entry.value);
     });
   }
-  async function search(source, query, page = 1, { signal, canSchedule, refresh = false } = {}) {
+  async function search(source, query, page = 1, { signal, canSchedule, refresh = false, timeoutMs } = {}) {
     source = checkSource(source);
     requireValue(text(query) && Number.isSafeInteger(page) && page > 0);
     const deps = scriptDependencies(source);
@@ -325,14 +329,14 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const entry = await load(sourceRequest('search', source, { query, page }), async producerSignal => {
         const raw = await invoke(source, 'search', {
           ...(source.engine === 'cat' ? { wd: query } : { keyword: query }), quick: false, page,
-        }, producerSignal);
+        }, producerSignal, undefined, timeoutMs);
         searchPage(raw, page);
         return raw;
       }, { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
       return clone(searchPage(entry.value, page));
     });
   }
-  async function detailEntry(source, detailId, { signal, canSchedule, refresh = false } = {}) {
+  async function detailEntry(source, detailId, { signal, canSchedule, refresh = false, timeoutMs } = {}) {
     source = checkSource(source);
     requireValue(isIdentifier(detailId));
     const panSettings = await interception({ signal });
@@ -340,7 +344,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
       await liveSource(source, ownedSignal, checkSchedule);
       const entry = await load(sourceRequest('detail', source, { detailId, panInterception: panSettings.revision }), async producerSignal => {
-        const raw = await invoke(source, 'detail', { id: detailId }, producerSignal);
+        const raw = await invoke(source, 'detail', { id: detailId }, producerSignal, undefined, timeoutMs);
         detailValue(raw, source, detailId, panSettings);
         return { raw, panSettings };
       }, { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
@@ -352,6 +356,20 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     return detailValue(clone(entry.value), source, detailId, entry.panSettings);
   }
 
+  /** Synchronous memory-cache peek for a page-1 site search (zero network I/O). */
+  function cachedSearch(source, query, page = 1) {
+    if (closed) return null;
+    source = checkSource(source);
+    requireValue(text(query) && Number.isSafeInteger(page) && page > 0);
+    const entry = cache.read(cacheKey(sourceRequest('search', source, { query, page })));
+    return entry === undefined ? null : clone(searchPage(entry, page));
+  }
+
+  /** Synchronous latest pan-interception revision for zero-await recognition cache checks. */
+  function cachedInterceptionRevision() {
+    return interceptionInfo.revision;
+  }
+
   async function interceptionSettings({ signal, checkSchedule } = {}) {
     open(signal);
     checkSchedule?.();
@@ -360,6 +378,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   async function invalidateInterception({ signal, canSchedule } = {}) {
     return execute([{ domain: 'cat.interception' }], { signal, canSchedule }, async (_ownedSignal, checkSchedule) => {
       await cache.invalidate(entry => entry.dependencies?.some(dep => dep.kind === 'pan-interception'));
+      interceptionInfo = await interception();
       checkSchedule();
     });
   }
@@ -970,6 +989,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   }
   return {
     catalog, search, detail, detailEntry, expand, interceptionSettings, invalidateInterception,
+    cachedSearch, cachedInterceptionRevision,
     metadata, metadataEntry, targetMetadataEntry, tmdbTargetEntry, doubanTargetEntry,
     seasonMetadataEntry, metadataSources, isMetadataConfigured, hasDoubanCookie,
     resolve, refresh, invalidateAddress, invalidateResolvedAddress, report, invalidate, diagnostics, close,

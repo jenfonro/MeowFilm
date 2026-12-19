@@ -24,7 +24,7 @@ public sealed class FilmVideoSurface : Grid, IFilmVideoTarget, IDisposable
     private DesktopWindow? hostWindow;
     private nint swapchain;
     private volatile bool closed;
-    private FilmSurfaceDescription latest = new(0, 0, 0, 1, 1, false);
+    private FilmSurfaceDescription latest = new(0, 0, 0, 1, 1, false, 0, 0);
     private TaskCompletionSource mounted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public FilmVideoSurface()
@@ -35,7 +35,7 @@ public sealed class FilmVideoSurface : Grid, IFilmVideoTarget, IDisposable
         Children.Add(picture);
         Loaded += SurfaceLoaded;
         Unloaded += SurfaceUnloaded;
-        SizeChanged += SurfaceSized;
+        picture.SizeChanged += SurfaceSized;
         picture.CompositionScaleChanged += SurfaceScaled;
     }
 
@@ -99,15 +99,19 @@ public sealed class FilmVideoSurface : Grid, IFilmVideoTarget, IDisposable
     {
         float x = float.IsFinite(picture.CompositionScaleX) && picture.CompositionScaleX > 0 ? picture.CompositionScaleX : 1;
         float y = float.IsFinite(picture.CompositionScaleY) && picture.CompositionScaleY > 0 ? picture.CompositionScaleY : 1;
+        double dipWidth = Math.Max(0, picture.ActualWidth);
+        double dipHeight = Math.Max(0, picture.ActualHeight);
         nint window = DisplayWindow;
-        bool visible = !closed && window != 0 && IsLoaded && XamlRoot?.IsHostVisible == true && ActualWidth > 0 && ActualHeight > 0;
+        bool visible = !closed && window != 0 && IsLoaded && XamlRoot?.IsHostVisible == true && dipWidth > 0 && dipHeight > 0;
         var next = new FilmSurfaceDescription(
             window,
-            visible ? Math.Clamp((int)Math.Round(ActualWidth * x), 1, 16384) : 0,
-            visible ? Math.Clamp((int)Math.Round(ActualHeight * y), 1, 16384) : 0,
+            visible ? Math.Clamp((int)Math.Ceiling(dipWidth * x), 1, 16384) : 0,
+            visible ? Math.Clamp((int)Math.Ceiling(dipHeight * y), 1, 16384) : 0,
             x,
             y,
-            visible);
+            visible,
+            visible ? dipWidth : 0,
+            visible ? dipHeight : 0);
         Volatile.Write(ref latest, next);
         return next;
     }
@@ -199,7 +203,7 @@ public sealed class FilmVideoSurface : Grid, IFilmVideoTarget, IDisposable
         VerifyAccess();
         if (closed) return;
         closed = true;
-        Volatile.Write(ref latest, new(0, 0, 0, 1, 1, false));
+        Volatile.Write(ref latest, new(0, 0, 0, 1, 1, false, 0, 0));
         try { BindSwapchain(0); }
         catch (Exception error)
         {
@@ -209,7 +213,7 @@ public sealed class FilmVideoSurface : Grid, IFilmVideoTarget, IDisposable
         }
         Loaded -= SurfaceLoaded;
         Unloaded -= SurfaceUnloaded;
-        SizeChanged -= SurfaceSized;
+        picture.SizeChanged -= SurfaceSized;
         picture.CompositionScaleChanged -= SurfaceScaled;
         if (root is not null) { root.Changed -= RootChanged; root = null; }
         if (host is not null) { host.Changed -= WindowChanged; host = null; }

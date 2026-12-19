@@ -3,9 +3,9 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
+ MinWidth="480" MaxWidth="580" MaxHeight="660"
  AutomationProperties.Name="换源">
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20"
-         Width="580" MaxHeight="660" TabFocusNavigation="Cycle">
+ <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20" TabFocusNavigation="Cycle">
   <Grid RowSpacing="12">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
@@ -16,8 +16,8 @@
    <Grid>
     <TextBlock Text="换源" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="18"
                Margin="0" VerticalAlignment="Center"/>
-    <Button x:Name="CloseButton" Content="&#xE711;" Style="{StaticResource MeowFilm.IconButton}"
-            Width="32" Height="32" HorizontalAlignment="Right"
+    <Button x:Name="CloseButton" Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}"
+            HorizontalAlignment="Right"
             AutomationProperties.Name="关闭"
             Click="Cancel_Click"/>
    </Grid>
@@ -34,7 +34,7 @@
             Margin="0,0,8,4" Padding="12,6" MinHeight="34"
             AutomationProperties.Name="加载更多" Click="LoadMore_Click"/>
    </desktop:WrapPanel>
-   <ListView x:Name="CandidateList" Grid.Row="2" MinHeight="220" MaxHeight="420"
+   <ListView x:Name="CandidateList" Grid.Row="2" MinHeight="120"
              SelectionMode="Single" HorizontalContentAlignment="Stretch"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -54,7 +54,7 @@
                    Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
         <Border Grid.Column="1" Visibility="{x:Bind CurrentBadgeVisibility, Mode=OneWay}" CornerRadius="6" Padding="6,1"
                 Background="{ThemeResource MeowFilm.Brush.AccentSoft}" VerticalAlignment="Center">
-         <TextBlock Text="当前" Style="{StaticResource MeowFilm.AccentText}" FontSize="11" Margin="0"/>
+         <TextBlock Text="当前" Style="{StaticResource MeowFilm.AccentText}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0"/>
         </Border>
        </Grid>
        <TextBlock Text="{x:Bind BookSummary, Mode=OneWay}" Style="{StaticResource Capability.Muted}" FontSize="12"

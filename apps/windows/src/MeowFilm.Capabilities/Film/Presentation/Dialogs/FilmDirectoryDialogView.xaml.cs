@@ -70,7 +70,22 @@ public partial class FilmDirectoryDialogView : UserControl, INotifyPropertyChang
         value.CanBrowseRaw &&
         sourceId == value.SourceId &&
         lineId == value.LineId &&
-        FilmJson.Equal(rawItems, value.DirectoryRawItems);
+        SameRows(rawItems, value.DirectoryRawItems);
+
+    private static bool SameRows(JsonElement left, JsonElement right)
+    {
+        var a = FilmJson.Array(left);
+        var b = FilmJson.Array(right);
+        if (a.Length != b.Length) return false;
+        for (int index = 0; index < a.Length; index++)
+        {
+            if (FilmJson.Text(a[index], "id") != FilmJson.Text(b[index], "id") ||
+                FilmJson.Text(a[index], "path") != FilmJson.Text(b[index], "path") ||
+                FilmJson.Text(a[index], "fileName") != FilmJson.Text(b[index], "fileName") ||
+                FilmJson.Text(a[index], "title") != FilmJson.Text(b[index], "title")) return false;
+        }
+        return true;
+    }
 
     internal void RefreshCurrent()
     {
@@ -115,7 +130,8 @@ public partial class FilmDirectoryDialogView : UserControl, INotifyPropertyChang
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "文件播放失败"));
+            if (!FilmPlaybackError.IsCancelled(error))
+                NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "文件播放失败"));
         }
     }
 

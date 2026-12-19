@@ -15,6 +15,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
 {
     private readonly PanSettingsStore settings = new(runtime, store);
     private readonly HashSet<Task> pending = [];
+    private readonly HashSet<(string Provider, long Revision)> verificationAttempts = [];
     private CancellationTokenSource? loading;
     private Task load = Task.CompletedTask;
     private Task nativeWrites = Task.CompletedTask;
@@ -23,6 +24,8 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
     public ObservableCollection<PanAccountRow> Rows { get; } = [];
     public bool IsLoading => loading is not null;
     public bool LoadFailed => loadFailed;
+    private bool RuntimeActive => runtime is IRuntimeRecovery
+        { State: RuntimeConnectionState.Starting or RuntimeConnectionState.Ready } or IRuntimeSession { IsConnected: true };
     internal OwnerDispatcher Dispatcher => dispatcher;
     internal event Action<string>? NoticeRaised;
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -72,7 +75,11 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         if (active) return load;
         active = true;
         foreach (var row in Rows) { row.Active = true; row.Changed(); }
-        if (Rows.Count > 0 && Rows.All(row => row.HasSnapshot) && !reloadPending && !loadFailed) return Task.CompletedTask;
+        if (Rows.Count > 0 && Rows.All(row => row.HasSnapshot) && !reloadPending && !loadFailed)
+        {
+            StartBackgroundVerification();
+            return Task.CompletedTask;
+        }
         return ReloadAsync();
     }
 
@@ -104,10 +111,17 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                     if (!active) return;
                     foreach (var row in rows) { row.Active = true; Rows.Add(row); }
                 }
+                if (RuntimeActive)
+                {
+                    try { await settings.SyncExpiredAsync(request.Token); }
+                    catch (Exception error) when (error is BridgeException { Code: "CLOSED" or "DISCONNECTED" } or
+                        PanAccountException { Code: "CLOSED" or "DISCONNECTED" }) { }
+                }
                 var accounts = (await settings.ReadAsync(request.Token))
                     .ToDictionary(account => account.Provider);
                 foreach (var row in Rows)
                     if (!row.IsBusy && !row.Editing) row.Publish(accounts[row.Provider]);
+                StartBackgroundVerification();
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
             catch (Exception error)
@@ -133,21 +147,27 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
     public Task RefreshAsync(PanAccountRow row)
     {
         if (!active || stopping || !Rows.Contains(row) || !row.HasSnapshot || !row.Configured ||
-            row.IsBusy || row.Editing || !row.SupportsRefresh) return Task.CompletedTask;
+            row.IsBusy || row.Editing || row.IsVerifying || !row.SupportsRefresh) return Task.CompletedTask;
         var before = Task.WhenAll(cleanup, nativeWrites);
         return RunRow(row, async (request, current) =>
         {
-            await before;
-            if (!current()) return;
-            var reply = await Call("refresh", new { provider = row.Provider }, request.Token);
-            if (!reply.GetProperty("refreshed").GetBoolean()) throw new BridgeException("INVALID_RESPONSE");
-            var reported = PanAccountSnapshot.Read(reply.GetProperty("account"));
-            var saved = await settings.ReadAsync(row.Provider, request.Token);
-            if (!current()) return;
-            row.Publish(saved);
-            ValidateOnlineAccount(row.Provider, reported, saved);
-            row.Publish(saved with { Status = reported.Status });
-            await settings.SetVerifiedAsync(saved with { Status = reported.Status }, request.Token);
+            row.SetRefreshing(true);
+            try
+            {
+                await before;
+                if (!current()) return;
+                var reply = await Call("refresh", new { provider = row.Provider }, request.Token);
+                if (!reply.GetProperty("refreshed").GetBoolean()) throw new BridgeException("INVALID_RESPONSE");
+                var reported = PanAccountSnapshot.Read(reply.GetProperty("account"));
+                var saved = await settings.ReadAsync(row.Provider, request.Token);
+                if (!current()) return;
+                row.Publish(saved);
+                ValidateOnlineAccount(row.Provider, reported, saved);
+                var signedIn = saved with { Status = reported.Status };
+                row.Publish(signedIn);
+                settings.SetVerified(signedIn);
+            }
+            finally { row.SetRefreshing(false); }
         });
     }
 
@@ -157,12 +177,77 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         var before = nativeWrites;
         return nativeWrites = RunRow(row, async (request, current) =>
         {
-            await Task.Yield(); // Publish the drain before an admitted clear can outlive its page.
-            await before;
-            if (!current()) return;
-            var account = await settings.ClearAsync(row.Provider, request.Token);
-            if (current()) { row.Publish(account); Notify("已退出网盘账号"); }
+            row.SetLoggingOut(true);
+            try
+            {
+                await Task.Yield(); // Publish the drain before an admitted clear can outlive its page.
+                await before;
+                if (!current()) return;
+                var account = await settings.ClearAsync(row.Provider, request.Token);
+                if (current()) { row.Publish(account); Notify("已退出网盘账号"); }
+            }
+            finally { row.SetLoggingOut(false); }
         });
+    }
+
+    private void StartBackgroundVerification()
+    {
+        if (!active || stopping || LoginOpen || !RuntimeActive) return;
+        foreach (var row in Rows.ToArray())
+        {
+            if (!row.HasSnapshot || row.Editing || row.IsBusy || row.IsVerifying || !row.Configured ||
+                !row.SupportsRefresh || row.Status != "unverified") continue;
+            if (row.Revision is not { } revision || revision <= 0) continue;
+            if (!verificationAttempts.Add((row.Provider, revision))) continue;
+            _ = Track(VerifyAccountAsync(row, revision));
+        }
+    }
+
+    private async Task VerifyAccountAsync(PanAccountRow row, long revision)
+    {
+        bool attempted = false;
+        row.SetVerifying(true);
+        try
+        {
+            await nativeWrites;
+            if (!active || stopping || !RuntimeActive || row.Revision != revision || row.Editing || row.IsBusy) return;
+            attempted = true;
+            var reply = await Call("refresh", new { provider = row.Provider });
+            if (!reply.GetProperty("refreshed").GetBoolean()) throw new BridgeException("INVALID_RESPONSE");
+            var reported = PanAccountSnapshot.Read(reply.GetProperty("account"));
+            var saved = await settings.ReadAsync(row.Provider, CancellationToken.None);
+            ValidateOnlineAccount(row.Provider, reported, saved);
+            var signedIn = saved with { Status = reported.Status };
+            settings.SetVerified(signedIn);
+            if (active && !stopping && row.Revision == revision && !row.IsBusy) row.Publish(signedIn);
+        }
+        catch (PanAccountException error) when (error.Code is "AUTH_REQUIRED" or "AUTH_FAILED")
+        {
+            try
+            {
+                var saved = await settings.ReadAsync(row.Provider, CancellationToken.None);
+                if (!active || stopping || saved.Revision != revision) return;
+                var expired = saved with { Status = "expired" };
+                settings.SetVerified(expired);
+                if (!row.IsBusy) row.Publish(expired);
+            }
+            catch (Exception readError)
+            {
+                DebugLog.Warn(DebugCategories.Storage, "pan.accounts", "verify.expire.failed",
+                    new { provider = row.Provider }, error: readError);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.Storage, "pan.accounts", "verify.failed",
+                new { provider = row.Provider }, error: error);
+        }
+        finally
+        {
+            if (!attempted) verificationAttempts.Remove((row.Provider, revision));
+            row.SetVerifying(false);
+        }
     }
 
     private Task RunRow(PanAccountRow row, Func<CancellationTokenSource, Func<bool>, Task> execute)
@@ -192,7 +277,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                                 saved.Configured == true && saved.Revision == revision;
                             var expiredSnapshot = expired ? saved with { Status = "expired" } : saved;
                             row.Publish(expiredSnapshot);
-                            if (expired) await settings.SetVerifiedAsync(expiredSnapshot, request.Token);
+                            if (expired) settings.SetVerified(expiredSnapshot);
                         }
                         catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
                         catch (Exception readError)

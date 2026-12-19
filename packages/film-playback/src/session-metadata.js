@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { buildEpisodeMap, matchEpisodeMaps, resolveEpisode, sameSeasonPartition } from './episodes.js';
 import { clone, codeOf, fail, fields, text } from './identity.js';
+import { isItemBlocked } from './policy.js';
 import { historyPosition, mergeSeason, metadataIdentity } from './session-helpers.js';
 
 export function createSessionMetadata({ runtime }) {
@@ -310,9 +311,23 @@ export function createSessionMetadata({ runtime }) {
 
   function isMultiSeasonSession(session) {
     if (session.identity.kind !== 'tv') return false;
+    if (session.identity.requestedSeason > 1) return true;
     const value = playbackMetadata(session);
-    return session.identity.requestedSeason > 1 ||
-      (value?.doubanSeasons ?? value?.seasons ?? []).filter(row => (row.season_number ?? row.season) > 0).length > 1;
+    if ((value?.doubanSeasons ?? value?.seasons ?? []).filter(row => (row.season_number ?? row.season) > 0).length > 1) return true;
+    const blocks = runtime.library.read().blocks;
+    const seasons = new Set();
+    for (const result of session.candidates.results) {
+      if (result.attachedDisplayOnly) continue;
+      if (isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) continue;
+      if (result.seasonHint > 1) return true;
+      for (const candidate of result.recognitionCache?.candidates ?? []) {
+        if (candidate.implicitSeason || !(candidate.season > 0)) continue;
+        if (candidate.season > 1) return true;
+        seasons.add(candidate.season);
+        if (seasons.size > 1) return true;
+      }
+    }
+    return false;
   }
 
   return {

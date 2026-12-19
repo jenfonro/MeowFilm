@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using MeowFilm.Capabilities.Platforms;
 
 namespace MeowFilm.Capabilities.Library;
@@ -42,7 +43,7 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
             async Task<MatchResult> Run()
             {
                 await Task.Yield();
-                return await MatchCoreAsync(song, platform, context, contentFailed).ConfigureAwait(false);
+                return await MatchCoreAsync(song, platform, context, contentFailed, token).ConfigureAwait(false);
             }
             work = Run(); active.Add(work, platform);
         }
@@ -50,7 +51,8 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return work.WaitAsync(token);
     }
-    private async Task<MatchResult> MatchCoreAsync(MusicSongRecord song, string platform, string context, bool contentFailed)
+    private async Task<MatchResult> MatchCoreAsync(MusicSongRecord song, string platform, string context, bool contentFailed,
+        CancellationToken caller)
     {
         var token = CancellationToken.None;
         await InitializeAsync(token).ConfigureAwait(false);
@@ -67,13 +69,13 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         Lazy<Task<MatchResult>> proposed = null!;
         proposed = new(async () =>
         {
-            try { return await RunAsync(original, platform, context).ConfigureAwait(false); }
+            try { return await RunAsync(original, platform, context, caller).ConfigureAwait(false); }
             finally { flights.TryRemove(new(key, proposed)); }
         }, LazyThreadSafetyMode.ExecutionAndPublication);
         var flight = flights.GetOrAdd(key, proposed);
         return await flight.Value.WaitAsync(token).ConfigureAwait(false);
     }
-    private async Task<MatchResult> RunAsync(MusicSongRecord song, string platform, string context)
+    private async Task<MatchResult> RunAsync(MusicSongRecord song, string platform, string context, CancellationToken caller)
     {
         string? error = null;
         try
@@ -84,6 +86,8 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
             await songs.AdoptSongsAsync(candidates, durable: false, token: CancellationToken.None).ConfigureAwait(false);
         }
         catch (MusicPlatformException failure) { error = failure.Code; }
+        catch (OperationCanceledException) when (!caller.IsCancellationRequested) { error = "CANCELLED"; }
+        catch (JsonException) when (!caller.IsCancellationRequested) { error = "INVALID_RESPONSE"; }
         var known = (await songs.ReadSongAsync(song.SongId).ConfigureAwait(false))!;
         bool found = known.Sources.Any(row => row.Platform == platform);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

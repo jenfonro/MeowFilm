@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using MeowFilm.Core.Runtime;
+using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
 
@@ -31,6 +32,7 @@ public sealed class PanCredentialField(string id)
     };
     public bool IsNumber => Id is "refreshedAt";
     public bool IsSecret => Id is "cookie" or "password" or "authorization";
+    public bool IsUserEditable => Id is not "refreshedAt";
 
     internal object Parse(string text)
     {
@@ -96,33 +98,50 @@ public sealed class PanAccountRow : INotifyPropertyChanged
     public bool SupportsRefresh { get; }
     public long? Revision => snapshot?.Revision;
     public bool Configured => snapshot?.Configured == true;
-    public string? Status => snapshot?.Status;
+    public string? Status => verifying ? "verifying" : snapshot?.Status;
     public string? ErrorCode => snapshot?.ErrorCode;
     public string StatusText => ErrorCode == "CORRUPT_STORAGE" ? "凭据损坏" :
         Status switch
         {
             "signedIn" => "已登录",
+            "verifying" => "验证中",
             "unverified" => "未验证",
             "expired" => "失效",
             "signedOut" => "未登录",
             _ => ""
         };
+    public ManagementStatusTone StatusTone => ErrorCode == "CORRUPT_STORAGE" ? ManagementStatusTone.Failure :
+        Status switch
+        {
+            "signedIn" => ManagementStatusTone.Success,
+            "verifying" => ManagementStatusTone.Info,
+            "unverified" => ManagementStatusTone.Warning,
+            "expired" => ManagementStatusTone.Failure,
+            _ => ManagementStatusTone.Neutral
+        };
     public bool HasSnapshot => snapshot is not null;
     public bool IsBusy => Request is not null;
-    public bool CanLogin => Available && Status is ("signedOut" or "expired");
-    public bool CanEdit => Available;
-    public bool CanRefresh => Available && Status is ("signedIn" or "unverified") && SupportsRefresh;
-    public bool CanLogout => Available && Configured && Status is ("signedIn" or "unverified" or "expired");
-    public bool ShowLogin => HasSnapshot && Status is ("signedOut" or "expired");
-    public bool ShowEdit => Status is ("signedIn" or "unverified");
-    public bool ShowRefresh => Status is ("signedIn" or "unverified");
-    public bool ShowLogout => Status is ("signedIn" or "unverified" or "expired");
-    public string LoginText => Status == "expired" ? "重新登录" : "登录";
+    public bool IsVerifying => verifying;
+    public bool IsRefreshing { get; private set; }
+    public bool IsLoggingOut { get; private set; }
+    private string? SnapshotStatus => snapshot?.Status;
+    public bool CanLogin => Available && !IsBusy && SnapshotStatus is ("signedOut" or "expired");
+    public bool CanEdit => Available && !IsBusy;
+    public bool CanRefresh => Available && SupportsRefresh && !verifying &&
+        SnapshotStatus is ("signedIn" or "unverified") && (!IsBusy || IsRefreshing);
+    public bool CanLogout => Available && Configured && SnapshotStatus is ("signedIn" or "unverified" or "expired") &&
+        (!IsBusy || IsLoggingOut);
+    public bool ShowLogin => HasSnapshot && SnapshotStatus is ("signedOut" or "expired");
+    public bool ShowEdit => SnapshotStatus is ("signedIn" or "unverified");
+    public bool ShowRefresh => SnapshotStatus is ("signedIn" or "unverified");
+    public bool ShowLogout => SnapshotStatus is ("signedIn" or "unverified" or "expired");
+    public string LoginText => SnapshotStatus == "expired" ? "重新登录" : "登录";
     internal CancellationTokenSource? Request;
     internal bool Editing;
     internal bool Active;
     private PanAccountSnapshot? snapshot;
-    private bool Available => Active && snapshot is { ErrorCode: null, Revision: not null } && !IsBusy && !Editing;
+    private bool verifying;
+    private bool Available => Active && snapshot is { ErrorCode: null, Revision: not null } && !Editing;
 
     internal void Publish(PanAccountSnapshot value)
     {
@@ -131,10 +150,30 @@ public sealed class PanAccountRow : INotifyPropertyChanged
         snapshot = value;
         Changed();
     }
+    internal void SetVerifying(bool value)
+    {
+        if (verifying == value) return;
+        verifying = value;
+        Changed();
+    }
+    internal void SetRefreshing(bool value)
+    {
+        if (IsRefreshing == value) return;
+        IsRefreshing = value;
+        Changed();
+    }
+    internal void SetLoggingOut(bool value)
+    {
+        if (IsLoggingOut == value) return;
+        IsLoggingOut = value;
+        Changed();
+    }
     internal void Changed()
     {
         foreach (string name in new[] { nameof(Revision), nameof(Configured), nameof(Status), nameof(StatusText), nameof(ErrorCode),
-            nameof(HasSnapshot), nameof(IsBusy), nameof(CanLogin), nameof(CanEdit), nameof(CanRefresh), nameof(CanLogout),
+            nameof(StatusTone), nameof(HasSnapshot), nameof(IsBusy), nameof(IsVerifying),
+            nameof(IsRefreshing), nameof(IsLoggingOut),
+            nameof(CanLogin), nameof(CanEdit), nameof(CanRefresh), nameof(CanLogout),
             nameof(ShowLogin), nameof(ShowEdit), nameof(ShowRefresh), nameof(ShowLogout), nameof(LoginText) })
             PropertyChanged?.Invoke(this, new(name));
     }

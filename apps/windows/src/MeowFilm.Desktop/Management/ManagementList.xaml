@@ -17,7 +17,7 @@
    </Grid>
   </local:DockPanel>
   <Border x:Name="Card" Grid.Row="1" Style="{StaticResource MeowFilm.FloatingSurface}"
-          CornerRadius="22" BorderThickness="1" Padding="8,8,8,76" Margin="0,0,32,0" Translation="0,0,16">
+          CornerRadius="12" BorderThickness="1" Padding="8,8,8,76" Margin="0,0,32,0" Translation="0,0,16">
    <Border.Shadow><ThemeShadow/></Border.Shadow>
    <Grid>
     <Grid.RowDefinitions>
@@ -44,8 +44,8 @@
    </Grid>
   </Border>
   <Border x:Name="FloatingBar" Grid.Row="1" Style="{StaticResource MeowFilm.FloatingSurface}"
-          CornerRadius="26" BorderThickness="1" Padding="14,8,12,8" Margin="12,0,44,12" Translation="0,0,16"
-          Height="52" VerticalAlignment="Bottom">
+          CornerRadius="12" BorderThickness="1" Padding="12,6" Margin="12,0,44,12" Translation="0,0,16"
+          Height="48" VerticalAlignment="Bottom">
    <Border.Shadow><ThemeShadow/></Border.Shadow>
    <local:DockPanel>
     <StackPanel local:DockPanel.Dock="Right" Orientation="Horizontal">

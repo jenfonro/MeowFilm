@@ -171,6 +171,9 @@ public sealed class FilmPlayback : IAsyncDisposable
             if (!double.IsFinite(confirmed) || confirmed < 0) confirmed = positionSeconds;
             Volatile.Write(ref position, confirmed);
             Volatile.Write(ref lastConfirmedPosition, confirmed);
+            double cache = ReadNumber(active.Handle, "demuxer-cache-time");
+            if (double.IsFinite(cache) && cache >= 0)
+                Volatile.Write(ref bufferedUntil, Math.Max(confirmed, cache));
             ProgressChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception)

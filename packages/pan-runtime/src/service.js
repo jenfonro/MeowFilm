@@ -106,6 +106,13 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
     }
   }
 
+  function markExpired(id, account) {
+    const current = accounts.get(id);
+    if (!current?.present || current.revision !== account.revision || current.status === 'expired') return;
+    accounts.set(id, freezeAccount({ ...current, status: 'expired' }));
+    accountChanged(id, 'status-expired');
+  }
+
   function assertCurrent(id, account, signal) {
     requireValue(!closed, 'CLOSED');
     if (settingsError) throw settingsError;
@@ -517,6 +524,12 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
       }
       assertCurrent(provider.id, account, owner.signal);
       return result;
+    } catch (error) {
+      if ((operation === 'list' || operation === 'play') &&
+          (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED')) {
+        markExpired(provider.id, account);
+      }
+      throw error;
     } finally {
       owner.dispose();
     }

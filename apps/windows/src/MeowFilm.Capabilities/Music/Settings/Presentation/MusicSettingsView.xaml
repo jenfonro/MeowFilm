@@ -23,8 +23,8 @@
     </StackPanel></Border>
     <Border x:Name="SearchSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="搜索" Style="{StaticResource Settings.SectionTitle}"/>
      <Grid x:Name="SearchPanels" local:SettingsLayout.Mode="Pair"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
-      <StackPanel><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="歌曲搜索" FontSize="15" VerticalAlignment="Center"/><Button Grid.Column="1" Content="高级设置" Tag="songs" Click="Advanced_Click" Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid><local:SettingsPriorityList Title="平台优先顺序" Tag="songs" ShowLogos="True" ItemsSource="{x:Bind Settings.SongSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></StackPanel>
-      <StackPanel Grid.Column="2"><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="歌单搜索" FontSize="15" VerticalAlignment="Center"/><Button Grid.Column="1" Content="高级设置" Tag="playlists" Click="Advanced_Click" Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid><local:SettingsPriorityList Title="平台优先顺序" Tag="playlists" ShowLogos="True" ItemsSource="{x:Bind Settings.PlaylistSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></StackPanel>
+      <StackPanel><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="歌曲搜索" FontSize="{StaticResource MeowFilm.Font.Size.Body}" VerticalAlignment="Center"/><Button Grid.Column="1" Content="高级设置" Tag="songs" Click="Advanced_Click" Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid><local:SettingsPriorityList Title="平台优先顺序" Tag="songs" ShowLogos="True" ItemsSource="{x:Bind Settings.SongSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></StackPanel>
+      <StackPanel Grid.Column="2"><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="歌单搜索" FontSize="{StaticResource MeowFilm.Font.Size.Body}" VerticalAlignment="Center"/><Button Grid.Column="1" Content="高级设置" Tag="playlists" Click="Advanced_Click" Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid><local:SettingsPriorityList Title="平台优先顺序" Tag="playlists" ShowLogos="True" ItemsSource="{x:Bind Settings.PlaylistSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></StackPanel>
      </Grid>
     </StackPanel></Border>
     <Border x:Name="QualitySection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="播放音质" Style="{StaticResource Settings.SectionTitle}"/>
@@ -42,7 +42,7 @@
   </ScrollViewer>
   <local:MusicSourcesSettingsView x:Name="SourcesPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed"/>
   <Grid x:Name="ModalStash" Visibility="Collapsed">
-   <Border x:Name="SearchAdvancedSurface" Width="288" Style="{StaticResource Settings.PopupSurface}" CornerRadius="10" TabFocusNavigation="Cycle" Padding="20"
+   <Border x:Name="SearchAdvancedSurface" MinWidth="320" Style="{StaticResource Settings.PopupSurface}" CornerRadius="12" TabFocusNavigation="Cycle" Padding="20"
            KeyDown="SearchAdvanced_KeyDown" AutomationProperties.Name="高级搜索设置">
     <StackPanel>
      <TextBlock Text="高级设置" Style="{StaticResource Settings.PopupTitle}" Margin="0,0,0,14"/>
@@ -57,12 +57,12 @@
       <TextBox x:Name="SearchCache" Grid.Row="2" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="缓存时长（分钟）"/>
      </Grid>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0" Spacing="8">
-      <Button Content="取消" Style="{StaticResource Settings.Button}" Click="SearchAdvancedCancel_Click"/>
-      <Button Content="保存" Style="{StaticResource Settings.PrimaryButton}" Click="SearchAdvancedSave_Click"/>
+      <Button Content="取消" MinWidth="72" Style="{StaticResource Settings.Button}" Click="SearchAdvancedCancel_Click"/>
+      <Button Content="保存" MinWidth="72" Style="{StaticResource Settings.PrimaryButton}" Click="SearchAdvancedSave_Click"/>
      </StackPanel>
     </StackPanel>
    </Border>
-   <Border x:Name="ExclusionPopupSurface" Width="360" Style="{StaticResource Settings.PopupSurface}" CornerRadius="10" TabFocusNavigation="Cycle" Padding="20">
+   <Border x:Name="ExclusionPopupSurface" Width="360" Style="{StaticResource Settings.PopupSurface}" CornerRadius="12" TabFocusNavigation="Cycle" Padding="20">
     <StackPanel Spacing="10">
      <TextBlock Text="添加错源" Style="{StaticResource Settings.PopupTitle}"/>
      <TextBlock Text="歌曲" Style="{StaticResource Settings.Subtitle}"/>
@@ -78,8 +78,8 @@
      <TextBlock Text="平台" Style="{StaticResource Settings.Subtitle}"/>
      <ComboBox x:Name="ExclusionPlatform" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionPlatforms}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" AutomationProperties.Name="平台"/>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="8">
-      <Button Content="取消" Style="{StaticResource Settings.Button}" Click="ExclusionCancel_Click"/>
-      <Button Content="添加" Style="{StaticResource Settings.PrimaryButton}" Click="AddExclusionConfirm_Click"/>
+      <Button Content="取消" MinWidth="72" Style="{StaticResource Settings.Button}" Click="ExclusionCancel_Click"/>
+      <Button Content="添加" MinWidth="72" Style="{StaticResource Settings.PrimaryButton}" Click="AddExclusionConfirm_Click"/>
      </StackPanel>
     </StackPanel>
    </Border>

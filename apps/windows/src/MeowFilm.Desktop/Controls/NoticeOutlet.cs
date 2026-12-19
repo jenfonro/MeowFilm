@@ -29,13 +29,11 @@ public static class NoticeOutlet
         UIElement? windowRoot,
         string message,
         object? identity = null,
-        string level = "error",
-        string? actionText = null,
-        Action? action = null)
+        string level = "error")
     {
         if (string.IsNullOrWhiteSpace(message) || windowRoot is null) return;
         if (windowRoot.GetValue(ReceiverProperty) is Action<DesktopNoticeEventArgs> receive)
-            receive(new(identity ?? new object(), message, persistent: true, level: level, actionText: actionText, action: action));
+            receive(new(identity ?? new object(), message, persistent: true, level: level));
     }
 
     public static void Clear(UIElement? windowRoot, object identity)
@@ -50,14 +48,10 @@ public sealed class DesktopNoticeEventArgs(
     object identity,
     string message,
     bool persistent = false,
-    string level = "info",
-    string? actionText = null,
-    Action? action = null) : EventArgs
+    string level = "info") : EventArgs
 {
     public object Identity { get; } = identity;
     public string Message { get; } = message;
     public bool Persistent { get; } = persistent;
     public string Level { get; } = level;
-    public string? ActionText { get; } = actionText;
-    public Action? Action { get; } = action;
 }

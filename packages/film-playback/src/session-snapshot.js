@@ -5,6 +5,9 @@ import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
 
 const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '2k', '1080p', '720p'];
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
+const CIRCLED_DIGITS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩',
+  '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
+const formatCircledIndex = index => CIRCLED_DIGITS[index] ?? `(${index + 1})`;
 
 function formatEpisodeLabel(intent, candidate) {
   const season = candidate?.season ?? intent?.season;
@@ -42,10 +45,12 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
 
     const options = [];
     for (const row of session.metadata.sources) {
+      const label = row.provider === 'tmdb' ? 'TMDB' : '豆瓣';
       options.push({
         id: row.id,
         kind: row.provider,
-        label: row.provider === 'tmdb' ? 'TMDB' : '豆瓣',
+        label,
+        triggerLabel: label,
         subtitle: row.title,
         state: 'ready',
         error: null,
@@ -57,6 +62,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         id: 'smart',
         kind: 'smart',
         label: '智能列表',
+        triggerLabel: '智能列表',
         subtitle: '',
         state: session.browsing.sourceId === 'smart' && session.browsing.loading ? 'loading' : 'ready',
         error: null,
@@ -64,20 +70,39 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     }
 
     const blocks = library.read().blocks;
+    const visibleResults = [];
     for (const result of session.candidates.results) {
       if (!runtime.currentSource(session, result.source)) continue;
       if (isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) continue;
+      visibleResults.push(result);
+    }
+    const sourceGroupKey = result => {
       const isManual = result.source.engine === 'pan' || Boolean(result.manualId);
+      return isManual ? result.id : result.source.key;
+    };
+    const groupCounts = new Map();
+    for (const result of visibleResults) {
+      const key = sourceGroupKey(result);
+      groupCounts.set(key, (groupCounts.get(key) ?? 0) + 1);
+    }
+    const groupOrdinals = new Map();
+    for (const result of visibleResults) {
+      const isManual = result.source.engine === 'pan' || Boolean(result.manualId);
+      const groupKey = sourceGroupKey(result);
+      const index = groupOrdinals.get(groupKey) ?? 0;
+      groupOrdinals.set(groupKey, index + 1);
+      const ordinal = (groupCounts.get(groupKey) ?? 0) > 1 ? formatCircledIndex(index) : '';
       const siteName = text(result.source.name) || result.source.key;
       const itemTitle = text(result.rawTitle || result.title);
-      const label = itemTitle && itemTitle !== session.identity.keyword
-        ? `${siteName} · ${itemTitle}`
-        : siteName;
+      const titleSuffix = itemTitle && itemTitle !== session.identity.keyword ? ` · ${itemTitle}` : '';
+      const label = `${siteName}${titleSuffix}${ordinal ? ` ${ordinal}` : ''}`;
+      const triggerLabel = `${siteName}${ordinal ? ` ${ordinal}` : ''}`;
       options.push({
         id: result.id,
         kind: isManual ? 'manual' : 'site',
         ...(isManual ? {} : { sourceKey: result.source.key, detailId: result.source.detailId }),
         label,
+        triggerLabel,
         subtitle: text(result.remark),
         state: result.state,
         error: result.error ?? null,
@@ -112,7 +137,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     }
     const activeLine = lines.find(l => String(l.id) === String(session.browsing.lineId)) ?? lines[0];
     return {
-      visible: true,
+      visible: lines.length > 1,
       selectedId: String(activeLine.id),
       options: lines.map(line => ({
         id: String(line.id),

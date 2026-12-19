@@ -26,7 +26,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
         ClearInputs(); Fields.Children.Clear(); inputs.Clear();
         row = Accounts.LoginRow;
         if (row is null) return;
-        foreach (var field in row.CredentialFields)
+        foreach (var field in row.CredentialFields.Where(field => field.IsUserEditable))
         {
             Control input = field.IsSecret
                 ? new PasswordBox { PasswordRevealMode = PasswordRevealMode.Peek }
@@ -43,7 +43,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
     internal void Detach() { Accounts.PropertyChanged -= OwnerChanged; ClearInputs(); }
     private bool ManualMode(bool qr) => !qr;
     private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, this);
-    private async void Qr_Click(object sender, RoutedEventArgs e) { ClearInputs(); await Accounts.SwitchMethodAsync(true); }
+    private async void Qr_Click(object sender, RoutedEventArgs e) => await Accounts.SwitchMethodAsync(true);
     private async void Manual_Click(object sender, RoutedEventArgs e) => await Accounts.SwitchMethodAsync(false);
     private async void Retry_Click(object sender, RoutedEventArgs e) => await Accounts.RetryQrAsync();
     private async void Save_Click(object sender, RoutedEventArgs e)
@@ -51,7 +51,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
         var draft = inputs.ToDictionary(input => ((PanCredentialField)input.Tag).Id,
             input => input is PasswordBox secret ? secret.Password : ((TextBox)input).Text);
         var save = Accounts.SaveAsync(draft);
-        draft.Clear(); ClearInputs();
+        draft.Clear();
         await save;
     }
 }

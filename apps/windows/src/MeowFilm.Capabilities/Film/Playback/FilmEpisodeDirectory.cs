@@ -69,17 +69,42 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
 
         if (nextMode is "episodes" or "files")
         {
+            var rowArray = FilmJson.Array(rows);
             var previous = episodes.ToDictionary(item => item.Identity, StringComparer.Ordinal);
-            var next = FilmJson.Array(rows).Select(row =>
+            var used = new HashSet<FilmEpisodeItem>(ReferenceEqualityComparer.Instance);
+            var next = new FilmEpisodeItem?[rowArray.Length];
+            for (int index = 0; index < rowArray.Length; index++)
             {
+                var row = rowArray[index];
                 string identity = FilmJson.RequiredText(row, "id");
-                if (!previous.TryGetValue(identity, out var item)) item = new(identity);
+                if (!previous.TryGetValue(identity, out var item) || !used.Add(item)) continue;
                 item.Apply(row, poster);
-                return item;
-            }).ToArray();
+                next[index] = item;
+            }
+            var reusable = episodes.Where(item => !used.Contains(item)).ToArray();
+            int reuse = 0;
+            for (int index = 0; index < rowArray.Length; index++)
+            {
+                if (next[index] is { } matched) continue;
+                var row = rowArray[index];
+                string identity = FilmJson.RequiredText(row, "id");
+                if (reuse < reusable.Length)
+                {
+                    var item = reusable[reuse++];
+                    item.Rebind(identity, row, poster);
+                    next[index] = item;
+                }
+                else
+                {
+                    var item = new FilmEpisodeItem(identity);
+                    item.Apply(row, poster);
+                    next[index] = item;
+                }
+            }
+            var nextItems = next.Select(item => item!).ToArray();
 
-            selectedEpisode = next.FirstOrDefault(e => e.IsSelected);
-            if (Synchronize(episodes, next, item => item.Identity))
+            selectedEpisode = nextItems.FirstOrDefault(e => e.IsSelected);
+            if (SynchronizeBySlot(episodes, nextItems, item => item.SlotId))
             {
                 structureChanged = true;
                 PropertyChanged?.Invoke(this, new(nameof(Episodes)));
@@ -112,6 +137,12 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new(nameof(Candidates)));
         }
         return structureChanged;
+    }
+
+    internal void SyncPlaying(bool isPlaying)
+    {
+        foreach (var item in episodes)
+            item.SetPlaying(isPlaying && item.IsSelected);
     }
 
     private static void ClearItems<T>(ObservableCollection<T> target)
@@ -150,6 +181,38 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
         }
         return true;
     }
+
+    private static bool SynchronizeBySlot<T>(ObservableCollection<T> target, IReadOnlyList<T> next, Func<T, Guid> keyOf)
+        where T : class
+    {
+        if (target.SequenceEqual(next, ReferenceEqualityComparer.Instance)) return false;
+        var keep = next.Select(keyOf).ToHashSet();
+        for (int i = target.Count - 1; i >= 0; i--)
+        {
+            if (!keep.Contains(keyOf(target[i]))) target.RemoveAt(i);
+        }
+        for (int index = 0; index < next.Count; index++)
+        {
+            var item = next[index];
+            if (index < target.Count && ReferenceEquals(target[index], item)) continue;
+            Guid key = keyOf(item);
+            int existingIndex = -1;
+            for (int j = index; j < target.Count; j++)
+            {
+                if (keyOf(target[j]) == key) { existingIndex = j; break; }
+            }
+            if (existingIndex >= 0)
+            {
+                if (!ReferenceEquals(target[existingIndex], item)) target[existingIndex] = item;
+                if (existingIndex != index) target.Move(existingIndex, index);
+            }
+            else
+            {
+                target.Insert(index, item);
+            }
+        }
+        return true;
+    }
 }
 
 public sealed class FilmEpisodeItem : INotifyPropertyChanged
@@ -159,9 +222,29 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
         JsonElement Direct);
     private Display display = new(null, null, "", "", "", "", "", "", "", "", default);
     private bool selected;
+    private bool playing;
 
     internal FilmEpisodeItem(string identity) { Identity = identity; }
-    public string Identity { get; }
+    public string Identity { get; private set; }
+    internal Guid SlotId { get; } = Guid.NewGuid();
+
+    internal void Rebind(string identity, JsonElement row, string fallbackPoster)
+    {
+        if (Identity != identity)
+        {
+            Identity = identity;
+            Changed(nameof(Identity));
+            Changed(nameof(CanSelect));
+        }
+        Apply(row, fallbackPoster);
+    }
+
+    internal void SetPlaying(bool value)
+    {
+        if (playing == value) return;
+        playing = value;
+        Changed(nameof(IsPlaying));
+    }
 
     internal void Apply(JsonElement row, string fallbackPoster)
     {
@@ -200,7 +283,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             if (old.NumberLabel != next.NumberLabel) Changed(nameof(EpisodeNumberLabel));
             if (old.Title != next.Title) { Changed(nameof(Title)); Changed(nameof(Label)); }
             if (old.FileName != next.FileName) Changed(nameof(OriginalName));
-            if (old.Overview != next.Overview) Changed(nameof(Overview));
+            if (old.Overview != next.Overview) { Changed(nameof(Overview)); Changed(nameof(HasOverview)); }
             if (old.Image != next.Image) Changed(nameof(Image));
             if (old.Duration != next.Duration) { Changed(nameof(Duration)); Changed(nameof(HasDuration)); }
             if (old.Path != next.Path) Changed(nameof(Path));
@@ -228,6 +311,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
     public string Quality => display.Quality;
     internal JsonElement Direct => FilmJson.Copy(display.Direct);
     public string Overview => display.Overview;
+    public bool HasOverview => display.Overview.Length > 0;
     public string Image => display.Image;
     public string Duration => display.Duration;
     public bool HasDuration => display.Duration.Length > 0;
@@ -235,6 +319,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
     public bool CanSelect => Identity.Length > 0;
     public string CurrentStatus => IsSelected ? "当前" : "";
     public bool IsSelected => selected;
+    public bool IsPlaying => playing;
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
 }

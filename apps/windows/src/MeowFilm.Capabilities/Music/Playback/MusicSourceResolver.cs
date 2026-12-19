@@ -1,3 +1,4 @@
+using MeowFilm.Audio;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.PlaybackCache;
 using MeowFilm.Capabilities.Scripting;
@@ -35,8 +36,7 @@ public sealed record MusicQualityChoice(string Key, string Label, bool Current)
 internal sealed record MusicAudioCandidate(string Provider, string ProviderName, string Platform,
     string SourceKey, string Quality, Func<Task<ResolvedMusic>> Resolve, bool Cached = false)
 {
-    internal string Key => Cached ? MusicRules.CanonicalArray(Provider, Platform, SourceKey, Quality, "cache") :
-        MusicRules.CanonicalArray(Provider, Platform, SourceKey, Quality);
+    internal string Key => MusicRules.CanonicalArray(Provider, Platform, SourceKey, Quality);
 }
 
 internal sealed record MusicTierCandidates(MusicAudioCandidate[] Cached, MusicAudioCandidate[] Live);
@@ -153,6 +153,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                             double ExpectedDuration(double? duration) => duration is > 0 && double.IsFinite(duration.Value) ? duration.Value :
                                 targetSong.Duration is > 0 && double.IsFinite(targetSong.Duration.Value) ? targetSong.Duration.Value :
                                 row.Duration is > 0 && double.IsFinite(row.Duration.Value) ? row.Duration.Value : 0d;
+                            double baseline = ExpectedDuration(null);
                             string signature = MusicRules.CanonicalTupleHash(installation.ExecutionHash, policy.Signature,
                                 targetSong.SongId, row.SourceKey, level, MusicNodeSongCodec.MusicInfoToElement(row).GetRawText());
                             var cached = await cache.ReadAsync(scope, targetSong.SongId, signature, CancellationToken.None);
@@ -162,6 +163,19 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                     fileScope, null, installation.InstallationId, installation.Name, level, level, cached.ActualQuality ?? "", cached.QualityVerified == true,
                                     false, policy.Signature, fileSignature, ExpectedDuration(cached.Duration), 0L, true,
                                     "script", null, null, null, null, null, null);
+                                if (cached.QualityVerified != true)
+                                {
+                                    try { cachedReceipt = await MusicHeaderVerification.VerifyAsync(cachedReceipt, new Uri(cached.Url!), null, baseline, CancellationToken.None); }
+                                    catch (Exception error) when (error is not OperationCanceledException)
+                                    {
+                                        await cache.InvalidateAsync(scope, targetSong.SongId, CancellationToken.None);
+                                        throw;
+                                    }
+                                    await cache.PutAsync(scope, targetSong.SongId, signature,
+                                        cached with { ActualQuality = cachedReceipt.ActualQuality, QualityVerified = cachedReceipt.QualityVerified,
+                                            Duration = cachedReceipt.Duration, Size = cachedReceipt.Size },
+                                        CancellationToken.None);
+                                }
                                 return new ResolvedMusic(new(cached.Url!), new Dictionary<string, string>(), candidate, scope,
                                     signature, cachedReceipt, cached.ExpiresAt, FileScope: fileScope, FileSignature: fileSignature);
                             }
@@ -169,15 +183,18 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                 level, row.SourceKey, policy.Signature);
                             if (reply.Duration is { } actual && targetSong.Duration is { } expected && expected > 0 && Math.Abs(actual - expected) > 10)
                                 throw new MusicOperationException("RECORDING_MISMATCH");
-                            var receipt = new AudioFileInfoRecord("script", row.Platform, targetSong.SongId, row.SourceKey,
-                                fileScope, null, installation.InstallationId, installation.Name,
-                                level, level, "", false, false, policy.Signature, fileSignature,
-                                ExpectedDuration(reply.Duration), 0L, true, "script", null, null, null, null, null, null);
+                            var receipt = await MusicHeaderVerification.VerifyAsync(
+                                new AudioFileInfoRecord("script", row.Platform, targetSong.SongId, row.SourceKey,
+                                    fileScope, null, installation.InstallationId, installation.Name,
+                                    level, level, "", false, false, policy.Signature, fileSignature,
+                                    ExpectedDuration(reply.Duration), 0L, true, "script", null, null, null, null, null, null),
+                                reply.Uri, reply.Headers, baseline, CancellationToken.None);
                             if (reply.Headers.Count == 0)
                                 await cache.PutAsync(scope, targetSong.SongId, signature,
                                     new(signature, 0, 0, 0, true, "script", row.Platform, row.SourceKey, scope, null,
-                                        level, "", false, false, policy.Signature, reply.QualityCacheSignature,
-                                        reply.Uri.AbsoluteUri, reply.ExpiresAt, reply.Duration, null, null, "script", level, null),
+                                        level, receipt.ActualQuality ?? "", receipt.QualityVerified == true, false, policy.Signature,
+                                        reply.QualityCacheSignature, reply.Uri.AbsoluteUri, reply.ExpiresAt, receipt.Duration, receipt.Size,
+                                        null, "script", level, null),
                                     CancellationToken.None);
                             return new(reply.Uri, reply.Headers, candidate, scope, signature, receipt, reply.ExpiresAt,
                                 FileScope: fileScope, FileSignature: fileSignature);
@@ -207,5 +224,25 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                 return (current, await BuildTiersAsync(current));
             };
         return new(song, policy, await BuildTiersAsync(song), discover, MarkRateLimited, skipKeys);
+    }
+}
+
+/// <summary>Header-only verification shared by official and script resolution before a URL is cached or returned.</summary>
+internal static class MusicHeaderVerification
+{
+    internal static async Task<AudioFileInfoRecord> VerifyAsync(AudioFileInfoRecord receipt, Uri uri,
+        IReadOnlyDictionary<string, string>? headers, double baselineDuration, CancellationToken token)
+    {
+        var probe = await NativeAudioHeaderProbe.ProbeAsync(uri, headers, token).ConfigureAwait(false);
+        if (!probe.DurationEstimated && probe.DurationSeconds is { } seconds && baselineDuration > 0 &&
+            Math.Abs(seconds - baselineDuration) > 10)
+            throw new MusicOperationException("RECORDING_MISMATCH");
+        double duration = probe.DurationSeconds ?? baselineDuration;
+        var measured = MusicAudioQualityClassifier.ApplyMeasured(receipt, probe.Stream, probe.TotalBytes, duration, "header_probe");
+        return measured with
+        {
+            Duration = probe.DurationSeconds ?? measured.Duration,
+            Size = probe.TotalBytes ?? measured.Size
+        };
     }
 }

@@ -29,6 +29,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     public MusicQueueProjection Queue { get; }
     public MusicPreferencesService Preferences { get; }
     private readonly MusicCatalogOptionalReadService optionalReads;
+    public string DetailIdentity => detailPage ? Detail.Target?.Params.Id ?? "" : Library.CurrentCollection?.Id ?? "";
     private readonly MusicCatalogSectionDisplayCollection detailDisplay = new();
     private readonly Action onPageLoaded;
     private void OptionalReadError(Exception error) => (route == "catalog-home" ? (MusicContentController)Home : Explore).ReportUiError(error);
@@ -61,7 +62,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         detailDisplay.SetContext(new(library, detail.OpenCardAsync, detail.PlayCardAsync, detail.AppendCardAsync,
             detail.ReportUiError, detail.SelectSectionTab, PlaybackState: detail.CatalogPlayback));
         detailDisplay.Observe(detail.CatalogSections); DetailCards.ItemsSource = detailDisplay.Items;
-        CatalogView.Bind(home, explore, library, catalog, optionalReads); DiscoveryView.Bind(discovery);
+        CatalogView.Bind(home, explore, library, catalog, optionalReads); DiscoveryView.Bind(discovery, playback);
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
         SongsList.ContainerContentChanging += (_, args) => { if (!args.InRecycleQueue && args.Phase == 0 && args.ItemContainer is ListViewItem item && args.Item is SongRow song) UpdateSongRow(item, song); };
@@ -84,7 +85,12 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
             RefreshSongRows();
     }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
-    { if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) RefreshSongRows(); }
+    {
+        if (string.IsNullOrEmpty(args.PropertyName) ||
+            args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey) or
+                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy))
+        { RefreshSongRows(); RefreshPlayAllButton(); }
+    }
     private FrameworkElement? hoveredSongRow;
     private void RefreshSongRows()
     {
@@ -102,16 +108,23 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
             check.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
             check.IsChecked = batch && Detail.IsSongSelected(song);
         }
-        bool playing = !string.IsNullOrEmpty(song.Id) && song.Id == Playback.CurrentSongId;
+        bool current = !string.IsNullOrEmpty(song.Id) && song.Id == Playback.CurrentSongId;
+        bool playing = current && Playback.IsPlaying;
         bool hovered = ReferenceEquals(hoveredSongRow, root);
         if (root is Grid hoverGrid)
             hoverGrid.Background = hovered ? (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.ItemHover") : DesktopVisual.TransparentBrush;
         if (root.FindName("SongTitle") is TextBlock title)
-            title.Foreground = playing ? (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Accent") : (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Text");
+            title.Foreground = current ? (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Accent") : (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Text");
+        if (root.FindName("SongBars") is MusicEqualizerBars bars)
+        {
+            bars.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
+            bars.BarBrush = (Brush)DesktopVisual.Resource(root, "MeowFilm.Brush.Accent");
+            bars.IsPlaying = playing;
+        }
         bool visible = hovered || root.FocusState == FocusState.Keyboard;
         if (root.FindName("SongActions") is StackPanel actions)
         { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }
-        AutomationProperties.SetItemStatus(item, playing ? "正在播放" : "");
+        AutomationProperties.SetItemStatus(item, current ? playing ? "正在播放" : "已暂停" : "");
         if (visible && root.FindName("SongFavoriteButton") is FavoriteButton fav) _ = UpdateFavoriteAsync(item, song, fav);
     }
     private void RefreshSongHeader()
@@ -132,7 +145,15 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void Favorite_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song }) RunUiAction(async () => { await Library.ToggleSongFavoriteAsync(song); RefreshSongRows(); }); }
     private void NextInQueue_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song }) RunUiAction(() => Library.AppendSongNextAsync(song)); }
     private void SongMore_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song } host) OpenSongMenu(host, song); }
-    private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args) { if (detailPage && Detail.IsBatchMode) return; if (IsInsideButton(args.OriginalSource)) return; if (sender is FrameworkElement { DataContext: SongRow song }) { SetSelectedSong(song); args.Handled = true; RunUiAction(() => PlayAsync(song)); } }
+    private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
+    {
+        if (detailPage && Detail.IsBatchMode) return;
+        if (IsInsideButton(args.OriginalSource)) return;
+        if (sender is not FrameworkElement { DataContext: SongRow song }) return;
+        SetSelectedSong(song); args.Handled = true;
+        if (!string.IsNullOrEmpty(song.Id) && song.Id == Playback.CurrentSongId) RunUiAction(Playback.TogglePlaybackAsync);
+        else RunUiAction(() => PlayAsync(song));
+    }
     private void SongRow_PointerEntered(object sender, PointerRoutedEventArgs args)
     { if (sender is FrameworkElement row) { hoveredSongRow = row; RefreshSongRows(); } }
     private void SongRow_PointerExited(object sender, PointerRoutedEventArgs args)
@@ -173,6 +194,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         DetailTitle.Text = detailPage ? Detail.CatalogHeading : Library.Heading;
         DetailSubtitle.Text = detailPage ? Detail.DetailSubtitle : Library.CountText;
         DetailArtworkImage.Address = detailPage ? Detail.CatalogDetailArtwork : Library.CollectionArtwork;
+        DetailArtworkImage.DisplayIdentity = DetailIdentity;
         double radius = detailPage && Detail.Target?.Operation == "artist" ? 76 : 18; DetailArtwork.CornerRadius = new CornerRadius(radius); CardClip.SetRadius(DetailArtwork, radius);
         HistoryPicker.Visibility = route == "history" ? Visibility.Visible : Visibility.Collapsed;
         SaveNetworkButton.Visibility = detailPage && Detail.CanSaveNetworkPlaylist ? Visibility.Visible : Visibility.Collapsed;
@@ -202,6 +224,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         DailyBranchButton.Content = Detail.IsDailyStyle ? "每日推荐" : "风格推荐";
         DailyStyleButton.Content = Detail.IsDailyStyle ? "选择风格" : "";
         DailyMoreButton.Visibility = DailyBranchButton.Visibility;
+        RefreshPlayAllButton();
         RefreshSongHeader();
         }
         finally { refreshing = false; }
@@ -275,7 +298,27 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     internal double CaptureScroll() => detailPage && !Detail.IsSongDetail ? DetailCardsScroll.VerticalOffset : CatalogView.ActiveScroll.VerticalOffset;
     internal void RestoreScroll(double offset)
     { if (detailPage && !Detail.IsSongDetail) DetailCardsScroll.ChangeView(null, offset, null, true); else if (route.StartsWith("catalog-", StringComparison.Ordinal)) CatalogView.ActiveScroll.ChangeView(null, offset, null, true); else if (Library.SelectedSong is { } row) SongsList.ScrollIntoView(row); }
-    private void PlayAll_Click(object sender, RoutedEventArgs args) => RunUiAction(() => detailPage ? Detail.PlayAsync() : Library.PlayCollectionAsync());
+    private void PlayAll_Click(object sender, RoutedEventArgs args) => RunUiAction(PlayAllAsync);
+    private Task PlayAllAsync()
+    {
+        if (PlayAllMatchesCurrent()) return Playback.TogglePlaybackAsync();
+        return detailPage ? Detail.PlayAsync() : Library.PlayCollectionAsync();
+    }
+    private bool PlayAllMatchesCurrent()
+    {
+        if (Playback.CurrentQueueSource is not { } source) return false;
+        if (detailPage) return Detail.Target is { } target &&
+            source.Id == (target.Operation == "daily" ? (target.Params.Branch == "style" ? "daily:style" : "daily") : target.Params.Id) &&
+            source.Platform == target.Platform && source.Kind == target.Operation;
+        return Library.CurrentCollection is { } collection && source.Id == collection.Id && source.Kind == collection.Kind;
+    }
+    private void RefreshPlayAllButton()
+    {
+        bool matches = PlayAllMatchesCurrent();
+        bool playing = matches && Playback.IsPlaying;
+        PlayAllText.Text = !matches ? "播放全部" : playing ? "暂停" : "继续播放";
+        PlayAllGlyph.Glyph = playing ? "\uE769" : "\uE768";
+    }
     private void Chart_Changed(object sender, SelectionChangedEventArgs args)
     {
         if (refreshing || !detailPage || !Detail.IsSalesChart || ChartKindPicker.SelectedValue is not string kind || ChartPeriodPicker.SelectedValue is not string period) return;
@@ -303,7 +346,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         if (DailyStyleCategoryPicker.SelectedItem is not MusicDailyStyleCategory category) return;
         foreach (var tag in category.Tags)
         {
-            var button = new ToggleButton { Content = tag.Name, Tag = tag, IsChecked = dailyStyleSelection.Contains(tag.Id), Width = 78, Height = 31, Margin = new Thickness(0, 0, 12, 14), CornerRadius = new CornerRadius(16), FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+            var button = new ToggleButton { Content = tag.Name, Tag = tag, IsChecked = dailyStyleSelection.Contains(tag.Id), MinWidth = 68, Height = 31, Margin = new Thickness(0, 0, 12, 14), CornerRadius = new CornerRadius(16), FontWeight = Microsoft.UI.Text.FontWeights.Normal };
             button.Click += DailyStyleTag_Click; DailyStyleTags.Children.Add(button);
         }
     }

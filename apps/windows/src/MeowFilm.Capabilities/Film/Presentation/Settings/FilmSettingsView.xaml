@@ -33,7 +33,8 @@
        <StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
          <TextBlock Text="豆瓣配置" Style="{StaticResource Settings.SectionTitle}" VerticalAlignment="Center" />
-         <Button Content="保存" Tag="douban" Click="MetadataSave_Click" Style="{StaticResource Settings.PrimaryButton}" Margin="12,0,0,0" AutomationProperties.Name="保存豆瓣设置" />
+         <Button Content="保存" Tag="douban" Click="MetadataSave_Click" Style="{StaticResource Settings.PrimaryButton}" Margin="12,0,0,0"
+                 desktop:DesktopButton.IsBusy="{x:Bind DoubanSaving, Mode=OneWay}" AutomationProperties.Name="保存豆瓣设置" />
         </StackPanel>
         <TextBlock Text="豆瓣数据代理" Margin="0,0,0,8" />
         <ComboBox x:Name="DoubanDataProxy" HorizontalAlignment="Stretch" ItemsSource="{x:Bind DoubanDataRoutes}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="DoubanRoute_Changed" Style="{StaticResource MeowFilm.SettingsComboBox}" AutomationProperties.Name="豆瓣数据代理" />
@@ -55,7 +56,8 @@
        <StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
          <TextBlock Text="TMDB 设置" Style="{StaticResource Settings.SectionTitle}" VerticalAlignment="Center" />
-         <Button x:Name="MetadataSave" Content="保存" Tag="tmdb" Click="MetadataSave_Click" Style="{StaticResource Settings.PrimaryButton}" Margin="12,0,0,0" AutomationProperties.Name="保存 TMDB 设置" />
+         <Button x:Name="MetadataSave" Content="保存" Tag="tmdb" Click="MetadataSave_Click" Style="{StaticResource Settings.PrimaryButton}" Margin="12,0,0,0"
+                 desktop:DesktopButton.IsBusy="{x:Bind TmdbSaving, Mode=OneWay}" AutomationProperties.Name="保存 TMDB 设置" />
         </StackPanel>
         <TextBlock Text="TMDB API 密钥" Margin="0,0,0,8" />
         <TextBox x:Name="MetadataApiToken" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="TMDB API 密钥" />
@@ -179,8 +181,10 @@
        <desktop:ManagementStatus Grid.Column="5" Content="{x:Bind UpdateText, Mode=OneWay}" Tone="{x:Bind UpdateTone, Mode=OneWay}" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind UpdateAccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind UpdateErrorHelpText, Mode=OneWay}" />
        <StackPanel Grid.Column="6" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
         <Button Content="编辑" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" Click="EditCat_Click" AutomationProperties.Name="{x:Bind EditAccessibleName, Mode=OneWay}" />
-        <Button Content="更新" Style="{StaticResource MeowFilm.ManagementRowButton.Primary}" Padding="8,0" Click="UpdateCat_Click" AutomationProperties.Name="{x:Bind UpdateActionAccessibleName, Mode=OneWay}" />
-        <Button Content="重启" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanRestart, Mode=OneWay}" Click="RestartCat_Click" AutomationProperties.Name="{x:Bind RestartAccessibleName, Mode=OneWay}" />
+        <Button Content="更新" Style="{StaticResource MeowFilm.ManagementRowButton.Primary}" Padding="8,0" Click="UpdateCat_Click"
+                desktop:DesktopButton.IsBusy="{x:Bind IsUpdating, Mode=OneWay}" AutomationProperties.Name="{x:Bind UpdateActionAccessibleName, Mode=OneWay}" />
+        <Button Content="重启" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanRestart, Mode=OneWay}" Click="RestartCat_Click"
+                desktop:DesktopButton.IsBusy="{x:Bind IsRestarting, Mode=OneWay}" AutomationProperties.Name="{x:Bind RestartAccessibleName, Mode=OneWay}" />
         <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteCat_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
        </StackPanel>
       </Grid>
@@ -195,7 +199,8 @@
    </Grid.RowDefinitions>
    <StackPanel Style="{StaticResource MeowFilm.ManagementTitleRow}">
     <TextBlock Text="视频源管理" Style="{StaticResource Settings.SectionTitle}" VerticalAlignment="Center" Margin="0,0,12,0" />
-    <Button Content="检测所选" Style="{StaticResource Settings.PrimaryButton}" Margin="4,0,0,0" IsEnabled="{x:Bind CanDetectVideos, Mode=OneWay}" Click="DetectSelectedVideos_Click" AutomationProperties.Name="检测选中视频源" />
+    <Button Content="检测所选" Style="{StaticResource Settings.PrimaryButton}" Margin="4,0,0,0" IsEnabled="{x:Bind CanDetectVideos, Mode=OneWay}" Click="DetectSelectedVideos_Click"
+            desktop:DesktopButton.IsBusy="{x:Bind DetectingSelectedVideos, Mode=OneWay}" AutomationProperties.Name="检测选中视频源" />
     <Button Content="删除所选" Style="{StaticResource MeowFilm.ManagementDeleteSelected}" IsEnabled="{x:Bind CanDeleteVideos, Mode=OneWay}" Click="DeleteSelectedVideos_Click" AutomationProperties.Name="删除选中视频源" />
     <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="8,0,0,0" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重试视频源读取" />
    </StackPanel>
@@ -210,12 +215,13 @@
         </Border>
         <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="0" />
        </StackPanel>
-       <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsTabStop="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
+       <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsInteractive="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="2" Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="3" Tag="home" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="4" Tag="search" IsChecked="{x:Bind SearchEnabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind SearchAccessibleName, Mode=OneWay}" />
        <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
-        <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click" AutomationProperties.Name="{x:Bind DetectAccessibleName, Mode=OneWay}" />
+        <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click"
+                desktop:DesktopButton.IsBusy="{x:Bind Detecting, Mode=OneWay}" AutomationProperties.Name="{x:Bind DetectAccessibleName, Mode=OneWay}" />
         <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteVideo_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
         <Button Content="···" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind MoreAccessibleName, Mode=OneWay}">
          <Button.Flyout>

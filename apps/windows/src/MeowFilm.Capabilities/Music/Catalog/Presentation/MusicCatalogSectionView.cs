@@ -99,6 +99,7 @@ public sealed class MusicCatalogSectionView : UserControl
         if (shelf is not null)
         {
             shelf.IsBanner = section.IsBannerSection;
+            shelf.ImageAspectRatio = section.IsBannerSection ? 2.56 : section.IsSongShelfSection ? 0.0 : 1.0;
             shelf.MinimumCardWidth = section.IsRankingCoverSection ? 120 : section.IsEntrySection ? 150 : section.IsSongShelfSection ? 400 : 124;
             shelf.HorizontalOffset = section.HorizontalOffset;
             if (!ReferenceEquals(shelf.ItemsSource, display.Cards)) shelf.ItemsSource = display.Cards;

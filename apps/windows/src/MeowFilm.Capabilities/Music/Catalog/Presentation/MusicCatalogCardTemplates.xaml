@@ -54,7 +54,7 @@
  <DataTemplate x:Key="AlbumRankTemplate" x:DataType="local:MusicCatalogCard">
   <Button Style="{StaticResource Card.OpenButton}" IsEnabled="{x:Bind CanOpen,Mode=OneWay}" AutomationProperties.Name="{x:Bind Title,Mode=OneWay}" Click="Open_Click">
    <Grid Height="72"><Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <TextBlock Text="{x:Bind RankText,Mode=OneWay}" FontSize="22" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+    <TextBlock Text="{x:Bind RankText,Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     <art:ArtworkImage Grid.Column="1" local:CardClip.Radius="4" Address="{x:Bind Cover,Mode=OneWay}" DisplayIdentity="{x:Bind ArtworkIdentity,Mode=OneWay}" Width="64" Height="64" Stretch="UniformToFill"/>
     <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="8,0,16,0">
      <TextBlock Text="{x:Bind Title,Mode=OneWay}" FontSize="14" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
@@ -70,7 +70,7 @@
     <Border Padding="20" Height="154" CornerRadius="12" Background="{ThemeResource MeowFilm.Brush.Surface}"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <TextBlock Text="{x:Bind Title,Mode=OneWay}" FontSize="18" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-     <TextBlock Grid.Column="1" Text="{x:Bind UpdateFrequency,Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+     <TextBlock Grid.Column="1" Text="{x:Bind UpdateFrequency,Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </Grid>
     <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
      <Grid Width="80" Height="80" HorizontalAlignment="Left">

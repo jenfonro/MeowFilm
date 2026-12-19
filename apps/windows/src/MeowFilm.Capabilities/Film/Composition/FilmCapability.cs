@@ -419,5 +419,9 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     {
         if (!string.IsNullOrWhiteSpace(message)) OperationFailed?.Invoke(this, message);
     }
-    private void PlaybackFailed(object? sender, string error) => OperationFailed?.Invoke(this, FilmPlaybackError.Message(error, "播放操作失败"));
+    private void PlaybackFailed(object? sender, string error)
+    {
+        if (FilmPlaybackError.IsCancelled(error)) return;
+        OperationFailed?.Invoke(this, FilmPlaybackError.Message(error, "播放操作失败"));
+    }
 }

@@ -98,6 +98,13 @@ public interface ICatalogCardDisplay
     bool HasSameDisplay(ICatalogCardDisplay other);
 }
 
+/// <summary>Adaptive catalog card measurements shared by catalog shelves and browse grids.</summary>
+public readonly record struct CatalogCardMetrics(double MinimumCardWidth, double MaximumCardWidth, double CardGap, double RowGap)
+{
+    public static CatalogCardMetrics Default => new(144d, 176d, 16d, 24d);
+    public static CatalogCardMetrics Film => new(190d, 236d, 20d, 24d);
+}
+
 internal static class CatalogCardCollection
 {
     internal static void Present(ObservableCollection<ICatalogCardDisplay> current, IReadOnlyList<ICatalogCardDisplay> desired)
@@ -390,6 +397,7 @@ public interface ICatalogBrowseController : INotifyPropertyChanged
 {
     bool IsHome { get; }
     bool IsData { get; }
+    CatalogCardMetrics CardMetrics => CatalogCardMetrics.Default;
     IEnumerable BrowseSections { get; }
     bool HasSections { get; }
     bool ShowHomeLoading { get; }

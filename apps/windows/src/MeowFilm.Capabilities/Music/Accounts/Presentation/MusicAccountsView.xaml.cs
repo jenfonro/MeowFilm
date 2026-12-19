@@ -64,7 +64,7 @@ public sealed partial class MusicAccountsView : UserControl
     {
         for (int index = 0; index < cells.ColumnDefinitions.Count; index++) cells.ColumnDefinitions[index].Width = index switch
         {
-            0 => new(isCompact ? 132 : 196), 2 => new(1, GridUnitType.Star), 10 => new(isCompact ? 144 : 146),
+            0 => new(isCompact ? 132 : 196), 2 => new(1, GridUnitType.Star), 10 => new(isCompact ? 172 : 184),
             4 or 6 or 8 => new(isCompact ? 72 : 112), _ => new(isCompact ? 6 : 8)
         };
     }

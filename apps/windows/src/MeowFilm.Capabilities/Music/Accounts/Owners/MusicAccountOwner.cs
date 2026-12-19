@@ -119,14 +119,14 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         state.Current = null; state.Verified = null; state.Challenge = null; FenceDetailsLocked(platform);
         return protocol.CancelAsync(platform);
     }
-    private Operation StartLogin(string platform, CancellationToken cancellation, bool poll = false)
+    private Operation StartLogin(string platform, CancellationToken cancellation, bool poll = false, bool preserve = false)
     {
         cancellation.ThrowIfCancellationRequested();
         lock (gate)
         {
             AccountRules.Require(!closed, "CLOSED"); var state = states[platform];
-            if (!poll) { state.LoginIdentity = new(); state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null; state.Challenge = null; _ = protocol.CancelAsync(platform); }
-            else AccountRules.Require(state.LoginActive is null, "BUSY");
+            if (!poll && !preserve) { state.LoginIdentity = new(); state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null; state.Challenge = null; _ = protocol.CancelAsync(platform); }
+            else if (!preserve) AccountRules.Require(state.LoginActive is null, "BUSY");
             var op = new Operation(platform, state.LoginIdentity, cancellation, true); state.LoginActive = op; return op;
         }
     }
@@ -422,7 +422,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         }
         catch (Exception error)
         {
-            if (!challenge.Consumed && AccountRules.Error(error) is "RATE_LIMITED" or "BUSY") throw;
+            if (!challenge.Consumed && AccountRules.Error(error) is "RATE_LIMITED" or "BUSY" or "CANCELLED") throw;
             lock (gate) if (ReferenceEquals(states[platform].Challenge, challenge)) states[platform].Challenge = null;
             throw;
         }

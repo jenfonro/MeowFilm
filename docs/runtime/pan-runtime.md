@@ -37,15 +37,23 @@ await runtime.close();
 | operation | 请求 | 成功 value |
 | --- | --- | --- |
 | `refresh` | `{provider}` | `{refreshed:true,account:账号状态或单项错误}` |
+| `settings.get` | `{}` | `{accounts:[账号状态]}`，按 provider 顺序返回全部账号的投影状态 |
 
 
 
 账号按 SQLite provider 关系读取，不预检其他账号或当前动作未使用的凭据。provider 只能取得自己声明的字段，并在实际读取该字段时检查类型及头值约束；例如天翼使用健康 Cookie 列分享时，不预检未用的密码。持久凭据中的未知字段不参与 configured/fields，也不会成为 HTTP 头或取得认证权限。选定账号的 revision 必须有效，不能给坏记录补造身份。
 
 
-可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，明确账号认证失败后为 `expired`；网络、超时、上游格式等错误不改变此前状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。分享密码错误不作为账号失效依据。
+可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，明确账号认证失败后为 `expired`；`list`／`play` 命中账号级 `AUTH_REQUIRED`／`AUTH_FAILED` 同样把该账号标为 `expired` 并广播状态变更事件。网络、超时、上游格式等错误不改变此前状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。分享密码错误不作为账号失效依据。
 
 五个 provider 均支持 `refresh`。Cookie-only 账号使用只读账号接口检测，不列分享、不转存；支持密码或 token 的账号按其协议刷新。天翼只有 Cookie 时也可检测；用户名与密码仍用于普通登录，不绕过验证码。本地保存凭据不等于验证成功；需要验证时显式刷新，只有真实在线回执才报告已验证。
+
+### 凭据轮换与在线校验细节
+
+- 百度：`/api/loginStatus` 返回 `errno:0` 但 `login_info.bdstoken` 为空或 `loginstate` 为 `0` 时按 `AUTH_REQUIRED` 处理；响应 `Set-Cookie` 合并写回，`BDCLND` 分享校验 Cookie 不入持久凭据。
+- 夸克／UC：扫码登录合并多域 Cookie（夸克 `pan.quark.cn`＋`drive.quark.cn`＋`drive-pc.quark.cn` 并轮询官方 account 端点；UC `drive.uc.cn`＋`api.open.uc.cn`＋`pc-api.uc.cn`），并以 `clouddrive/file/sort` 校验真实网盘访问权限；`refresh` 在账号信息校验后补发轻量 `file/sort`（`_size=1`）并合并写回轮换的 `Set-Cookie`（含 `__puus`）。
+- 天翼：`api()` 合并写回 `Set-Cookie`；同时存在 Cookie 与账密时 `refresh` 优先 `confirmCookie()`（`/web/main` 允许尾斜杠），仅在 Cookie 缺失或返回 `AUTH_REQUIRED` 时才执行 RSA 账密重登；分享提取码缺失／错误按普通业务错误（`INVALID_REQUEST`／`UPSTREAM_FORMAT`）返回，绝不误判账号失效。
+- 移动：刷新接口 XML 的 `<return>`／`<desc>` 认证失效归类为 `AUTH_FAILED`；`play()` 的 12 小时例行刷新遇到非认证类网络错误时沿用现存 `authorization` 继续取址，不中断取址。
 
 运行器 standalone owner 和 App 模式均通过共享 SQLite `pan_accounts` 保存账号，provider 行与 owner revision 的事务、明文凭据和 CAS 边界遵循[共享存储契约](../common/settings-storage.md#owner-与并发写入)。App 原生 UI 提交账号配置，Node 仅按受信能力执行扫码、刷新及当前账号的凭据回写。
 
@@ -86,7 +94,7 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 - `login.start({provider})` → `{sessionId,provider,status:"pending",challenge:{type:"url"|"image",url},expiresAt}`。`url` 类型供调用方编码二维码；百度 `image` 类型由运行器使用该登录会话获取上游二维码图片，以 `data:image/...;base64,...` 交付，不要求客户端补带运行器的会话 Cookie，不是网页自动化。
 - `login.poll({sessionId})` → `{sessionId,provider?,status:"pending"|"scanned"|"confirmed"|"expired"|"cancelled",account?}`。confirmed 只在凭据真实取得且原子持久化成功后发布，并发 poll 共用同一在途交换，不重复提交账号。
 - 同 provider 新建登录会撤销旧挑战；换号、关闭与上游有效期结束均清理临时 Cookie／令牌和计时器。未知或已清除的过期 session 报 `LOGIN_EXPIRED`。
-- 运行器不后台轮询、不引入 qrencode／浏览器／脚本引擎；客户端登录浮层可见时驱动轮询，离开、关闭或切换方式时取消会话，包括清理迟到的 `login.start` 回执。已经 confirmed 的账号不因关闭浮层退出登录。
+- 运行器不后台轮询、不引入 qrencode／浏览器／脚本引擎；客户端登录浮层可见时驱动轮询，弹窗内切换登录方式只暂停轮询并保留未过期二维码，关闭浮层、显式刷新二维码或登录完成才取消会话，包括清理迟到的 `login.start` 回执。已经 confirmed 的账号不因关闭浮层退出登录。
 
 ## 设置页
 

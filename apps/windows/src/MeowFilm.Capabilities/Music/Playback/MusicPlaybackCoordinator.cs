@@ -44,6 +44,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private ResolvedMusic? media;
     private MusicQueueStateRecord? state;
     private bool closed, favorite, loadingSources, sourceChoicesOpen, sourcesExhausted;
+    private bool switchingQuality, lastOpenFailed;
     private bool mediaFromCache;
     private PlaybackCache.MusicAudioFileCache.PreparedFile? observedPrepared;
     private int cacheProgressQueued;
@@ -97,7 +98,8 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public event Action<string>? Finished;
     public Func<Task>? OpenDetail { get; set; }
     public Func<Task>? OpenQueue { get; set; }
-    public Func<string, Task<bool>>? AdvanceRecommendation { get; set; }
+    public Func<string, bool, Task<string?>>? AdvanceRecommendation { get; set; }
+    public Func<string?, bool>? IsRecommendationContinueActive { get; set; }
     public Func<MediaShortcutAction, Task>? MediaShortcut { get; set; }
     public SongRow? CurrentSong => current;
     public string CurrentSongId => current?.Id ?? "";
@@ -128,10 +130,17 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             { "standard" => "标", "high" => "HQ", "lossless" => "SQ", "hires" => "HR", "master" => "M", "enhanced" => "臻", "spatial" => "3D", _ => "" }
         };
     }
-    public bool HasQualityButton => current?.IsOnline == true && media is not null;
+    public bool HasQualityButton => current is not null;
     public bool HasCurrentSourceSummary => current?.IsOnline == true && media is not null;
-    public bool ShowLoadMoreSources => !loadingSources && CanLoadMoreSources;
+    public bool ShowInitialSourcesLoading => loadingSources && SourceChoices.Count == 0;
+    public bool ShowLoadMoreSources => !sourcesExhausted && SourceChoices.Count > 0;
     public bool ShowNoMoreSources => !loadingSources && !CanLoadMoreSources;
+    public bool IsMatchingSource => !closed && current is { IsOnline: true } && (IsOpening || resolvingSource is not null || switchingQuality);
+    public bool CanOpenQualityMenu => CanSwitchSource && media is not null && !IsMatchingSource;
+    public string QualityButtonLabel => current is null ? "" : IsMatchingSource ? "匹配中"
+        : media is not null ? CurrentQualityLabel
+        : lastOpenFailed ? "不可用"
+        : current.IsOnline ? "未匹配" : "本地";
     public bool HasCurrent => current is not null;
     public MusicQueueSourceRecord? CurrentQueueSource => state?.Source;
     public bool OwnsCurrent => current?.EntryId is { } id && audio.Identity == id;
@@ -141,7 +150,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public bool IsOpening => !closed && state?.CurrentId is { } id && openingEntryId == id;
     public bool IsPlaybackBusy => IsOpening || IsBuffering;
     public bool CanPlay => !closed && HasCurrent;
-    public bool CanTogglePlayback => CanPlay;
+    public bool CanTogglePlayback => CanPlay && !IsPlaybackBusy;
     public bool CanStep => CanPlay;
     public bool CanSeek => !closed && OwnsCurrent && audio.HasMedia && audio.CanSeek;
     public bool CanChangePlaybackRate => CanSeek;
@@ -191,82 +200,145 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public void SetVisible(bool value) { visible = value; if (value) Publish(); }
     internal void SetDesktopLyricsVisible(bool value) { auxiliaryVisible = value; if (value) Publish(); }
     internal void SetHighFrequencyLyricsSampling(bool enabled) => highFrequencyLyricsSampling = enabled;
-    public async Task PlayQueueAsync(MusicQueueStateRecord next)
-    {
-        try { await PlayQueueCoreAsync(next); }
-        catch (OperationCanceledException) when (IsPlayQueueReplaced(next)) { }
-        catch (Exception error) when (MusicErrors.ErrorCode(error) == "CANCELLED" && IsPlayQueueReplaced(next)) { }
-    }
+    public Task PlayQueueAsync(MusicQueueStateRecord next) => PlayQueueCoreAsync(next);
     private async Task PlayQueueCoreAsync(MusicQueueStateRecord next)
     {
         if (closed || state is { } prior && next.Revision < prior.Revision) return;
-        state = next;
-        openingEntryId = next.CurrentId;
-        Publish();
+        var restrictedFailed = new HashSet<string>(StringComparer.Ordinal);
+        string? attemptEntry = null;
         try
         {
-            preload.Retire();
-            await RetireSourceAsync();
-            await audio.StopAsync();
-            if (state?.CurrentId != next.CurrentId || openingEntryId != next.CurrentId || closed) return;
-            await ApplyQueueAsync(next);
-            if (state?.CurrentId != next.CurrentId || openingEntryId != next.CurrentId || closed) return;
-            var selected = current;
-            if (selected is null) { Finished?.Invoke("ui"); return; }
-            recordedEntry = null; Finished?.Invoke("ui");
-            var entry = next.Entries.Single(item => item.EntryId == selected.EntryId);
-            Selected?.Invoke(entry, selected.Record);
-            if (!selected.IsOnline)
-            {
-                var uri = await localFiles.ResolveAsync(selected.Record.LocalFileId!);
-                if (ReferenceEquals(current, selected) && openingEntryId == next.CurrentId) await audio.OpenAsync(selected.EntryId!, uri, selected.Title);
-                return;
-            }
-            var resolving = resolver.CreateAsync(selected.Record); resolvingSource = resolving; resolutions.TryAdd(resolving, 0);
-            var session = await resolving;
-            if (!ReferenceEquals(resolvingSource, resolving) || !ReferenceEquals(current, selected) || openingEntryId != next.CurrentId)
-            {
-                if (ReferenceEquals(resolvingSource, resolving)) resolvingSource = null;
-                await session.DisposeAsync();
-                return;
-            }
-            resolvingSource = null;
-            source = session; session.Failed += Report;
             while (true)
             {
-                var resolved = await session.ResolveAsync();
-                if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected) || openingEntryId != next.CurrentId) return;
+                attemptEntry = next.CurrentId;
+                state = next; openingEntryId = attemptEntry; lastOpenFailed = false; Publish();
+                Exception? restricted = null;
                 try
                 {
-                    if (openingEntryId != next.CurrentId) return;
-                    await OpenAsync(session, resolved, selected, isCurrent: () => openingEntryId == next.CurrentId);
-                    break;
+                    if (await PlayAttemptAsync(next)) return;
                 }
-                catch (Exception error) when (error is not OperationCanceledException &&
-                    MusicErrors.ErrorCode(error) is { } code && code is not
-                        ("CANCELLED" or "AUTH_CHANGED" or "CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE" or
-                         "CORRUPT_QUEUE" or "CORRUPT_HISTORY" or "CORRUPT_LIBRARY" or
-                         PlaybackError.AudioDeviceUnavailable or PlaybackError.NativeUnavailable or PlaybackError.Disposed or
-                         PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread))
-                {
-                    var failed = media ?? resolved;
-                    media = null;
-                    mediaFromCache = false; ObservePreparedFile(null);
-                    session.PreparedFile?.Dispose();
-                    session.Reject(failed);
-                    if (!ReferenceEquals(failed, resolved)) session.Reject(resolved);
-                    if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected) || openingEntryId != next.CurrentId) return;
-                }
+                catch (Exception error) when (IsRestrictedFailure(error) && !IsPlayQueueReplaced(next) && !closed)
+                { restricted = error; }
+                if (restricted is null) return;
+                if (string.IsNullOrEmpty(attemptEntry)) throw restricted;
+                restrictedFailed.Add(attemptEntry);
+                var following = await SelectAfterRestrictedAsync(next, restrictedFailed);
+                if (following is null) throw restricted;
+                next = following;
             }
+        }
+        catch (Exception) when (closed || IsPlayQueueReplaced(next)) { }
+        catch (Exception)
+        {
+            lastOpenFailed = true; Publish();
+            throw;
         }
         finally
         {
-            if (openingEntryId == next.CurrentId)
+            if (openingEntryId is not null && openingEntryId == attemptEntry)
             {
                 openingEntryId = null;
                 Publish();
             }
         }
+    }
+    private async Task<bool> PlayAttemptAsync(MusicQueueStateRecord next)
+    {
+        preload.Retire();
+        await RetireSourceAsync();
+        await audio.StopAsync();
+        if (state?.CurrentId != next.CurrentId || openingEntryId != next.CurrentId || closed) return true;
+        await ApplyQueueAsync(next);
+        if (state?.CurrentId != next.CurrentId || openingEntryId != next.CurrentId || closed) return true;
+        var selected = current;
+        if (selected is null) { Finished?.Invoke("ui"); return false; }
+        recordedEntry = null; Finished?.Invoke("ui");
+        var entry = next.Entries.Single(item => item.EntryId == selected.EntryId);
+        Selected?.Invoke(entry, selected.Record);
+        if (!selected.IsOnline)
+        {
+            var uri = await localFiles.ResolveAsync(selected.Record.LocalFileId!);
+            if (ReferenceEquals(current, selected) && openingEntryId == next.CurrentId) await audio.OpenAsync(selected.EntryId!, uri, selected.Title);
+            return false;
+        }
+        var resolving = resolver.CreateAsync(selected.Record); resolvingSource = resolving; resolutions.TryAdd(resolving, 0);
+        var session = await resolving;
+        if (!ReferenceEquals(resolvingSource, resolving) || !ReferenceEquals(current, selected) || openingEntryId != next.CurrentId)
+        {
+            if (ReferenceEquals(resolvingSource, resolving)) resolvingSource = null;
+            await session.DisposeAsync();
+            return true;
+        }
+        resolvingSource = null;
+        source = session; session.Failed += Report;
+        while (true)
+        {
+            var resolved = await session.ResolveAsync();
+            if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected) || openingEntryId != next.CurrentId) return true;
+            try
+            {
+                if (openingEntryId != next.CurrentId) return true;
+                await OpenAsync(session, resolved, selected, isCurrent: () => openingEntryId == next.CurrentId);
+                break;
+            }
+            catch (Exception error) when (error is not OperationCanceledException &&
+                MusicErrors.ErrorCode(error) is { } code && code is not
+                    ("CANCELLED" or "AUTH_CHANGED" or "CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE" or
+                     "CORRUPT_QUEUE" or "CORRUPT_HISTORY" or "CORRUPT_LIBRARY" or
+                     PlaybackError.AudioDeviceUnavailable or PlaybackError.NativeUnavailable or PlaybackError.Disposed or
+                     PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread))
+            {
+                var failed = media ?? resolved;
+                media = null;
+                mediaFromCache = false; ObservePreparedFile(null);
+                session.PreparedFile?.Dispose();
+                session.Reject(failed);
+                if (!ReferenceEquals(failed, resolved)) session.Reject(resolved);
+                if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected) || openingEntryId != next.CurrentId) return true;
+            }
+        }
+        return false;
+    }
+    private static bool IsRestrictedFailure(Exception error) => MusicErrors.ErrorCode(error) is "TRIAL_ONLY" or "PLAYBACK_RESTRICTED";
+    private async Task<MusicQueueStateRecord?> SelectAfterRestrictedAsync(MusicQueueStateRecord current, HashSet<string> failed)
+    {
+        string? target = null;
+        if (current.Priority.Length > 0 && !failed.Contains(current.Priority[0])) target = current.Priority[0];
+        if (target is null && IsRecommendationContinueActive?.Invoke(current.Source?.Id) == true)
+            target = await NextRecommendationEntryAsync(current, failed);
+        if (target is null && IsRecommendationContinueActive?.Invoke(current.Source?.Id) != true)
+            target = NextStaticEntry(current, failed);
+        if (target is null) return null;
+        return await queue.SelectQueueEntryAsync(target);
+    }
+    private async Task<string?> NextRecommendationEntryAsync(MusicQueueStateRecord current, HashSet<string> failed)
+    {
+        int index = Array.FindIndex(current.Entries, item => item.EntryId == current.CurrentId);
+        for (int i = Math.Max(0, index + 1); i < current.Entries.Length; i++)
+        {
+            var candidate = current.Entries[i].EntryId;
+            if (!failed.Contains(candidate)) return candidate;
+        }
+        if (AdvanceRecommendation is null || string.IsNullOrEmpty(current.CurrentId)) return null;
+        var added = await AdvanceRecommendation(current.CurrentId, true);
+        return added is not null && !failed.Contains(added) ? added : null;
+    }
+    private string? NextStaticEntry(MusicQueueStateRecord current, HashSet<string> failed)
+    {
+        var entries = current.Entries;
+        if (entries.Length == 0) return null;
+        if (mode == 2)
+        {
+            var candidates = entries.Where(item => !failed.Contains(item.EntryId)).ToArray();
+            return candidates.Length == 0 ? null : candidates[Random.Shared.Next(candidates.Length)].EntryId;
+        }
+        int index = Array.FindIndex(entries, item => item.EntryId == current.CurrentId);
+        for (int step = 1; step <= entries.Length; step++)
+        {
+            var candidate = entries[(index + step + entries.Length) % entries.Length].EntryId;
+            if (!failed.Contains(candidate)) return candidate;
+        }
+        return null;
     }
     private bool IsPlayQueueReplaced(MusicQueueStateRecord next) => closed || state?.CurrentId != next.CurrentId ||
         current is null || current.EntryId != next.CurrentId || (source is { } session && (!ReferenceEquals(source, session) || !session.IsActive));
@@ -410,7 +482,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         await StopCoreAsync();
         await ApplyQueueAsync(restored);
     }
-    public Task TogglePlaybackAsync() => OwnsCurrent && audio.HasMedia
+    public Task TogglePlaybackAsync() => IsPlaybackBusy ? Task.CompletedTask : OwnsCurrent && audio.HasMedia
         ? audio.PauseRequested ? audio.ResumeAsync() : audio.PauseAsync()
         : state is null ? Task.CompletedTask : PlayQueueAsync(state);
     public Task ResumePlaybackAsync() => audio.ResumeAsync();
@@ -424,7 +496,8 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         string target;
         if (next && snapshot.Priority.Length > 0) target = snapshot.Priority[0];
         else if (mode == 3 && reason == "ended" && snapshot.CurrentId is { } same) target = same;
-        else if (next && snapshot.CurrentId is { } selected && AdvanceRecommendation is { } advance && await advance(selected)) return;
+        else if (next && snapshot.CurrentId is { } selected && AdvanceRecommendation is { } advance && await advance(selected, false) is { } added)
+        { await PlayQueueAsync(await queue.SelectQueueEntryAsync(added)); return; }
         else target = snapshot.Entries[mode == 2 ? Random.Shared.Next(snapshot.Entries.Length) :
             (index + (next ? 1 : -1) + snapshot.Entries.Length) % snapshot.Entries.Length].EntryId;
         await PlayQueueAsync(await queue.SelectQueueEntryAsync(target));
@@ -489,6 +562,12 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public async Task SwitchQualityAsync(string quality)
     {
         if (current is not { } selected) return;
+        switchingQuality = true; lastOpenFailed = false; Publish();
+        try { await SwitchQualityCoreAsync(selected, quality); }
+        finally { switchingQuality = false; Publish(); }
+    }
+    private async Task SwitchQualityCoreAsync(SongRow selected, string quality)
+    {
         await RetireSourceAsync();
         var resolving = resolver.CreateAsync(selected.Record, quality); resolvingSource = resolving; resolutions.TryAdd(resolving, 0);
         var session = await resolving;
@@ -595,6 +674,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     {
         sourceChoicesOpen = false;
         sourcesExhausted = false;
+        loadingSources = false;
         if (sourceBrowser is { } browser)
         {
             sourceBrowser = null;
@@ -620,14 +700,14 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         var merged = new Dictionary<string, ResolvedMusic>(StringComparer.Ordinal);
         void AddCandidate(ResolvedMusic item)
         {
-            if (!merged.TryGetValue(item.Candidate.Key, out var existing) ||
-                item.Receipt.QualityVerified == true && existing.Receipt.QualityVerified != true)
-                merged[item.Candidate.Key] = item;
+            string key = ChoiceDedupeKey(item);
+            if (!merged.TryGetValue(key, out var existing) || PreferChoice(item, existing))
+                merged[key] = item;
         }
         foreach (var item in source.Resolved.Values) AddCandidate(item);
         if (sourceBrowser is { } browser)
             foreach (var item in browser.Resolved.Values) AddCandidate(item);
-        if (media is { } activeMedia) merged[activeMedia.Candidate.Key] = activeMedia;
+        if (media is { } activeMedia) merged[ChoiceDedupeKey(activeMedia)] = activeMedia;
 
         static int CategoryRank(ResolvedMusic item)
         {
@@ -646,21 +726,18 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             string category = MusicQualityPolicy.Category(effectiveLevel);
             string qualityText = verified
                 ? (category == "spatial" ? MusicQualityLabels.Name(effectiveLevel) : MusicQualityLabels.Name(category))
-                : $"请求{MusicQualityLabels.Name(MusicQualityPolicy.Category(item.Candidate.Quality))} · 实际音质未确认";
+                : "音质未知";
             string qualitySymbol = QualitySymbolFor(item.Receipt.ActualQuality, verified);
             bool isOfficial = item.Candidate.Provider == "official";
             string platformName = MusicSourceRow.PlatformName(item.Candidate.Platform);
-            string detail = item.Candidate.Cached
-                ? (string.IsNullOrEmpty(platformName)
-                    ? (string.IsNullOrEmpty(item.Candidate.ProviderName) ? "本地缓存" : $"{item.Candidate.ProviderName} · 缓存")
-                    : $"{platformName} · {item.Candidate.ProviderName} · 缓存")
-                : isOfficial
-                    ? item.Candidate.ProviderName
-                    : (string.IsNullOrEmpty(platformName) ? item.Candidate.ProviderName : $"{platformName} · {item.Candidate.ProviderName}");
+            string providerName = ProviderNameFor(item.Candidate);
+            string detail = isOfficial
+                ? providerName
+                : (string.IsNullOrEmpty(platformName) ? providerName : $"{platformName} · {providerName}");
             bool canExclude = sources is { Length: > 0 } && (sources.Length > 1 || sources[0].SourceKey != item.Candidate.SourceKey);
             return new MusicSourceChoice(
                 item.Candidate.Key,
-                item.Candidate.ProviderName,
+                providerName,
                 platformName,
                 qualityText,
                 isCurrent ? "当前" : "",
@@ -688,6 +765,30 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         MusicContentController.Reconcile(SourceChoices, choices, item => item.Key);
         Publish();
     }
+    /// <summary>Real source identity: measured quality when verified, otherwise the requested level.</summary>
+    private static string ChoiceDedupeKey(ResolvedMusic item)
+    {
+        bool verified = item.Receipt.QualityVerified == true && !string.IsNullOrEmpty(item.Receipt.ActualQuality);
+        string level = verified ? item.Receipt.ActualQuality! : item.Candidate.Quality;
+        return MusicRules.CanonicalArray(item.Candidate.Provider, item.Candidate.Platform, item.Candidate.SourceKey, level);
+    }
+    private bool PreferChoice(ResolvedMusic candidate, ResolvedMusic existing)
+    {
+        bool candidateCurrent = media is not null && candidate.Candidate.Key == media.Candidate.Key;
+        bool existingCurrent = media is not null && existing.Candidate.Key == media.Candidate.Key;
+        if (candidateCurrent != existingCurrent) return candidateCurrent;
+        if (candidate.Candidate.Cached != existing.Candidate.Cached) return candidate.Candidate.Cached;
+        bool candidateVerified = candidate.Receipt.QualityVerified == true && !string.IsNullOrEmpty(candidate.Receipt.ActualQuality);
+        bool existingVerified = existing.Receipt.QualityVerified == true && !string.IsNullOrEmpty(existing.Receipt.ActualQuality);
+        return candidateVerified && !existingVerified;
+    }
+    private static string ProviderNameFor(MusicAudioCandidate candidate)
+    {
+        if (!string.IsNullOrEmpty(candidate.ProviderName)) return candidate.ProviderName;
+        return candidate.Provider == "official"
+            ? MusicSourceRow.OfficialName(candidate.Platform)
+            : MusicPlatformInfo.DisplayName(candidate.Platform);
+    }
     public async Task LoadMoreSourcesAsync()
     {
         if (source is not { } active || loadingSources || sourcesExhausted) return;
@@ -706,14 +807,21 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 browser.CandidateResolved += OnBrowserCandidateResolved;
             }
             var browserSession = sourceBrowser!;
-            await browserSession.ExploreNextTierAsync();
+            var existing = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in active.Resolved.Values) existing.Add(ChoiceDedupeKey(item));
+            if (media is { } activeMedia) existing.Add(ChoiceDedupeKey(activeMedia));
+            foreach (var item in browserSession.Resolved.Values) existing.Add(ChoiceDedupeKey(item));
+            await browserSession.ExploreNextTierAsync(item => !existing.Contains(ChoiceDedupeKey(item)));
             if (ReferenceEquals(source, active) && ReferenceEquals(sourceBrowser, browserSession))
             {
                 sourcesExhausted = !browserSession.HasMoreTiers;
                 UpdateChoices();
             }
         }
-        finally { loadingSources = false; Publish(); }
+        finally
+        {
+            if (ReferenceEquals(source, active)) { loadingSources = false; Publish(); }
+        }
     }
     public async Task ExcludeSourceChoiceRecordingAsync(MusicSourceChoice choice)
     {

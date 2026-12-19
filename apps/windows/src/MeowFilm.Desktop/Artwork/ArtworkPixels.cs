@@ -30,6 +30,9 @@ public sealed unsafe class ArtworkPixels
 
     public int PixelWidth { get; }
     public int PixelHeight { get; }
+    public double AspectRatio => PixelHeight > 0 ? (double)PixelWidth / PixelHeight : 1d;
+    /// <summary>Vertical focus center (0 top..1 bottom) of the salient content, clamped to a portrait-friendly range.</summary>
+    public float FocalY { get; }
     internal long Cost => byteCount;
     public Color PaletteColor => Palettes.Palette;
     internal (Color Raw, Color Palette, Color Top, bool HasTopPalette) Palettes { get; }
@@ -41,6 +44,55 @@ public sealed unsafe class ArtworkPixels
         this.byteCount = byteCount;
         stagingPtr = ownedNativePixels;
         Palettes = Sample(new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount));
+        FocalY = ComputeFocalY(new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount), width, height);
+    }
+
+    private static float ComputeFocalY(ReadOnlySpan<byte> data, int width, int height)
+    {
+        if (width < 2 || height < 2) return 0.5f;
+        int cols = Math.Min(width, 64);
+        int rows = Math.Min(height, 96);
+        var lum = new float[cols * rows];
+        var chroma = new float[cols * rows];
+        double totalLum = 0;
+        for (int r = 0; r < rows; r++)
+        {
+            int sy = Math.Min(height - 1, (int)((r + 0.5f) * height / rows));
+            int rowStart = sy * width;
+            for (int c = 0; c < cols; c++)
+            {
+                int sx = Math.Min(width - 1, (int)((c + 0.5f) * width / cols));
+                int offset = (rowStart + sx) * 4;
+                byte b = data[offset], g = data[offset + 1], rr = data[offset + 2], a = data[offset + 3];
+                float l = (0.2126f * rr + 0.7152f * g + 0.0722f * b) * (a / 255f) / 255f;
+                byte max = Math.Max(rr, Math.Max(g, b)), min = Math.Min(rr, Math.Min(g, b));
+                int index = r * cols + c;
+                lum[index] = l;
+                chroma[index] = max == 0 ? 0f : (max - min) / (float)max * (a / 255f);
+                totalLum += l;
+            }
+        }
+        float mean = (float)(totalLum / (cols * rows));
+        float totalWeight = 0f, weightedRow = 0f;
+        for (int r = 0; r < rows; r++)
+        {
+            float rowWeight = 0f;
+            int above = Math.Max(0, r - 1) * cols, below = Math.Min(rows - 1, r + 1) * cols, row = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                int left = row + Math.Max(0, c - 1), right = row + Math.Min(cols - 1, c + 1);
+                float gradient = MathF.Abs(lum[right] - lum[left]) + MathF.Abs(lum[below + c] - lum[above + c]);
+                float contrast = MathF.Abs(lum[row + c] - mean);
+                rowWeight += gradient * 1.4f + contrast * 0.8f + chroma[row + c] * 0.6f;
+            }
+            float y = (r + 0.5f) / rows;
+            float prior = 1f - 0.55f * y;
+            if (y > 0.85f) prior *= 0.05f;
+            totalWeight += rowWeight * prior;
+            weightedRow += rowWeight * prior * y;
+        }
+        if (totalWeight <= 1e-6f) return 0.5f;
+        return Math.Clamp(weightedRow / totalWeight, 0.12f, 0.55f);
     }
 
     internal void ReleaseStaging()

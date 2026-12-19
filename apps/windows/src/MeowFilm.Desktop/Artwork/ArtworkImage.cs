@@ -38,6 +38,10 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         typeof(ArtworkImage), new PropertyMetadata(null));
     public static readonly DependencyProperty HasTopPaletteProperty = DependencyProperty.Register(nameof(HasTopPalette), typeof(bool),
         typeof(ArtworkImage), new PropertyMetadata(false));
+    public static readonly DependencyProperty SmartCropProperty = DependencyProperty.Register(nameof(SmartCrop), typeof(bool),
+        typeof(ArtworkImage), new PropertyMetadata(false, (value, _) => ((ArtworkImage)value).UpdateSmartCrop()));
+    public static readonly DependencyProperty BottomFadeProperty = DependencyProperty.Register(nameof(BottomFade), typeof(bool),
+        typeof(ArtworkImage), new PropertyMetadata(false, (value, _) => ((ArtworkImage)value).UpdateBottomFade()));
 
     public ArtworkService? Loader { get => (ArtworkService?)GetValue(LoaderProperty); set => SetValue(LoaderProperty, value); }
     public string Address { get => (string)GetValue(AddressProperty); set => SetValue(AddressProperty, value); }
@@ -52,6 +56,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     public Brush PaletteBrush => (Brush)GetValue(PaletteBrushProperty);
     public Brush TopPaletteBrush => (Brush)GetValue(TopPaletteBrushProperty);
     public bool HasTopPalette => (bool)GetValue(HasTopPaletteProperty);
+    public bool SmartCrop { get => (bool)GetValue(SmartCropProperty); set => SetValue(SmartCropProperty, value); }
+    public bool BottomFade { get => (bool)GetValue(BottomFadeProperty); set => SetValue(BottomFadeProperty, value); }
 
     private readonly Border surfaceHost = new() { IsHitTestVisible = false };
     private Button? retry;
@@ -61,6 +67,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     private SpriteVisual? spriteVisual;
     private CompositionSurfaceBrush? surfaceBrush;
+    private CompositionMaskBrush? maskBrush;
+    private CompositionLinearGradientBrush? fadeBrush;
     private Compositor? registeredCompositor;
     private IArtworkLease? lease;
     private ArtworkService? loader;
@@ -120,6 +128,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             {
                 spriteVisual.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
                 RefreshMipLevelSurface();
+                UpdateSmartCrop();
             }
         };
     }
@@ -225,28 +234,22 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     internal void Restart(bool force = false)
     {
         RefreshItemsBinding();
+        if (!force && lease is not null && MatchesCurrentAddress() &&
+            string.Equals(displayedAddress, Address, StringComparison.Ordinal))
+            return;
         bool matches = itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false;
         bool retain = lease is not null && (matches
             ? DisplayIdentity.Length > 0 && displayedIdentity == DisplayIdentity && Address.Length > 0
             : itemsBinding?.RetainsIdentity(displayedIdentity, ResourceSlot) == true);
-        if (!force && matches && retain && lease is not null && string.Equals(displayedAddress, Address, StringComparison.Ordinal))
-        {
-            var priorRequest = request;
-            request = null;
-            requestTask = null;
-            priorRequest?.Cancel();
-            viewport.Sync(WantsViewport);
-            attempted = true;
-            canRetry = false;
-            lastErrorCode = null;
-            SetDebugState("loaded");
-            UpdateRetryVisibility();
-            return;
-        }
         viewport.Reset(WantsViewport);
         Retire(force ? false : retain);
         UpdateVisibility();
     }
+
+    private bool MatchesCurrentAddress() =>
+        lease is not null &&
+        string.Equals(displayedIdentity, DisplayIdentity, StringComparison.Ordinal) &&
+        itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false;
 
     internal void NativeItemChanged(bool recycled)
     {
@@ -430,7 +433,6 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         if (spriteVisual is null)
         {
             spriteVisual = compositor.CreateSpriteVisual();
-            spriteVisual.Brush = surfaceBrush;
             spriteVisual.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
             ElementCompositionPreview.SetElementChildVisual(surfaceHost, spriteVisual);
         }
@@ -440,6 +442,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         lease = acquired;
         displayedIdentity = DisplayIdentity;
         displayedAddress = address;
+        UpdateSmartCrop();
+        UpdateBottomFade();
         SetDebugState("loaded");
         lastErrorCode = null;
         SetValue(HasImageProperty, true);
@@ -477,14 +481,57 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         };
     }
 
+    private void UpdateSmartCrop()
+    {
+        if (surfaceBrush is null) return;
+        float ratio = 0.5f;
+        if (SmartCrop && lease is { Image: { } image } && image.AspectRatio < 1.0 &&
+            ActualWidth > ActualHeight * 1.15)
+            ratio = image.FocalY;
+        surfaceBrush.VerticalAlignmentRatio = ratio;
+    }
+
+    private void UpdateBottomFade()
+    {
+        if (spriteVisual is null || surfaceBrush is null) return;
+        if (!BottomFade)
+        {
+            spriteVisual.Brush = surfaceBrush;
+            return;
+        }
+        var compositor = spriteVisual.Compositor;
+        if (fadeBrush is null)
+        {
+            fadeBrush = compositor.CreateLinearGradientBrush();
+            fadeBrush.MappingMode = CompositionMappingMode.Relative;
+            fadeBrush.StartPoint = new Vector2(0f, 0f);
+            fadeBrush.EndPoint = new Vector2(0f, 1f);
+            fadeBrush.ColorStops.Add(compositor.CreateColorGradientStop(0f, Color.FromArgb(255, 0, 0, 0)));
+            fadeBrush.ColorStops.Add(compositor.CreateColorGradientStop(0.48f, Color.FromArgb(255, 0, 0, 0)));
+            fadeBrush.ColorStops.Add(compositor.CreateColorGradientStop(1f, Color.FromArgb(0, 0, 0, 0)));
+        }
+        if (maskBrush is null)
+        {
+            maskBrush = compositor.CreateMaskBrush();
+            maskBrush.Mask = fadeBrush;
+        }
+        maskBrush.Source = surfaceBrush;
+        spriteVisual.Brush = maskBrush;
+    }
+
     private void ReleaseVisuals()
     {
         if (spriteVisual is not null)
         {
             ElementCompositionPreview.SetElementChildVisual(surfaceHost, null);
+            spriteVisual.Brush = null;
             spriteVisual.Dispose();
             spriteVisual = null;
         }
+        maskBrush?.Dispose();
+        maskBrush = null;
+        fadeBrush?.Dispose();
+        fadeBrush = null;
         surfaceBrush?.Dispose();
         surfaceBrush = null;
     }

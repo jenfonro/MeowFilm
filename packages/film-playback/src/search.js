@@ -10,14 +10,19 @@ import { filmRuleFailure } from './rules.js';
 
 const require = createRequire(import.meta.url);
 const MAX_SITE_CONCURRENCY = 6;
-const MAX_METADATA_DETAIL_CONCURRENCY = 4;
+const MAX_METADATA_DETAIL_CONCURRENCY = 12;
 const itemIdentity = item => stringifyJSONValue([item.siteKey, item.detailId]);
 const metadataIdentity = item => `${item.tmdbType}:${item.tmdbId}`;
 const metadataSearchRequest = query => ({ kind: 'metadata', provider: 'tmdb',
   path: '/3/search/multi', query: { query, page: 1 }, imageSize: 'w500' });
 const metadataDetailRequest = item => ({ kind: 'metadata', provider: 'tmdb',
-  path: `/3/${item.tmdbType}/${item.tmdbId}`,
-  query: { append_to_response: 'credits,similar,images' }, imageSize: 'original' });
+  path: `/3/${item.tmdbType}/${item.tmdbId}`, query: {}, imageSize: 'original' });
+const TMDB_DETAIL_FIELDS = ['title', 'original_title', 'name', 'original_name', 'release_date',
+  'first_air_date', 'backdrop_path', 'status', 'seasons', 'next_episode_to_air'];
+const detailPayload = payload => payload && typeof payload === 'object' && !Array.isArray(payload)
+  ? Object.fromEntries(TMDB_DETAIL_FIELDS
+    .filter(key => payload[key] !== undefined).map(key => [key, payload[key]]))
+  : payload;
 const members = card => card.aggregateItems?.length ? card.aggregateItems
   : card.sourceKind === 'site' ? [card] : [];
 const rawSelection = card => card.sourceKind === 'site' && card.displayKey.startsWith('site:');
@@ -278,33 +283,32 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       }
       await display(session, runToken);
       const pendingDetails = session.tmdbItems.slice().filter(item =>
-        !session.detailCompleted.has(metadataIdentity(item)));
+        item.tmdbType === 'tv' && !session.detailCompleted.has(metadataIdentity(item)));
       await mapWithConcurrency(pendingDetails, MAX_METADATA_DETAIL_CONCURRENCY, async item => {
         const key = metadataIdentity(item);
-        let payload = session.details.get(key);
-        if (!session.details.has(key)) {
-          try {
+        try {
+          let payload = session.details.get(key);
+          if (!session.details.has(key)) {
             payload = await metadataRead(session, runToken, metadataDetailRequest(item));
-          } catch (error) {
-            admitted(session, runToken);
-            if (error?.code === 'STALE_METADATA') {
-              invalidateSession(session);
-              throw error;
-            }
-            if (['CANCELLED', 'CLOSED'].includes(error?.code)) throw error;
-            session.detailCompleted.add(key);
-            return;
+            session.details.set(key, payload);
           }
-          session.details.set(key, payload);
+          const enhanced = await invoke(session, runToken, { operation: 'detail', item,
+            payload: detailPayload(payload),
+            today: new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10) });
+          const index = session.tmdbItems.findIndex(row => metadataIdentity(row) === key);
+          if (index >= 0) session.tmdbItems[index] = enhanced;
+          session.detailCompleted.add(key);
+          void display(session, runToken);
+        } catch (error) {
+          if (['CANCELLED', 'CLOSED'].includes(error?.code)) throw error;
+          admitted(session, runToken);
+          session.detailCompleted.add(key);
+          debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.detail.error',
+            data: { sessionId: session.id, tmdbType: item.tmdbType, tmdbId: item.tmdbId, code: codeOf(error) } });
         }
-        const enhanced = await invoke(session, runToken, { operation: 'detail', item, payload,
-          today: new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10) });
-        const index = session.tmdbItems.findIndex(row => metadataIdentity(row) === key);
-        if (index >= 0) session.tmdbItems[index] = enhanced;
-        session.detailCompleted.add(key);
-        await display(session, runToken);
       }, { shouldContinue: () => active(session, runToken) });
       admitted(session, runToken);
+      await session.projectWork;
       session.metadataState = 'completed';
     } catch (error) {
       if (active(session, runToken)) session.metadataState = 'failed';
@@ -456,8 +460,18 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       ? selected
       : (workCard?.sourceKind === 'tmdb' ? workCard : null);
 
-    const groupItems = session.siteItems.filter(item =>
-      normalizeWorkKey(item.keyword || item.aggregateContentKey || item.title) === targetWorkKey);
+    const matchesTargetWork = item => item.groupKey === targetWorkKey ||
+      normalizeWorkKey(item.keyword || item.aggregateContentKey || item.title) === targetWorkKey;
+    const groupItems = [];
+    const groupItemKeys = new Set();
+    for (const item of [...(Array.isArray(selected.aggregateItems) ? selected.aggregateItems : []),
+      ...session.siteItems]) {
+      if (!matchesTargetWork(item)) continue;
+      const key = itemIdentity(item);
+      if (groupItemKeys.has(key)) continue;
+      groupItemKeys.add(key);
+      groupItems.push(item);
+    }
 
     // Cross-query attachment: e.g. searched "仙逆" and clicked "仙逆高清" -> attach "仙逆" items for display only.
     const crossQueryItems = queryWorkKey && queryWorkKey !== targetWorkKey

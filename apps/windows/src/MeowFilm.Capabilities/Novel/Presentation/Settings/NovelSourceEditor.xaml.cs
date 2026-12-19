@@ -16,7 +16,7 @@ public sealed class NovelSourceFieldItem
     public Visibility BoolVisibility => IsBool ? Visibility.Visible : Visibility.Collapsed;
     public Visibility TextVisibility => IsBool ? Visibility.Collapsed : Visibility.Visible;
     public bool IsMultiline => Field.Rows > 1;
-    public double InputHeight => Field.Rows > 1 ? Math.Max(72, Field.Rows * 23) : 25;
+    public double InputHeight => Field.Rows > 1 ? Math.Max(76, Field.Rows * 24) : double.NaN;
     public VerticalAlignment ContentAlignment => Field.Rows > 1 ? VerticalAlignment.Top : VerticalAlignment.Center;
     public ScrollBarVisibility ScrollVisibility => Field.Rows > 1 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
     public Visibility DividerVisibility { get; }

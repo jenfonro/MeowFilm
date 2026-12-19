@@ -16,11 +16,11 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 | operation | 输入与结果 |
 | --- | --- |
-| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot |
+| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot；同关键词热会话在无新入参覆写时直接复用其快照 |
 | `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more`、`stop`、`preview`、`shortvideo` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?}` → `{released:true}` 或 `{retained:true}` |
-| `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,failedCandidateId?,failureCode?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
+| `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → snapshot |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
@@ -29,7 +29,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `manual.update` | `{action:'save',item}` 或 `{action:'remove',id}` |
 | `rules.group.preview` | `{group,rules,request}` → 草稿预览，不写入 |
 | `rules.preview` | `{request,rules?}` → 预览 |
-| `search.open` | `{query}` → 搜索 snapshot，内部读取当前视频源 |
+| `search.open` | `{query}` → 搜索 snapshot，内部读取当前视频源；接受调用方 `signal` |
 | `search.snapshot` | `{sessionId}` → 搜索 snapshot |
 | `search.command` | `{sessionId,action:'more'\|'stop'\|'resume'}` → 受理后的 snapshot |
 | `search.release` | `{sessionId}` → 释放搜索消费者 |
@@ -60,7 +60,9 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 `session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。请求不接受旧 browsing 快照，菜单和目录按当前来源及资料事实重新装配。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
 
-会话固定关键词，脱离活跃态的热会话最多保留 24 个；淘汰撤销执行与清洗流。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
+会话固定关键词；`session.release` 会把会话标记为已脱离并记录脱离时间，脱离超过 30 分钟或超出 24 个脱离热会话上限（按最近脱离顺序淘汰最久者）时销毁并撤销执行与清洗流。`session.open` 命中同关键词热会话时清除脱离标记并恢复附着；该会话已 `matched` 且新入参没有覆写目标季集、类型、年份、元数据槽位或搜索交接内容时直接返回热会话快照，不重置阶段、不清空排除集合、不重跑初始化。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
+
+初始化中的补充元数据（豆瓣之后的 TMDB 交叉匹配、纯站点卡之后的 TMDB／豆瓣补拉）各自隔离失败：只写入 `metadataError` 与告警日志，不中断主初始化，也不污染 `browsing.error` 或 `playback.error`。进入入口上下文时若搜索期已缓存第 1 页站点结果，会在发布首帧前同步灌入并推进该源游标。
 
 ## 观察与媒体反馈
 
@@ -72,7 +74,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `targetId/keyword/stage/error/errorStage/reportError/noSources` | 作品归属、业务阶段、播放错误及其反馈阶段、观看上报错误与来源可用性 |
 | `entryResolution/initializationError/metadataError` | 入口解析状态、业务初始化错误与元数据读取错误 |
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
-| `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId` |
+| `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId`。`sourceMenu.options[]` 同时给出展开态 `label` 与收起态 `triggerLabel`：站点／手动来源按站源分组，同站源多于 1 条时按展示顺序追加 `①..⑳`（超出 20 用 `(n)`），`triggerLabel` 仅保留站源名与序号，`tmdb`／`douban`／`smart` 两者相同。`lineMenu.visible` 仅在可选线路多于 1 条时为真，单线路仍返回 `selectedId` 与 `options` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
 | `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/current` |
 | `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |

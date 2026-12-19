@@ -63,7 +63,8 @@ public sealed partial class ShellWindow : DesktopWindow
         _sidebar = new ShellSidebarCoordinator(this);
         _input = new ShellInputCoordinator(this);
         _search = new ShellSearchCoordinator(this, SearchBox, SearchTargetPicker, SearchInput, SearchDivider,
-            SearchHistorySurface, PresentationSurface, searchHistory, () => _modules.CurrentPage, () => _modules.ActiveRequest);
+            SearchHistorySurface, SearchHistoryScroll, PresentationSurface, searchHistory,
+            () => _modules.CurrentPage, () => _modules.ActiveRequest);
         SearchHistoryList.ItemsSource = _search.HistoryRows;
         _searchPointerHandler = OnSearchBoxPointerPressed;
         _rootPointerHandler = OnRootPointerPressed;
@@ -106,7 +107,7 @@ public sealed partial class ShellWindow : DesktopWindow
         _resetDialog.CancelRequested += CancelUserDataReset;
         _resetDialog.ExitRequested += OnUserDataResetExit;
         NoticeOutlet.SetReceiver(Root, notice =>
-            Notices.Show(notice.Identity, notice.Message, notice.Persistent, notice.Level, notice.ActionText, notice.Action));
+            Notices.Show(notice.Identity, notice.Message, notice.Persistent, notice.Level));
         NoticeOutlet.SetClearReceiver(Root, identity => Notices.Clear(identity));
         SystemAppearance.Changed += OnSystemAppearanceChanged;
         _modules.SubscribeModules();
@@ -196,8 +197,11 @@ public sealed partial class ShellWindow : DesktopWindow
         RunUiAction(() => _modules.ActivateAsync(_modules.CurrentSession ?? _modules.Sessions[0]));
     }
 
-    private void OnPresentationSizeChanged(object sender, SizeChangedEventArgs args) =>
+    private void OnPresentationSizeChanged(object sender, SizeChangedEventArgs args)
+    {
         _presentationClip.Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height);
+        QueueSurface.Width = Math.Min(386, Math.Max(280, args.NewSize.Width - 24));
+    }
 
     private void RegisterArtwork()
     {
@@ -247,7 +251,7 @@ public sealed partial class ShellWindow : DesktopWindow
                 "status.changed", new { message, busy, error, retry });
         _state.IsBusy = busy;
         if (error && !string.IsNullOrWhiteSpace(message))
-            Notices.Show(this, message, level: "error", actionText: retry ? "重试" : null, action: retry ? RetryFromNotice : null);
+            Notices.Show(this, message, level: "error");
         else if (!busy)
             Notices.Clear(this);
     }
@@ -330,8 +334,6 @@ public sealed partial class ShellWindow : DesktopWindow
     private void OnSearchTargetPickerOpened(object? sender, EventArgs args) => _search.CloseHistory();
 
     private void OnSearchLayoutChanged(object sender, SizeChangedEventArgs args) => _search.RefreshLayout();
-
-    private void RetryFromNotice() => RunUiAction(_modules.RetryAsync);
 
     private void OnSystemAppearanceChanged(object? sender, EventArgs args) => QueueUi(() => { ApplyAccessibilityPresentation(); _modules.ApplyPresentation(); _search.RefreshAppearance(); });
 

@@ -148,12 +148,14 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel || FilmItems.ActualWidth <= 0) return;
         double scale = XamlRoot?.RasterizationScale ?? 1d;
-        const double gap = 20;
+        var metrics = CatalogCardMetrics.Film;
+        double gap = metrics.CardGap;
         double sidePad = Math.Max(40, (FilmItems.ActualWidth - 1490) / 2);
         var filmPadding = new Thickness(sidePad, 0, Math.Max(0, sidePad - gap), 24);
         if (FilmItems.Padding != filmPadding) FilmItems.Padding = filmPadding;
         double availableWidth = Math.Max(0, FilmItems.ActualWidth - sidePad * 2);
-        var (columns, rawPitch) = Shelf.MeasureCards(availableWidth, 140, gap);
+        var (columns, rawPitch) = Shelf.MeasureCards(availableWidth, metrics.MinimumCardWidth, gap);
+        rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
         double pitch = Math.Floor(rawPitch * scale) / scale;
         double width = Math.Max(0, pitch - gap);
         double height = FilmCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
@@ -347,7 +349,11 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             while (NovelCardItems.Count > incoming.Count) NovelCardItems.RemoveAt(NovelCardItems.Count - 1);
         }
         NovelState.Text = module.Search.Status;
-        NovelState.Visibility = NovelCardItems.Count == 0 && module.Search.Status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool novelLoading = NovelCardItems.Count == 0 && module.Search.Loading;
+        NovelLoadingRing.Visibility = novelLoading ? Visibility.Visible : Visibility.Collapsed;
+        NovelLoadingRing.IsActive = novelLoading;
+        NovelState.Visibility = NovelCardItems.Count == 0 && !module.Search.Loading && module.Search.Status.Length > 0
+            ? Visibility.Visible : Visibility.Collapsed;
         NovelLoadingText.Visibility = NovelCardItems.Count > 0 && module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
         NovelCancelButton.IsEnabled = module.Search.Loading;
     }

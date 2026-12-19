@@ -13,7 +13,11 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
     internal event Action<FilmEpisodeItem>? EpisodeActivated;
     internal event Action<FilmCandidateItem>? CandidateActivated;
     internal event Action? LoadMoreRequested;
+    internal event Action? ToggleCurrentPlaybackRequested;
     private ScrollViewer? episodeScrollHost;
+    private string activeScope = "";
+    private string activeEpisodeIdentity = "";
+    private string activeEpisodeSlot = "";
 
     internal FilmEpisodeDirectoryView(FilmPlaybackPage page, FilmEpisodeDirectory directory)
     {
@@ -21,12 +25,32 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         Directory = directory;
         InitializeComponent();
         EpisodeList.ScrollHostChanged += OnEpisodeScrollHostChanged;
-        object EpisodeKey(object item) => (directory, ((FilmEpisodeItem)item).Identity);
+        EpisodeShelf.NearEndReached += OnEpisodeShelfNearEnd;
+        object EpisodeKey(object item) => (directory, ((FilmEpisodeItem)item).SlotId);
         EpisodeShelf.SetArtworkItemKeySelector(EpisodeKey);
-        EpisodeShelf.SetArtworkItemResourcesSelector(item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmEpisodeItem)item).Image));
+        EpisodeShelf.SetArtworkItemResourcesSelector(item =>
+        {
+            string image = ((FilmEpisodeItem)item).Image;
+            return ArtworkItemResource.Cover(image, image);
+        });
         ArtworkItemsScope.SetItemKeySelector(EpisodeList, EpisodeKey);
-        ArtworkItemsScope.SetItemResourcesSelector(EpisodeList,
-            item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmEpisodeItem)item).Image));
+        ArtworkItemsScope.SetItemResourcesSelector(EpisodeList, item =>
+        {
+            string image = ((FilmEpisodeItem)item).Image;
+            return ArtworkItemResource.Cover(image, image);
+        });
+        Directory.PropertyChanged += Directory_PropertyChanged;
+        SyncActiveEpisode();
+    }
+
+    private void Directory_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(FilmEpisodeDirectory.Episodes) or "") SyncActiveEpisode();
+    }
+
+    private void OnEpisodeShelfNearEnd(object? sender, EventArgs e)
+    {
+        if (Page.CanLoadMoreEpisodes) LoadMoreRequested?.Invoke();
     }
 
     private void OnEpisodeScrollHostChanged(object? sender, EventArgs e)
@@ -58,32 +82,66 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         }
     }
 
-    private void EpisodeScroll_ViewChanged(object? s, ScrollViewerViewChangedEventArgs _)
+    private void EpisodeScroll_ViewChanged(object? s, ScrollViewerViewChangedEventArgs e)
     {
-        if (s is ScrollViewer sv) Directory.VerticalOffset = sv.VerticalOffset;
+        if (s is ScrollViewer sv)
+        {
+            Directory.VerticalOffset = sv.VerticalOffset;
+            if (!e.IsIntermediate && sv.ScrollableHeight > 0 &&
+                sv.ScrollableHeight - sv.VerticalOffset <= Math.Max(200, sv.ViewportHeight * 0.5) &&
+                Page.CanLoadMoreEpisodes)
+                LoadMoreRequested?.Invoke();
+        }
     }
 
     internal void BindPage(FilmPlaybackPage page)
     {
         if (ReferenceEquals(Page, page)) return;
         Page = page;
+        activeScope = "";
+        activeEpisodeIdentity = "";
         Bindings.Update();
+        SyncActiveEpisode();
+    }
+
+    internal void SyncActiveEpisode()
+    {
+        string scope = Page.NavigationIdentity;
+        var selected = Directory.Episodes.FirstOrDefault(item => item.IsSelected);
+        string identity = selected?.Identity ?? "";
+        string slot = selected is null ? "" : selected.SlotId.ToString("N");
+        if (scope == activeScope && identity == activeEpisodeIdentity && slot == activeEpisodeSlot) return;
+        activeScope = scope;
+        activeEpisodeIdentity = identity;
+        activeEpisodeSlot = slot;
+        if (selected is null) return;
+        int index = Directory.Episodes.ToList().IndexOf(selected);
+        if (index < 0) return;
+        EpisodeShelf.ScrollToItemPage(index);
+        EpisodeList.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
+    }
+
+    internal void ScrollToEpisodeIndex(int index)
+    {
+        if (index < 0 || index >= Directory.Episodes.Count) return;
+        EpisodeShelf.ScrollToItemPage(index);
+        EpisodeList.ScrollIntoView(Directory.Episodes[index], ScrollIntoViewAlignment.Leading);
     }
 
     private void Episode_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: FilmEpisodeItem episode })
-            EpisodeActivated?.Invoke(episode);
+        if (sender is not Button { Tag: FilmEpisodeItem episode }) return;
+        if (episode.IsSelected)
+        {
+            ToggleCurrentPlaybackRequested?.Invoke();
+            return;
+        }
+        EpisodeActivated?.Invoke(episode);
     }
 
     private void Candidate_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: FilmCandidateItem candidate })
             CandidateActivated?.Invoke(candidate);
-    }
-
-    private void LoadMoreEpisodes_Click(object sender, RoutedEventArgs e)
-    {
-        LoadMoreRequested?.Invoke();
     }
 }

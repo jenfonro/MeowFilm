@@ -38,6 +38,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     public FilmDataSection ActiveData { get; private set; }
     public bool IsHome { get; private set; } = true;
     public bool IsData { get; private set; }
+    public CatalogCardMetrics CardMetrics => CatalogCardMetrics.Film;
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler<string>? OperationFailed;
     internal FilmCatalogController(IRuntimeClient runtime, Func<FilmCardItem, Task> openPlayback, Func<Task> openData)

@@ -7,6 +7,15 @@ import { createSessionRecord, historyPosition } from './session-helpers.js';
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
   const { data, library, rules, sourceRegistry, sessions, sessionsByKey, debug } = runtime;
   const releases = new WeakMap();
+  const WARM_SESSION_IDLE_MS = 30 * 60_000;
+  const WARM_SESSION_LIMIT = 24;
+
+  function recordSupplementalMetadataError(session, error, provider) {
+    if (['CANCELLED', 'CLOSED'].includes(codeOf(error))) return;
+    session.metadata.error = codeOf(error);
+    debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.metadata', event: 'metadata.enrichment_error',
+      data: { sessionId: session.identity.id, provider, code: codeOf(error) }, error });
+  }
 
   function computeNoSources(session) {
     const hasEnabledSite = session.candidates.sources.some(src => src.enabled !== false);
@@ -47,6 +56,18 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           state.completed ||= Boolean(cur.completed);
         }
       }
+    }
+
+    // 2b. Reuse page-1 site results already in the in-process search cache before the first snapshot
+    for (const source of session.candidates.sources) {
+      if (source.enabled === false || source.searchable === false) continue;
+      const state = session.candidates.search.get(source.key);
+      if (!state || state.page !== 0) continue;
+      const page = data.cachedSearch(source, session.identity.keyword, 1);
+      if (!page) continue;
+      await candidates.addResults(session, source, page.items, { kind: 'search' });
+      state.page = 1;
+      state.completed = !page.hasMore;
     }
 
     // 3. Ingest matched group items from search session
@@ -130,20 +151,25 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           metadata.acceptMetadataCache(session, row.id, doubanEntry);
         }
         // Only resolve TMDB cross-match if TMDB is actually configured!
-        if (!session.metadata.tmdbSlot && await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
-          const resolvedTmdb = await data.tmdbTargetEntry({
-            kind: session.metadata.doubanSlot.kind,
-            title: doubanEntry?.value?.title ?? session.identity.fallbackTitle,
-            ...(session.identity.year ? { year: session.identity.year } : {}),
-          }, { metadata: doubanEntry?.value, rules: session.candidates.rules, canSchedule: admitted });
-          if (!admitted()) return;
-          if (resolvedTmdb?.entry?.value) {
-            const row = metadata.installMetadataRow(
-              session, 'tmdb', resolvedTmdb.target.kind, resolvedTmdb.target.metadataId,
-              resolvedTmdb.entry.value, resolvedTmdb.entry.value.seasons,
-            );
-            metadata.acceptMetadataCache(session, row.id, resolvedTmdb.entry);
+        try {
+          if (!session.metadata.tmdbSlot && await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
+            const resolvedTmdb = await data.tmdbTargetEntry({
+              kind: session.metadata.doubanSlot.kind,
+              title: doubanEntry?.value?.title ?? session.identity.fallbackTitle,
+              ...(session.identity.year ? { year: session.identity.year } : {}),
+            }, { metadata: doubanEntry?.value, rules: session.candidates.rules, canSchedule: admitted });
+            if (!admitted()) return;
+            if (resolvedTmdb?.entry?.value) {
+              const row = metadata.installMetadataRow(
+                session, 'tmdb', resolvedTmdb.target.kind, resolvedTmdb.target.metadataId,
+                resolvedTmdb.entry.value, resolvedTmdb.entry.value.seasons,
+              );
+              metadata.acceptMetadataCache(session, row.id, resolvedTmdb.entry);
+            }
           }
+        } catch (error) {
+          if (!admitted()) return;
+          recordSupplementalMetadataError(session, error, 'tmdb');
         }
       } else if (session.metadata.tmdbSlot) {
         if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
@@ -164,31 +190,36 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         }
       } else {
         // Pure site card (Search or Site Category): only look up TMDB if configured, or Douban if Cookie configured!
-        const resolvedTmdb = await data.tmdbTargetEntry({
-          kind: session.identity.kind,
-          title: session.identity.keyword || session.identity.fallbackTitle,
-          ...(session.identity.year ? { year: session.identity.year } : {}),
-        }, { rules: session.candidates.rules, canSchedule: admitted });
-        if (!admitted()) return;
-        if (resolvedTmdb?.entry?.value) {
-          const row = metadata.installMetadataRow(
-            session, 'tmdb', resolvedTmdb.target.kind, resolvedTmdb.target.metadataId,
-            resolvedTmdb.entry.value, resolvedTmdb.entry.value.seasons,
-          );
-          metadata.acceptMetadataCache(session, row.id, resolvedTmdb.entry);
-        } else {
-          const resolvedDouban = await data.doubanTargetEntry({
+        try {
+          const resolvedTmdb = await data.tmdbTargetEntry({
             kind: session.identity.kind,
             title: session.identity.keyword || session.identity.fallbackTitle,
+            ...(session.identity.year ? { year: session.identity.year } : {}),
           }, { rules: session.candidates.rules, canSchedule: admitted });
           if (!admitted()) return;
-          if (resolvedDouban?.entry?.value) {
+          if (resolvedTmdb?.entry?.value) {
             const row = metadata.installMetadataRow(
-              session, 'douban', resolvedDouban.target.kind, resolvedDouban.target.metadataId,
-              resolvedDouban.entry.value, resolvedDouban.entry.value.doubanSeasons,
+              session, 'tmdb', resolvedTmdb.target.kind, resolvedTmdb.target.metadataId,
+              resolvedTmdb.entry.value, resolvedTmdb.entry.value.seasons,
             );
-            metadata.acceptMetadataCache(session, row.id, resolvedDouban.entry);
+            metadata.acceptMetadataCache(session, row.id, resolvedTmdb.entry);
+          } else {
+            const resolvedDouban = await data.doubanTargetEntry({
+              kind: session.identity.kind,
+              title: session.identity.keyword || session.identity.fallbackTitle,
+            }, { rules: session.candidates.rules, canSchedule: admitted });
+            if (!admitted()) return;
+            if (resolvedDouban?.entry?.value) {
+              const row = metadata.installMetadataRow(
+                session, 'douban', resolvedDouban.target.kind, resolvedDouban.target.metadataId,
+                resolvedDouban.entry.value, resolvedDouban.entry.value.doubanSeasons,
+              );
+              metadata.acceptMetadataCache(session, row.id, resolvedDouban.entry);
+            }
           }
+        } catch (error) {
+          if (!admitted()) return;
+          recordSupplementalMetadataError(session, error, 'douban');
         }
       }
 
@@ -378,7 +409,41 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     // Reuse existing live keyword session if present!
     const existing = sessionsByKey.get(registryKey);
     if (existing && !existing.playback.released) {
+      const requestedKind = rawEntry.kind === 'movie' ? 'movie' : rawEntry.kind === 'tv' ? 'tv' : undefined;
+      const slotChanged = (slot, value) => {
+        if (!value) return false;
+        const id = value.id ?? value.metadataId;
+        return !slot || slot.kind !== value.kind || String(slot.id) !== String(id);
+      };
+      const hasOverride =
+        (requestedKind !== undefined && requestedKind !== existing.identity.kind) ||
+        (Number.isSafeInteger(rawEntry.year) && rawEntry.year > 0 && rawEntry.year !== existing.identity.year) ||
+        (requestedSeason !== undefined && requestedSeason !== existing.identity.requestedSeason) ||
+        (requestedEpisode !== undefined && requestedEpisode !== existing.identity.requestedEpisode) ||
+        Boolean(searchEntry?.groupItems?.length || searchEntry?.crossQueryItems?.length || searchEntry?.selectedSite) ||
+        slotChanged(existing.metadata.tmdbSlot, rawEntry.tmdb ?? searchEntry?.tmdb) ||
+        slotChanged(existing.metadata.doubanSlot, rawEntry.douban);
+      if (existing.entry.resolution === 'matched' && !hasOverride) {
+        existing.sse.attached = true;
+        existing.sse.detachedAt = 0;
+        existing.playback.stopped = false;
+        existing.identity.restoreOnly = input.restoreOnly === true;
+        existing.candidates.rules = capturedRules;
+        existing.candidates.sources = liveSources;
+        for (const src of liveSources) {
+          if (!existing.candidates.search.has(src.key)) {
+            existing.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
+          }
+        }
+        if (existing.playback.stage === 'stopped') {
+          existing.playback.stage = 'idle';
+          existing.playback.error = null;
+        }
+        runtime.publish(existing);
+        return snapshot.build(existing);
+      }
       existing.sse.attached = true;
+      existing.sse.detachedAt = 0;
       existing.playback.stopped = false;
       existing.identity.restoreOnly = input.restoreOnly === true;
       existing.candidates.rules = capturedRules;
@@ -569,8 +634,24 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     }
     // Detach media & active playback work, keeping the keyword session warm in memory until idle eviction!
     session.sse.attached = false;
+    session.sse.detachedAt = Date.now();
     await stop(session);
+    await pruneWarmSessions();
     return { released: true, cachedInMemory: true };
+  }
+
+  async function pruneWarmSessions() {
+    const now = Date.now();
+    const detached = [...sessions.values()]
+      .filter(session => !session.sse.attached && !session.playback.released)
+      .sort((a, b) => (a.sse.detachedAt ?? 0) - (b.sse.detachedAt ?? 0));
+    const expired = detached.filter(session => {
+      const detachedAt = session.sse.detachedAt ?? 0;
+      return !detachedAt || now - detachedAt >= WARM_SESSION_IDLE_MS;
+    });
+    const warm = detached.filter(session => !expired.includes(session));
+    const overflow = warm.slice(0, Math.max(0, warm.length - WARM_SESSION_LIMIT));
+    await Promise.allSettled([...expired, ...overflow].map(session => destroySession(session)));
   }
 
   async function refreshSources() {

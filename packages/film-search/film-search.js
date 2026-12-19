@@ -752,10 +752,10 @@ const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 't
       if (!title || !tmdbType || tmdbId <= 0) return null;
       const keyword = stripSearchAliasMarkers(title, { contentKind: tmdbType }) || title;
       const groupKey = normalizeWorkKey(keyword);
-      if (!groupKey) return null;
-      const dedupeKey = `${tmdbType}:${tmdbId}`;
+      const dedupeKey = groupKey ? `${tmdbType}::${groupKey}` : `${tmdbType}:${tmdbId}`;
       if (seen.has(dedupeKey)) return null;
       seen.add(dedupeKey);
+      if (!groupKey) return null;
       const year = getTMDBYear(item);
       const contentKey = buildDisplayedContentKey(title, groupKey);
       const textBadge = buildTMDBSearchTextBadge(item, tmdbType);

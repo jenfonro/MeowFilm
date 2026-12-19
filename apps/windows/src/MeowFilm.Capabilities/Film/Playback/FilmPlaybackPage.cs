@@ -16,10 +16,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     private readonly FilmPlaybackSettings? preferences;
     private readonly ObservableCollection<FilmCardItem> recommendations = [];
     private readonly ObservableCollection<FilmSelection> sources = [];
-    private readonly ObservableCollection<FilmSelection> sourcePickerItems = [];
-    private readonly ObservableCollection<FilmSelection> metadataSources = [];
     private readonly ObservableCollection<FilmSelection> lines = [];
     private readonly ObservableCollection<FilmSelection> seasons = [];
+    private IReadOnlyList<FilmEpisodeRange> episodeRanges = [];
     private FilmPlaybackSnapshot? snapshot;
     private FilmWorkSnapshot? workInfo;
     private bool isListLayout, overviewExpanded, favorite, favoriteBusy, searchMoreBusy, episodesMoreBusy;
@@ -65,7 +64,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal FilmPlaybackSnapshot? Snapshot => snapshot;
     internal FilmWorkSnapshot? Work => workInfo;
-    internal string TargetId => snapshot?.TargetId is { Length: > 0 } id ? id : Entry.TargetId;
+    public string TargetId => snapshot?.TargetId is { Length: > 0 } id ? id : Entry.TargetId;
     internal bool NoSources => snapshot?.NoSources == true;
     internal bool HasPlaybackSnapshot => snapshot is not null;
     public bool HasExecution => Session.IsCurrentPage(this) && Session.HasSession && !ConnectionFailed;
@@ -79,10 +78,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public IReadOnlyList<FilmCandidateItem> Candidates => EpisodeDirectory.Candidates;
     public IReadOnlyList<FilmCardItem> Recommendations => recommendations;
     public IReadOnlyList<FilmSelection> Sources => sources;
-    public IReadOnlyList<FilmSelection> SourcePickerItems => sourcePickerItems;
-    public IReadOnlyList<FilmSelection> MetadataSources => metadataSources;
     public IReadOnlyList<FilmSelection> Lines => lines;
     public IReadOnlyList<FilmSelection> Seasons => seasons;
+    public IReadOnlyList<FilmEpisodeRange> EpisodeRanges => episodeRanges;
 
     public string? SourceId => snapshot?.SourceMenu.SelectedId;
     public string? LineId => snapshot?.LineMenu.SelectedId;
@@ -96,7 +94,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool CanBrowseSources => HasExecution && !NoSources && snapshot?.SourceMenu.Disabled != true &&
         (Sources.Count > 0 || HasMoreCandidates);
-    public bool ShowLinePicker => snapshot?.LineMenu.Visible == true;
+    public bool ShowLinePicker => snapshot?.LineMenu.Visible == true && Lines.Count > 1;
     public bool CanBrowseLines => HasExecution && ShowLinePicker && Lines.Count > 0 &&
         (!ListLoading || snapshot?.Directory.Refreshing == true);
     public string SourcePlaceholder => NoSources ? "暂无可用视频源" : snapshot?.SourceMenu.Placeholder ?? "加载中…";
@@ -110,8 +108,10 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool Applying { get; private set; }
 
     private string DirectoryMode => snapshot?.Directory.Mode ?? "empty";
-    public bool HasMetadataMappings => MetadataSources.Count > 1;
     public bool HasSeasons => Seasons.Count > 1;
+    public bool HasEpisodeRanges => episodeRanges.Count > 1;
+    public bool HasEpisodeNavigation => HasSeasons || HasEpisodeRanges;
+    public bool HasSeasonsAndRanges => HasSeasons && HasEpisodeRanges;
     public bool HasImageEpisodes => DirectoryMode is "episodes" or "files" && Episodes.Count > 0;
     public bool ShowEpisodeCards => !ShowListStatus && HasImageEpisodes && IsHorizontalLayout;
     public bool ShowEpisodeList => !ShowListStatus && HasImageEpisodes && IsListLayout;
@@ -123,34 +123,34 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         Candidates.FirstOrDefault(c => c.IsSelected)?.Id ??
         snapshot?.Player.Current?.CandidateId ?? "";
 
-    public bool CanBrowseRaw => HasExecution && ShowLinePicker &&
+    public bool CanBrowseRaw => HasExecution &&
         DirectoryRawItems.ValueKind == JsonValueKind.Array && DirectoryRawItems.GetArrayLength() > 0 &&
         ListError.Length == 0 && !ListLoading;
 
     public bool HasMoreCandidates => snapshot?.SourceMenu.CanLoadMore == true || snapshot?.SourceMenu.LoadingMore == true;
     public bool CanSearchMore => HasExecution && !NoSources && !searchMoreBusy &&
         snapshot?.SourceMenu.CanLoadMore == true && !snapshot.SourceMenu.LoadingMore;
+    public bool SearchingMore => searchMoreBusy || snapshot?.SourceMenu.LoadingMore == true;
     public bool PreviewEpisodes => snapshot?.Directory.PreviewEpisodes == true;
     public bool CanTogglePreview => HasExecution && snapshot?.Directory.CanTogglePreview == true;
 
-    public bool ShowLoadMoreEpisodes => snapshot is not null && !ShowListStatus &&
-        (snapshot.Directory.CanLoadMore || snapshot.Directory.LoadingMore || episodesMoreBusy);
     public bool CanLoadMoreEpisodes => HasExecution && !episodesMoreBusy &&
         snapshot?.Directory.CanLoadMore == true && !snapshot.Directory.LoadingMore;
-    public string LoadMoreEpisodesText => (episodesMoreBusy || snapshot?.Directory.LoadingMore == true) ? "加载中…" : "加载更多";
 
     public bool ListLoading => snapshot is null || snapshot.Directory.Loading;
     public string ListError => snapshot?.Directory.Error is { Length: > 0 } err && err != "NO_VIDEO_SOURCES"
         ? FilmPlaybackError.Message(err, "加载失败")
         : "";
-    public bool ShowListStatus => ListError.Length > 0 ||
+    public bool ShowListStatus => !NoSources && (ListError.Length > 0 ||
         (ListLoading && snapshot?.Directory.Refreshing != true && Episodes.Count == 0 && Candidates.Count == 0) ||
-        (Episodes.Count == 0 && Candidates.Count == 0);
+        (Episodes.Count == 0 && Candidates.Count == 0));
+    public bool ShowListLoading => ShowListStatus && ListError.Length == 0 &&
+        (ListLoading || PlayerBusy) && Episodes.Count == 0 && Candidates.Count == 0;
     public string ListStatus => ListError.Length > 0 ? ListError :
-        NoSources ? "暂无可用视频源" :
-        (ListLoading || PlayerBusy) ? "加载中…" : "暂无选集";
+        (ListLoading || PlayerBusy) ? "加载中…" :
+        DirectoryMode == "movies" ? "暂无片源" : "暂无选集";
     public string ListMessage => ListStatus;
-    public bool ShowListMessage => ShowListStatus;
+    public bool ShowListMessage => ShowListStatus && !ShowListLoading;
 
     public bool CanPlay => HasExecution && snapshot is not null && !NoSources;
     public bool CanPrevious => HasExecution && snapshot?.Player.CanPrevious == true && !NoSources;
@@ -177,9 +177,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         NoSources ? "暂无可用视频源" :
         PlayerStage switch
         {
-            "loading" => "加载中…",
-            "searching" or "history" or "manual" or "cached" => "匹配中…",
-            "resolving" => "取址中…",
+            "loading" => "加载片源…",
+            "searching" or "history" or "manual" or "cached" => "匹配片源…",
+            "resolving" => "解析地址…",
             "prepared" => "已准备",
             "pending" => "准备播放…",
             "playing" => PlayerBuffering ? "缓冲中…" :
@@ -219,15 +219,15 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 : workInfo is not null);
 
             if (SynchronizeSelections(sources, value.SourceMenu.Options)) Changed(nameof(Sources));
-            SyncSourcePickerItems();
-
-            var nextMetadataSources = value.SourceMenu.Options
-                .Where(opt => opt.Kind is "tmdb" or "douban")
-                .ToArray();
-            if (SynchronizeSelections(metadataSources, nextMetadataSources)) Changed(nameof(MetadataSources));
 
             if (SynchronizeSelections(lines, value.LineMenu.Options)) Changed(nameof(Lines));
-            if (SynchronizeSelections(seasons, value.Directory.Seasons)) Changed(nameof(Seasons));
+            if (SynchronizeSelections(seasons, value.Directory.Seasons))
+            {
+                Changed(nameof(Seasons));
+                Changed(nameof(HasSeasons));
+                Changed(nameof(HasEpisodeNavigation));
+                Changed(nameof(HasSeasonsAndRanges));
+            }
 
             bool directoryChanged = false;
             bool keepExistingWhileRefreshing = value.Directory.Loading && value.Directory.Refreshing &&
@@ -238,6 +238,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             {
                 directoryChanged = EpisodeDirectory.Apply(value.Directory.Mode, value.Directory.Items, Poster, Overview);
             }
+            EpisodeDirectory.SyncPlaying(Session.HasOutput && Session.IsPlaying);
+            if (UpdateEpisodeRanges()) directoryChanged = true;
 
             if (metadataChanged)
             {
@@ -257,6 +259,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 Changed(nameof(Candidates));
             }
             if (previous is null || !previous.SourceMenu.SameContent(value.SourceMenu) || !previous.LineMenu.SameContent(value.LineMenu) || !previous.Directory.SameContent(value.Directory) || metadataChanged) Changed("");
+            if (previous is null || previous.SourceMenu.LoadingMore != value.SourceMenu.LoadingMore) Changed(nameof(SearchingMore));
             if (previous?.ReportError != value.ReportError) Changed(nameof(ReportFailed));
             if (previous is null || !previous.Player.SamePresentation(value.Player) || previous.Stage != value.Stage || previous.Error != value.Error || previous.ReportError != value.ReportError) NotifyPlayback();
         }
@@ -268,8 +271,54 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void ExecutionEnded()
     {
-        selectedMetadataSource = null;
+        EpisodeDirectory.SyncPlaying(false);
         NotifyPlayback();
+    }
+
+    internal void SyncPlaying() => EpisodeDirectory.SyncPlaying(Session.HasOutput && Session.IsPlaying);
+
+    private bool UpdateEpisodeRanges()
+    {
+        var next = BuildEpisodeRanges(Episodes);
+        if (episodeRanges.Count == next.Count &&
+            episodeRanges.Zip(next).All(pair => pair.First == pair.Second)) return false;
+        episodeRanges = next;
+        Changed(nameof(EpisodeRanges));
+        Changed(nameof(HasEpisodeRanges));
+        Changed(nameof(HasEpisodeNavigation));
+        Changed(nameof(HasSeasonsAndRanges));
+        return true;
+    }
+
+    private static IReadOnlyList<FilmEpisodeRange> BuildEpisodeRanges(IReadOnlyList<FilmEpisodeItem> episodes)
+    {
+        int count = 0, min = int.MaxValue, max = 0;
+        for (int index = 0; index < episodes.Count; index++)
+        {
+            int number = episodes[index].Number ?? 0;
+            if (number <= 0) continue;
+            count++;
+            if (number < min) min = number;
+            if (number > max) max = number;
+        }
+        if (count < 2) return [];
+        var ranges = new List<FilmEpisodeRange>();
+        int firstBlock = ((min - 1) / FilmEpisodeRange.BlockSize) * FilmEpisodeRange.BlockSize + 1;
+        for (int start = firstBlock; start <= max; start += FilmEpisodeRange.BlockSize)
+        {
+            int end = start + FilmEpisodeRange.BlockSize - 1;
+            int targetIndex = -1;
+            for (int index = 0; index < episodes.Count; index++)
+            {
+                if (episodes[index].Number is int number && number >= start && number <= end)
+                {
+                    targetIndex = index;
+                    break;
+                }
+            }
+            if (targetIndex >= 0) ranges.Add(new FilmEpisodeRange($"{start}-{end}", targetIndex));
+        }
+        return ranges;
     }
 
     internal void SetConnectionError(string code)
@@ -307,44 +356,27 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     {
         if (!CanSearchMore) return;
         searchMoreBusy = true;
-        SyncSourcePickerItems();
         Changed(nameof(CanSearchMore));
+        Changed(nameof(SearchingMore));
         try { await Session.CommandAsync("search.more"); }
         finally
         {
             searchMoreBusy = false;
-            SyncSourcePickerItems();
             Changed(nameof(CanSearchMore));
+            Changed(nameof(SearchingMore));
         }
-    }
-
-    internal const string SearchMoreActionId = "__action__:search-more";
-    internal const string SearchMoreActionKind = "action:search-more";
-
-    private void SyncSourcePickerItems()
-    {
-        var next = new List<FilmSelection>(sources);
-        if (HasMoreCandidates)
-            next.Add(new FilmSelection(SearchMoreActionId,
-                (searchMoreBusy || snapshot?.SourceMenu.LoadingMore == true) ? "加载中…" : "加载更多",
-                Kind: SearchMoreActionKind));
-        if (SynchronizeSelections(sourcePickerItems, next)) Changed(nameof(SourcePickerItems));
     }
 
     internal async Task LoadMoreEpisodesAsync()
     {
         if (!CanLoadMoreEpisodes) return;
         episodesMoreBusy = true;
-        Changed(nameof(ShowLoadMoreEpisodes));
         Changed(nameof(CanLoadMoreEpisodes));
-        Changed(nameof(LoadMoreEpisodesText));
         try { await Session.CommandAsync("episodes.more"); }
         finally
         {
             episodesMoreBusy = false;
-            Changed(nameof(ShowLoadMoreEpisodes));
             Changed(nameof(CanLoadMoreEpisodes));
-            Changed(nameof(LoadMoreEpisodesText));
         }
     }
 
@@ -480,13 +512,6 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         await Session.CommandAsync("browse.source", new { sourceId = value.Id });
     }
 
-    internal Task BrowseMetadataMappingAsync(FilmSelection value)
-    {
-        if (!MetadataSources.Contains(value) || value.Kind is not ("tmdb" or "douban"))
-            throw new FilmPlaybackException("INVALID_REQUEST");
-        return BrowseSourceAsync(value);
-    }
-
     internal Task BrowseLineAsync(FilmSelection value)
     {
         if (!Lines.Contains(value)) throw new FilmPlaybackException("INVALID_REQUEST");
@@ -549,6 +574,32 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public string Overview => workInfo?.Summary ?? "";
     public bool HasOverview => Overview.Length > 0;
+    public string Logo => workInfo?.Logo ?? "";
+    public bool HasLogo => Logo.Length > 0;
+
+    public string SingleLineMetadata
+    {
+        get
+        {
+            var values = new List<string>(6);
+            string year = workInfo?.Year is { Length: > 0 } wy ? wy :
+                Entry.Year is > 0 and var ey ? ey.ToString() : "";
+            if (year.Length > 0) values.Add(year);
+            if (workInfo?.Countries is { Length: > 0 } countries) values.Add(countries);
+            if (workInfo?.Duration is { Length: > 0 } duration) values.Add(duration);
+            if (workInfo is { Kind: "tv" } tv)
+            {
+                string totals = tv.SeasonCount is > 0 and var sc ? $"共 {sc} 季" : "";
+                if (tv.EpisodeCount is > 0 and var ec) totals += $" {ec} 集";
+                if (totals.Length > 0) values.Add(totals.Trim());
+            }
+            if (HasScore) values.Add($"★ {Score}");
+            if (Genres.Length > 0) values.Add(Genres);
+            return string.Join(" · ", values);
+        }
+    }
+
+    public bool HasSingleLineMetadata => SingleLineMetadata.Length > 0;
     private string PlayerStage => HasExecution ? Session.SnapshotFor(this)?.Stage ?? "idle" : "idle";
 
     private string PlayerPanValue => PlayerProviderFamily(
@@ -565,8 +616,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public string PlayerQualityLabel => PlayerQualityName(PlayerQualityValue);
 
-    public bool PlayerPanVisible => PlayerHasSmartMode || PlayerPanValue.Length > 0;
-    public bool PlayerQualityVisible => PlayerHasSmartMode || PlayerQualityValue.Length > 0;
+    private bool PlayerSwitchAllowed => !ConnectionFailed && (!ExecutionFailed || Session.HasOutput);
+    public bool PlayerPanVisible => PlayerSwitchAllowed && (PlayerHasSmartMode || PlayerPanValue.Length > 0);
+    public bool PlayerQualityVisible => PlayerSwitchAllowed && (PlayerHasSmartMode || PlayerQualityValue.Length > 0);
 
     public IReadOnlyList<FilmPlayerOption> PlayerPanOptions
     {
@@ -599,7 +651,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool PlayerHasSmartMode => snapshot?.Player.Mode == "smart";
     public bool PlayerHasDirectMode => snapshot?.Player.Mode == "direct";
 
-    public bool ShowPlayerSwitchActions => !NoSources && snapshot?.Player.CanSwitchSource == true && PlayerHasSmartMode;
+    public bool ShowPlayerSwitchActions => PlayerSwitchAllowed && !NoSources &&
+        snapshot?.Player.CanSwitchSource == true && PlayerHasSmartMode;
 
     public bool PlayerBusy => !ConnectionFailed && !ExecutionFailed && !NoSources &&
         (snapshot is null || HasExecution &&
@@ -616,27 +669,15 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         NoSources || CurrentSnapshotError == "NO_VIDEO_SOURCES" ? "暂无可用视频源" :
         PlayerStage switch
         {
-            "loading" => "加载中...",
-            "searching" or "history" or "manual" or "cached" => "正在搜索片源...",
-            "resolving" => "正在获取播放地址...",
-            "pending" => "正在准备媒体...",
+            "loading" => "加载片源…",
+            "searching" or "history" or "manual" or "cached" => "匹配片源…",
+            "resolving" => "解析地址…",
+            "pending" => "准备播放…",
             "unavailable" => CurrentSnapshotError == "NO_MATCH" ? "未找到匹配片源"
                 : FilmPlaybackError.Message(CurrentSnapshotError, "未找到匹配片源"),
             "idle" => "待播放",
             _ => StatusText
         };
-
-    // Discrete search, address and native preparation phases, not download progress.
-    public double PlayerStageProgress => ConnectionFailed || ExecutionFailed || NoSources ? 0 : PlayerStage switch
-    {
-        "cached" or "history" or "manual" or "searching" => 1d / 6,
-        "resolving" => 1d / 2,
-        "prepared" => 2d / 3,
-        "pending" => 5d / 6,
-        "playing" => Session.HasOutput ? 1 : Session.IsTransitioning ? 5d / 6 : 0,
-        "ended" => 1,
-        _ => 0
-    };
 
     internal bool PlayerActionPending(string action, string value = "")
     {
@@ -675,4 +716,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         "" => "未知",
         _ => quality
     };
+}
+
+public sealed record FilmEpisodeRange(string Label, int TargetIndex)
+{
+    internal const int BlockSize = 50;
 }

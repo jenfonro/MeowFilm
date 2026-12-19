@@ -58,7 +58,7 @@ public sealed class ShellSearchScope : Button
                 {
                     Text = target.Label,
                     Tag = target,
-                    FontSize = 12,
+                    FontSize = (double)DesktopVisual.Resource(this, "MeowFilm.Font.Size.Compact"),
                     FontWeight = Microsoft.UI.Text.FontWeights.Normal,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Stretch,

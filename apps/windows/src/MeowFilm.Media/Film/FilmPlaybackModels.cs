@@ -1,6 +1,7 @@
 namespace MeowFilm.Media;
 
-public sealed record FilmSurfaceDescription(nint Window, int Width, int Height, float ScaleX, float ScaleY, bool Visible);
+public sealed record FilmSurfaceDescription(nint Window, int Width, int Height, float ScaleX, float ScaleY,
+    bool Visible, double DipWidth, double DipHeight);
 
 public interface IFilmVideoTarget
 {

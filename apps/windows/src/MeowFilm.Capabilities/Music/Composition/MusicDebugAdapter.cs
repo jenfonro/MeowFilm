@@ -740,6 +740,7 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
         }
         var device = capability.PlaybackDevice;
         string state = !playback.HasCurrent ? "stopped"
+            : playback.IsOpening ? "opening"
             : playback.IsBuffering ? "buffering"
             : playback.IsPlaying ? "playing"
             : capability.LastPlaybackError is not null && !device.HasMedia ? "error"
@@ -771,6 +772,10 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             modeText = playback.ModeText,
             canPlay = playback.CanPlay,
             canStep = playback.CanStep,
+            isPlaybackBusy = playback.IsPlaybackBusy,
+            isMatchingSource = playback.IsMatchingSource,
+            qualityButtonLabel = playback.QualityButtonLabel,
+            canOpenQualityMenu = playback.CanOpenQualityMenu,
             canTogglePlayback = playback.CanTogglePlayback,
             canSeek = playback.CanSeek,
             canFavoriteCurrent = playback.CanFavoriteCurrent,

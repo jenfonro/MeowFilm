@@ -114,9 +114,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
             ErrorSlot.Text = "";
             ErrorSlot.Visibility = Visibility.Collapsed;
             ErrorSlot.Margin = new Thickness(0);
-            SubmitRing.IsActive = true;
-            SubmitRing.Visibility = Visibility.Visible;
-            PrimaryButton.IsEnabled = false;
+            DesktopButton.SetIsBusy(PrimaryButton, true);
             SecondaryButton.IsEnabled = false;
             CloseButton.IsEnabled = false;
             try
@@ -134,8 +132,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
             finally
             {
                 busy = false;
-                SubmitRing.IsActive = false;
-                SubmitRing.Visibility = Visibility.Collapsed;
+                DesktopButton.SetIsBusy(PrimaryButton, false);
                 PrimaryButton.IsEnabled = request.IsPrimaryEnabled;
                 SecondaryButton.IsEnabled = true;
                 CloseButton.IsEnabled = true;

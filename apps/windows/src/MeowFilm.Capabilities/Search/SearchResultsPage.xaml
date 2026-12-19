@@ -38,7 +38,7 @@
            <art:ArtworkImage Address="{x:Bind CoverAddress, Mode=OneWay}" DisplayIdentity="{x:Bind Identity}"
                              ShowRetry="False" local:CardClip.Radius="8"/>
           </Grid>
-          <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource MeowFilm.Text}" FontSize="15" MinHeight="24" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource MeowFilm.Text}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" MinHeight="24" TextTrimming="CharacterEllipsis"/>
           <TextBlock Text="{x:Bind Author, Mode=OneWay}" Style="{StaticResource MeowFilm.MutedText}" FontSize="12" MinHeight="20" TextTrimming="CharacterEllipsis"/>
          </StackPanel>
         </Button>
@@ -53,6 +53,8 @@
      </StackPanel>
     </StackPanel></GridView.Footer>
    </local:FilmGridView>
+   <ProgressRing x:Name="NovelLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 IsActive="False" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="搜索中"/>
    <TextBlock x:Name="NovelState" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
   </Grid>
   <Grid x:Name="FilmBody" Grid.Row="1" Visibility="Collapsed">
@@ -65,6 +67,9 @@
      <TextBlock Text="加载中" Style="{StaticResource Capability.Muted}" HorizontalAlignment="Center" Margin="0,8,0,16" Visibility="{x:Bind Page.ShowFilmLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
     </StackPanel></GridView.Footer>
    </local:FilmGridView>
+   <ProgressRing x:Name="FilmLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 IsActive="{x:Bind Page.ShowFilmEmptyLoading, Mode=OneWay}" Visibility="{x:Bind Page.ShowFilmEmptyLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
+                 IsHitTestVisible="False" AutomationProperties.Name="搜索中"/>
    <TextBlock Text="{x:Bind Page.Status, Mode=OneWay}" Style="{StaticResource Capability.Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Page.ShowFilmState, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.LiveSetting="Polite"/>
   </Grid>
  </Grid>

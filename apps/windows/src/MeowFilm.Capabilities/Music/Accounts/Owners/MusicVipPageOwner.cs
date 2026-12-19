@@ -381,13 +381,8 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
         try { await pending.ConfigureAwait(false); } catch { }
     }
 
-    private static string Code(Exception error) => error switch
-    {
-        MusicAccountException value => value.Code,
-        MusicPlatformException value => value.Code,
-        MusicOperationException value => value.Code,
-        _ => "INVALID_RESPONSE"
-    };
+    private static string Code(Exception error) => MusicErrors.ErrorCode(error) ??
+        (error is JsonException ? "INVALID_RESPONSE" : "TRANSPORT_ERROR");
 
     private sealed class Operation(object identity, CancellationToken token) : IDisposable
     {

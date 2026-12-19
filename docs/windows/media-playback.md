@@ -22,6 +22,8 @@
 
 显示器高级颜色状态通过 Win32 `MonitorFromWindow` 与 DXGI `IDXGIOutput6::GetDesc1()`（`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`）实时查询：启用 HDR 的显示器使用 FP16 scRGB SwapChain；SDR 显示器使用 BGRA8，并由 `libmpv`／`libplacebo` 输出映射。`ResizeBuffers` 与重建 SwapChain 前先经 `ID3D11DeviceContext::ClearState`／`Flush` 清空延迟上下文，避免残留引用阻塞缓冲区调整。跨屏或系统 HDR 开关切换时，渲染线程重建 SwapChain 并同步更新 `mpv` 的 `target-colorspace-hint` 与 `target-trc`。实现不请求开启 Windows HDR。
 
+`FilmSurfaceDescription` 同时携带 DIP 尺寸与像素缓冲尺寸（`Math.Ceiling(dip * compositionScale)`）。渲染线程以 `IDXGISwapChain2::SetMatrixTransform`（`swapChain3` 第 34 槽）把缓冲像素映射回 DIP，在创建 SwapChain、`ResizeBuffers` 以及 DIP 尺寸或合成缩放变化时重设；任一尺寸为零（尚未可见的初始建链）时不调用矩阵变换，避免 `E_INVALIDARG`。因此任意窗口尺寸与 DPI 缩放下画面严格贴合播放器容器边界，不出现黑边。`SeekAsync` 完成后立即补读一次 `demuxer-cache-time` 同步缓冲进度，拖动后缓冲条即时刷新。
+
 SwapChain 绑定经 `swapChainGate` 串行并保持 COM 引用计数：首次提交和重建后的延迟绑定由持有引用的任务在绑定完成后释放，解绑只发生在已提交的句柄上；渲染失败经 `ClassifyRenderFailure` 将 `DXGI_ERROR_DEVICE_REMOVED`／`DXGI_ERROR_DEVICE_RESET` 归为设备丢失，其余归为渲染失败并记录调试日志。
 
 ## 控制与诊断

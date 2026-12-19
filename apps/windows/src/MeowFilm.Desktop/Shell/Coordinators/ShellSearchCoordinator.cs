@@ -43,6 +43,7 @@ internal sealed class ShellSearchCoordinator : IDisposable
     private readonly Grid searchInput;
     private readonly Border searchDivider;
     private readonly Border historySurface;
+    private readonly ScrollViewer historyScroll;
     private readonly FrameworkElement presentationSurface;
     private readonly IDesktopSearchHistory? history;
     private readonly Func<ShellPageSession?> getCurrentPage;
@@ -58,7 +59,8 @@ internal sealed class ShellSearchCoordinator : IDisposable
     private Brush? highlightBrush;
 
     public ShellSearchCoordinator(ShellWindow shell, TextBox searchBox, ShellSearchScope picker, Grid searchInput,
-        Border searchDivider, Border historySurface, FrameworkElement presentationSurface, IDesktopSearchHistory? history,
+        Border searchDivider, Border historySurface, ScrollViewer historyScroll, FrameworkElement presentationSurface,
+        IDesktopSearchHistory? history,
         Func<ShellPageSession?> getCurrentPage, Func<RequestPlan?> getActiveRequest)
     {
         this.shell = shell;
@@ -67,6 +69,7 @@ internal sealed class ShellSearchCoordinator : IDisposable
         this.searchInput = searchInput;
         this.searchDivider = searchDivider;
         this.historySurface = historySurface;
+        this.historyScroll = historyScroll;
         this.presentationSurface = presentationSurface;
         this.history = history;
         this.getCurrentPage = getCurrentPage;
@@ -309,8 +312,10 @@ internal sealed class ShellSearchCoordinator : IDisposable
     private void PositionHistory()
     {
         var origin = searchInput.TransformToVisual(presentationSurface).TransformPoint(new Point(0, 0));
+        double top = origin.Y + searchInput.ActualHeight + 4;
+        historyScroll.MaxHeight = Math.Max(80, Math.Min(264, presentationSurface.ActualHeight - top - 48));
         historySurface.Width = searchInput.ActualWidth;
-        historySurface.Margin = new Thickness(origin.X, origin.Y + searchInput.ActualHeight + 4, 0, 0);
+        historySurface.Margin = new Thickness(origin.X, top, 0, 0);
     }
 
     private void SyncSurfaceBrush()

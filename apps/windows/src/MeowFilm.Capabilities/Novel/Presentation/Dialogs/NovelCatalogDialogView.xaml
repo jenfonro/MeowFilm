@@ -3,9 +3,9 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
+ MinWidth="440" MaxWidth="540" MaxHeight="660"
  AutomationProperties.Name="选择章节">
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20"
-         Width="540" MaxHeight="660" TabFocusNavigation="Cycle">
+ <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20" TabFocusNavigation="Cycle">
   <Grid RowSpacing="12">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
@@ -16,8 +16,8 @@
    <Grid>
     <TextBlock Text="选择章节" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="18"
                Margin="0" VerticalAlignment="Center"/>
-    <Button Content="&#xE711;" Style="{StaticResource MeowFilm.IconButton}"
-            Width="32" Height="32" HorizontalAlignment="Right"
+    <Button Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}"
+            HorizontalAlignment="Right"
             AutomationProperties.Name="关闭"
             Click="Cancel_Click"/>
    </Grid>
@@ -33,7 +33,7 @@
     <Button Content="当前章" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,8,4" Padding="12,6"
             MinHeight="32" AutomationProperties.Name="当前章" Click="ScrollCurrent_Click"/>
    </desktop:WrapPanel>
-   <ListView x:Name="ChapterList" Grid.Row="2" MinHeight="220" MaxHeight="440"
+   <ListView x:Name="ChapterList" Grid.Row="2" MinHeight="120"
              SelectionMode="Single" HorizontalContentAlignment="Stretch"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -56,7 +56,7 @@
                   Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
        <Border Grid.Column="1" Visibility="{x:Bind PaidBadgeVisibility}" CornerRadius="6" Padding="6,2"
                Background="{ThemeResource MeowFilm.Brush.AccentSoft}" VerticalAlignment="Center">
-        <TextBlock Text="付费" Style="{StaticResource MeowFilm.AccentText}" FontSize="11" Margin="0"/>
+        <TextBlock Text="付费" Style="{StaticResource MeowFilm.AccentText}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0"/>
        </Border>
       </Grid>
      </DataTemplate>

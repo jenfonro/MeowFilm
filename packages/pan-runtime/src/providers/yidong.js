@@ -214,11 +214,17 @@ function parsePlayId(id) {
 }
 
 async function currentAuthorization(ctx) {
-  let credentials = ctx.credentials;
+  const credentials = ctx.credentials;
   authorizationParts(credentials.authorization);
   const refreshedAt = credentials.refreshedAt, now = ctx.now();
   if (!Number.isFinite(refreshedAt) || refreshedAt <= 0 || refreshedAt > now || now - refreshedAt >= refreshPeriod) {
-    credentials = await ctx.refresh();
+    try {
+      const refreshed = await ctx.refresh();
+      return authorizationParts(refreshed.authorization);
+    } catch (error) {
+      if (['AUTH_FAILED', 'AUTH_REQUIRED', 'CHALLENGE_REQUIRED', 'NOT_CONFIGURED', 'STALE_ACCOUNT', 'CANCELLED', 'CLOSED'].includes(error?.code)) throw error;
+      return authorizationParts(ctx.credentials.authorization);
+    }
   }
   return authorizationParts(credentials.authorization);
 }
@@ -290,8 +296,13 @@ function unescapeXML(value) {
 function refreshToken(body) {
   const xml = decodeUTF8(body).trim();
   const code = /<return\s*>([\s\S]*?)<\/return>/.exec(xml)?.[1]?.trim() ?? '';
+  const desc = unescapeXML(/<desc\s*>([\s\S]*?)<\/desc>/.exec(xml)?.[1]?.trim() ?? '').trim();
   requireValue(/^-?\d+$/.test(code), 'UPSTREAM_FORMAT');
-  requireValue(code === '0', code === '1' ? 'AUTH_FAILED' : 'UPSTREAM_ERROR');
+  if (code !== '0') {
+    const authFailure = code === '1' ||
+      /登录|认证|授权|鉴权|token|authorization|unauthoriz|expired|失效|过期|无效/i.test(desc);
+    throw new PanError(authFailure ? 'AUTH_FAILED' : 'UPSTREAM_ERROR');
+  }
   const rawToken = /<token\s*>([\s\S]*?)<\/token>/.exec(xml)?.[1]?.trim() ?? '';
   const token = unescapeXML(rawToken).trim();
   requireValue(token, 'UPSTREAM_FORMAT');

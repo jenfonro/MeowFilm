@@ -8,6 +8,9 @@ namespace MeowFilm.Core.Media;
 
 public sealed record NativeHttpStreamMetadata(long? TotalLength, bool AcceptRangesBytes);
 
+/// <summary>One bounded leading slice of a progressive media resource.</summary>
+public readonly record struct NativeHttpRangeSlice(byte[] Bytes, long? TotalLength, Uri FinalUri, string? ContentType);
+
 public sealed class NativeHttpRangeStream : IAsyncDisposable
 {
     private readonly HttpResponseMessage response;
@@ -38,6 +41,163 @@ public sealed class NativeHttpRangeStream : IAsyncDisposable
 /// <summary>Bounded complete progressive transfer using controlled HTTP transport.</summary>
 public static class NativeHttpMediaTransfer
 {
+    private const int RangeProbeRedirectLimit = 10;
+    private const int RangeProbeChunkBytes = 16 * 1024;
+
+    public static async Task<NativeHttpRangeSlice> ReadRangeSliceAsync(Uri uri,
+        IEnumerable<KeyValuePair<string, string>>? headers, long startOffset, int maxBytes,
+        TimeSpan timeout, CancellationToken token)
+    {
+        if (startOffset < 0 || maxBytes <= 0 || timeout <= TimeSpan.Zero)
+            throw new PlaybackException(PlaybackError.InvalidRequest);
+        token.ThrowIfCancellationRequested();
+        var normalizedHeaders = NativeHttpMediaPolicy.ValidateRequest(uri, headers, allowAdaptive: false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            return await ReadRangeSliceCoreAsync(uri, normalizedHeaders, startOffset, maxBytes, deadline.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new PlaybackException(NativeHttpMediaPolicy.Classify(error));
+        }
+    }
+
+    private static async Task<NativeHttpRangeSlice> ReadRangeSliceCoreAsync(Uri initialUri,
+        Dictionary<string, string> headers, long startOffset, int maxBytes, CancellationToken token)
+    {
+        var client = NativeHttpMediaOptions.ProbeClient;
+        var (response, finalUri) = await SendRangeRequestAsync(client, initialUri, headers, startOffset, maxBytes,
+            includeRange: true, token).ConfigureAwait(false);
+        try
+        {
+            int status = (int)response.StatusCode;
+            if (status == 416 && startOffset == 0)
+            {
+                response.Dispose();
+                (response, finalUri) = await SendRangeRequestAsync(client, initialUri, headers, 0, maxBytes,
+                    includeRange: false, token).ConfigureAwait(false);
+                status = (int)response.StatusCode;
+            }
+            if (status is not (200 or 206))
+                throw new PlaybackException(StatusError(status));
+            if (status == 200 && startOffset > 0)
+                throw new PlaybackException(PlaybackError.HttpRangeRejected);
+            if (response.Content.Headers.ContentEncoding.Any(value =>
+                !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
+                throw new PlaybackException(PlaybackError.HttpEncodingUnsupported);
+            if (response.Content.Headers.ContentType?.MediaType?.StartsWith("multipart/",
+                StringComparison.OrdinalIgnoreCase) == true)
+                throw new PlaybackException(PlaybackError.HttpInvalidRange);
+            string mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+            if (mediaType.Contains("mpegurl", StringComparison.Ordinal) ||
+                mediaType.Contains("dash", StringComparison.Ordinal) ||
+                mediaType.Contains("vnd.ms-sstr", StringComparison.Ordinal))
+                throw new PlaybackException(PlaybackError.UnsupportedAdaptive);
+
+            long? totalLength;
+            if (status == 206)
+            {
+                var range = response.Content.Headers.ContentRange;
+                if (range is not { HasRange: true, Unit: var unit, From: { } from, To: { } to } ||
+                    !string.Equals(unit, "bytes", StringComparison.OrdinalIgnoreCase) ||
+                    from != startOffset || to < from)
+                    throw new PlaybackException(PlaybackError.HttpInvalidRange);
+                if (response.Content.Headers.ContentLength is { } declared && declared != to - from + 1)
+                    throw new PlaybackException(PlaybackError.HttpInvalidRange);
+                totalLength = range.HasLength && range.Length is { } size && size > to ? size : null;
+            }
+            else
+            {
+                if (response.Content.Headers.ContentRange is not null)
+                    throw new PlaybackException(PlaybackError.HttpInvalidRange);
+                totalLength = response.Content.Headers.ContentLength;
+            }
+
+            byte[] bytes = await ReadBoundedAsync(response, maxBytes, token).ConfigureAwait(false);
+            if (startOffset == 0) RequireProgressiveFormat(bytes);
+            return new NativeHttpRangeSlice(bytes, totalLength, finalUri,
+                response.Content.Headers.ContentType?.MediaType);
+        }
+        finally
+        {
+            response.Dispose();
+        }
+    }
+
+    private static async Task<(HttpResponseMessage Response, Uri FinalUri)> SendRangeRequestAsync(HttpClient client,
+        Uri initialUri, Dictionary<string, string> headers, long startOffset, int maxBytes, bool includeRange,
+        CancellationToken token)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var currentUri = initialUri;
+        for (int hop = 0; ; hop++)
+        {
+            token.ThrowIfCancellationRequested();
+            NativeHttpMediaOptions.ValidateSyntax(currentUri);
+            NativeHttpMediaPolicy.RejectAdaptivePath(currentUri);
+            if (!visited.Add(currentUri.AbsoluteUri))
+                throw new PlaybackException(PlaybackError.HttpRedirectFailed);
+            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri)
+            {
+                Version = HttpVersion.Version11,
+                VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+            };
+            foreach (var (name, value) in headers)
+                request.Headers.TryAddWithoutValidation(name, value);
+            NativeHttpMediaOptions.ApplyUserInfo(request);
+            request.Headers.AcceptEncoding.ParseAdd("identity");
+            if (includeRange)
+                request.Headers.Range = new RangeHeaderValue(startOffset, startOffset + maxBytes - 1);
+            var candidate = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+                .ConfigureAwait(false);
+            int status = (int)candidate.StatusCode;
+            if (status is 301 or 302 or 303 or 307 or 308)
+            {
+                if (hop >= RangeProbeRedirectLimit || candidate.Headers.Location is not { } location)
+                {
+                    candidate.Dispose();
+                    throw new PlaybackException(PlaybackError.HttpRedirectFailed);
+                }
+                var next = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+                NativeHttpMediaOptions.ValidateSyntax(next);
+                currentUri = next;
+                candidate.Dispose();
+                continue;
+            }
+            return (candidate, currentUri);
+        }
+    }
+
+    private static async Task<byte[]> ReadBoundedAsync(HttpResponseMessage response, int maxBytes, CancellationToken token)
+    {
+        await using var body = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        var chunk = new byte[Math.Min(maxBytes, RangeProbeChunkBytes)];
+        using var collected = new MemoryStream(Math.Min(maxBytes, 64 * 1024));
+        while (collected.Length < maxBytes)
+        {
+            int want = (int)Math.Min(chunk.Length, maxBytes - collected.Length);
+            int read = await body.ReadAsync(chunk.AsMemory(0, want), token).ConfigureAwait(false);
+            if (read == 0) break;
+            collected.Write(chunk, 0, read);
+        }
+        return collected.ToArray();
+    }
+
+    private static string StatusError(int status) => status switch
+    {
+        401 or 403 => PlaybackError.HttpUnauthorized,
+        404 => PlaybackError.HttpNotFound,
+        410 => PlaybackError.HttpExpired,
+        416 => PlaybackError.HttpRangeRejected,
+        429 => PlaybackError.HttpThrottled,
+        >= 500 => PlaybackError.HttpServerFailed,
+        _ => PlaybackError.HttpStatusFailed
+    };
+
     public static async Task<long> CopyCompleteAsync(Uri uri, IEnumerable<KeyValuePair<string, string>>? headers,
         Stream destination, long maximumBytes, NativeHttpMediaOptions? options = null,
         CancellationToken token = default, Action<long>? progress = null, Action<NativeHttpStreamMetadata>? opened = null)
@@ -212,18 +372,7 @@ public static class NativeHttpMediaTransfer
                     .ConfigureAwait(false);
                 int status = (int)response.StatusCode;
                 if (status is not (200 or 206))
-                {
-                    throw new PlaybackException(status switch
-                    {
-                        401 or 403 => PlaybackError.HttpUnauthorized,
-                        404 => PlaybackError.HttpNotFound,
-                        410 => PlaybackError.HttpExpired,
-                        416 => PlaybackError.HttpRangeRejected,
-                        429 => PlaybackError.HttpThrottled,
-                        >= 500 => PlaybackError.HttpServerFailed,
-                        _ => PlaybackError.HttpStatusFailed
-                    });
-                }
+                    throw new PlaybackException(StatusError(status));
                 if (response.Content.Headers.ContentEncoding.Any(value =>
                     !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
                 {
