@@ -56,7 +56,7 @@
     <ItemsStackPanel Orientation="Horizontal"/>
    </ItemsPanelTemplate>
    <ItemsPanelTemplate x:Key="ThreeRowPanel">
-    <ItemsWrapGrid Orientation="Vertical" MaximumRowsOrColumns="3" ItemHeight="84"/>
+    <ItemsWrapGrid Orientation="Vertical" MaximumRowsOrColumns="3" ItemHeight="70"/>
    </ItemsPanelTemplate>
   </ResourceDictionary>
  </UserControl.Resources>

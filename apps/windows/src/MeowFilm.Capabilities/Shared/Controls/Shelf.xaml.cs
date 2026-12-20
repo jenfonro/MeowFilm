@@ -275,7 +275,7 @@ public partial class Shelf : UserControl
         if (ItemsHost is null || RowsPerColumn != 3) return;
         int count = ItemsSource is ICollection collection ? collection.Count : ItemsSource?.Cast<object?>().Count() ?? 0;
         int rows = Math.Min(3, count);
-        ItemsHost.Height = rows == 0 ? 0 : rows * 84 + 16;
+        ItemsHost.Height = rows == 0 ? 0 : rows * 70 + 16;
     }
 
     internal (double Target, double Gap) LayoutMetrics() => IsBanner ? (260, 20) : (MinimumCardWidth, Math.Max(0, CardGap));
@@ -344,7 +344,7 @@ public partial class Shelf : UserControl
         item.Width = Math.Max(1, CardWidth); item.Padding = new Thickness(0, 0, LayoutMetrics().Gap, 0);
         if (RowsPerColumn == 3)
         {
-            item.Height = 84;
+            item.Height = 70;
             if (ItemsHost.ItemsPanelRoot is ItemsWrapGrid grid) grid.ItemWidth = CardWidth;
         }
     }
