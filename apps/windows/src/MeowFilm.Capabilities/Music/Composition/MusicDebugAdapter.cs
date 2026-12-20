@@ -389,7 +389,7 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             return Task.FromResult<object?>(new DebugContent(Target: "music.queue",
                 Kind: "list",
                 Rows: rows,
-                HasMore: queue.CanLoadMoreQueueSurface,
+                HasMore: false,
                 Detail: new
                 {
                     totalText = queue.QueueSurfaceCountText,
@@ -470,14 +470,7 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 }
 
                 case "list.load_more":
-                {
-                    if (queue.CanLoadMoreQueueSurface)
-                    {
-                        await queue.LoadMoreQueueSurfaceAsync();
-                        return new { loadedMore = true, target, queueCount = queue.QueueSurfaceRows.Count };
-                    }
                     return new { loadedMore = false, target, reason = "NO_MORE_ITEMS" };
-                }
 
                 case "button.invoke":
                     return await HandleQueueButtonInvokeAsync(parameters);
@@ -607,11 +600,6 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 await queue.FavoriteQueueSurfaceAsync();
                 return new { command, queueCount = queue.QueueSurfaceRows.Count };
             case "load_more":
-                if (queue.CanLoadMoreQueueSurface)
-                {
-                    await queue.LoadMoreQueueSurfaceAsync();
-                    return new { command, loadedMore = true, queueCount = queue.QueueSurfaceRows.Count };
-                }
                 return new { command, loadedMore = false, queueCount = queue.QueueSurfaceRows.Count };
             case "recommendation.choose":
             {

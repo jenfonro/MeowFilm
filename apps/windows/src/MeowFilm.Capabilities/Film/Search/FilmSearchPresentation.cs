@@ -121,7 +121,7 @@ internal sealed class FilmSearchPreparedSnapshot
     internal int Round { get; }
     internal int SitesCompleted { get; }
     internal int SitesTotal { get; }
-    internal string MetadataError { get; }
+    internal string MetadataError { get; } = "";
     internal bool Loading { get; }
     internal bool HasMore { get; }
     internal bool NoSources { get; }

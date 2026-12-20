@@ -44,7 +44,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private ResolvedMusic? media;
     private MusicQueueStateRecord? state;
     private bool closed, favorite, loadingSources, sourceChoicesOpen, sourcesExhausted;
-    private bool switchingQuality, lastOpenFailed;
+    private bool switchingQuality;
     private bool mediaFromCache;
     private PlaybackCache.MusicAudioFileCache.PreparedFile? observedPrepared;
     private int cacheProgressQueued;
@@ -254,7 +254,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             {
                 attemptEntry = next.CurrentId;
                 attempt.EntryId = attemptEntry;
-                state = next; lastOpenFailed = false; Publish();
+                state = next; Publish();
                 Exception? restricted = null;
                 try
                 {
@@ -273,7 +273,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         catch (Exception) when (IsPlayQueueReplaced(attempt, next)) { }
         catch (Exception)
         {
-            lastOpenFailed = true; Publish();
+            Publish();
             throw;
         }
         finally
@@ -702,7 +702,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public async Task SwitchQualityAsync(string quality)
     {
         if (current is not { } selected) return;
-        switchingQuality = true; lastOpenFailed = false; Publish();
+        switchingQuality = true; Publish();
         try { await SwitchQualityCoreAsync(selected, quality); }
         finally { switchingQuality = false; Publish(); }
     }
