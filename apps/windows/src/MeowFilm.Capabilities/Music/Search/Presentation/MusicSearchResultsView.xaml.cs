@@ -41,8 +41,8 @@ public partial class MusicSearchResultsView : UserControl
         overview.SetContext(context); overview.Observe(search.OverviewSections); OverviewItems.ItemsSource = overview.Items;
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);
         PlaylistsList.BeforeMeasureWidth = ApplyPlaylistCardMetrics;
-        ArtworkItemsScope.SetItemKeySelector(PlaylistsList, item => ((MusicCatalogCard)item).Key);
-        ArtworkItemsScope.SetItemResourcesSelector(PlaylistsList, item => { var card = (MusicCatalogCard)item; return [new ArtworkItemResource("cover", card.Cover, card.Id)]; });
+        ArtworkItemsScope.SetItemKeySelector(PlaylistsList, item => ((MusicCatalogCardView)item).Card!.Key);
+        ArtworkItemsScope.SetItemResourcesSelector(PlaylistsList, item => MusicCatalogCardView.ArtworkResources(((MusicCatalogCardView)item).Card!));
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
         SongsList.ContainerContentChanging += (_, args) =>
