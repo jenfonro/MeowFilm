@@ -14,8 +14,15 @@ public sealed class MeasuredGridView : GridView
     }
     protected override Size MeasureOverride(Size availableSize)
     {
-        if (double.IsFinite(availableSize.Width) && availableSize.Width > 0)
+        bool valid = double.IsFinite(availableSize.Width) && availableSize.Width > 0;
+        bool hadPanel = ItemsPanelRoot is not null;
+        if (valid && hadPanel) BeforeMeasureWidth?.Invoke(availableSize.Width);
+        var measured = base.MeasureOverride(availableSize);
+        if (valid && !hadPanel && ItemsPanelRoot is not null)
+        {
             BeforeMeasureWidth?.Invoke(availableSize.Width);
-        return base.MeasureOverride(availableSize);
+            measured = base.MeasureOverride(availableSize);
+        }
+        return measured;
     }
 }

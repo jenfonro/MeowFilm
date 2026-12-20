@@ -199,7 +199,10 @@ public partial class FilmPlaybackView : UserControl
     {
         bool hasImage = BackdropImage.HasImage;
         MetadataScrim.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
+        MetadataContent.RequestedTheme = hasImage ? ElementTheme.Dark : ElementTheme.Default;
         MetadataContent.VerticalAlignment = hasImage ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+        if (hasImage) FavoriteButton.Foreground = metadataTitle;
+        else FavoriteButton.ClearValue(Control.ForegroundProperty);
         var text = hasImage ? metadataTitle : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Text");
         var muted = hasImage ? metadataMuted : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Muted");
         FilmTitle.Foreground = text;

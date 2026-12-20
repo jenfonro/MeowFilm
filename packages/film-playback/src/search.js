@@ -322,7 +322,12 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       await session.projectWork;
       session.metadataState = 'completed';
     } catch (error) {
-      if (active(session, runToken)) session.metadataState = 'failed';
+      if (active(session, runToken)) {
+        session.metadataState = 'failed';
+        session.metadataError = codeOf(error);
+        debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
+          data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
+      }
       throw error;
     } finally {
       if (active(session, runToken)) publish(session);
