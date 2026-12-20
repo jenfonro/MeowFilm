@@ -169,7 +169,7 @@ internal sealed class AudioOutputSession : IAsyncDisposable
     private void ProduceLoop()
     {
         var scratch = new float[4096];
-        int prebufferFrames = _decoder.SampleRate / 10;
+        int prebufferFrames = _decoder.SampleRate / 5;
         long totalWrittenFrames = 0;
         bool readySignaled = false;
         try

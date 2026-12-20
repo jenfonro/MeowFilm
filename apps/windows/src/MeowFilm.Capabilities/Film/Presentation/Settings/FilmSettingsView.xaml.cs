@@ -899,16 +899,22 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private void VideoRow_Loaded(object sender, RoutedEventArgs e) { if (sender is Grid grid) { grid.Unloaded -= VideoRow_Unloaded; grid.Unloaded += VideoRow_Unloaded; videoRowGrids.Add(grid); SyncRow(grid, VideosList, VideoColumns); } }
     private void CatRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) catRowGrids.Remove(grid); }
     private void VideoRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) videoRowGrids.Remove(grid); }
+    private bool? catsWide, videosWide;
     private void SourceList_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         var list = (ManagementList)sender;
         var definitions = list == CatsList ? CatColumns : VideoColumns;
         var grids = list == CatsList ? catRowGrids : videoRowGrids;
         bool wide = e.NewSize.Width >= 720;
-        list.SetColumns(wide ? definitions : definitions.Select(column => column with
+        ref bool? previousWide = ref (list == CatsList ? ref catsWide : ref videosWide);
+        if (previousWide != wide)
         {
-            Width = new GridLength(1, GridUnitType.Star), MinWidth = 0
-        }).ToArray());
+            previousWide = wide;
+            list.SetColumns(wide ? definitions : definitions.Select(column => column with
+            {
+                Width = new GridLength(1, GridUnitType.Star), MinWidth = 0
+            }).ToArray());
+        }
         foreach (var grid in grids.ToArray()) SyncRow(grid, list, definitions);
     }
     private static void SyncRow(Grid grid, ManagementList list, ManagementColumn[] definitions)

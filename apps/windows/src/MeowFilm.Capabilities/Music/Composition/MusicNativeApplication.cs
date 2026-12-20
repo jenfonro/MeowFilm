@@ -68,7 +68,8 @@ public sealed class MusicNativeApplication : IAsyncDisposable
     }
     public async Task InitializeAsync(CancellationToken token = default)
     {
-        await Feedback.InitializeAsync(token);
+        try { await Feedback.InitializeAsync(token); }
+        catch (Exception error) { System.Diagnostics.Trace.TraceError("Music feedback outbox initialization failed: {0}", error); }
         await SongMatcher.InitializeAsync(token);
         await LibrarySync.StartAsync(token);
     }

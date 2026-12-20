@@ -39,7 +39,7 @@ public partial class FilmCard : UserControl
     {
         double Round(double value) => useLayoutRounding && scale > 0 ? Math.Floor(value * scale + 0.5) / scale : value;
         double width = Math.Max(0, Round(cardWidth));
-        double height = Round(width * 1.5) + Round(9) + Round(21);
+        double height = Round(width * 1.5) + Round(9) + Round(22);
         if (includeSubtitle) height += Round(3) + Round(21);
         return height;
     }
@@ -56,8 +56,6 @@ public partial class FilmCard : UserControl
             observed = null;
             boundContext = null;
         };
-        PosterFrame.SizeChanged += (_, args) => TextBadge.MaxWidth = args.NewSize.Width * .7;
-        SizeChanged += (_, args) => SiteLabel.MaxWidth = args.NewSize.Width;
     }
 
     private void Observe()

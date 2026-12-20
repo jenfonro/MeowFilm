@@ -75,6 +75,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       sequence: session.sequence,
       siteState: session.siteState,
       metadataState: session.metadataState,
+      sitesCompleted: session.cursors.filter(c => !c.recovery && (c.ended || c.failed || (c.confirmedPage >= 1 && c.page > c.confirmedPage))).length,
+      sitesTotal: session.cursors.length,
+      metadataError: session.metadataError ?? null,
       loading: session.loading,
       hasMore: !session.loading && !session.stopped && !session.invalidated &&
         session.firstRoundSettled && canLoadMore(session),
@@ -174,6 +177,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
               cursor.recovery = false;
               debug?.emit({ level: 'debug', cat: 'search', sub: 'film.search', event: 'search.page.error',
                 data: { sessionId: session.id, sourceKey: cursor.source.key, page: cursor.page, code: codeOf(error) } });
+              publish(session);
               return;
             }
             admitted(session, runToken);
@@ -241,6 +245,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       return;
     }
     session.metadataState = 'loading';
+    session.metadataError = null;
     try {
       if (!session.metadataSearchCompleted) {
         if (session.metadataSearch === null) {
@@ -251,6 +256,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
             if (error.code === 'STALE_METADATA') { invalidateSession(session); throw error; }
             session.metadataState = ['CAPABILITY_UNAVAILABLE', 'NOT_CONFIGURED'].includes(error.code)
               ? 'unavailable' : 'failed';
+            session.metadataError = codeOf(error);
+            debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
+              data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
             return;
           }
           session.metadataQuery = session.query;
@@ -267,6 +275,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
               if (error.code === 'STALE_METADATA') { invalidateSession(session); throw error; }
               session.metadataState = ['CAPABILITY_UNAVAILABLE', 'NOT_CONFIGURED'].includes(error.code)
                 ? 'unavailable' : 'failed';
+              session.metadataError = codeOf(error);
+              debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
+                data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
               return;
             }
             if (next.results.length) {
@@ -326,6 +337,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const runToken = {};
     session.activeRun = runToken;
     if (mode !== 'resume' || session.round === 0) session.round++;
+    if (mode !== 'resume') for (const cursor of session.cursors) if (!cursor.ended) cursor.recovery = true;
     publish(session);
     session.work = track((async () => {
       try {
@@ -343,7 +355,6 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         } catch (error) {
           if (active(session, runToken)) {
             if (session.siteState === 'completed') session.siteState = 'failed';
-            if (session.metadataState === 'completed') session.metadataState = 'failed';
           }
           throw error;
         }

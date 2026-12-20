@@ -99,7 +99,7 @@
            </StackPanel>
            <Border Grid.Column="2" Width="20" Height="20" CornerRadius="10" Background="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"
             Visibility="{x:Bind Current, Converter={StaticResource MeowFilm.Visible}}">
-            <TextBlock Text="&#xE73E;" FontFamily="{StaticResource MeowFilm.Font.Icons}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <desktop:DesktopIcon Kind="Check" Size="12" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
            </Border>
           </Grid>
          </Grid>

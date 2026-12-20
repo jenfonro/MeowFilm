@@ -16,10 +16,10 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 | operation | 输入与结果 |
 | --- | --- |
-| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot；同关键词热会话在无新入参覆写时直接复用其快照 |
+| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot，并返回本次打开的 `attachmentId`；同关键词热会话在无新入参覆写时直接复用其快照 |
 | `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more`、`stop`、`preview`、`shortvideo` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
-| `session.release` | `{sessionId,keepMedia?}` → `{released:true}` 或 `{retained:true}` |
+| `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
 | `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → snapshot |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
@@ -70,7 +70,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 
 | snapshot 字段 | 所有权与含义 |
 | --- | --- |
-| `sessionId/sequence/rulesRevision` | 业务会话身份、快照顺序与规则执行身份 |
+| `sessionId/sequence/rulesRevision` | 业务会话身份、快照顺序与规则执行身份；仅 `session.open` 响应另带 `attachmentId`，SSE snapshot 不含该字段 |
 | `targetId/keyword/stage/error/errorStage/reportError/noSources` | 作品归属、业务阶段、播放错误及其反馈阶段、观看上报错误与来源可用性 |
 | `entryResolution/initializationError/metadataError` | 入口解析状态、业务初始化错误与元数据读取错误 |
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |

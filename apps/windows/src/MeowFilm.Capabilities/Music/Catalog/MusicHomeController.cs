@@ -152,8 +152,8 @@ public sealed class MusicHomeController : MusicContentController
     });
     public void SelectSectionTab(MusicCatalogTab tab)
     { foreach (var section in HomeSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }
-    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.OpenAsync(actions, card)));
-    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlayAsync(catalog, actions, card)));
+    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.PlaySongFromSectionsAsync(catalog, actions, HomeSections, card, true)));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlaySongFromSectionsAsync(catalog, actions, HomeSections, card, false)));
     public override async ValueTask DisposeAsync()
     { preferences.CatalogSourceChanged -= SourceChanged; preferences.AppearanceChanged -= AppearanceChanged; accounts.SessionChanged -= SessionChanged; await base.DisposeAsync(); }
 }

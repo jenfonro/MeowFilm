@@ -18,8 +18,8 @@ public sealed class CardPlayGlyph : Grid
     public bool IsPlaying { get => (bool)GetValue(IsPlayingProperty); set => SetValue(IsPlayingProperty, value); }
     public Brush? Foreground { get => (Brush?)GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
 
-    private readonly Microsoft.UI.Xaml.Shapes.Path playIcon = new() { Data = DesktopVisual.Geometry("M 4,3 L 22,14 L 4,25 Z") };
-    private readonly Microsoft.UI.Xaml.Shapes.Path pauseIcon = new() { Data = DesktopVisual.Geometry("M 5,4 H 9.5 V 24 H 5 Z M 14.5,4 H 19 V 24 H 14.5 Z"), Visibility = Visibility.Collapsed };
+    private readonly DesktopIcon playIcon = new() { Kind = DesktopIconKind.Play, Size = 24, Foreground = DesktopVisual.WhiteBrush };
+    private readonly DesktopIcon pauseIcon = new() { Kind = DesktopIconKind.Pause, Size = 24, Foreground = DesktopVisual.WhiteBrush, Visibility = Visibility.Collapsed };
     private ProgressRing? busyRing;
 
     public CardPlayGlyph()
@@ -33,8 +33,8 @@ public sealed class CardPlayGlyph : Grid
 
     private void SetForeground(Brush? brush)
     {
-        playIcon.Fill = brush;
-        pauseIcon.Fill = brush;
+        playIcon.Foreground = brush ?? DesktopVisual.WhiteBrush;
+        pauseIcon.Foreground = brush ?? DesktopVisual.WhiteBrush;
         if (busyRing is not null) busyRing.Foreground = brush;
     }
 

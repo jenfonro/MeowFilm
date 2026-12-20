@@ -13,6 +13,8 @@ public sealed class MusicQueueRowView : Grid
     private MusicQueueSurfaceRow? observed;
     private Button? playButton, removeButton;
     private Border? playMark;
+    private DesktopIcon? hoverPlay;
+    private MusicEqualizerBars? playingBars;
     private TextBlock? titleText, artistText, durationText;
     private bool partsResolved, pointerOver, focusWithin;
     private IDisposable? themeObserver;
@@ -51,7 +53,7 @@ public sealed class MusicQueueRowView : Grid
 
     private void RowChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(MusicQueueSurfaceRow.IsCurrent)) Refresh();
+        if (args.PropertyName is nameof(MusicQueueSurfaceRow.IsCurrent) or nameof(MusicQueueSurfaceRow.IsPlaying)) Refresh();
     }
 
     internal void Refresh()
@@ -61,6 +63,8 @@ public sealed class MusicQueueRowView : Grid
             playButton = FindName("QueuePlayButton") as Button;
             removeButton = FindName("QueueRemoveButton") as Button;
             playMark = FindName("QueuePlayMark") as Border;
+            hoverPlay = FindName("QueueHoverPlay") as DesktopIcon;
+            playingBars = FindName("QueuePlayingBars") as MusicEqualizerBars;
             titleText = FindName("QueueTitle") as TextBlock;
             artistText = FindName("QueueArtist") as TextBlock;
             durationText = FindName("QueueDuration") as TextBlock;
@@ -92,6 +96,12 @@ public sealed class MusicQueueRowView : Grid
             removeButton.IsHitTestVisible = highlighted;
         }
         if (playMark is not null)
-            playMark.Opacity = highlighted || contrast && current ? 1 : 0;
+            playMark.Opacity = current || highlighted ? 1 : 0;
+        if (hoverPlay is not null) hoverPlay.Visibility = !current && highlighted ? Visibility.Visible : Visibility.Collapsed;
+        if (playingBars is not null)
+        {
+            playingBars.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
+            playingBars.IsPlaying = row?.IsPlaying == true;
+        }
     }
 }

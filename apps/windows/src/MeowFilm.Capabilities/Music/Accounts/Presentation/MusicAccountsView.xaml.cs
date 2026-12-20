@@ -4,8 +4,26 @@ using System.ComponentModel;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
 
 namespace MeowFilm.Capabilities;
+
+public sealed class AccountTableMeasurePanel : Panel
+{
+    public double ViewportWidth { get; set; }
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        var width = double.IsInfinity(availableSize.Width) ? Math.Max(640, ViewportWidth) : Math.Max(640, availableSize.Width);
+        var desired = new Size(width, availableSize.Height);
+        foreach (var child in Children) child.Measure(desired);
+        return new Size(width, Children.Count == 0 ? 0 : Children.Max(c => c.DesiredSize.Height));
+    }
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        foreach (var child in Children) child.Arrange(new Rect(0, 0, finalSize.Width, finalSize.Height));
+        return finalSize;
+    }
+}
 
 public sealed partial class MusicAccountsView : UserControl
 {
@@ -14,6 +32,7 @@ public sealed partial class MusicAccountsView : UserControl
     private readonly MusicAccountTableRow[] publicCatalogs = [new("kw", "酷我音乐"), new("mg", "咪咕音乐")];
     private readonly HashSet<Grid> mountedRows = [];
     private bool isCompact;
+    private double viewportWidth;
     public MusicAccountsView()
     {
         InitializeComponent();
@@ -47,7 +66,7 @@ public sealed partial class MusicAccountsView : UserControl
     }
     private void AccountTableScroll_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        AccountTable.Width = Math.Max(640, e.NewSize.Width);
+        if (Math.Abs(viewportWidth - e.NewSize.Width) >= 0.5) { viewportWidth = e.NewSize.Width; AccountTable.ViewportWidth = viewportWidth; AccountTable.InvalidateMeasure(); }
         bool compact = e.NewSize.Width < 850;
         if (isCompact == compact) return;
         isCompact = compact; UpdateColumns(AccountTableHeader);

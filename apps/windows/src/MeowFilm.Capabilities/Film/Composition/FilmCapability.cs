@@ -274,7 +274,8 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         if (route == PlaybackRoute)
         {
             if (filmPlayback.Playback is not null && (!filmPlayback.HasSession || !filmPlayback.IsCurrentPage(filmPlayback.Playback)))
-                await filmPlayback.OpenPageSessionAsync(filmPlayback.Playback, cancellationToken, restoreOnly);
+                try { await filmPlayback.OpenPageSessionAsync(filmPlayback.Playback, cancellationToken, restoreOnly); }
+                catch when (filmPlayback.Playback.ConnectionFailed) { }
             else await filmPlayback.ResumePresentationAsync();
             Catalog.Suspend();
             return;
@@ -299,7 +300,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         {
             string identity = location[(PlaybackRoute.Length + 1)..];
             filmPlayback.RestorePage(identity);
-            await NavigateCoreAsync(PlaybackRoute, token, restoreOnly: true);
+            await NavigateCoreAsync(PlaybackRoute, token, restoreOnly: false);
             return;
         }
         await NavigateAsync(location, token);

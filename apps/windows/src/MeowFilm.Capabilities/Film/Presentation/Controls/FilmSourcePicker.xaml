@@ -11,11 +11,12 @@
     <ColumnDefinition Width="Auto" />
    </Grid.ColumnDefinitions>
    <TextBlock Text="{x:Bind TriggerLabel, Mode=OneWay}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-   <FontIcon Grid.Column="1" Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center" />
+   <desktop:DesktopIcon Grid.Column="1" Kind="ChevronDown" Size="12" VerticalAlignment="Center" />
   </Grid>
   <Button.Flyout>
    <Flyout x:Name="OptionsFlyout" Placement="BottomEdgeAlignedLeft" ShouldConstrainToRootBounds="True" Opened="Flyout_Opened" Closed="Flyout_Closed">
-    <Grid Width="300" RowSpacing="8">
+    <Flyout.FlyoutPresenterStyle><Style TargetType="FlyoutPresenter"><Setter Property="MinWidth" Value="0" /><Setter Property="Padding" Value="6" /></Style></Flyout.FlyoutPresenterStyle>
+    <Grid x:Name="OptionsPanel" MinWidth="180" MaxWidth="360" RowSpacing="8">
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />

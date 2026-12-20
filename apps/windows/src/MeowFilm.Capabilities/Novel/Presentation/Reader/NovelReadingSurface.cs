@@ -59,6 +59,10 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private XamlAnimation.Storyboard? turnAnimation;
     private Xaml.XamlRoot? xamlRoot;
     private bool renderQueued;
+    private bool resizePending;
+    private bool resizeNeedsLayout;
+    private bool layoutWasResize;
+    private readonly Microsoft.UI.Xaml.DispatcherTimer resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private int pendingTurn;
     private uint? pressedPointer;
     private double PixelsPerDip => XamlRoot?.RasterizationScale ?? 1;
@@ -69,6 +73,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private string? displayedChapterUrl;
     private IReadOnlyList<NovelBlock>? displayedBlocks;
     internal bool IsLayoutDirty => dirty;
+    internal bool LastLayoutWasResize => layoutWasResize;
     public event EventHandler? PositionChanged;
     public event EventHandler? LayoutCompleted;
     public event EventHandler? ControlsRequested;
@@ -99,12 +104,29 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             DetachRoot(); ReleaseAllImages();
             backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null;
         };
-        contrastObservation = DesktopTheme.Observe(this, Reflow);
+        contrastObservation = DesktopTheme.Observe(this, () => Reflow());
         SystemAppearance.Changed += HighContrastChanged;
         SizeChanged += (_, _) =>
         {
             surfaceClip.Rect = new(0, 0, ActualWidth, ActualHeight);
-            Reflow();
+            double nextTextWidth = Math.Max(1, Math.Min(appearance.ContentWidth, ActualWidth - appearance.Margin * 2));
+            resizePending = true;
+            resizeTimer.Stop();
+            resizeTimer.Start();
+            resizeNeedsLayout = appearance.Mode != "scroll" || nextTextWidth != textWidth;
+            if (!resizeNeedsLayout)
+            {
+                InvalidateVisual();
+                return;
+            }
+            Reflow(true);
+        };
+        resizeTimer.Tick += (_, _) =>
+        {
+            resizeTimer.Stop();
+            resizePending = false;
+            if (resizeNeedsLayout) Reflow(true);
+            else InvalidateVisual();
         };
         PointerPressed += Pressed; PointerReleased += Released; PointerMoved += Moved;
         PointerWheelChanged += WheelChanged;
@@ -234,10 +256,10 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         CaptureViewportAnchor(); LoadVisibleImages(); InvalidateVisual(); PositionChanged?.Invoke(this, EventArgs.Empty);
     }
-    private void Reflow()
+    private void Reflow(bool isResize = false)
     {
         if (disposed) return;
-        StopTurn(); pendingAnchor ??= CaptureAnchor(); dirty = true; InvalidateMeasure(); InvalidateVisual();
+        StopTurn(); pendingAnchor ??= CaptureAnchor(); dirty = true; layoutWasResize = isResize; InvalidateVisual();
     }
     protected override WinSize MeasureOverride(WinSize availableSize)
     {
@@ -325,6 +347,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         }
         LoadVisibleImages();
         LayoutCompleted?.Invoke(this, EventArgs.Empty);
+        layoutWasResize = false;
         void Add(Row row)
         {
             if (pages.Count == 0) pages.Add(0);
@@ -349,6 +372,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private void RenderFrame()
     {
         if (disposed || resourcesPaused) return;
+        if (resizePending && frame.Source is not null) return;
         EnsureLayout();
         if (ActualWidth < 1 || ActualHeight < 1) return;
         frame.Source = raster.Render(new(ActualWidth, ActualHeight), PixelsPerDip, DrawPage);
@@ -622,7 +646,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     }
     public void Dispose()
     {
-        if (disposed) return; disposed = true; sources.Changed -= SourcesChanged;
+        if (disposed) return; disposed = true; resizeTimer.Stop(); sources.Changed -= SourcesChanged;
         DetachRoot(); ClearFrame();
         SystemAppearance.Changed -= HighContrastChanged;
         contrastObservation.Dispose();

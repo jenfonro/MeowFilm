@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { readOwnerRevision } from '@meowfilm/storage/statements';
 
-export const metadataFailure = code => Object.assign(new Error(code), { code });
+export const metadataFailure = (code, options) => Object.assign(new Error(code, options), { code });
 export const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const defaults = {
   tmdb: { apiBase: 'https://api.themoviedb.org/3', imageBase: 'https://image.tmdb.org',

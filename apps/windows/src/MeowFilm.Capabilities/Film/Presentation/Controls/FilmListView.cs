@@ -4,24 +4,15 @@ namespace MeowFilm.Capabilities;
 
 public sealed class FilmListView : ListView
 {
-    internal ScrollViewer? ScrollHost { get; private set; }
-    internal event EventHandler? ScrollHostChanged;
+    public ScrollViewer? ScrollHost { get; private set; }
+    public event EventHandler? ScrollHostChanged;
 
     protected override void OnApplyTemplate()
     {
         base.OnApplyTemplate();
-        ScrollHost = (ScrollViewer)GetTemplateChild("ScrollViewer");
+        var scrollHost = (ScrollViewer?)GetTemplateChild("ScrollViewer");
+        if (ReferenceEquals(ScrollHost, scrollHost)) return;
+        ScrollHost = scrollHost;
         ScrollHostChanged?.Invoke(this, EventArgs.Empty);
-    }
-}
-
-public sealed class FilmGridView : GridView
-{
-    internal ScrollViewer? ScrollHost { get; private set; }
-
-    protected override void OnApplyTemplate()
-    {
-        base.OnApplyTemplate();
-        ScrollHost = (ScrollViewer)GetTemplateChild("ScrollViewer");
     }
 }

@@ -66,23 +66,26 @@ public sealed class SeekBar : Slider
     public double? PlaybackRate { get => (double?)GetValue(PlaybackRateProperty); set => SetValue(PlaybackRateProperty, value); }
     public string PresentationKey { get => (string)GetValue(PresentationKeyProperty); set => SetValue(PresentationKeyProperty, value); }
 
-    private Canvas? surface;
-    private readonly Rectangle rail = new() { Height = 2 }, cache = new() { Width = 0, Height = 2, Opacity = .28 },
-        played = new() { Height = 2 }, shade = new() { Height = HoverShadeHeight },
-        lowerHit = new() { Height = 16, Fill = TransparentBrush };
-    private readonly Ellipse marker = new() { Width = 4, Height = 4 },
-        head = new() { Width = 14, Height = 14, Stroke = HeadStrokeBrush, StrokeThickness = 1 };
-    private readonly Visual railVisual, cacheVisual, playedVisual, headVisual, shadeVisual;
+    private Grid? surface;
+    private readonly Rectangle rail = new() { Height = 2, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
+        cache = new() { Height = 2, Opacity = .28, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
+        played = new() { Height = 2, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
+        shade = new() { Height = HoverShadeHeight, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
+        lowerHit = new() { Height = 16, Fill = TransparentBrush, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
+    private readonly Ellipse marker = new() { Width = 4, Height = 4, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top },
+        head = new() { Width = 14, Height = 14, Stroke = HeadStrokeBrush, StrokeThickness = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+    private readonly Visual railVisual, cacheVisual, playedVisual, headVisual, shadeVisual, markerVisual, previewVisual;
+    private ExpressionAnimation? headPositionExpression;
     private LinearEasingFunction? linearEasing;
-    private ScalarKeyFrameAnimation? playedScaleAnimation, headTranslationAnimation;
+    private ScalarKeyFrameAnimation? playedScaleAnimation, headProgressAnimation;
     private bool progressAnimating;
-    private double animStartFraction, animRate, animMin, animMax, animWidth;
+    private double animStartFraction, animRate, animMin, animMax;
     private long sampledAt;
     private long hoverAnimUntil;
-    private float currentHoverScaleY = 1f, currentHeadOpacity, currentShadeOpacity;
+    private float currentHoverScaleY = 1f, currentHeadOpacity, currentShadeOpacity, currentMarkerOpacity;
     private Color? cachedShadeTone;
     private LinearGradientBrush? cachedShadeBrush;
-    private double lastRenderedFraction = -1, lastRenderedHeadX = -1, lastLayoutWidth = -1, lastLayoutHeight = -1;
+    private double lastRenderedFraction = -1, lastLayoutWidth = -1, lastLayoutHeight = -1;
     private bool? lastRailAtTop;
     private readonly TextBlock previewText = new()
     {
@@ -98,7 +101,9 @@ public sealed class SeekBar : Slider
         Padding = new Thickness(12, 5, 12, 5),
         Background = PreviewBackgroundBrush,
         IsHitTestVisible = false,
-        Visibility = Visibility.Collapsed
+        Visibility = Visibility.Collapsed,
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Top
     };
     private bool pointerGesture, pointerWithin, hoverExpanded, hoverShade;
     private long lastPreviewSec = -1, lastPreviewMaxSec = -1;
@@ -124,26 +129,36 @@ public sealed class SeekBar : Slider
         MinHeight = 0; Height = 16; SmallChange = 5; LargeChange = 15; IsTabStop = true;
         Typography.SetNumeralAlignment(previewText, FontNumeralAlignment.Tabular);
         ElementCompositionPreview.SetIsTranslationEnabled(head, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(marker, true);
         railVisual = ElementCompositionPreview.GetElementVisual(rail);
         cacheVisual = ElementCompositionPreview.GetElementVisual(cache);
         playedVisual = ElementCompositionPreview.GetElementVisual(played);
         headVisual = ElementCompositionPreview.GetElementVisual(head);
         shadeVisual = ElementCompositionPreview.GetElementVisual(shade);
+        markerVisual = ElementCompositionPreview.GetElementVisual(marker);
+        previewVisual = ElementCompositionPreview.GetElementVisual(preview);
         railVisual.CenterPoint = cacheVisual.CenterPoint = playedVisual.CenterPoint = new Vector3(0f, 1f, 0f);
         headVisual.Opacity = 0f;
         shadeVisual.Opacity = 0f;
-        headVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        markerVisual.Opacity = 0f;
+        headVisual.Properties.InsertScalar("Progress", 0);
+        headVisual.Properties.InsertScalar("HeadY", 0);
+        markerVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        ElementCompositionPreview.SetIsTranslationEnabled(preview, true);
         cache.IsHitTestVisible = played.IsHitTestVisible = marker.IsHitTestVisible = false;
         shade.IsHitTestVisible = false;
         preview.Child = previewText;
-        Canvas.SetZIndex(preview, 1);
+        Panel.SetZIndex(preview, 1);
 
+        ActualThemeChanged += (_, _) => RefreshHover(animate: false);
         ValueChanged += (_, _) => OnValueChanged();
         SizeChanged += (_, _) => RefreshFull(resample: false);
         Loaded += (_, _) =>
         {
+            StartHeadPositionExpression();
             ResetPreviewCache();
             RefreshFull(resample: true);
+            RefreshHover(animate: false);
             highContrastObservation ??= DesktopTheme.Observe(this, () => RefreshFull(resample: false));
         };
         Unloaded += (_, _) =>
@@ -226,10 +241,12 @@ public sealed class SeekBar : Slider
 
     protected override void OnApplyTemplate()
     {
+        StopHeadPositionExpression();
         surface?.Children.Clear();
         base.OnApplyTemplate();
-        surface = GetTemplateChild("RailCanvas") as Canvas;
+        surface = GetTemplateChild("RailCanvas") as Grid;
         if (surface is null) return;
+        StartHeadPositionExpression();
         surface.Children.Add(lowerHit);
         surface.Children.Add(shade);
         surface.Children.Add(rail);
@@ -242,6 +259,25 @@ public sealed class SeekBar : Slider
         ResetPreviewCache();
         lastRailAtTop = null;
         RefreshFull(resample: true);
+        RefreshHover(animate: false);
+    }
+
+    private void StartHeadPositionExpression()
+    {
+        if (surface is null || headPositionExpression is not null) return;
+        var surfaceVisual = ElementCompositionPreview.GetElementVisual(surface);
+        headPositionExpression = headVisual.Compositor.CreateExpressionAnimation(
+            "Vector3(Clamp(props.Progress * surface.Size.X, 7.5, Max(7.5, surface.Size.X - 7.5)) - 7, props.HeadY, 0)");
+        headPositionExpression.SetReferenceParameter("surface", surfaceVisual);
+        headPositionExpression.SetReferenceParameter("props", headVisual.Properties);
+        headVisual.StartAnimation("Translation", headPositionExpression);
+    }
+
+    private void StopHeadPositionExpression()
+    {
+        headVisual.StopAnimation("Translation");
+        headPositionExpression?.Dispose();
+        headPositionExpression = null;
     }
 
     private void ResetPreviewCache()
@@ -253,7 +289,6 @@ public sealed class SeekBar : Slider
     }
 
     private double Fraction(double value) => Maximum <= Minimum ? 0 : Math.Clamp((value - Minimum) / (Maximum - Minimum), 0, 1);
-    private static double HeadX(double fraction, double width) => Math.Clamp(fraction * width, 7.5, Math.Max(7.5, width - 7.5)) - 7;
     public double ValueAt(double x) => Minimum + Math.Clamp(x / Math.Max(1, ActualWidth), 0, 1) * (Maximum - Minimum);
 
     private bool ActiveVisible => IsLoaded && IsPageVisible && Visibility == Visibility.Visible;
@@ -261,7 +296,6 @@ public sealed class SeekBar : Slider
     private bool CanKeepProgressAnimation(double width, bool visible) =>
         progressAnimating && !IsScrubbing && visible && IsPlaying && width > 0 &&
         DesktopVisual.CanAnimate(this) && !string.IsNullOrEmpty(PresentationKey) &&
-        Math.Abs(animWidth - width) < 0.5 &&
         Math.Abs(animMin - Minimum) < 1e-6 &&
         Math.Abs(animMax - Maximum) < 1e-6 &&
         PlaybackRate is { } rate && Math.Abs(rate - animRate) < 1e-6;
@@ -269,9 +303,8 @@ public sealed class SeekBar : Slider
     private void UpdateCacheWidth()
     {
         if (surface is null) return;
-        double width = Math.Max(0, ActualWidth);
-        double cacheWidth = width * (double.IsFinite(CacheFraction) ? Math.Clamp(CacheFraction, 0, 1) : 0);
-        if (Math.Abs(cache.Width - cacheWidth) > 0.1) cache.Width = cacheWidth;
+        double fraction = double.IsFinite(CacheFraction) ? Math.Clamp(CacheFraction, 0, 1) : 0;
+        cacheVisual.Scale = new Vector3((float)fraction, currentHoverScaleY, 1f);
     }
 
     private void OnValueChanged()
@@ -307,19 +340,13 @@ public sealed class SeekBar : Slider
             lastLayoutWidth = width;
             lastLayoutHeight = height;
             lastRailAtTop = RailAtTop;
-            surface.Width = width;
             surface.Height = height;
-            lowerHit.Width = width;
-            shade.Width = width;
-            rail.Width = width;
-            played.Width = width;
-            Canvas.SetTop(lowerHit, origin);
-            Canvas.SetTop(shade, RailAtTop ? origin - HoverShadeHeight : origin);
-            Canvas.SetTop(rail, origin + 1);
-            Canvas.SetTop(cache, origin + 1);
-            Canvas.SetTop(played, origin + 1);
-            Canvas.SetTop(marker, origin);
-            Canvas.SetTop(head, origin - 5);
+            lowerHit.Margin = new Thickness(0, origin, 0, 0);
+            shade.Margin = new Thickness(0, RailAtTop ? origin - HoverShadeHeight : origin, 0, 0);
+            rail.Margin = cache.Margin = played.Margin = new Thickness(0, origin + 1, 0, 0);
+            marker.Margin = new Thickness(0);
+            head.Margin = new Thickness(0);
+            headVisual.Properties.InsertScalar("HeadY", (float)(origin - 5));
             UpdateCacheWidth();
         }
 
@@ -357,7 +384,7 @@ public sealed class SeekBar : Slider
 
         if (double.IsFinite(MarkerRatio) && MarkerRatio is > 0 and < 1 && width > 0)
         {
-            Canvas.SetLeft(marker, Math.Clamp(MarkerRatio * width - 2, 0, Math.Max(0, width - 4)));
+            markerVisual.Properties.InsertVector3("Translation", new Vector3((float)Math.Clamp(MarkerRatio * width - 2, 0, Math.Max(0, width - 4)), (float)origin, 0));
             marker.Visibility = Visibility.Visible;
         }
         else
@@ -386,56 +413,49 @@ public sealed class SeekBar : Slider
         if (!IsScrubbing && visible && IsPlaying && width > 0 && DesktopVisual.CanAnimate(this) &&
             !string.IsNullOrEmpty(PresentationKey) && PlaybackRate is { } rate && rate > 0 && Maximum > display + 0.05)
         {
-            StartProgressAnimation(fraction, width, rate, (Maximum - display) / rate);
+            StartProgressAnimation(fraction, rate, (Maximum - display) / rate);
         }
     }
 
     private void ApplyFractionVisuals(double fraction, double width)
     {
         double clamped = Math.Clamp(fraction, 0, 1);
-        double headX = HeadX(clamped, width);
         if (Math.Abs(lastRenderedFraction - clamped) > 1e-5)
         {
             lastRenderedFraction = clamped;
+            headVisual.Properties.InsertScalar("Progress", (float)clamped);
             if (Stopwatch.GetTimestamp() < hoverAnimUntil)
                 StartHoverScalar(playedVisual.Compositor, playedVisual, "Scale.X", (float)clamped, (float)clamped, TimeSpan.FromMilliseconds(1));
             else playedVisual.Scale = new Vector3((float)clamped, currentHoverScaleY, 1f);
         }
-        if (Math.Abs(lastRenderedHeadX - headX) > 0.05)
-        {
-            lastRenderedHeadX = headX;
-            headVisual.Properties.InsertVector3("Translation", new Vector3((float)headX, 0f, 0f));
-        }
     }
 
-    private void StartProgressAnimation(double fraction, double width, double rate, double remainingSeconds)
+    private void StartProgressAnimation(double fraction, double rate, double remainingSeconds)
     {
         var compositor = railVisual.Compositor;
         linearEasing ??= compositor.CreateLinearEasingFunction();
         playedScaleAnimation ??= compositor.CreateScalarKeyFrameAnimation();
-        headTranslationAnimation ??= compositor.CreateScalarKeyFrameAnimation();
+        headProgressAnimation ??= compositor.CreateScalarKeyFrameAnimation();
 
         var duration = TimeSpan.FromSeconds(remainingSeconds);
         playedScaleAnimation.InsertKeyFrame(0f, (float)fraction);
         playedScaleAnimation.InsertKeyFrame(1f, 1f, linearEasing);
         playedScaleAnimation.Duration = duration;
 
-        headTranslationAnimation.InsertKeyFrame(0f, (float)HeadX(fraction, width));
-        headTranslationAnimation.InsertKeyFrame(1f, (float)HeadX(1d, width), linearEasing);
-        headTranslationAnimation.Duration = duration;
+        headProgressAnimation.InsertKeyFrame(0f, (float)fraction);
+        headProgressAnimation.InsertKeyFrame(1f, 1f, linearEasing);
+        headProgressAnimation.Duration = duration;
 
         playedVisual.StartAnimation("Scale.X", playedScaleAnimation);
-        headVisual.StartAnimation("Translation.X", headTranslationAnimation);
+        headVisual.Properties.StartAnimation("Progress", headProgressAnimation);
 
         progressAnimating = true;
         animStartFraction = fraction;
         animRate = rate;
         animMin = Minimum;
         animMax = Maximum;
-        animWidth = width;
         sampledAt = Stopwatch.GetTimestamp();
         lastRenderedFraction = -1;
-        lastRenderedHeadX = -1;
     }
 
     private void StopProgressAnimation()
@@ -443,15 +463,15 @@ public sealed class SeekBar : Slider
         if (!progressAnimating) return;
         progressAnimating = false;
         playedVisual.StopAnimation("Scale.X");
-        headVisual.StopAnimation("Translation.X");
+        headVisual.Properties.StopAnimation("Progress");
         lastRenderedFraction = -1;
-        lastRenderedHeadX = -1;
     }
 
     private void DisposeAnimations()
     {
+        StopHeadPositionExpression();
         playedScaleAnimation?.Dispose(); playedScaleAnimation = null;
-        headTranslationAnimation?.Dispose(); headTranslationAnimation = null;
+        headProgressAnimation?.Dispose(); headProgressAnimation = null;
         linearEasing?.Dispose(); linearEasing = null;
     }
 
@@ -471,35 +491,47 @@ public sealed class SeekBar : Slider
         visual.StartAnimation(property, animation);
     }
 
-    private void RefreshHover(bool expanded, bool showHead, bool showShade, bool allowAnimation = true)
+    private void RefreshHover(bool animate)
+    {
+        bool active = IsEnabled && (pointerWithin || IsScrubbing || FocusState != FocusState.Unfocused);
+        bool highContrast = DesktopTheme.GetIsHighContrast(this);
+        bool showShade = RailAtTop && IsEnabled && ActiveVisible && (pointerWithin || IsScrubbing) && !highContrast;
+        RefreshHover(IsEnabled && (pointerWithin || IsScrubbing), active, showShade, allowAnimation: animate && !highContrast);
+    }
+
+    private void RefreshHover(bool expanded, bool active, bool showShade, bool allowAnimation = true)
     {
         float targetScaleY = expanded ? 4f : 1f;
-        float targetHead = showHead ? 1f : 0f;
+        float targetHead = active ? 1f : 0f;
         float targetShade = showShade ? 1f : 0f;
+        float markerOpacity = (ActualTheme == ElementTheme.Dark || active) ? 1f : 0f;
         if (hoverExpanded == expanded && hoverShade == showShade &&
             Math.Abs(currentHoverScaleY - targetScaleY) < 0.01f &&
             Math.Abs(currentHeadOpacity - targetHead) < 0.01f &&
             Math.Abs(currentShadeOpacity - targetShade) < 0.01f &&
+            Math.Abs(currentMarkerOpacity - markerOpacity) < 0.01f &&
             (allowAnimation && ActiveVisible && DesktopVisual.CanAnimate(this) || Stopwatch.GetTimestamp() >= hoverAnimUntil))
             return;
 
         bool animate = allowAnimation && ActiveVisible && DesktopVisual.CanAnimate(this);
-        float fromScale = currentHoverScaleY, fromHead = currentHeadOpacity, fromShade = currentShadeOpacity;
+        float fromScale = currentHoverScaleY, fromHead = currentHeadOpacity, fromShade = currentShadeOpacity, fromMarker = currentMarkerOpacity;
 
         hoverExpanded = expanded;
         hoverShade = showShade;
         currentHoverScaleY = targetScaleY;
         currentHeadOpacity = targetHead;
         currentShadeOpacity = targetShade;
+        currentMarkerOpacity = markerOpacity;
 
         if (!animate)
         {
             hoverAnimUntil = 0;
             railVisual.StopAnimation("Scale.Y"); cacheVisual.StopAnimation("Scale.Y"); playedVisual.StopAnimation("Scale.Y");
-            headVisual.StopAnimation("Opacity"); shadeVisual.StopAnimation("Opacity");
+            headVisual.StopAnimation("Opacity"); shadeVisual.StopAnimation("Opacity"); markerVisual.StopAnimation("Opacity");
             railVisual.Scale = new Vector3(1f, targetScaleY, 1f);
-            cacheVisual.Scale = new Vector3(1f, targetScaleY, 1f);
+            cacheVisual.Scale = new Vector3((float)(double.IsFinite(CacheFraction) ? Math.Clamp(CacheFraction, 0, 1) : 0), targetScaleY, 1f);
             headVisual.Opacity = targetHead; shadeVisual.Opacity = targetShade;
+            markerVisual.Opacity = markerOpacity;
             if (!progressAnimating) playedVisual.Scale = new Vector3((float)Math.Clamp(Fraction(DisplayValue), 0, 1), targetScaleY, 1f);
             else StartHoverScalar(railVisual.Compositor, playedVisual, "Scale.Y", targetScaleY, targetScaleY, TimeSpan.FromMilliseconds(1));
         }
@@ -511,6 +543,7 @@ public sealed class SeekBar : Slider
             StartHoverScalar(playedVisual.Compositor, playedVisual, "Scale.Y", fromScale, targetScaleY, duration);
             StartHoverScalar(headVisual.Compositor, headVisual, "Opacity", fromHead, targetHead, duration);
             StartHoverScalar(shadeVisual.Compositor, shadeVisual, "Opacity", fromShade, targetShade, duration);
+            StartHoverScalar(markerVisual.Compositor, markerVisual, "Opacity", fromMarker, markerOpacity, duration);
             hoverAnimUntil = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.12);
         }
     }
@@ -620,15 +653,11 @@ public sealed class SeekBar : Slider
         double fraction = Fraction(value);
         double left = Math.Clamp(fraction * ActualWidth - lastPreviewSize.Width / 2, 0, Math.Max(0, ActualWidth - lastPreviewSize.Width));
         double top = RailOrigin - lastPreviewSize.Height - 8;
-        if (Math.Abs(lastPreviewLeft - left) > 0.2)
+        if (Math.Abs(lastPreviewLeft - left) > 0.2 || double.IsNaN(lastPreviewTop) || Math.Abs(lastPreviewTop - top) > 0.2)
         {
             lastPreviewLeft = left;
-            Canvas.SetLeft(preview, left);
-        }
-        if (double.IsNaN(lastPreviewTop) || Math.Abs(lastPreviewTop - top) > 0.2)
-        {
             lastPreviewTop = top;
-            Canvas.SetTop(preview, top);
+            previewVisual.Properties.InsertVector3("Translation", new Vector3((float)left, (float)top, 0));
         }
     }
 

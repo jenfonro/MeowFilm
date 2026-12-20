@@ -48,6 +48,16 @@ internal sealed record PlaybackRecordingSnapshot(
 
 internal static class PlaybackSourceCacheStore
 {
+    internal static PlaybackSourceEntry? ReadLatestConfirmedPointer(DatabaseSession db, string songId, long minUpdated, long now)
+    {
+        if (!db.TryQuerySingle("""
+            SELECT account_scope FROM windows_music_playback_sources
+            WHERE entry_kind='pointers' AND song_id=$song AND updated_at_ms>$minUpdated AND expires_until_ms>$now
+            ORDER BY updated_at_ms DESC LIMIT 1
+            """, r => r.GetString(0), out var scope, ("$song", songId), ("$minUpdated", minUpdated), ("$now", now))) return null;
+        return ReadEntry(db, scope, songId, "pointers");
+    }
+
     internal static PlaybackSourceEntry? ReadEntry(DatabaseSession db, string scope, string songId, string entryKind)
     {
         if (!db.TryQuerySingle("""

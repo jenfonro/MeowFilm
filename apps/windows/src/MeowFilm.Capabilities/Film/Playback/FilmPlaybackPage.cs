@@ -82,6 +82,20 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public IReadOnlyList<FilmSelection> Seasons => seasons;
     public IReadOnlyList<FilmEpisodeRange> EpisodeRanges => episodeRanges;
 
+    public string DisplayBackdrop
+    {
+        get
+        {
+            if (!ConnectionFailed && !IsAlreadySearchedSiteCard && !HasOfficialBackdropReady &&
+                (snapshot is null || snapshot.EntryResolution == "loading")) return "";
+            return snapshot?.Work.Backdrop is { Length: > 0 } backdrop ? backdrop :
+                snapshot?.Work.Poster is { Length: > 0 } poster ? poster : Entry.Poster;
+        }
+    }
+    private bool IsAlreadySearchedSiteCard => SearchContext is not null && Entry.Tmdb is null && Entry.Douban is null;
+    private bool HasOfficialBackdropReady => !string.IsNullOrEmpty(snapshot?.Work.Backdrop);
+    public bool CanTogglePlayback => Session.HasOutput || (CanPlay && !PlayerBusy);
+
     public string? SourceId => snapshot?.SourceMenu.SelectedId;
     public string? LineId => snapshot?.LineMenu.SelectedId;
     public int? Season => snapshot?.Directory.SelectedSeason;
@@ -210,6 +224,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             var previousWork = workInfo;
 
             snapshot = value;
+            Changed(nameof(DisplayBackdrop));
             workInfo = value.Work;
 
             if (previousTargetId != TargetId) favorite = false;
@@ -228,6 +243,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 Changed(nameof(HasEpisodeNavigation));
                 Changed(nameof(HasSeasonsAndRanges));
             }
+            int? selectedSeason = value.Directory.SelectedSeason;
+            foreach (var season in seasons) season.IsSelected = season.Season == selectedSeason;
 
             bool directoryChanged = false;
             bool keepExistingWhileRefreshing = value.Directory.Loading && value.Directory.Refreshing &&
@@ -281,7 +298,12 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     {
         var next = BuildEpisodeRanges(Episodes);
         if (episodeRanges.Count == next.Count &&
-            episodeRanges.Zip(next).All(pair => pair.First == pair.Second)) return false;
+            episodeRanges.Zip(next).All(pair => pair.First == pair.Second))
+        {
+            for (int index = 0; index < episodeRanges.Count; index++)
+                episodeRanges[index].IsSelected = next[index].IsSelected;
+            return false;
+        }
         episodeRanges = next;
         Changed(nameof(EpisodeRanges));
         Changed(nameof(HasEpisodeRanges));
@@ -316,8 +338,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                     break;
                 }
             }
-            if (targetIndex >= 0) ranges.Add(new FilmEpisodeRange($"{start}-{end}", targetIndex));
+            if (targetIndex >= 0) ranges.Add(new FilmEpisodeRange($"{start}-{end}", targetIndex, start, end));
         }
+        var selectedNumber = episodes.FirstOrDefault(e => e.IsSelected)?.Number;
+        foreach (var range in ranges)
+            range.IsSelected = selectedNumber is int selected && selected >= range.Start && selected <= range.End;
         return ranges;
     }
 
@@ -566,17 +591,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         _ => ""
     };
 
-    public string Directors => workInfo?.Directors ?? "";
-    public bool HasDirectors => Directors.Length > 0;
-
-    public string Cast => workInfo?.Cast ?? "";
-    public bool HasCast => Cast.Length > 0;
-
     public string Overview => workInfo?.Summary ?? "";
     public bool HasOverview => Overview.Length > 0;
-    public string Logo => workInfo?.Logo ?? "";
-    public bool HasLogo => Logo.Length > 0;
-
     public string SingleLineMetadata
     {
         get
@@ -718,7 +734,31 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     };
 }
 
-public sealed record FilmEpisodeRange(string Label, int TargetIndex)
+public sealed class FilmEpisodeRange(string Label, int TargetIndex, int Start, int End) :
+    System.ComponentModel.INotifyPropertyChanged, IEquatable<FilmEpisodeRange>
 {
     internal const int BlockSize = 50;
+    private bool isSelected;
+    public string Label { get; } = Label;
+    public int TargetIndex { get; } = TargetIndex;
+    public int Start { get; } = Start;
+    public int End { get; } = End;
+    public bool IsSelected
+    {
+        get => isSelected;
+        set
+        {
+            if (isSelected == value) return;
+            isSelected = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+    }
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    public bool Equals(FilmEpisodeRange? other) => other is not null && Label == other.Label &&
+        TargetIndex == other.TargetIndex && Start == other.Start && End == other.End;
+    public override bool Equals(object? obj) => obj is FilmEpisodeRange other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Label, TargetIndex, Start, End);
+    public static bool operator ==(FilmEpisodeRange? left, FilmEpisodeRange? right) =>
+        ReferenceEquals(left, right) || left is not null && left.Equals(right);
+    public static bool operator !=(FilmEpisodeRange? left, FilmEpisodeRange? right) => !(left == right);
 }

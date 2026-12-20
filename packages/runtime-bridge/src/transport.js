@@ -8,8 +8,9 @@ const hopOnlyHeaders = new Set(['referer', 'origin', 'lt', 'reqid']);
 const decompressors = { gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress };
 const streamCompletions = new WeakMap();
 
-export function createTransport({ error, timeoutMs = 0, keepAlive = true, strictEncoding = true, debug, debugCat, debugSub }) {
+export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTimeoutMs = 0, strictEncoding = true, debug, debugCat, debugSub }) {
   const sockets = new Map(), requests = new Set(), operations = new Set(), activeStreams = new Set();
+  const idleHandlers = new WeakMap();
   let closed = false, closing;
   const fault = (code, cause) => error(code, cause === undefined ? {} : { cause });
   const address = (value, code = 'INVALID_REQUEST') => {
@@ -25,17 +26,41 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, strict
   };
   function track(socket) {
     if (socket.closed || sockets.has(socket)) return;
-    sockets.set(socket, new Promise(resolve => socket.once('close', () => { sockets.delete(socket); resolve(); })));
+    sockets.set(socket, new Promise(resolve => socket.once('close', () => {
+      const handler = idleHandlers.get(socket);
+      if (handler) { socket.removeListener('timeout', handler); socket.setTimeout(0); idleHandlers.delete(socket); }
+      sockets.delete(socket); resolve();
+    })));
     if (closed) socket.destroy();
   }
   function agent(Type) {
     const instance = new Type({ keepAlive });
     const create = instance.createConnection;
+    const baseKeep = instance.keepSocketAlive.bind(instance);
+    const baseReuse = instance.reuseSocket.bind(instance);
     instance.createConnection = function (...args) { const socket = create.apply(this, args); if (socket) track(socket); return socket; };
+    instance.keepSocketAlive = function (socket) {
+      const kept = baseKeep(socket);
+      if (kept && idleTimeoutMs > 0) {
+        const onIdleTimeout = () => socket.destroy();
+        idleHandlers.set(socket, onIdleTimeout);
+        socket.once('timeout', onIdleTimeout);
+        socket.setTimeout(idleTimeoutMs);
+      }
+      return kept;
+    };
+    instance.reuseSocket = function (socket, req) {
+      clearIdleTimeout(socket);
+      return baseReuse(socket, req);
+    };
     return instance;
   }
   const agents = { 'http:': agent(http.Agent), 'https:': agent(https.Agent) };
-
+  function clearIdleTimeout(socket) {
+    const handler = idleHandlers.get(socket);
+    if (!handler) return;
+    socket.removeListener('timeout', handler); socket.setTimeout(0); idleHandlers.delete(socket);
+  }
   function exchange(url, method, headers, body, responseMode, signal, sentState, dispatched) {
     return new Promise((resolve, reject) => {
       let req, incoming, settled = false, reqClosed = false, responseClosed = true, ended = false, stopping = false;

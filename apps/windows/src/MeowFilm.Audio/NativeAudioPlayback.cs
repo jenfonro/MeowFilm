@@ -13,6 +13,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     private readonly AudioEndpointMonitor _endpointMonitor;
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly object _reconfigureGate = new();
+    private readonly object _authorityGate = new();
     private Task _retiredDrain = Task.CompletedTask;
     private readonly IDisposable? _leaseRegistration;
 
@@ -115,6 +116,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         IReadOnlyDictionary<string, string> headers, CancellationToken token = default)
     {
         var validated = AudioDecoder.ValidateRequest(uri, headers);
+        PreemptInFlight();
         return RunSerialAsync(() => OpenCoreAsync(
             identity, title, lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
     }
@@ -123,6 +125,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         CancellationToken token = default)
     {
         if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
+        PreemptInFlight();
         return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
             (open, ct) => OpenCoreAsync(identity, title, open, ct), token);
     }
@@ -295,6 +298,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        PreemptInFlight();
         if (_disposed)
         {
             if (_disposal is { } pending) await pending.ConfigureAwait(false);
@@ -307,6 +311,18 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         }
     }
 
+    private void PreemptInFlight()
+    {
+        CancelAuthority();
+        lock (_reconfigureGate) _activeReconfigureCts?.Cancel();
+        Volatile.Read(ref _session)?.Decoder.Cancel();
+    }
+
+    private void CancelAuthority()
+    {
+        lock (_authorityGate) _authority?.Cancel();
+    }
+
     public void StopImmediateForProcessExit()
     {
         _disposed = true;
@@ -314,7 +330,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         _isReconfiguring = false;
         _isBuffering = false;
 
-        _authority?.Cancel();
+        CancelAuthority();
         Volatile.Read(ref _prepared)?.Decoder.Cancel();
         var active = Volatile.Read(ref _session);
         if (active is not null)
@@ -337,7 +353,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         _devicePaused = false;
 
         RevokeAuthority();
-        _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lock (_authorityGate) _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
         _pauseRequested = false;
         Volatile.Write(ref _basePosition, 0);
         Volatile.Write(ref _stoppedPosition, 0);
@@ -851,10 +867,13 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     private void RevokeAuthority()
     {
-        var old = _authority;
-        _authority = null;
-        old?.Cancel();
-        old?.Dispose();
+        lock (_authorityGate)
+        {
+            var old = _authority;
+            _authority = null;
+            old?.Cancel();
+            old?.Dispose();
+        }
     }
 
     private async Task DisposeCoreAsync()

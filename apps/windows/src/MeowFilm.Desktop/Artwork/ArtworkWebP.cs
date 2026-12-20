@@ -5,7 +5,7 @@ namespace MeowFilm.Desktop.Artwork;
 
 internal static unsafe class ArtworkWebP
 {
-    internal static ArtworkPixels Decode(ReadOnlySpan<byte> bytes)
+    internal static ArtworkPixels Decode(ReadOnlySpan<byte> bytes, ArtworkPixelTier tier = ArtworkPixelTier.Regular)
     {
         // The RIFF size covers the entire container, including chunk padding.
         // A decoder's partial-image success must not admit a truncated response.
@@ -17,7 +17,7 @@ internal static unsafe class ArtworkWebP
             using var codec = SKCodec.Create(data);
             if (codec is null || codec.EncodedFormat != SKEncodedImageFormat.Webp)
                 throw new ArtworkException("ARTWORK_FORMAT");
-            return ArtworkRaster.Decode(codec);
+            return ArtworkRaster.Decode(codec, tier);
         }
     }
 }

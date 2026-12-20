@@ -50,7 +50,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
         if (next) module.ResumePresentation();
     }
 
-    private void OnModuleOperationFailed(object? sender, string message) => NoticeOutlet.Post(this, message);
+    private void OnModuleOperationFailed(object? sender, string message) => NoticeOutlet.Post(this, message, module);
     public DesktopHeaderContribution Header =>
         new(module.Heading) { SearchTargetId = "film" };
 

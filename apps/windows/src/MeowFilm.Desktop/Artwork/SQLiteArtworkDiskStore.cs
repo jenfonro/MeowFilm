@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Collections.Concurrent;
 using MeowFilm.Core.Debug;
 using MeowFilm.Platform.Storage;
 
@@ -18,6 +19,9 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
     private readonly SemaphoreSlim writes = new(1, 1);
     private readonly object gate = new();
     private readonly CancellationTokenSource lifetime = new();
+    private readonly ConcurrentDictionary<string, long> pendingTouches = new(StringComparer.Ordinal);
+    private readonly object touchGate = new();
+    private CancellationTokenSource? touchDelay;
     private CancellationTokenSource activeScope;
     private TaskCompletionSource drained = Completed();
     private Task? disposal;
@@ -153,7 +157,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             }
 
             long now = Now;
-            if (now - entry.UpdatedAt > 60_000)
+            if (now - entry.UpdatedAt > 300_000)
                 TrackTouch(resourceKey, now);
 
             return data;
@@ -340,6 +344,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
 
         await drain.WaitAsync(cancellationToken).ConfigureAwait(false);
         priorScope.Dispose();
+        await FlushTouchesAsync(cancellationToken).ConfigureAwait(false);
 
         await writes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -459,31 +464,45 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
 
     private void TrackTouch(string resourceKey, long now)
     {
-        var (scopeToken, entered) = TryEnterWork(out _);
-        if (!entered) return;
-        _ = Task.Run(async () =>
+        pendingTouches.AddOrUpdate(resourceKey, now, (_, prior) => Math.Max(prior, now));
+        lock (touchGate)
         {
-            bool lockEntered = false;
-            try
+            touchDelay?.Cancel(); touchDelay?.Dispose();
+            touchDelay = new CancellationTokenSource();
+            _ = FlushTouchesAfterDelayAsync(touchDelay.Token);
+        }
+    }
+
+    private async Task FlushTouchesAfterDelayAsync(CancellationToken token)
+    {
+        try { await Task.Delay(1500, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+        try { await FlushTouchesAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (StorageException error) when (error.Error == StorageError.Closed) { }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "touch.failed", null, error: error); }
+    }
+
+    private async Task FlushTouchesAsync(CancellationToken cancellationToken = default)
+    {
+        var batch = pendingTouches.ToArray();
+        if (batch.Length == 0) return;
+        bool entered = false;
+        try
+        {
+            await writes.WaitAsync(cancellationToken).ConfigureAwait(false);
+            entered = true;
+            await cacheDatabase.WriteAsync(db =>
             {
-                await writes.WaitAsync(scopeToken).ConfigureAwait(false);
-                lockEntered = true;
-                await cacheDatabase.WriteAsync(db =>
-                {
+                foreach (var (key, now) in batch)
                     db.Execute("UPDATE cached_images SET updated_at_ms=$now WHERE resource_key=$key AND updated_at_ms<$now",
-                        ("$now", now), ("$key", resourceKey));
-                    return true;
-                }, scopeToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { }
-            catch (StorageException error) when (error.Error == StorageError.Closed) { }
-            catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "touch.failed", new { resourceKey }, error: error); }
-            finally
-            {
-                if (lockEntered) writes.Release();
-                LeaveWork();
-            }
-        });
+                        ("$now", now), ("$key", key));
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+            foreach (var (key, now) in batch)
+                if (pendingTouches.TryGetValue(key, out var current) && current == now) pendingTouches.TryRemove(key, out _);
+        }
+        finally { if (entered) writes.Release(); }
     }
 
     private static void TrimExcess(DatabaseSession db, long maxBytes, HashSet<string> candidateDeletes)
@@ -550,6 +569,8 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         try { lifetime.Cancel(); }
         catch (ObjectDisposedException) { }
         await waitDrain.ConfigureAwait(false);
+        lock (touchGate) { touchDelay?.Cancel(); touchDelay?.Dispose(); touchDelay = null; }
+        await FlushTouchesAsync().ConfigureAwait(false);
         await writes.WaitAsync().ConfigureAwait(false);
         try
         {

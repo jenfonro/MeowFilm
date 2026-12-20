@@ -14,6 +14,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
     private readonly SemaphoreSlim authorization = new(1, 1);
     private CancellationTokenSource network = new();
     private bool stopping;
+    private Task? startupDrain;
     internal string? LastError { get; private set; }
 
     internal async Task InitializeAsync(CancellationToken token = default)
@@ -27,7 +28,12 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
                     ("$before", DateTimeOffset.UtcNow.Subtract(NeteasePlaybackOutboxStore.Retention).ToUnixTimeMilliseconds()));
                 return true;
             }, token).ConfigureAwait(false);
-            await DrainCoreAsync(token).ConfigureAwait(false);
+            startupDrain = Task.Run(async () =>
+            {
+                try { await DrainCoreAsync(network.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (network.IsCancellationRequested) { }
+                catch (Exception error) { LastError = error.Message; }
+            }, CancellationToken.None);
         }
         finally { lane.Release(); }
     }
@@ -136,7 +142,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
         stopping = true; network.Cancel();
         await lane.WaitAsync().ConfigureAwait(false); lane.Release();
     }
-    public async ValueTask DisposeAsync() { await PrepareShutdownAsync().ConfigureAwait(false); network.Dispose(); lane.Dispose(); authorization.Dispose(); }
+    public async ValueTask DisposeAsync() { await PrepareShutdownAsync().ConfigureAwait(false); if (startupDrain is { } pending) await pending.ConfigureAwait(false); network.Dispose(); lane.Dispose(); authorization.Dispose(); }
 }
 
 internal sealed class NeteasePlaybackTransport(IMusicPlatformSessionSource accounts, MusicPlatformClient client)

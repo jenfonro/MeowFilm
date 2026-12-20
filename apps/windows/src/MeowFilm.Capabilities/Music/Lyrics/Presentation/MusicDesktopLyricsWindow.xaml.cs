@@ -29,6 +29,8 @@ sealed partial class MusicDesktopLyricsWindow : Window
     private MusicDesktopLyricsUnlockWindow? unlockWindow;
     private MenuFlyout? settingsMenu;
     private RectInt32? toolbarClientRect;
+    private bool toolbarBoundsQueued;
+    private readonly Dictionary<NonClientRegionKind, RectInt32[]> appliedRegionRects = [];
     private bool locked, closed, sizing, closePending, closeReady, reposition, highContrast, subclassInstalled, rawInputRegistered, unlockRevealed;
     private MusicDesktopLyricsGeometryRecord? geometryAtMove;
     private Task closeWork = Task.CompletedTask;
@@ -204,7 +206,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         if (e.PropertyName is null or "" or nameof(DesktopLyricsController.DesktopLyricLayout)) UpdatePresentation();
     }
 
-    private void UpdatePlayback() => PlaybackButton.Content = Playback.IsPlaying ? "\uE769" : "\uE768";
+    private void UpdatePlayback() => ((DesktopIcon)PlaybackButton.Content).Kind = Playback.IsPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
     private void UpdatePresentation()
     {
         bool doubleLine = Settings.DesktopLyricLayout == "double";
@@ -231,6 +233,16 @@ sealed partial class MusicDesktopLyricsWindow : Window
     }
 
     private void UpdateToolbarHitBounds()
+    {
+        if (toolbarBoundsQueued || closed) return;
+        toolbarBoundsQueued = DispatcherQueue.TryEnqueue(() =>
+        {
+            toolbarBoundsQueued = false;
+            UpdateToolbarHitBoundsCore();
+        });
+    }
+
+    private void UpdateToolbarHitBoundsCore()
     {
         if (closed || !Toolbar.IsLoaded || Toolbar.Visibility != Visibility.Visible ||
             Toolbar.ActualWidth <= 0 || Toolbar.ActualHeight <= 0)
@@ -407,7 +419,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
     }
     private void UpdateNonClientRegions()
     {
-        if (closed || locked || AppWindow.ClientSize.Width <= 0 || AppWindow.ClientSize.Height <= 0) { nonClientInput.ClearAllRegionRects(); return; }
+        if (closed || locked || AppWindow.ClientSize.Width <= 0 || AppWindow.ClientSize.Height <= 0) { nonClientInput.ClearAllRegionRects(); appliedRegionRects.Clear(); return; }
         int w = AppWindow.ClientSize.Width, h = AppWindow.ClientSize.Height, edge = Math.Min(Math.Min(w / 3, h / 3), Math.Max(4, (int)Math.Ceiling(8 * Dpi)));
         if (Toolbar.Visibility == Visibility.Visible && toolbarClientRect is { Width: > 0, Height: > 0 } topToolbar && topToolbar.Y < edge)
         {
@@ -417,15 +429,27 @@ sealed partial class MusicDesktopLyricsWindow : Window
             if (leftWidth > 0) regions.Add(new(0, 0, leftWidth, edge));
             int rightWidth = Math.Max(0, w - rightX);
             if (rightWidth > 0) regions.Add(new(rightX, 0, rightWidth, edge));
-            if (regions.Count > 0) nonClientInput.SetRegionRects(NonClientRegionKind.TopBorder, [.. regions]); else nonClientInput.ClearRegionRects(NonClientRegionKind.TopBorder);
+            if (regions.Count > 0) SetRegionRects(NonClientRegionKind.TopBorder, [.. regions]); else ClearRegionRects(NonClientRegionKind.TopBorder);
         }
-        else nonClientInput.SetRegionRects(NonClientRegionKind.TopBorder, [new(0, 0, w, edge)]);
-        nonClientInput.SetRegionRects(NonClientRegionKind.BottomBorder, [new(0, h - edge, w, edge)]);
-        nonClientInput.SetRegionRects(NonClientRegionKind.LeftBorder, [new(0, edge, edge, Math.Max(0, h - 2 * edge))]);
-        nonClientInput.SetRegionRects(NonClientRegionKind.RightBorder, [new(w - edge, edge, edge, Math.Max(0, h - 2 * edge))]);
-        nonClientInput.SetRegionRects(NonClientRegionKind.Caption, [new(edge, edge, Math.Max(0, w - 2 * edge), Math.Max(0, h - 2 * edge))]);
-        if (Toolbar.Visibility == Visibility.Visible && toolbarClientRect is { Width: > 0, Height: > 0 } tb) nonClientInput.SetRegionRects(NonClientRegionKind.Passthrough, [tb]);
-        else nonClientInput.ClearRegionRects(NonClientRegionKind.Passthrough);
+        else SetRegionRects(NonClientRegionKind.TopBorder, [new(0, 0, w, edge)]);
+        SetRegionRects(NonClientRegionKind.BottomBorder, [new(0, h - edge, w, edge)]);
+        SetRegionRects(NonClientRegionKind.LeftBorder, [new(0, edge, edge, Math.Max(0, h - 2 * edge))]);
+        SetRegionRects(NonClientRegionKind.RightBorder, [new(w - edge, edge, edge, Math.Max(0, h - 2 * edge))]);
+        SetRegionRects(NonClientRegionKind.Caption, [new(edge, edge, Math.Max(0, w - 2 * edge), Math.Max(0, h - 2 * edge))]);
+        if (Toolbar.Visibility == Visibility.Visible && toolbarClientRect is { Width: > 0, Height: > 0 } tb) SetRegionRects(NonClientRegionKind.Passthrough, [tb]);
+        else ClearRegionRects(NonClientRegionKind.Passthrough);
+    }
+
+    private void SetRegionRects(NonClientRegionKind kind, RectInt32[] rects)
+    {
+        if (appliedRegionRects.TryGetValue(kind, out var previous) && previous.SequenceEqual(rects)) return;
+        nonClientInput.SetRegionRects(kind, rects);
+        appliedRegionRects[kind] = rects;
+    }
+
+    private void ClearRegionRects(NonClientRegionKind kind)
+    {
+        if (appliedRegionRects.Remove(kind)) nonClientInput.ClearRegionRects(kind);
     }
     private void Activate_Click(object sender, RoutedEventArgs e) => Lyrics.ActivateDesktopLyricsOwner();
     private void Delay_Click(object sender, RoutedEventArgs e) => Lyrics.AdjustLyricOffset(.5);

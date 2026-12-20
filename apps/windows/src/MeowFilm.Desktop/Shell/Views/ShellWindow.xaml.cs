@@ -28,6 +28,7 @@ public sealed partial class ShellWindow : DesktopWindow
     private NativeCaption? _nativeCaption;
     internal Artwork.ArtworkService? ArtworkLoader { get; }
     private bool _loaded, _isClosing, _isClosed;
+    private long _queueVisibilityToken;
 
     public ShellWindow(IReadOnlyList<IDesktopModule> modules, IReadOnlyList<IDesktopPage> pages,
         Func<Task> shutdown,
@@ -78,6 +79,7 @@ public sealed partial class ShellWindow : DesktopWindow
         WindowStateChanged += (_, _) => ApplyPresentationVisibility();
         Root.Unloaded += (_, _) => ApplyPresentationVisibility();
         PresentationSurface.Clip = _presentationClip;
+        _queueVisibilityToken = QueueSurface.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnQueueVisibilityChanged);
         Root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, e) => _input.OnPreviewKeyDown(e)), true);
         Root.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler((_, e) => _input.OnPreviewKeyUp(e)), true);
         Root.GotFocus += (_, _) => _input.OnGotKeyboardFocus();
@@ -197,10 +199,17 @@ public sealed partial class ShellWindow : DesktopWindow
         RunUiAction(() => _modules.ActivateAsync(_modules.CurrentSession ?? _modules.Sessions[0]));
     }
 
+    private void OnQueueVisibilityChanged(DependencyObject sender, DependencyProperty property)
+    {
+        if (QueueSurface.Visibility == Visibility.Visible)
+            QueueSurface.Width = Math.Min(386, Math.Max(280, PresentationSurface.ActualWidth - 24));
+    }
+
     private void OnPresentationSizeChanged(object sender, SizeChangedEventArgs args)
     {
         _presentationClip.Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height);
-        QueueSurface.Width = Math.Min(386, Math.Max(280, args.NewSize.Width - 24));
+        if (QueueSurface.Visibility == Visibility.Visible)
+            QueueSurface.Width = Math.Min(386, Math.Max(280, args.NewSize.Width - 24));
     }
 
     private void RegisterArtwork()
@@ -372,6 +381,7 @@ public sealed partial class ShellWindow : DesktopWindow
     {
         _isClosed = true; _isClosing = true;
         _search.CloseHistory();
+        QueueSurface.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, _queueVisibilityToken);
         _search.Dispose();
         NativeMessage -= OnShellNativeMessage;
         Deactivated -= OnWindowDeactivated;

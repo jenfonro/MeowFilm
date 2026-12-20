@@ -55,6 +55,7 @@ internal sealed class ShellSearchCoordinator : IDisposable
     private string? _searchContext;
     private bool _suppressSearch;
     private bool _searchComposing;
+    private bool layoutRefreshQueued;
     private int highlightIndex = -1;
     private Brush? highlightBrush;
 
@@ -256,8 +257,14 @@ internal sealed class ShellSearchCoordinator : IDisposable
     public void RefreshLayout()
     {
         if (!IsHistoryOpen) return;
-        PositionHistory();
-        shell.RefreshCaptionImmediate();
+        if (layoutRefreshQueued) return;
+        layoutRefreshQueued = shell.DispatcherQueue.TryEnqueue(() =>
+        {
+            layoutRefreshQueued = false;
+            if (!IsHistoryOpen) return;
+            PositionHistory();
+            shell.Caption?.Refresh();
+        });
     }
 
     public void RefreshAppearance()

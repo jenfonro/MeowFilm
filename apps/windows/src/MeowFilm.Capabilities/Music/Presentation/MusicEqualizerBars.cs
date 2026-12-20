@@ -33,7 +33,7 @@ public sealed class MusicEqualizerBars : Grid
         Width = 12;
         Height = 12;
         VerticalAlignment = VerticalAlignment.Center;
-        HorizontalAlignment = HorizontalAlignment.Left;
+        HorizontalAlignment = HorizontalAlignment.Center;
         IsHitTestVisible = false;
         for (int index = 0; index < 3; index++)
         {

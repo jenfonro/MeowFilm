@@ -12,6 +12,9 @@ public sealed class FilmSearchSession
     public string Query { get; }
     public long Sequence { get; private set; } = -1;
     public int Round { get; private set; }
+    public int SitesCompleted { get; private set; }
+    public int SitesTotal { get; private set; }
+    public string MetadataError { get; private set; } = "";
     public FilmSearchChannelState SitesState { get; private set; } = FilmSearchChannelState.Loading;
     public FilmSearchChannelState MetadataState { get; private set; } = FilmSearchChannelState.Loading;
     public bool Loading { get; private set; } = true;
@@ -63,7 +66,7 @@ public sealed class FilmSearchSession
             if (!ReferenceEquals(Display?.RawCards, next.RawCards)) next.RawCards.Apply(RawCardItems);
             Display = next;
         }
-        Sequence = sequence; Round = snapshot.Round;
+        Sequence = sequence; Round = snapshot.Round; SitesCompleted = snapshot.SitesCompleted; SitesTotal = snapshot.SitesTotal; MetadataError = snapshot.MetadataError;
         if (!snapshot.Loading && !unavailable) Rebinding = false;
         SitesState = snapshot.NoSources && snapshot.SitesState == FilmSearchChannelState.Completed
             ? FilmSearchChannelState.NoSources : snapshot.SitesState;
@@ -129,7 +132,7 @@ public sealed class FilmSearchSession
         Error = error is FilmPlaybackException film ? film.Code : error is BridgeException bridge ? bridge.Code : error.Message;
         Loading = false; Stopped = true;
         SitesState = FilmSearchChannelState.Error;
-        if (MetadataState == FilmSearchChannelState.Loading) MetadataState = FilmSearchChannelState.Error;
+        if (MetadataState == FilmSearchChannelState.Loading) MetadataState = FilmSearchChannelState.Cancelled;
         Notify();
     }
 

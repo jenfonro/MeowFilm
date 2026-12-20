@@ -20,7 +20,7 @@ internal sealed class NativeCaption : IDisposable
     private readonly FrameworkElement[] overlayControls;
     private readonly InputNonClientPointerSource nonClientInput;
     private XamlRoot? root;
-    private bool queued, disposed;
+    private bool queued, disposed, resizing;
 
     private RectInt32[]? topBorderRegions, captionRegions, passthroughRegions;
     private PassthroughControlSnapshot[] passthroughControls = [];
@@ -66,6 +66,7 @@ internal sealed class NativeCaption : IDisposable
             }
         }
         window.AppWindow.Changed += WindowChanged;
+        window.NativeMessage += NativeMessage;
         Update();
     }
 
@@ -121,6 +122,17 @@ internal sealed class NativeCaption : IDisposable
     private void ControlLoaded(object sender, RoutedEventArgs args) => QueueUpdate();
     private void HeaderChanged(object? sender, EventArgs args) => QueueUpdate();
 
+    private nint NativeMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == 0x0231) resizing = true;
+        else if (message == 0x0232)
+        {
+            resizing = false;
+            QueueUpdate();
+        }
+        return 0;
+    }
+
     private void WindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
         if (args.DidSizeChange || args.DidPresenterChange || args.DidVisibilityChange)
@@ -131,17 +143,17 @@ internal sealed class NativeCaption : IDisposable
 
     private void QueueUpdate()
     {
-        if (queued || disposed) return;
+        if (queued || disposed || resizing) return;
         queued = titleBar.DispatcherQueue.TryEnqueue(() =>
         {
             queued = false;
-            if (!disposed) Update();
+            if (!disposed && !resizing) Update();
         });
     }
 
     private void Update()
     {
-        if (titleBar.XamlRoot is null) return;
+        if (disposed || resizing || titleBar.XamlRoot is null) return;
         double scale = titleBar.XamlRoot.RasterizationScale;
         resizeBorderPx = Math.Max(6, (int)Math.Ceiling(6 * scale));
 
@@ -237,6 +249,7 @@ internal sealed class NativeCaption : IDisposable
         titleBar.SizeChanged -= Changed;
         titleBar.Loaded -= Loaded;
         window.AppWindow.Changed -= WindowChanged;
+        window.NativeMessage -= NativeMessage;
         foreach (var control in headerControls.Concat(overlayControls))
         {
             control.SizeChanged -= Changed;

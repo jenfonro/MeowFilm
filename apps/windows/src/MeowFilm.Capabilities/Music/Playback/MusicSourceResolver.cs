@@ -76,7 +76,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
 
     internal async Task ConfirmAsync(ResolvedMusic media, MusicSongRecord song)
     {
-        if (media.Uri is null) return;
+        if (media.Candidate.Provider == "official" && media.Uri is null) return;
         var current = await songs.ReadSongAsync(song.SongId) ?? song;
         var recording = current.Sources.Single(row => row.SourceKey == media.Candidate.SourceKey);
         if (media.Candidate.Provider == "official") { await official.ConfirmAsync(media, recording); return; }
@@ -84,9 +84,11 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
         await cache.ConfirmAsync(media.Scope, song.SongId, media.Signature,
             new(media.Signature, 0, 0, 0, true, info.Kind, info.Platform, info.SourceKey, info.Scope, null,
                 info.Quality, info.ActualQuality, info.QualityVerified, true, info.QualityPolicySignature,
-                info.QualityCacheSignature, media.Uri.AbsoluteUri, media.ExpiresAt, info.Duration, info.Size,
+                info.QualityCacheSignature, media.Uri?.AbsoluteUri ?? "", media.ExpiresAt, info.Duration, info.Size,
                 info.Full, info.Delivery, info.RequestedQuality, null), recording, CancellationToken.None);
     }
+    internal Task<PlaybackSourceEntry?> ReadLatestConfirmedPointerAsync(string songId, CancellationToken token = default) =>
+        cache.ReadLatestConfirmedPointerAsync(songId, token);
     internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null, bool explore = false, IReadOnlySet<string>? skipKeys = null)
     {
         song = await songs.ReadSongAsync(song.SongId) ?? song;

@@ -223,7 +223,7 @@
         <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click"
                 desktop:DesktopButton.IsBusy="{x:Bind Detecting, Mode=OneWay}" AutomationProperties.Name="{x:Bind DetectAccessibleName, Mode=OneWay}" />
         <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteVideo_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
-        <Button Content="···" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind MoreAccessibleName, Mode=OneWay}">
+        <Button Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind MoreAccessibleName, Mode=OneWay}"><desktop:DesktopIcon Kind="More" Size="14"/>
          <Button.Flyout>
           <MenuFlyout Placement="BottomEdgeAlignedLeft">
            <ToggleMenuFlyoutItem Text="设置聚合图片" Tag="{x:Bind Source.Key, Mode=OneWay}" IsChecked="{x:Bind AggregateImages, Mode=OneWay}" Click="VideoAggregate_Click" />

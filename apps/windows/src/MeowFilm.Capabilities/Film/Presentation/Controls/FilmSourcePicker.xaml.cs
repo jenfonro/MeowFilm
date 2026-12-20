@@ -70,7 +70,11 @@ public sealed partial class FilmSourcePicker : UserControl, INotifyPropertyChang
         Changed(nameof(IsLoadingMore));
     }
 
-    private void Flyout_Opened(object? sender, object e) => Changed(nameof(IsOpen));
+    private void Flyout_Opened(object? sender, object e)
+    {
+        OptionsPanel.MinWidth = Math.Max(180, TriggerButton.ActualWidth);
+        Changed(nameof(IsOpen));
+    }
 
     private void Flyout_Closed(object? sender, object e) => Changed(nameof(IsOpen));
 

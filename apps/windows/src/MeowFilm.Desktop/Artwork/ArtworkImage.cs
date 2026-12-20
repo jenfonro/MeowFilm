@@ -42,6 +42,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         typeof(ArtworkImage), new PropertyMetadata(false, (value, _) => ((ArtworkImage)value).UpdateSmartCrop()));
     public static readonly DependencyProperty BottomFadeProperty = DependencyProperty.Register(nameof(BottomFade), typeof(bool),
         typeof(ArtworkImage), new PropertyMetadata(false, (value, _) => ((ArtworkImage)value).UpdateBottomFade()));
+    public static readonly DependencyProperty SmoothTransitionProperty = DependencyProperty.Register(nameof(SmoothTransition), typeof(bool),
+        typeof(ArtworkImage), new PropertyMetadata(false));
 
     public ArtworkService? Loader { get => (ArtworkService?)GetValue(LoaderProperty); set => SetValue(LoaderProperty, value); }
     public string Address { get => (string)GetValue(AddressProperty); set => SetValue(AddressProperty, value); }
@@ -58,6 +60,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     public bool HasTopPalette => (bool)GetValue(HasTopPaletteProperty);
     public bool SmartCrop { get => (bool)GetValue(SmartCropProperty); set => SetValue(SmartCropProperty, value); }
     public bool BottomFade { get => (bool)GetValue(BottomFadeProperty); set => SetValue(BottomFadeProperty, value); }
+    public bool SmoothTransition { get => (bool)GetValue(SmoothTransitionProperty); set => SetValue(SmoothTransitionProperty, value); }
 
     private readonly Border surfaceHost = new() { IsHitTestVisible = false };
     private Button? retry;
@@ -70,6 +73,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private CompositionMaskBrush? maskBrush;
     private CompositionLinearGradientBrush? fadeBrush;
     private Compositor? registeredCompositor;
+    private ContainerVisual? transitionHost;
+    private readonly List<(SpriteVisual Visual, CompositionSurfaceBrush? Surface, CompositionMaskBrush? Mask, CompositionLinearGradientBrush? Fade, CompositionScopedBatch Batch)> outgoingVisuals = [];
     private IArtworkLease? lease;
     private ArtworkService? loader;
     private ArtworkItemsScope.Binding? itemsBinding;
@@ -126,7 +131,6 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             boundsClip.Rect = new Rect(0, 0, ActualWidth, ActualHeight);
             if (spriteVisual is not null)
             {
-                spriteVisual.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
                 RefreshMipLevelSurface();
                 UpdateSmartCrop();
             }
@@ -219,6 +223,17 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     }
 
     private bool HasDemand() => presentation is not null || (loaded && viewport.Admitted && viewport.IsVisible);
+    private bool CanPresentCached() => presentation is not null || (!nativeRecycled && loaded && viewport.IsVisible);
+
+    private ArtworkPixelTier ResolvePixelTier()
+    {
+        static double Extent(FrameworkElement element) => new[] { element.ActualWidth, element.Width, element.ActualHeight, element.Height }
+            .Where(value => double.IsFinite(value) && value > 0).DefaultIfEmpty(0).Max();
+        double extent = Extent(this);
+        if (Parent is FrameworkElement parent) extent = Math.Max(extent, Extent(parent));
+        return extent * (XamlRoot?.RasterizationScale ?? 1d) is > 0 and <= 128
+            ? ArtworkPixelTier.Compact : ArtworkPixelTier.Regular;
+    }
 
     internal void ScopeChanged()
     {
@@ -287,6 +302,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         var priorLease = retainImage ? null : lease;
         if (!retainImage)
         {
+            ClearOutgoingVisuals();
             lease = null;
             displayedIdentity = "";
             displayedAddress = "";
@@ -322,6 +338,19 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         }
         RefreshItemsBinding();
         viewport.Sync(WantsViewport);
+        if (CanPresentCached() && !attempted && !string.IsNullOrWhiteSpace(Address) && loader is { } cachedOwner &&
+            itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false)
+        {
+            var tier = ResolvePixelTier();
+            var cachedLease = itemsBinding?.TryAcquireRetained(cachedOwner, Address, DisplayIdentity, ResourceSlot, tier)
+                ?? cachedOwner.TryAcquireCached(Address, tier);
+            if (cachedLease is not null)
+            {
+                attempted = true;
+                Present(cachedLease, Address);
+                return;
+            }
+        }
         if (!HasDemand())
         {
             // Keep mounted lease/image across hiding and scrolling; only cancel local wait.
@@ -341,13 +370,6 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             return;
 
         string address = Address;
-        if (currentLoaderOwner.TryAcquireCached(address) is { } cachedLease)
-        {
-            attempted = true;
-            Present(cachedLease, address);
-            return;
-        }
-
         attempted = true;
         lastErrorCode = null;
         if (lease is null) SetDebugState("loading");
@@ -362,10 +384,11 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             try
             {
                 acquired = itemsBinding is { } binding
-                    ? await binding.AcquireAsync(currentLoaderOwner, address, DisplayIdentity, ResourceSlot, current.Token)
-                    : await currentLoaderOwner.AcquireAsync(address, current.Token);
+                    ? await binding.AcquireAsync(currentLoaderOwner, address, DisplayIdentity, ResourceSlot, current.Token, ResolvePixelTier())
+                    : await currentLoaderOwner.AcquireAsync(address, current.Token, ResolvePixelTier());
                 if (!ReferenceEquals(request, current) || current.IsCancellationRequested || !HasDemand()) return;
                 Present(acquired, address);
+                itemsBinding?.Retain(currentLoaderOwner, acquired, address, DisplayIdentity, ResourceSlot, ResolvePixelTier());
                 acquired = null;
             }
             catch (OperationCanceledException)
@@ -419,6 +442,59 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             ActualHeight,
             XamlRoot?.RasterizationScale ?? 1d);
 
+        bool addressChanged = spriteVisual is not null && SmoothTransition &&
+            !string.Equals(displayedAddress, address, StringComparison.Ordinal);
+        if (addressChanged)
+        {
+            var outgoing = spriteVisual!;
+            if (transitionHost is null)
+            {
+                transitionHost = compositor.CreateContainerVisual();
+                transitionHost.RelativeSizeAdjustment = Vector2.One;
+                transitionHost.Size = Vector2.Zero;
+                ElementCompositionPreview.SetElementChildVisual(surfaceHost, transitionHost);
+                transitionHost.Children.InsertAtTop(outgoing);
+            }
+            var priorSurface = surfaceBrush;
+            var priorMask = maskBrush;
+            var priorFade = fadeBrush;
+            spriteVisual = null;
+            surfaceBrush = null;
+            maskBrush = null;
+            fadeBrush = null;
+            surfaceBrush = compositor.CreateSurfaceBrush(levelSurface);
+            surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.Linear;
+            UpdateSurfaceStretch();
+            var incoming = compositor.CreateSpriteVisual();
+            incoming.RelativeSizeAdjustment = Vector2.One;
+            incoming.Size = Vector2.Zero;
+            incoming.Opacity = 0;
+            spriteVisual = incoming;
+            transitionHost.Children.InsertAtTop(incoming);
+            var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+            outgoingVisuals.Add((outgoing, priorSurface, priorMask, priorFade, batch));
+            batch.Completed += (_, _) =>
+            {
+                transitionHost?.Children.Remove(outgoing);
+                outgoing.Brush = null;
+                outgoing.Dispose();
+                priorMask?.Dispose();
+                priorFade?.Dispose();
+                priorSurface?.Dispose();
+                outgoingVisuals.RemoveAll(item => ReferenceEquals(item.Visual, outgoing));
+                batch.Dispose();
+            };
+            var fadeOut = compositor.CreateScalarKeyFrameAnimation();
+            fadeOut.InsertKeyFrame(1f, 0f);
+            fadeOut.Duration = TimeSpan.FromMilliseconds(240);
+            outgoing.StartAnimation("Opacity", fadeOut);
+            var fadeIn = compositor.CreateScalarKeyFrameAnimation();
+            fadeIn.InsertKeyFrame(1f, 1f);
+            fadeIn.Duration = TimeSpan.FromMilliseconds(240);
+            incoming.StartAnimation("Opacity", fadeIn);
+            batch.End();
+        }
+
         if (surfaceBrush is null)
         {
             surfaceBrush = compositor.CreateSurfaceBrush(levelSurface);
@@ -433,8 +509,22 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         if (spriteVisual is null)
         {
             spriteVisual = compositor.CreateSpriteVisual();
-            spriteVisual.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
-            ElementCompositionPreview.SetElementChildVisual(surfaceHost, spriteVisual);
+            spriteVisual.Size = Vector2.Zero;
+            spriteVisual.RelativeSizeAdjustment = Vector2.One;
+            if (SmoothTransition)
+            {
+                transitionHost ??= compositor.CreateContainerVisual();
+                transitionHost.RelativeSizeAdjustment = Vector2.One;
+                transitionHost.Size = Vector2.Zero;
+                ElementCompositionPreview.SetElementChildVisual(surfaceHost, transitionHost);
+                transitionHost.Children.InsertAtTop(spriteVisual);
+                spriteVisual.Opacity = 0;
+                var fade = compositor.CreateScalarKeyFrameAnimation();
+                fade.InsertKeyFrame(1f, 1f);
+                fade.Duration = TimeSpan.FromMilliseconds(240);
+                spriteVisual.StartAnimation("Opacity", fade);
+            }
+            else ElementCompositionPreview.SetElementChildVisual(surfaceHost, spriteVisual);
         }
 
         var palettes = acquired.Image.Palettes;
@@ -485,8 +575,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     {
         if (surfaceBrush is null) return;
         float ratio = 0.5f;
-        if (SmartCrop && lease is { Image: { } image } && image.AspectRatio < 1.0 &&
-            ActualWidth > ActualHeight * 1.15)
+        if (SmartCrop && lease is { Image: { } image } && ActualWidth > 0 && ActualHeight > 0 &&
+            (ActualWidth / ActualHeight > image.AspectRatio * 1.1))
             ratio = image.FocalY;
         surfaceBrush.VerticalAlignmentRatio = ratio;
     }
@@ -521,9 +611,17 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     private void ReleaseVisuals()
     {
+        ClearOutgoingVisuals();
         if (spriteVisual is not null)
         {
-            ElementCompositionPreview.SetElementChildVisual(surfaceHost, null);
+            if (transitionHost is not null)
+            {
+                transitionHost.Children.Remove(spriteVisual);
+                ElementCompositionPreview.SetElementChildVisual(surfaceHost, null);
+                transitionHost.Dispose();
+                transitionHost = null;
+            }
+            else ElementCompositionPreview.SetElementChildVisual(surfaceHost, null);
             spriteVisual.Brush = null;
             spriteVisual.Dispose();
             spriteVisual = null;
@@ -534,6 +632,21 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         fadeBrush = null;
         surfaceBrush?.Dispose();
         surfaceBrush = null;
+    }
+
+    private void ClearOutgoingVisuals()
+    {
+        foreach (var item in outgoingVisuals)
+        {
+            item.Batch.Dispose();
+            transitionHost?.Children.Remove(item.Visual);
+            item.Visual.Brush = null;
+            item.Visual.Dispose();
+            item.Mask?.Dispose();
+            item.Fade?.Dispose();
+            item.Surface?.Dispose();
+        }
+        outgoingVisuals.Clear();
     }
 
     public DebugImageSnapshot DescribeDebugImage()

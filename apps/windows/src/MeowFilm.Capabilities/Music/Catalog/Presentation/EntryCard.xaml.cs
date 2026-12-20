@@ -42,8 +42,7 @@ public partial class EntryCard : UserControl
         Unloaded += (_, _) => { if (IsLoaded) return; theme?.Dispose(); theme = null; if (observed is not null) observed.PropertyChanged -= Changed; observed = null; };
         Surface.RegisterPropertyChangedCallback(CardMotion.ProgressProperty, (_, _) => UpdateMotion());
         ArtworkFrame.SizeChanged += (_, args) => DecorationLayer.Height = args.NewSize.Height;
-        CaptionHost.SizeChanged += (_, args) => ContentBlock.Width = args.NewSize.Width;
-        ContentBlock.SizeChanged += (_, _) => UpdateMotion();
+        ContentBlock.SizeChanged += (_, _) => { if (CardMotion.GetProgress(Surface) != 0) UpdateMotion(); };
         Cover.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => RefreshPalette());
         Cover.RegisterPropertyChangedCallback(ArtworkImage.RawPaletteBrushProperty, (_, _) => RefreshPalette());
         Cover.RegisterPropertyChangedCallback(ArtworkImage.TopPaletteBrushProperty, (_, _) => RefreshTitleShade());
@@ -93,6 +92,7 @@ public partial class EntryCard : UserControl
         TitleShade.Visibility = card is { HasLabel: true } or { HasPlayCount: true } or { HasCoverLabel: true }
             ? Visibility.Visible : Visibility.Collapsed;
         bool preview = card is { IsPreviewEntry: true, HasPreview: true };
+        DecorationContainer.Visibility = string.IsNullOrEmpty(card?.Decoration) ? Visibility.Collapsed : Visibility.Visible;
         PreviewBlock.Visibility = preview ? Visibility.Visible : Visibility.Collapsed;
         CoverShade.Visibility = !preview && card is { CanPlay: true } ? Visibility.Visible : Visibility.Collapsed;
         PlayButton.Visibility = card is { CanPlay: true } ? Visibility.Visible : Visibility.Collapsed;
