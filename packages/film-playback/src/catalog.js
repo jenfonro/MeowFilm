@@ -29,12 +29,17 @@ function pickTMDBLogo(metadata) {
 function normalizeCatalogPoster(value) {
   const raw = text(value);
   if (!raw) return '';
-  if (raw.startsWith('/v1/douban/images/')) return normalizeDoubanImageURL(raw);
+  if (raw.startsWith('/v1/douban/images/')) return normalizeDoubanPoster(raw);
   const url = parseURL(raw.startsWith('//') ? `https:${raw}` : raw);
   if (url && /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/i.test(url.hostname)) {
-    return normalizeDoubanImageURL(raw);
+    return normalizeDoubanPoster(raw);
   }
   return raw;
+}
+
+function normalizeDoubanPoster(raw) {
+  try { return normalizeDoubanImageURL(raw); }
+  catch (error) { if (error?.code === 'UPSTREAM_FORMAT') return ''; throw error; }
 }
 
 function formatMinutes(value) {

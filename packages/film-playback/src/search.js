@@ -319,7 +319,6 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         }
       }, { shouldContinue: () => active(session, runToken) });
       admitted(session, runToken);
-      await session.projectWork;
       session.metadataState = 'completed';
     } catch (error) {
       if (active(session, runToken)) {
