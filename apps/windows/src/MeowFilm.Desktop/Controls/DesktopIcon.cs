@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Shapes;
 
 namespace MeowFilm.Desktop;
 
@@ -16,7 +15,7 @@ public sealed class DesktopIcon : UserControl
     public static readonly DependencyProperty KindProperty = DependencyProperty.Register(nameof(Kind), typeof(DesktopIconKind), typeof(DesktopIcon), new PropertyMetadata(DesktopIconKind.Play, OnIconChanged));
     public static readonly DependencyProperty SizeProperty = DependencyProperty.Register(nameof(Size), typeof(double), typeof(DesktopIcon), new PropertyMetadata(16d, OnIconChanged));
     private readonly Viewbox viewbox;
-    private readonly Path path;
+    private readonly Microsoft.UI.Xaml.Shapes.Path path;
     private static readonly IReadOnlyDictionary<DesktopIconKind, string> Paths = new Dictionary<DesktopIconKind, string>
     {
         [DesktopIconKind.Play] = "M 6,3 L 20,12 L 6,21 Z", [DesktopIconKind.Pause] = "M 5,4 H 10 V 20 H 5 Z M 14,4 H 19 V 20 H 14 Z",
@@ -35,7 +34,7 @@ public sealed class DesktopIcon : UserControl
 
     public DesktopIcon()
     {
-        path = new Path();
+        path = new Microsoft.UI.Xaml.Shapes.Path();
         var canvas = new Canvas { Width = 24, Height = 24, IsHitTestVisible = false };
         canvas.Children.Add(path);
         viewbox = new Viewbox { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Child = canvas };
