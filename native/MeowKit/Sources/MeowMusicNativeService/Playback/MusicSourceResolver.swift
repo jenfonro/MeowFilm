@@ -156,43 +156,81 @@ public actor MusicSourceResolver {
         return result
     }
     func resolve(_ probe: MusicSourceProbe, quality: String, song: MusicSong, cached: Bool) async throws -> MusicSourceResult? {
-        let audio: MusicAudioDeliveryResult
         let selection = probe.option.selection(quality: quality)
+        var candidate: MusicAudioDeliveryResult?
+        var savedAt: Date?
         do {
             if cached {
                 if probe.script != nil {
                     let cutoff = Date().addingTimeInterval(10)
                     guard let hit = history[song.songID]?.first(where: { entry in
-                        guard entry.selection == selection, entry.audio.headers.isEmpty else { return false }
+                        guard entry.selection == selection else { return false }
                         let effectiveExpiry = entry.audio.expiresAt ?? entry.savedAt.addingTimeInterval(30 * 86_400)
                         return effectiveExpiry > cutoff
                     }) else { return nil }
-                    return hit
+                    // A measured cached entry is reused as-is; the history lifetime is not extended.
+                    if MusicAudioHeaderProbe.isMeasured(hit.audio.delivery) { return hit }
+                    candidate = hit.audio
+                    savedAt = hit.savedAt
+                } else {
+                    guard let hit = try await officialAudio.cached(probe.source, quality: quality) else { return nil }
+                    candidate = hit
                 }
-                guard let hit = try await officialAudio.cached(probe.source, quality: quality) else { return nil }
-                audio = hit
             } else if let script = probe.script {
-                audio = try await scripts.resolve(source: script, songSource: probe.source, quality: quality)
-            } else { audio = try await officialAudio.resolve(probe.source, selection: selection) }
+                candidate = try await scripts.resolve(source: script, songSource: probe.source, quality: quality)
+            } else { candidate = try await officialAudio.resolve(probe.source, selection: selection) }
+            let needsProbe = probe.script != nil || cached
+            if needsProbe, let resolved = candidate, !MusicAudioHeaderProbe.isMeasured(resolved.delivery) {
+                if let measured = try await MusicAudioHeaderProbe.probe(url: resolved.url, headers: resolved.headers) {
+                    candidate = MusicAudioDeliveryResult(url: resolved.url, headers: resolved.headers,
+                        expiresAt: resolved.expiresAt, fileCachePolicy: resolved.fileCachePolicy, delivery: measured,
+                        playbackAuthorization: resolved.playbackAuthorization,
+                        duration: resolved.duration ?? measured.duration)
+                }
+            }
         } catch {
             if MusicServiceError.sanitized(error) == .rateLimited {
                 rateLimitedUntil[probe.source.platform] = Date().addingTimeInterval(Self.rateLimitCooldown)
             }
             throw error
         }
+        guard let audio = candidate else { return nil }
         if let measured = audio.duration, let baseline = song.baselineDuration ?? (song.durationSeconds > 0 ? song.durationSeconds : nil),
            abs(measured - baseline) > 10.0 { throw MusicServiceError.invalidMediaCandidate }
-        let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio, savedAt: Date())
-        if probe.script == nil || audio.headers.isEmpty {
-            var rows = history[song.songID, default: []]
-            rows.removeAll { $0.display.id == result.display.id }
-            rows.append(result)
-            history[song.songID] = rows
-            historyOrder.removeAll { $0 == song.songID }
-            historyOrder.append(song.songID)
-            while historyOrder.count > 128 { history.removeValue(forKey: historyOrder.removeFirst()) }
-        }
+        let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio, savedAt: savedAt ?? Date())
+        var rows = history[song.songID, default: []]
+        rows.removeAll { $0.display.id == result.display.id }
+        rows.append(result)
+        history[song.songID] = rows
+        historyOrder.removeAll { $0 == song.songID }
+        historyOrder.append(song.songID)
+        while historyOrder.count > 128 { history.removeValue(forKey: historyOrder.removeFirst()) }
         return result
+    }
+
+    /// Resolves the human-readable source name for `selection`, never a synthetic cache label.
+    public func displayTitle(for selection: MusicPlaybackSelection) async -> String {
+        if selection.installationId.hasPrefix("official:") {
+            if let platform = MusicAccountPlatform(rawValue: selection.siteId) {
+                return platform.title + " 官方音源"
+            }
+            let suffix = String(selection.installationId.dropFirst("official:".count))
+            switch suffix.lowercased() {
+            case "netease", "wy": return "网易云音乐 官方音源"
+            case "qq", "tx": return "QQ 音乐 官方音源"
+            case "kugou", "kg": return "酷狗音乐 官方音源"
+            default: return "官方音源"
+            }
+        }
+        if let declarations = try? await scripts.sources(),
+           let match = declarations.first(where: { $0.item.id == selection.installationId }) {
+            return match.item.name
+        }
+        if let list = try? await scripts.scriptSources(),
+           let source = list.first(where: { $0.id == selection.installationId }) {
+            return source.name
+        }
+        return "音源"
     }
     func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {
         let settings = try preferences.playbackPreferencesSync()

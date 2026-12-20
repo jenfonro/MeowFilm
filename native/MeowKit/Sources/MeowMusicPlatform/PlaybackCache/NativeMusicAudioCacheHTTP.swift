@@ -263,6 +263,18 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
               let url = response.url else {
             lock.unlock(); completionHandler(.cancel); cancel(); return
         }
+        if self.request.rangeStart != nil, ![200, 206].contains(response.statusCode) {
+            // Upstream rejected the preempted range request (416 / 403 / other);
+            // resume the sequential capture instead of failing the whole sink.
+            lock.unlock()
+            completionHandler(.cancel)
+            if sink.rejectRange() {
+                finish(NativeMusicAudioCacheSegmentControl.preempted, cancelSink: false)
+            } else {
+                finish(NativeMusicAudioCacheFailure.miss, cancelSink: true)
+            }
+            return
+        }
         receivedResponse = true
         var headers: [String: String] = [:]
         for (key, value) in response.allHeaderFields {
@@ -289,7 +301,14 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
                 completionHandler(.allow)
             } catch {
                 completionHandler(.cancel)
-                self.finish(error, cancelSink: true)
+                // A preempted range read is only an optimisation over the initial
+                // sequential transfer: when upstream refuses it, keep the capture
+                // and continue with full sequential reads.
+                if requestedStart != nil, sink.rejectRange() {
+                    self.finish(NativeMusicAudioCacheSegmentControl.preempted, cancelSink: false)
+                } else {
+                    self.finish(error, cancelSink: true)
+                }
             }
         }
         lock.unlock()

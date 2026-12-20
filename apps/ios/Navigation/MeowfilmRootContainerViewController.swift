@@ -79,6 +79,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         fadeMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
         fadedBackdrop.layer.mask = fadeMask
         updateBottomBackdrop()
+        syncBackdropTransform()
     }
 
     func install(surface: any PageDockPlayerHosting) {
@@ -109,6 +110,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         dock.setPlayerSurfaceVisible(!miniPlayerHidden)
         dock.setDockVisible(!dockHidden)
         updateBottomBackdrop()
+        syncBackdropTransform()
         updateNavigationBottomInset()
         view.setNeedsLayout()
     }
@@ -195,19 +197,37 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     }
 
     func setRootVisible(_ visible: Bool, animated: Bool) {
-        rootVisible = visible
-        dock?.setNavigationVisible(visible)
-        updateNavigationBottomInset()
-        if animated, let transition = navigation.transitionCoordinator {
-            transition.animate(alongsideTransition: { [weak self] _ in
-                self?.updateBottomBackdrop()
-                self?.bottomBackdrop.layoutIfNeeded()
-                self?.dock?.layoutIfNeeded()
-            })
-        } else {
+        guard animated, visible != rootVisible, let transition = navigation.transitionCoordinator else {
+            rootVisible = visible
+            dock?.setNavigationVisible(visible)
             updateBottomBackdrop()
-            view.setNeedsLayout()
+            syncBackdropTransform()
+            updateNavigationBottomInset()
+            return
         }
+        let hidden = CGAffineTransform(translationX: 0, y: PageLayoutMetrics.navigation)
+        rootVisible = visible
+        UIView.performWithoutAnimation {
+            dock?.setNavigationVisible(visible)
+            updateBottomBackdrop()
+            // Start from the previous edge so a backdrop revealed on return
+            // slides up from the bottom instead of popping in.
+            bottomBackdrop.transform = visible ? hidden : .identity
+            dock?.applyNavigationTransform(visible: !visible)
+        }
+        updateNavigationBottomInset()
+        _ = transition.animate(alongsideTransition: { [weak self] _ in
+            self?.bottomBackdrop.transform = visible ? .identity : hidden
+            self?.dock?.applyNavigationTransform(visible: visible)
+        }, completion: { [weak self] context in
+            guard let self else { return }
+            let finalVisible = context.isCancelled ? !visible : visible
+            self.rootVisible = finalVisible
+            self.dock?.setNavigationVisible(finalVisible)
+            self.updateBottomBackdrop()
+            self.syncBackdropTransform()
+            self.updateNavigationBottomInset()
+        })
     }
 
     func setMiniPlayerHidden(_ hidden: Bool) {
@@ -236,12 +256,17 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     /// Page chrome has a fixed compact baseline; the player animates independently above it.
     private var fixedBackdropHeight: CGFloat {
         PageLayoutMetrics.dockTop + Self.bottomFadeHeight +
-            (rootVisible ? PageLayoutMetrics.navigation : 0) + view.safeAreaInsets.bottom
+            PageLayoutMetrics.navigation + view.safeAreaInsets.bottom
     }
 
     private func updateBottomBackdrop() {
-        backdropHeight?.constant = fixedBackdropHeight
         bottomBackdrop.isHidden = dock == nil || dockHidden || (!rootVisible && miniPlayerHidden)
+    }
+
+    private func syncBackdropTransform() {
+        bottomBackdrop.transform = rootVisible
+            ? .identity
+            : CGAffineTransform(translationX: 0, y: PageLayoutMetrics.navigation)
     }
 
     nonisolated deinit {

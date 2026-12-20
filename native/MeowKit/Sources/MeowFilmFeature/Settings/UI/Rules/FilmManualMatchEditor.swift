@@ -50,6 +50,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
         guard isViewLoaded else { return }
         let editable = task == nil
         saveButton.isEnabled = editable
+        saveButton.isBusy = !editable
         func input(_ title: String, _ field: SettingsTextField) -> SettingsListSection {
             field.isEnabled = editable
             return SettingsListSection(id: field.accessibilityIdentifier!, title: title,

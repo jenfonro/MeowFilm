@@ -135,16 +135,19 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         public let showsSelection: Bool, showsToggle: Bool
         public let edit: (() -> Void)?, open: (() -> Void)?, toggle: (Bool) -> Void
         public let menu: PageMenu
+        public let statusBadge: (status: SettingsStatusBadge.Status, text: String)?
         public init(id: String, title: String, detail: String = "", enabled: Bool, failed: Bool = false,
                     controlsEnabled: Bool = true, toggleEnabled: Bool = true,
                     showsSelection: Bool = true, showsToggle: Bool = true,
                     edit: (() -> Void)? = nil, open: (() -> Void)? = nil,
-                    toggle: @escaping (Bool) -> Void, menu: PageMenu) {
+                    toggle: @escaping (Bool) -> Void, menu: PageMenu,
+                    statusBadge: (status: SettingsStatusBadge.Status, text: String)? = nil) {
             self.id = id; self.title = title; self.detail = detail; self.enabled = enabled
             self.failed = failed; self.controlsEnabled = controlsEnabled
             self.toggleEnabled = toggleEnabled; self.showsSelection = showsSelection
             self.showsToggle = showsToggle
             self.edit = edit; self.open = open; self.toggle = toggle; self.menu = menu
+            self.statusBadge = statusBadge
         }
 
         struct DisplaySignature: Equatable {
@@ -159,6 +162,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             let hasEdit: Bool
             let hasOpen: Bool
             let menuItems: [String]
+            let statusBadgeStatus: SettingsStatusBadge.Status?
+            let statusBadgeText: String?
         }
 
         @MainActor var displaySignature: DisplaySignature {
@@ -173,7 +178,9 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
                 showsToggle: showsToggle,
                 hasEdit: edit != nil,
                 hasOpen: open != nil,
-                menuItems: menu.signature
+                menuItems: menu.signature,
+                statusBadgeStatus: statusBadge?.status,
+                statusBadgeText: statusBadge?.text
             )
         }
     }
@@ -528,6 +535,8 @@ private final class ManagementRowCell: UITableViewCell {
     private let select = UIButton(type: .system)
     private let title = UILabel()
     private let detail = UILabel()
+    private let badge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
+    private let badgeRow = UIView()
     private let toggleSwitch = SettingsSwitch()
     func registerInteractiveControls(on page: PageViewController) {
         page.registerInteractiveBackExclusion(toggleSwitch)
@@ -545,7 +554,16 @@ private final class ManagementRowCell: UITableViewCell {
         select.heightAnchor.constraint(equalToConstant: 44).isActive = true
         title.font = .systemFont(ofSize: 14); title.numberOfLines = 2
         detail.font = .systemFont(ofSize: 11); detail.numberOfLines = 2
-        let labels = UIStackView(arrangedSubviews: [title, detail])
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badgeRow.addSubview(badge)
+        NSLayoutConstraint.activate([
+            badge.leadingAnchor.constraint(equalTo: badgeRow.leadingAnchor),
+            badge.trailingAnchor.constraint(lessThanOrEqualTo: badgeRow.trailingAnchor),
+            badge.topAnchor.constraint(equalTo: badgeRow.topAnchor),
+            badge.bottomAnchor.constraint(equalTo: badgeRow.bottomAnchor),
+        ])
+        badgeRow.isHidden = true
+        let labels = UIStackView(arrangedSubviews: [title, badgeRow, detail])
         labels.axis = .vertical; labels.spacing = 3
         labels.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         select.addAction(UIAction { [weak self] _ in self?.selection?() }, for: .touchUpInside)
@@ -570,6 +588,7 @@ private final class ManagementRowCell: UITableViewCell {
         super.prepareForReuse()
         row = nil
         selection = nil
+        badgeRow.isHidden = true
         more.setPageMenu(nil)
         accessibilityIdentifier = nil
     }
@@ -603,6 +622,12 @@ private final class ManagementRowCell: UITableViewCell {
         title.adjustsFontForContentSizeCategory = true; detail.adjustsFontForContentSizeCategory = true
         title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
         detail.numberOfLines = title.numberOfLines
+        if let statusBadge = row.statusBadge {
+            badge.update(status: statusBadge.status, text: statusBadge.text, theme: theme)
+            badgeRow.isHidden = false
+        } else {
+            badgeRow.isHidden = true
+        }
         toggleSwitch.isHidden = !row.showsToggle
         toggleSwitch.isOn = row.enabled
         toggleSwitch.isEnabled = row.controlsEnabled && row.toggleEnabled

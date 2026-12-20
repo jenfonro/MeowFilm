@@ -15,10 +15,16 @@ public struct SearchTargetOption: Equatable {
 @MainActor
 public protocol SearchResultContent: AnyObject {
     var controller: UIViewController { get }
+    var trailingAccessoryView: UIView? { get }
     func submit(_ query: String)
     func applyTheme(_ theme: PageTheme)
     func cancel()
     func close()
+}
+
+@MainActor
+public extension SearchResultContent {
+    var trailingAccessoryView: UIView? { nil }
 }
 
 @MainActor

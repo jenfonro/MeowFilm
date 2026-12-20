@@ -49,7 +49,7 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var isSeek = false
     private var allPlayerItemTracks = [PlayerItemTrackProtocol]()
     private var maxFrameDuration = 10.0
-    private var videoAudioTracks = [CapacityProtocol]()
+    private var videoAudioTracks = [PlayerItemTrackProtocol]()
     private var videoTrack: SyncPlayerItemTrack<VideoVTBFrame>?
     private var audioTrack: SyncPlayerItemTrack<AudioFrame>?
     private(set) var assetTracks = [FFmpegAssetTrack]()
@@ -60,6 +60,20 @@ public final class MEPlayerItem: @unchecked Sendable {
     public private(set) var chapters: [Chapter] = []
     public var currentPlaybackTime: TimeInterval {
         (mainClock().time - startTime).seconds
+    }
+
+    /// Truthful upper bound of the media time already buffered in memory across
+    /// the active video/audio tracks, clamped to `[currentPlaybackTime, duration]`.
+    public var bufferedEndTime: TimeInterval {
+        let playbackTime = currentPlaybackTime
+        guard !videoAudioTracks.isEmpty else { return playbackTime }
+        let minimum = videoAudioTracks
+            .map { track in
+                (track.bufferedEndTime ?? (playbackTime + startTime.seconds)) - startTime.seconds
+            }
+            .min() ?? playbackTime
+        let clamped = max(playbackTime, minimum)
+        return duration > 0 ? min(duration, clamped) : clamped
     }
 
     /// 最近一帧绘制到 display layer 的 PTS——即画面上正在显示的那一帧。每次
@@ -844,6 +858,18 @@ extension MEPlayerItem: MediaPlayback {
             DispatchQueue.main.async { completion(false) }
             return
         }
+        let target = max(0, time)
+        let targetAbs = target + startTime.seconds
+        if target > currentPlaybackTime, !videoAudioTracks.isEmpty, pendingSeek == nil, activeSeek == nil,
+           videoAudioTracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
+            if seekInBuffer(to: targetAbs) {
+                let shouldResume = !videoAudioTracks.allSatisfy { $0.loadedTime > options.maxBufferDuration }
+                lifecycleLock.unlock()
+                if shouldResume { resume() }
+                DispatchQueue.main.async { completion(true) }
+                return
+            }
+        }
         if let previous = pendingSeek {
             // This request never entered native code. An active request, in
             // contrast, retains its own callback until performPendingSeek exits.
@@ -862,6 +888,26 @@ extension MEPlayerItem: MediaPlayback {
         if previousState == .finished { read() }
         lifecycleLock.unlock()
         wakeReadThread()
+    }
+
+    /// Moves playback forward inside the already buffered window without
+    /// touching the demuxer or the network.
+    private func seekInBuffer(to targetAbs: TimeInterval) -> Bool {
+        for track in videoAudioTracks where !track.seekInBuffer(to: targetAbs) {
+            return false
+        }
+        let absoluteTime = CMTime(seconds: targetAbs, preferredTimescale: CMTimeScale(AV_TIME_BASE))
+        videoClock.time = absoluteTime
+        videoClock.synchronize(to: targetAbs)
+        audioClock.time = absoluteTime
+        audioClock.synchronize(to: targetAbs)
+        isAudioStalled = true
+        allPlayerItemTracks.forEach { track in
+            if track.mediaType == .subtitle {
+                _ = track.seekInBuffer(to: targetAbs)
+            }
+        }
+        return true
     }
 
     public func cancelSeek() {
@@ -907,7 +953,15 @@ extension MEPlayerItem: CodecCapacityDelegate {
 
     func codecDidChangeCapacity() {
         guard [.reading, .paused, .finished].contains(state) else { return }
-        let loadingState = options.playable(capacitys: videoAudioTracks, isFirst: isFirst, isSeek: isSeek)
+        let computed = options.playable(capacitys: videoAudioTracks.map { $0 as CapacityProtocol },
+                                        isFirst: isFirst, isSeek: isSeek)
+        let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
+        let progress = options.preferredForwardBufferDuration == 0
+            ? 100 : loadedTime * 100.0 / options.preferredForwardBufferDuration
+        let loadingState = LoadingState(loadedTime: loadedTime, progress: progress,
+                                        packetCount: computed.packetCount, frameCount: computed.frameCount,
+                                        isEndOfFile: computed.isEndOfFile, isPlayable: computed.isPlayable,
+                                        isFirst: computed.isFirst, isSeek: computed.isSeek)
         delegate?.sourceDidChange(loadingState: loadingState)
         if loadingState.isPlayable {
             isFirst = false

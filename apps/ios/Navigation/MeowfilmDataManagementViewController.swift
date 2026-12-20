@@ -12,12 +12,17 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         case importing
         case exporting(URL)
     }
+    private enum TransferActivity {
+        case importing
+        case exporting
+    }
 
     private let transferProvider: @MainActor () -> MeowfilmSettingsTransfer?
     private let tempDirectory: AppTempDirectory?
     private let resetUserData: (@MainActor () async throws -> Void)?
     private weak var filePicker: UIDocumentPickerViewController?
     private var activePicker: ActivePicker?
+    private var activity: TransferActivity?
     private var requestingReset = false
     private var observedTransfer: ObjectIdentifier?
 
@@ -35,7 +40,15 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     }
 
     private var transfer: MeowfilmSettingsTransfer? { transferProvider() }
-    private var isTransferBusy: Bool { activePicker != nil || (transfer?.isBusy ?? false) }
+    private var isTransferBusy: Bool { activePicker != nil || activity != nil || (transfer?.isBusy ?? false) }
+    private var isImporting: Bool {
+        if case .importing = activePicker { return true }
+        return activity == .importing
+    }
+    private var isExporting: Bool {
+        if case .exporting = activePicker { return true }
+        return activity == .exporting
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -58,6 +71,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
 
     override func pageDidBecomeInactive() {
         clearActivePicker()
+        activity = nil
         if let picker = filePicker {
             filePicker = nil
             dismissPageModal(picker, animated: false)
@@ -68,28 +82,22 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     private func renderSections() {
         guard isViewLoaded else { return }
         let canTransfer = transfer != nil && !isTransferBusy && !requestingReset
-        var transferRows: [SettingsListRow] = [
+        let transferRows: [SettingsListRow] = [
             SettingsListRow(
                 id: "import",
                 title: "导入全部数据",
+                accessory: isImporting ? .loading(accessibilityLabel: "导入全部数据") : .none,
                 enabled: canTransfer,
                 action: { [weak self] in self?.openImportPicker() }
             ),
             SettingsListRow(
                 id: "export",
                 title: "导出全部数据",
+                accessory: isExporting ? .loading(accessibilityLabel: "导出全部数据") : .none,
                 enabled: canTransfer,
                 action: { [weak self] in self?.startExport() }
             ),
         ]
-        if isTransferBusy {
-            transferRows.append(SettingsListRow(
-                id: "settings.data.busy",
-                title: "正在处理数据…",
-                accessory: .loading(accessibilityLabel: "正在处理数据"),
-                enabled: false
-            ))
-        }
 
         var sections: [SettingsListSection] = [
             SettingsListSection(id: "transfer", rows: transferRows),
@@ -99,7 +107,8 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             sections.append(SettingsListSection(id: "danger", rows: [
                 SettingsListRow(
                     id: "clear_user_data",
-                    title: requestingReset ? "正在清除本机数据…" : "清除本机数据",
+                    title: "清除本机数据",
+                    accessory: requestingReset ? .loading(accessibilityLabel: "清除本机数据") : .none,
                     destructive: true,
                     enabled: !requestingReset && !isTransferBusy,
                     action: { [weak self] in _ = self?.confirmUserDataReset() }
@@ -134,8 +143,11 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             enqueueError("数据服务暂不可用")
             return
         }
-        guard !isTransferBusy, !requestingReset else { return }
+        guard isPageActive, !isTransferBusy, !requestingReset else { return }
+        activity = .exporting
+        renderSections()
         runPageTask(key: "data.export", onFinally: { [weak self] in
+            self?.activity = nil
             self?.renderSections()
         }) { [weak self] in
             let bytes = try await transfer.exportData()
@@ -175,9 +187,14 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             return
         }
         activePicker = nil
+        activity = .importing
         renderSections()
         let host = noticeHost
         Task { @MainActor [weak self, host] in
+            defer {
+                self?.activity = nil
+                self?.renderSections()
+            }
             do {
                 try await transfer.runManagedImport(url).value
                 if let self, self.isPageActive { self.enqueueNotice(title: "数据管理", message: "已导入全部设置数据") }
@@ -186,7 +203,6 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
                 if let self, self.isPageActive { self.enqueueError(error.localizedDescription) }
                 else { host?.enqueueNotice(PageNoticeItem(key: "settings.import.error", text: error.localizedDescription, persistent: true)) }
             }
-            self?.renderSections()
         }
         renderSections()
     }

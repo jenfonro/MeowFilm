@@ -128,18 +128,12 @@ public enum PageIcon {
         case .previous: line([(19,20),(9,12),(19,4)], close: true); line([(5,19),(5,5)])
         case .next: line([(5,4),(15,12),(5,20)], close: true); line([(19,5),(19,19)])
         case .heart:
-            // The original SVG's circular lobes, not an SF Symbol substitute.
-            p.move(to: .init(x: 20.84, y: 4.61))
-            p.addRelativeArc(center: .init(x: 16.95, y: 8.50), radius: 5.5,
-                             startAngle: (-45 * .pi / 180), delta: (-90 * .pi / 180))
-            p.addLine(to: .init(x: 12, y: 5.67))
-            p.addLine(to: .init(x: 10.94, y: 4.61))
-            p.addRelativeArc(center: .init(x: 7.05, y: 8.50), radius: 5.5,
-                             startAngle: (-45 * .pi / 180), delta: (-180 * .pi / 180))
-            p.addLine(to: .init(x: 12, y: 21.23))
-            p.addLine(to: .init(x: 20.84, y: 12.39))
-            p.addRelativeArc(center: .init(x: 16.95, y: 8.50), radius: 5.5,
-                             startAngle: (45 * .pi / 180), delta: (-90 * .pi / 180))
+            // Symmetric four-segment cubic heart: round lobes and curved lower flanks.
+            p.move(to: .init(x: 12, y: 6.6))
+            p.addCurve(to: .init(x: 21, y: 9.6), control1: .init(x: 13.6, y: 3.8), control2: .init(x: 21, y: 4.2))
+            p.addCurve(to: .init(x: 12, y: 20.4), control1: .init(x: 21, y: 14.5), control2: .init(x: 16.2, y: 17.6))
+            p.addCurve(to: .init(x: 3, y: 9.6), control1: .init(x: 7.8, y: 17.6), control2: .init(x: 3, y: 14.5))
+            p.addCurve(to: .init(x: 12, y: 6.6), control1: .init(x: 3, y: 4.2), control2: .init(x: 10.4, y: 3.8))
             p.closeSubpath()
         case .translation:
             line([(3,5),(15,5)]); line([(9,3),(9,5)])
@@ -171,26 +165,28 @@ public enum PageIcon {
         case .close:
             line([(6,6),(18,18)]); line([(18,6),(6,18)])
         case .settings:
-            // Clean 6-tooth gear outline on the 24x24 grid matching PageIcon stroke weight.
-            p.addEllipse(in: .init(x: 9, y: 9, width: 6, height: 6))
-            let outerR: CGFloat = 9.2
-            let innerR: CGFloat = 7.0
-            let teeth = 8
+            // Clean 6-tooth gear outline on the 24x24 grid matching desktop Settings (U+E713).
+            p.addEllipse(in: .init(x: 8.9, y: 8.9, width: 6.2, height: 6.2))
+            let outerR: CGFloat = 9.4
+            let innerR: CGFloat = 6.9
+            let teeth = 6
+            let step = CGFloat.pi * 2 / CGFloat(teeth)
+            let rootHalf: CGFloat = 15.5 * .pi / 180
+            let tipHalf: CGFloat = 10.5 * .pi / 180
+            let center = CGPoint(x: 12, y: 12)
             for i in 0..<teeth {
-                let base = CGFloat(i) * (.pi * 2 / CGFloat(teeth))
-                let a0 = base - 0.17
-                let a1 = base + 0.17
-                let a2 = base + (.pi * 2 / CGFloat(teeth)) - 0.22
-                let pt0 = CGPoint(x: 12 + cos(a0) * innerR, y: 12 + sin(a0) * innerR)
-                let pt1 = CGPoint(x: 12 + cos(a0) * outerR, y: 12 + sin(a0) * outerR)
-                let pt2 = CGPoint(x: 12 + cos(a1) * outerR, y: 12 + sin(a1) * outerR)
-                let pt3 = CGPoint(x: 12 + cos(a1) * innerR, y: 12 + sin(a1) * innerR)
-                let pt4 = CGPoint(x: 12 + cos(a2) * innerR, y: 12 + sin(a2) * innerR)
+                let base = -CGFloat.pi / 2 + CGFloat(i) * step
+                let nextBase = base + step
+                let pt0 = CGPoint(x: 12 + cos(base - rootHalf) * innerR, y: 12 + sin(base - rootHalf) * innerR)
+                let pt1 = CGPoint(x: 12 + cos(base - tipHalf) * outerR, y: 12 + sin(base - tipHalf) * outerR)
+                let pt2 = CGPoint(x: 12 + cos(base + tipHalf) * outerR, y: 12 + sin(base + tipHalf) * outerR)
+                let pt3 = CGPoint(x: 12 + cos(base + rootHalf) * innerR, y: 12 + sin(base + rootHalf) * innerR)
                 if i == 0 { p.move(to: pt0) } else { p.addLine(to: pt0) }
                 p.addLine(to: pt1)
                 p.addLine(to: pt2)
                 p.addLine(to: pt3)
-                p.addLine(to: pt4)
+                p.addArc(center: center, radius: innerR,
+                         startAngle: base + rootHalf, endAngle: nextBase - rootHalf, clockwise: false)
             }
             p.closeSubpath()
         }

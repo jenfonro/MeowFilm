@@ -201,9 +201,9 @@ final class MusicPlaybackControlsView: UIView {
                 self?.updatePlayback()
             },
             presentation.queue.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
-            presentation.queue.$similarMode.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMode() },
-            presentation.queue.$queueRecommendations.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMode() },
-            presentation.queue.$fmPlayback.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMode() },
+            presentation.queue.$similarMode.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.queue.$queueRecommendations.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.queue.$fmPlayback.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
@@ -424,8 +424,9 @@ final class MusicPlaybackControlsView: UIView {
 
     private var isPlaybackLoading: Bool {
         let playback = presentation.playback
+        if presentation.sourceSession.isResolving { return true }
         return playback.wantsPlayback && (presentation.queue.isChangingQueue ||
-            presentation.sourceSession.isResolving || playback.phase == .preparing || playback.phase == .buffering)
+            playback.phase == .preparing || playback.phase == .buffering)
     }
 
     private func updatePlayback() {
@@ -454,15 +455,24 @@ final class MusicPlaybackControlsView: UIView {
         queue.isEnabled = open
         compactQueue.isEnabled = open
         progress.isEnabled = open && presentation.playback.activeNativeAttemptID != nil
-        quality.isEnabled = open && presentation.queue.current != nil
-        updateMode()
         let playback = presentation.playback
         let sourceSession = presentation.sourceSession
-        let hasPlayback = playback.activeResourceID != nil || sourceSession.isResolving
-        let qualityName = sourceSession.isResolving ? "匹配中" : playback.activeAudioDelivery.map {
-            MusicQualityPolicy.group($0.quality) == "spatial" ? "空间" : MusicQualityLabel.name($0.quality)
-        } ?? "音质未知"
-        let showQuality = layout == .full && hasPlayback
+        let currentTrack = presentation.queue.current != nil
+        quality.isEnabled = open && currentTrack && !sourceSession.isResolving
+        updateMode()
+        let qualityName: String
+        if sourceSession.isResolving {
+            qualityName = "匹配中"
+        } else if playback.activeResourceID != nil {
+            qualityName = playback.activeAudioDelivery.map {
+                MusicQualityPolicy.group($0.quality) == "spatial" ? "空间" : MusicQualityLabel.name($0.quality)
+            } ?? "未匹配"
+        } else if playback.phase == .failed || playback.lastError != nil {
+            qualityName = "不可用"
+        } else {
+            qualityName = "未匹配"
+        }
+        let showQuality = layout == .full && currentTrack
         quality.setTitle(qualityName, for: .normal)
         quality.alpha = showQuality ? 1 : 0
         quality.accessibilityElementsHidden = !showQuality

@@ -39,10 +39,12 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         let visible = normalizedQuery.isEmpty ? cats : cats.filter {
             [$0.name, $0.installationId].contains { $0.localizedCaseInsensitiveContains(normalizedQuery) }
         }
-        let rows = visible.map { cat in
-            ManagementListView.Row(id: rowID(cat.installationId), title: cat.name,
-                detail: "\(filmSourceState(cat.state)) · \(filmSourceState(cat.updateState))",
-                enabled: cat.enabled, failed: cat.state == "failed" || cat.updateState == "failed",
+        let rows: [ManagementListView.Row] = visible.map { cat -> ManagementListView.Row in
+            let id = rowID(cat.installationId)
+            let badge = Self.badge(for: cat)
+            return ManagementListView.Row(id: id, title: cat.name,
+                detail: Self.detail(for: cat),
+                enabled: cat.enabled, failed: badge.status == .danger,
                 controlsEnabled: !busy,
                 edit: { [weak self] in self?.edit(cat) },
                 open: { [weak self] in
@@ -58,7 +60,8 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
                         guard let self else { return }
                         perform({ [service] in _ = try await service.restartCat(cat.installationId) }, success: "已重启")
                     },
-                ]))
+                ]),
+                statusBadge: badge)
         }
         manager.setRows(rows, total: cats.count,
                         validIDs: Set(cats.map { rowID($0.installationId) }),
@@ -69,6 +72,24 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         addButton.tintColor = UIColor(theme.ink)
         updateFooterMenu()
         presentRuntimeError()
+    }
+
+    private static func badge(for cat: FilmCatSource) -> (status: SettingsStatusBadge.Status, text: String) {
+        if cat.state == "failed" || cat.state == "error" { return filmSourceStatusBadge(cat.state) }
+        if cat.updateState == "failed" || cat.updateState == "error" { return filmSourceStatusBadge(cat.updateState) }
+        switch cat.state {
+        case "ready", "starting", "stopped", "disabled": return filmSourceStatusBadge(cat.state)
+        default: return filmSourceStatusBadge(cat.updateState)
+        }
+    }
+    /// The badge carries the primary state; the detail line shows only the other dimension.
+    private static func detail(for cat: FilmCatSource) -> String {
+        switch cat.state {
+        case "ready", "starting", "stopped", "disabled":
+            return "更新：\(filmSourceState(cat.updateState))"
+        default:
+            return "运行：\(filmSourceState(cat.state))"
+        }
     }
 
     private func presentRuntimeError() {
@@ -230,24 +251,31 @@ final class FilmCatDetailController: FilmSourcePageController {
                 SettingsListRow(
                     id: "film.cat.enabled",
                     title: "启用",
-                    accessory: .toggle(isOn: cat.enabled, enabled: !busy) { [weak self] enabled in
-                        guard let self else { return }
-                        perform({ [service] in _ = try await service.enableCat(cat.installationId, enabled: enabled) })
-                    },
+                    accessory: busy && busyRowID == "film.cat.enabled"
+                        ? .loading(accessibilityLabel: "处理中")
+                        : .toggle(isOn: cat.enabled, enabled: !busy, onChange: { [weak self] enabled in
+                            guard let self else { return }
+                            perform({ [service] in _ = try await service.enableCat(cat.installationId, enabled: enabled) },
+                                    busyRowID: "film.cat.enabled")
+                        }),
                     enabled: !busy
                 ),
             ]),
             SettingsListSection(id: "actions", title: "操作", rows: [
                 SettingsListRow(id: "film.cat.edit", title: "编辑", enabled: !busy, action: { [weak self] in self?.editor(.edit(cat)) }),
-                SettingsListRow(id: "film.cat.update", title: "更新", enabled: !busy, action: { [weak self] in
-                    guard let self else { return }
-                    if cat.sourceType == "local" { editor(.updateLocal(cat)) }
-                    else { perform({ [service] in _ = try await service.updateCat(cat.installationId, source: nil) }, success: "更新完成") }
-                }),
-                SettingsListRow(id: "film.cat.restart", title: "重启", enabled: !busy && cat.canRestart, action: { [weak self] in
-                    guard let self else { return }
-                    perform({ [service] in _ = try await service.restartCat(cat.installationId) }, success: "已重启")
-                }),
+                SettingsListRow(id: "film.cat.update", title: "更新",
+                    accessory: busyAccessory("film.cat.update"),
+                    enabled: !busy, action: { [weak self] in
+                        guard let self else { return }
+                        if cat.sourceType == "local" { editor(.updateLocal(cat)) }
+                        else { perform({ [service] in _ = try await service.updateCat(cat.installationId, source: nil) }, success: "更新完成", busyRowID: "film.cat.update") }
+                    }),
+                SettingsListRow(id: "film.cat.restart", title: "重启",
+                    accessory: busyAccessory("film.cat.restart"),
+                    enabled: !busy && cat.canRestart, action: { [weak self] in
+                        guard let self else { return }
+                        perform({ [service] in _ = try await service.restartCat(cat.installationId) }, success: "已重启", busyRowID: "film.cat.restart")
+                    }),
             ]),
         ]
         if let error = cat.error ?? cat.updateError {
@@ -257,10 +285,10 @@ final class FilmCatDetailController: FilmSourcePageController {
                 }),
             ]))
         }
-        if busy {
-            sections.append(SettingsListSection(id: "busy", rows: sourceStateRows(empty: false)))
-        }
         applySections(sections)
+    }
+    private func busyAccessory(_ rowID: String) -> SettingsListRow.Accessory {
+        busy && busyRowID == rowID ? .loading(accessibilityLabel: "处理中") : .none
     }
     private func editor(_ mode: FilmCatEditorController.Mode) {
         guard let navigationController, navigationController.topViewController === self else { return }

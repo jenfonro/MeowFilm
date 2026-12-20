@@ -11,6 +11,7 @@ final class NovelRuleEditor: SettingsFormViewController {
     private var timeout: String
     private var savedRule: NovelRule
     private var savedTimeout: String
+    private var saveButton: PageHeaderButton?
     init(rule: NovelRule, feature: NovelFeature, themeProvider: any PageThemeProviding) { self.rule = rule; savedRule = rule; self.feature = feature; timeout = String(rule.timeoutMillisecond); savedTimeout = String(rule.timeoutMillisecond); super.init(themeProvider: themeProvider); pageTitle = "替换规则编辑" }
     override func requestsBackConfirmationForNavigationPop() -> Bool { rule != savedRule || timeout != savedTimeout }
     override func requestBackConfirmationForNavigationPop() {
@@ -19,6 +20,7 @@ final class NovelRuleEditor: SettingsFormViewController {
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.rule.editor"
         let save = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"
+        saveButton = save
         pageHeader.setTrailing([save, PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", pageMenu: PageMenu(items: [PageMenuItem(title: "复制规则") { [weak self] in self?.copy() }, PageMenuItem(title: "粘贴规则") { [weak self] in self?.paste() }]))])
         render()
     }
@@ -50,7 +52,11 @@ final class NovelRuleEditor: SettingsFormViewController {
         guard !hasActivePageTask(key: "save") else { return }; view.endEditing(true)
         do {
             let rule = try payload()
-            runPageTask(key: "save") { [weak self] in
+            saveButton?.isEnabled = false; saveButton?.isBusy = true
+            runPageTask(key: "save", onFinally: { [weak self] in
+                self?.saveButton?.isEnabled = true
+                self?.saveButton?.isBusy = false
+            }) { [weak self] in
                 guard let self else { return }
                 var next = feature.local.rules
                 if let index = next.firstIndex(where: { $0.id == rule.id }) { next[index] = rule } else { next.append(rule) }

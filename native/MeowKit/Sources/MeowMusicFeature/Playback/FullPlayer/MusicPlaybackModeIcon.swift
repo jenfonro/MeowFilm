@@ -128,15 +128,16 @@ enum MusicPlaybackModeIcon {
         return path
     }
     private static let icons: [String: Icon] = {
-        let repeatPath = Stroke("M 21.2 12.2 A 9.2 9.2 0 1 1 12 3 L 19.6 3", 1.8)
-        let repeatArrow = Fill("F1 M 18.7 .5 Q 18.2 .1 18.2 .8 L 18.2 5.2 Q 18.2 5.9 18.7 5.5 L 22 3.4 Q 22.5 3 22 2.6 Z")
+        let repeatPath = Stroke("M 20.11 14.17 A 8.4 8.4 0 1 1 17.94 6.06", 1.8)
+        let repeatArrow = Stroke("M 14.54 6.06 L 17.94 6.06 L 17.94 2.66", 1.8)
+        let singleOne = Stroke("M 10.6 9.6 L 12 8.5 L 12 15.5 M 10.4 15.5 L 13.6 15.5", 1.6)
         let fm = Stroke("M 12 12 C 9 7 7 7 5 8 C 1 10 1 14 5 16 C 7 17 9 17 12 12 C 15 7 17 7 19 8 C 23 10 23 14 19 16 C 17 17 15 17 12 12 Z", 1.8, false)
 
         return [
             "repeat": Icon(24, [repeatPath, repeatArrow]),
-            "single": Icon(24, [repeatPath, repeatArrow, Text("1", 12, 17, 10)]),
+            "single": Icon(24, [repeatPath, repeatArrow, singleOne]),
             "shuffle": Icon(24, [ Stroke("M 2 20 L 4 20 C 12 20 12 4 20 4 M 2 4 L 4 4 C 7 4 8.4 6 9.8 8.4 M 14.2 15.6 C 15.6 18 17 20 20 20", 1.6), Fill("F1 M 18 1 L 22 4 L 18 7 Z M 18 17 L 22 20 L 18 23 Z")]),
-            "heartbeat": Icon(24, [ Stroke("M 21 5 A 5.5 5.5 0 0 0 13 4 L 12 5 L 11 4 A 5.5 5.5 0 0 0 3 12 L 12 21 L 21 12 A 5.5 5.5 0 0 0 21 5 Z M 2 12 L 7 12 L 9 8 L 13 16 L 15 12 L 22 12", 1.65)]),
+            "heartbeat": Icon(24, [ Stroke("M 12 6.6 C 13.6 3.8 21 4.2 21 9.6 C 21 14.5 16.2 17.6 12 20.4 C 7.8 17.6 3 14.5 3 9.6 C 3 4.2 10.4 3.8 12 6.6 Z M 2 12 L 7 12 L 9 8 L 13 16 L 15 12 L 22 12", 1.65)]),
             "fm": Icon(24, [fm]),
             "sparkles": Icon(24, [ Fill("F1 M 12 3 Q 13.4 9.6 20 11 Q 13.4 12.4 12 19 Q 10.6 12.4 4 11 Q 10.6 9.6 12 3 Z M 20 1 Q 20.5 3.5 23 4 Q 20.5 4.5 20 7 Q 19.5 4.5 17 4 Q 19.5 3.5 20 1 Z M 4 17 Q 4.7 20.3 8 21 Q 4.7 21.7 4 24 Q 3.3 21.7 0 21 Q 3.3 20.3 4 17 Z")]),
             "return": Icon(24, [Stroke("M 8 4 L 3 9 L 8 14 M 3 9 L 15 9 A 6 6 0 0 1 15 21 L 11 21", 1.8)]),

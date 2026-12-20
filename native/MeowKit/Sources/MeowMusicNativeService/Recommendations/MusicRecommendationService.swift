@@ -618,23 +618,33 @@ public actor MusicRecommendationService {
     }
     /// Synchronously fetches and appends the next recommendation batch when the user
     /// advances past the tail of an active continuing FM or similar-mode queue.
-    public func advanceTailIfNeeded() async throws -> Bool {
+    /// `allowBeforeTail` lets an automatic skip-chain pull fresh tracks without waiting
+    /// for the queue tail. A fetched batch that de-duplicates to zero candidates keeps
+    /// paging while the provider still reports more pages.
+    public func advanceTailIfNeeded(allowBeforeTail: Bool = false) async throws -> Bool {
         guard let value = session, continueEnabled, !exhausted else { return false }
         try await check(value)
         guard try preferences.playbackPreferencesSync().mode == .loop else { return false }
         var state = try await queue.state()
-        let lastEligible = state.entries.last(where: { !state.failed.contains($0.id) })?.id
-        let atTail = lastEligible == nil || lastEligible == state.currentID || state.entries.last?.id == state.currentID
-        guard atTail else { return false }
-        if candidates.isEmpty {
-            _ = try await fetch(value)
-            state = try await queue.state()
+        if !allowBeforeTail {
+            let lastEligible = state.entries.last(where: { !state.failed.contains($0.id) })?.id
+            let atTail = lastEligible == nil || lastEligible == state.currentID || state.entries.last?.id == state.currentID
+            guard atTail else { return false }
         }
-        guard !candidates.isEmpty else { return false }
-        let beforeCount = state.entries.count
-        let updated = try await append(value, state: state)
-        publish()
-        return updated.entries.count > beforeCount
+        for _ in 0..<5 {
+            if candidates.isEmpty {
+                _ = try await fetch(value)
+                state = try await queue.state()
+            }
+            if !candidates.isEmpty {
+                let beforeCount = state.entries.count
+                let updated = try await append(value, state: state)
+                publish()
+                return updated.entries.count > beforeCount
+            }
+            if exhausted { break }
+        }
+        return false
     }
 
     /// Triggers continuation prefetch when source resolution or playback fails on a continuing session.

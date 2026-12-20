@@ -49,6 +49,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var displayedCanSync: Bool?
     private var displayedCanResetSync: Bool?
     private var localError: String?
+    enum SyncAction { case confirmDestructive, reset }
+    private var activeSyncAction: SyncAction?
+    private var syncWasBusy = false
 
     init(accounts: MusicAccountsViewModel, access: MusicAccountAccessStore, sync: MusicLibrarySyncViewModel,
          preferences: MusicPreferencesService, feedbackService: MusicFeedbackService, platform: MusicAccountPlatform,
@@ -69,7 +72,11 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.accounts.detail"
         setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34))
-        moreButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+        moreButton.setImage(
+            UIImage(systemName: "ellipsis.circle",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
+            for: .normal
+        )
         moreButton.accessibilityLabel = "更多"
         moreButton.accessibilityIdentifier = "music.accounts.detail.more"
         setHeaderTrailing(moreButton)
@@ -122,12 +129,19 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             accounts.$rows.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$isBusy.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$error.map { _ -> Void in }.eraseToAnyPublisher(),
+            accounts.$refreshingProfilePlatform.map { _ -> Void in }.eraseToAnyPublisher(),
+            accounts.$loggingOutPlatform.map { _ -> Void in }.eraseToAnyPublisher(),
             access.$displaySnapshots.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$state.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$selections.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$busy.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$error.map { _ -> Void in }.eraseToAnyPublisher()
-        ]).receive(on: RunLoop.main).sink { [weak self] in self?.render() }.store(in: &subscriptions)
+        ]).receive(on: RunLoop.main).sink { [weak self] in
+            guard let self else { return }
+            if sync.busy { syncWasBusy = true }
+            else if syncWasBusy { syncWasBusy = false; activeSyncAction = nil }
+            render()
+        }.store(in: &subscriptions)
         render()
     }
     override func viewDidAppear(_ animated: Bool) {
@@ -171,6 +185,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         return button
     }
     override func requestDismiss() { actions.close() }
+    func beginSyncAction(_ action: SyncAction) {
+        activeSyncAction = action
+        render()
+    }
     override func dialogWillClose() {
         super.dialogWillClose()
         subscriptions.removeAll()
@@ -215,8 +233,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         syncFavoritesSwitch.isEnabled = ready
         syncPlaylistsSwitch.isEnabled = ready
         syncConfirmButton.isHidden = !sync.needsDestructiveConfirmation
+        syncConfirmButton.isBusy = sync.busy && activeSyncAction == .confirmDestructive
         syncConfirmButton.isEnabled = sync.canSync
         syncResetButton.isHidden = !canResetSync
+        syncResetButton.isBusy = sync.busy && activeSyncAction == .reset
         syncResetButton.isEnabled = canResetSync && !sync.busy
         let syncIssue = sync.state.issues.first {
             ($0.platform == nil || $0.platform == platform) && ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code)
@@ -225,7 +245,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             ([.pulling, .pushing].contains(sync.state.phase) ? sync.state.phase.title : nil)
         syncStatusLabel.text = syncStatus
         syncStatusLabel.isHidden = syncStatus == nil
+        refreshProfileButton.isBusy = accounts.refreshingProfilePlatform == platform
         refreshProfileButton.isEnabled = (signedIn || account.phase == .requiresValidation) && !accounts.isBusy
+        logoutButton.isBusy = accounts.loggingOutPlatform == platform
         logoutButton.isEnabled = !accounts.isBusy
         let canRefresh = accounts.canRefreshSession(platform)
         if displayedAccount != account || displayedSync != selection || displayedBusy != sync.busy ||

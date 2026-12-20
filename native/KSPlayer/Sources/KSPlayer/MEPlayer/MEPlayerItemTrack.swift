@@ -14,8 +14,11 @@ protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     var isLoopModel: Bool { get set }
     var isEndOfFile: Bool { get set }
     var delegate: CodecCapacityDelegate? { get set }
+    var bufferedEndTime: TimeInterval? { get }
     func decode()
     func seek(time: TimeInterval, generation: UInt64)
+    func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool
+    func seekInBuffer(to targetSeconds: TimeInterval) -> Bool
     func putPacket(packet: Packet)
 //    func getOutputRender<Frame: ObjectQueueItem>(where predicate: ((Frame) -> Bool)?) -> Frame?
     func shutdown()
@@ -71,6 +74,10 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         outputRenderQueue.fps
     }
 
+    var bufferedEndTime: TimeInterval? {
+        outputRenderQueue.peekLast()?.seconds
+    }
+
     required init(mediaType: AVFoundation.AVMediaType, frameCapacity: UInt8, options: KSOptions) {
         self.options = options
         self.mediaType = mediaType
@@ -109,6 +116,38 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         stateLock.unlock()
         outputRenderQueue.flush()
         isLoopModel = false
+    }
+
+    func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool {
+        guard state != .closed, state != .failed, targetSeconds.isFinite else { return false }
+        return outputRenderQueueCovers(targetSeconds)
+    }
+
+    func seekInBuffer(to targetSeconds: TimeInterval) -> Bool {
+        guard state != .closed, state != .failed, targetSeconds.isFinite else { return false }
+        guard outputRenderQueueCovers(targetSeconds) else { return false }
+        outputRenderQueue.dropPrefix { $0.seconds < targetSeconds - 0.05 }
+        return true
+    }
+
+    func outputRenderQueueCovers(_ targetSeconds: TimeInterval) -> Bool {
+        guard let lastFrame = outputRenderQueue.peekLast(), lastFrame.seconds >= targetSeconds else { return false }
+        return outputRenderQueue.contains { $0.seconds <= targetSeconds + 0.15 }
+    }
+
+    /// Drops the buffered prefix atomically with the codec state switch so an
+    /// in-flight decode step cannot consume the anchored keyframe.
+    fileprivate func applyBufferedSeek(to targetSeconds: TimeInterval, dropPrefix: () -> Bool) -> Bool {
+        stateLock.lock()
+        guard codecState != .closed, codecState != .failed, dropPrefix() else {
+            stateLock.unlock()
+            return false
+        }
+        seekTime = targetSeconds
+        codecState = .flush
+        stateLock.unlock()
+        outputRenderQueue.flush()
+        return true
     }
 
     func putPacket(packet: Packet) {
@@ -270,6 +309,17 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
     private var loopPacketQueue: CircularBuffer<Packet>?
     var packetQueue = CircularBuffer<Packet>()
     override var packetCount: Int { packetQueue.count }
+    override var bufferedEndTime: TimeInterval? {
+        let frameEnd = outputRenderQueue.peekLast()?.seconds
+        let packetEnd = packetQueue.peekLast()?.seconds
+        return [frameEnd, packetEnd]
+            .compactMap { value -> TimeInterval? in
+                guard let value, value.isFinite, value >= 0 else { return nil }
+                return value
+            }
+            .max()
+    }
+
     override func endOfInput() {
         packetQueue.wake()
     }
@@ -366,6 +416,43 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
         packetQueue.flush()
         loopPacketQueue = nil
         if decodeOperation?.isFinished == true { decode() }
+    }
+
+    override func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool {
+        guard state != .closed, state != .failed, targetSeconds.isFinite else { return false }
+        if outputRenderQueueCovers(targetSeconds) { return true }
+        guard let lastPacket = packetQueue.peekLast(), lastPacket.seconds >= targetSeconds else { return false }
+        if mediaType == .video {
+            return packetQueue.contains { $0.isKeyFrame && $0.seconds <= targetSeconds }
+        }
+        if mediaType == .audio || mediaType == .subtitle {
+            return packetQueue.contains { $0.seconds <= targetSeconds }
+        }
+        return false
+    }
+
+    override func seekInBuffer(to targetSeconds: TimeInterval) -> Bool {
+        guard state != .closed, state != .failed, targetSeconds.isFinite else { return false }
+        if outputRenderQueueCovers(targetSeconds) {
+            outputRenderQueue.dropPrefix { $0.seconds < targetSeconds - 0.05 }
+            return true
+        }
+        guard let lastPacket = packetQueue.peekLast(), lastPacket.seconds >= targetSeconds else { return false }
+        let anchor: (Packet) -> Bool
+        if mediaType == .video {
+            anchor = { $0.isKeyFrame && $0.seconds <= targetSeconds }
+        } else if mediaType == .audio || mediaType == .subtitle {
+            anchor = { $0.seconds <= targetSeconds }
+        } else {
+            return false
+        }
+        let applied = applyBufferedSeek(to: targetSeconds) {
+            packetQueue.dropPrefixKeepingFromLast(where: anchor)
+        }
+        if applied {
+            packetQueue.wake()
+        }
+        return applied
     }
 
     override func shutdown() {

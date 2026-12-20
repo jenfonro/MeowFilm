@@ -22,6 +22,10 @@ public actor NativeMusicAudioFileCache {
         let identity: MusicAudioFileCacheIdentity
         let authorization: MusicQueueAuthorization
         let sink: NativeMusicAudioCacheSink
+        let url: URL
+        let headers: [String: String]
+        let delivery: MusicAudioDelivery?
+        let expiresAt: Date?
         var task: Task<String?, Never>?
         var reserved: Int64 = 0
     }
@@ -95,6 +99,27 @@ public actor NativeMusicAudioFileCache {
         }
         return nil
     }
+
+    /// Re-attaches a fresh playback reader to an in-flight capture for the same
+    /// identity so a repeat play reads from the active sink instead of searching
+    /// or downloading again.
+    public func pendingPlayback(scope: String, songID: String, authorization: MusicQueueAuthorization,
+                                accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> NativeMusicAudioPendingPlayback? {
+        try authorization.check()
+        let candidates = pending.values.filter {
+            $0.identity.scope == scope && $0.identity.songID == songID && accepts($0.identity)
+        }
+        for value in candidates {
+            if let reader = value.sink.rebindPlayback(authorization) {
+                return NativeMusicAudioPendingPlayback(identity: value.identity, url: value.url, headers: value.headers,
+                    delivery: value.delivery, expiresAt: value.expiresAt, reader: reader,
+                    playbackAuthorization: authorization)
+            }
+            // Sealing/publishing: wait for the published file so the caller can read it.
+            if value.sink.isPublishing, let task = value.task { _ = await task.value }
+        }
+        return nil
+    }
     public func preparePlayback(_ request: MusicAudioFilePlaybackRequest) async throws -> NativeMusicAudioCacheSink {
         try request.authorization.check(); try request.playbackAuthorization.check(); try request.audio.playbackAuthorization?.check()
         let directory = try open(); try prune(directory)
@@ -104,12 +129,14 @@ public actor NativeMusicAudioFileCache {
             released: { [weak self] in Task { await self?.finished(id) } }) { [weak self] bytes in
                 guard let self else { throw MusicServiceError.closed }; try await self.reserve(id, bytes: bytes)
             }
-        pending[id] = Pending(key: Self.key(request.identity), identity: request.identity, authorization: authorization, sink: sink)
+        pending[id] = Pending(key: Self.key(request.identity), identity: request.identity, authorization: authorization,
+            sink: sink, url: request.audio.url, headers: request.audio.headers,
+            delivery: request.audio.delivery, expiresAt: request.audio.expiresAt)
         let transport = transport, inspector = inspector
         let persist = request.audio.fileCachePolicy && NativeMusicAudioCacheInspection.supportedRequest(request.audio.delivery?.quality ?? request.identity.requestedQuality)
         let task = Task<String?, Never> {
             let revocation = Task { for await _ in authorization.revocations() { sink.cancel(); break } }
-            let playbackRevocation = Task { for await _ in request.playbackAuthorization.revocations() { _ = sink.retireIfIncomplete(); break } }
+            sink.observePlayback(request.playbackAuthorization)
             let file: NativeMusicAudioCacheFile
             do {
                 try sink.checkReceivingAuthorization()
@@ -118,7 +145,8 @@ public actor NativeMusicAudioFileCache {
             } catch {
                 DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.failed", error: error)
                 sink.cancel()
-                revocation.cancel(); playbackRevocation.cancel(); await revocation.value; await playbackRevocation.value
+                revocation.cancel(); await revocation.value
+                if let observing = sink.stopObservingPlayback() { await observing.value }
                 self.finished(id); return nil
             }
             let version: String?
@@ -136,7 +164,8 @@ public actor NativeMusicAudioFileCache {
                 DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.failed", error: error)
                 sink.complete(published: false); version = nil
             }
-            revocation.cancel(); playbackRevocation.cancel(); await revocation.value; await playbackRevocation.value
+            revocation.cancel(); await revocation.value
+            if let observing = sink.stopObservingPlayback() { await observing.value }
             self.finished(id); return version
         }
         pending[id]?.task = task; sink.attach(task); return sink
@@ -292,6 +321,42 @@ private struct MusicAudioFileIndexRow {
     }
 }
 
+/// An in-flight capture that a new playback can read from without a new search.
+public struct NativeMusicAudioPendingPlayback: Sendable {
+    public let identity: MusicAudioFileCacheIdentity
+    public let url: URL
+    public let headers: [String: String]
+    public let delivery: MusicAudioDelivery?
+    public let expiresAt: Date?
+    public let reader: NativeMusicAudioCacheReader
+    public let playbackAuthorization: MusicQueueAuthorization
+}
+
+/// One playback reader's handle on a capture. Retiring the handle detaches only
+/// that reader; a capture confirmed by playback continues under its capture
+/// authorization.
+public final class NativeMusicAudioCacheReader: PlaybackByteSource, @unchecked Sendable {
+    public let id: UUID
+    private let sink: NativeMusicAudioCacheSink
+    private let generation: UInt64
+
+    init(sink: NativeMusicAudioCacheSink, generation: UInt64) {
+        self.id = UUID()
+        self.sink = sink
+        self.generation = generation
+    }
+
+    public var progress: PlaybackCacheProgress { sink.progress }
+    public func information() async throws -> PlaybackByteInformation { try await sink.information() }
+    public func readAvailable(offset: Int64, count: Int) throws -> Data? {
+        try sink.readAvailable(offset: offset, count: count)
+    }
+    public func read(offset: Int64, count: Int) async throws -> Data { try await sink.read(offset: offset, count: count) }
+    public func updates() -> AsyncStream<PlaybackCacheProgress> { sink.updates() }
+    public func retire() { sink.retireReader(generation) }
+    deinit { retire() }
+}
+
 /// The transport cannot choose a destination or obtain a path/file handle.
 /// Bounds, EOF, disk reservation and cancellation are enforced by this sink.
 public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sendable {
@@ -299,7 +364,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     private let lock = NSLock()
     private var directory: NativeMusicAudioCacheDirectory?
     private let authorization: MusicQueueAuthorization
-    private let playbackAuthorization: MusicQueueAuthorization
+    private var playbackAuthorization: MusicQueueAuthorization
     private let reserve: @Sendable (Int64) async throws -> Void
     private let released: @Sendable () -> Void
     let name: String
@@ -326,10 +391,12 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     private var cancelled = false
     private var sealedSize: Int64?
     private var readerRetired = false
+    private var readerGeneration: UInt64 = 0
     private var captureFinished = false
     private var confirmedAt: Date?
     private var publicationDiscarded = false
     private var captureTask: Task<String?, Never>?
+    private var playbackRevocationTask: Task<Void, Never>?
     private var byteInformation: PlaybackByteInformation?
     private var cacheProgress = PlaybackCacheProgress(received: 0, length: 0)
     private var changeRevision: UInt64 = 0
@@ -490,7 +557,12 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     }
 
     func checkReceivingAuthorization() throws {
-        try playbackAuthorization.perform { try authorization.check() }
+        let state = lock.withLock { (confirmedAt != nil, playbackAuthorization) }
+        if state.0 {
+            try authorization.check()
+        } else {
+            try state.1.perform { try authorization.check() }
+        }
     }
 
     func writeSegment(_ data: Data, at offset: Int64) throws -> Bool {
@@ -552,24 +624,36 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     private func finishBody(finalLength: Int64) throws {
         // A delayed AsyncStream revocation observer cannot promote bytes to a
         // complete body after this request's selection lifetime has ended.
-        try playbackAuthorization.perform {
-            try authorization.perform {
-                lock.lock(); defer { lock.unlock() }
-                guard descriptor >= 0, !cancelled, !bodyComplete, !sealed,
+        let accept: () throws -> Void = {
+            try self.authorization.perform {
+                self.lock.lock(); defer { self.lock.unlock() }
+                guard self.descriptor >= 0, !self.cancelled, !self.bodyComplete, !self.sealed,
                       finalLength > 0,
-                      received == finalLength,
-                      firstMissingGap(total: finalLength) == nil else { throw NativeMusicAudioCacheFailure.miss }
-                expected = finalLength
-                cacheProgress = .init(received: finalLength, length: finalLength, complete: false)
-                byteInformation = .init(length: finalLength, mime: mime)
-                bodyComplete = true
+                      self.received == finalLength,
+                      self.firstMissingGap(total: finalLength) == nil else { throw NativeMusicAudioCacheFailure.miss }
+                self.expected = finalLength
+                self.cacheProgress = .init(received: finalLength, length: finalLength, complete: false)
+                self.byteInformation = .init(length: finalLength, mime: self.mime)
+                self.bodyComplete = true
             }
         }
+        // Once playback confirmed the bytes, the capture outlives the reader's
+        // playback capability and is bounded only by its capture authorization.
+        let playback = lock.withLock { () -> MusicQueueAuthorization? in
+            confirmedAt != nil ? nil : playbackAuthorization
+        }
+        if let playback { try playback.perform(accept) } else { try accept() }
         notifyChanges()
     }
 
     func retireIfIncomplete() -> Bool {
         lock.lock()
+        if confirmedAt != nil {
+            readerRetired = true
+            lock.unlock()
+            notifyChanges()
+            return false
+        }
         if bodyComplete { lock.unlock(); return false }
         cancelled = true
         lock.unlock()
@@ -607,6 +691,8 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         lock.lock()
         let wasCancelled = cancelled
         cancelled = true
+        let revocationTask = playbackRevocationTask
+        playbackRevocationTask = nil
         let fd = descriptor; descriptor = -1
         let closeNow: Int32
         if fd >= 0 {
@@ -625,6 +711,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         let segmentCancel = activeSegmentCancel
         activeSegmentCancel = nil
         lock.unlock()
+        revocationTask?.cancel()
         segmentCancel?()
         task?.cancel()
         notifyChanges()
@@ -819,13 +906,93 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     }
 
     public func retire() {
+        retireReader(0)
+    }
+
+    /// Detaches the reader holding `generation` (the sink itself is reader 0, a
+    /// rebound playback gets a fresh handle). A capture confirmed by playback
+    /// keeps downloading under its capture authorization.
+    func retireReader(_ generation: UInt64) {
         lock.lock()
+        guard readerGeneration == generation else { lock.unlock(); return }
         readerRetired = true
-        let incomplete = !bodyComplete || confirmedAt == nil, release = captureFinished
+        let incomplete = confirmedAt == nil, release = captureFinished
+        let playback = playbackAuthorization
+        let finished = captureFinished
         lock.unlock()
-        playbackAuthorization.revoke()
+        playback.revoke()
+        if finished { authorization.revoke() }
         notifyChanges()
         if incomplete || release { cancel() }
+    }
+
+    /// Upstream refused a preempted range request after the initial sequential
+    /// transfer succeeded; continue with full sequential reads instead of
+    /// failing the capture.
+    @discardableResult
+    func rejectRange() -> Bool {
+        lock.lock()
+        guard hasAcceptedInitial, !bodyComplete, !cancelled, !sealed else { lock.unlock(); return false }
+        rangeRejected = true
+        pendingSeekOffset = nil
+        lock.unlock()
+        notifyChanges()
+        return true
+    }
+
+    /// Binds a fresh playback capability to this live capture and re-enables the
+    /// reader, or reports `false` when the sink can no longer serve a new playback.
+    func rebindPlayback(_ authorization: MusicQueueAuthorization) -> NativeMusicAudioCacheReader? {
+        lock.lock()
+        guard !cancelled, !sealed, !published, confirmedAt != nil else { lock.unlock(); return nil }
+        playbackAuthorization = authorization
+        readerRetired = false
+        readerGeneration &+= 1
+        let generation = readerGeneration
+        lock.unlock()
+        observePlayback(authorization)
+        notifyChanges()
+        return NativeMusicAudioCacheReader(sink: self, generation: generation)
+    }
+
+    func observePlayback(_ authorization: MusicQueueAuthorization) {
+        let task = Task { [weak self] in
+            for await _ in authorization.revocations() {
+                guard let self, !Task.isCancelled else { return }
+                _ = self.retireIfIncomplete()
+                return
+            }
+        }
+        let (previous, attached) = lock.withLock { () -> (Task<Void, Never>?, Bool) in
+            let old = playbackRevocationTask
+            guard !cancelled else { return (old, false) }
+            playbackRevocationTask = task
+            return (old, true)
+        }
+        previous?.cancel()
+        if !attached { task.cancel() }
+    }
+
+    func stopObservingPlayback() -> Task<Void, Never>? {
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            let current = playbackRevocationTask
+            playbackRevocationTask = nil
+            return current
+        }
+        task?.cancel()
+        return task
+    }
+
+    /// Sealed and confirmed captures complete publication promptly; unconfirmed
+    /// ones keep waiting for a playback fact and must not block a new reader.
+    var isPublishing: Bool {
+        lock.withLock { (sealed || published) && confirmedAt != nil }
+    }
+
+    /// A newer playback reader owns this capture; its capture authorization
+    /// must outlive the attempt that started it.
+    public var hasReboundReader: Bool {
+        lock.withLock { readerGeneration > 0 && !readerRetired && !cancelled }
     }
 
     deinit { cancel() }

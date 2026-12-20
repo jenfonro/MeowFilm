@@ -382,6 +382,7 @@ public actor AudioPlaybackSession {
         confirmedPosition = finalPosition
         isPlaying = false
         rate = 0
+        seekResumeRate = nil
         ring.setPlaybackActive(false)
         engine?.pause()
         stopProgressLoop()

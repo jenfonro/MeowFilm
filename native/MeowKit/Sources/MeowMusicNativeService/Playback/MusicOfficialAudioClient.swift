@@ -65,31 +65,69 @@ public actor MusicOfficialAudioClient {
         let key = MusicNativeAccountURLCache.Key(scope: account.scope ?? "guest:" + source.platform,
             platform: source.platform, nativeID: source.nativeID, quality: selection.quality)
         if let rejecting { try urlCache.reject(rejecting, for: key) }
-        let audio: MusicAudioDeliveryResult
+        var audio: MusicAudioDeliveryResult?
         if let cached = try urlCache.value(for: key) {
-            audio = .init(url: cached.url, expiresAt: cached.expiresAt, fileCachePolicy: cached.full == true,
-                delivery: cached.actualQuality.flatMap { $0.isEmpty ? nil : $0 }.map { .init(quality: $0, evidence: .officialResponse,
-                    bitrate: cached.bitrate, sampleRate: cached.sampleRate, duration: cached.duration) }, duration: cached.duration)
-        } else {
+            var delivery = storedDelivery(cached)
+            var rejectedFile = false
+            if !MusicAudioHeaderProbe.isMeasured(delivery) {
+                do {
+                    if let measured = try await MusicAudioHeaderProbe.probe(url: cached.url) {
+                        delivery = measured
+                        try urlCache.updateMeasured(scope: key.scope, platform: key.platform,
+                            nativeID: key.nativeID, quality: key.quality, delivery: measured)
+                    }
+                } catch {
+                    let failure = MusicServiceError.sanitized(error)
+                    switch failure {
+                    case .invalidMediaCandidate, .requestRejected, .upstreamFailed, .previewOnly:
+                        try urlCache.reject(cached.url, for: key)
+                        rejectedFile = true
+                    default:
+                        throw error
+                    }
+                }
+            }
+            if !rejectedFile {
+                audio = .init(url: cached.url, expiresAt: cached.expiresAt, fileCachePolicy: cached.full == true,
+                    delivery: delivery, duration: cached.duration ?? delivery?.duration)
+            }
+        }
+        if audio == nil {
             let catalog = platformCatalog
+            var fresh: MusicAudioDeliveryResult
             do {
-                audio = try await accountSessions.perform(account: account) {
+                fresh = try await accountSessions.perform(account: account) {
                     try await catalog.officialAudio(platform: account.platform, nativeID: source.nativeID, quality: selection.quality)
                 }
             } catch let error as MusicServiceError where error == .authRequired {
                 if account.status.phase == .signedOut { throw MusicServiceError.permissionDenied }
                 throw error
             }
-            guard audio.url != rejecting else { throw MusicServiceError.invalidMediaCandidate }
-            try urlCache.put(.init(url: audio.url, full: audio.fileCachePolicy, actualQuality: audio.delivery?.quality,
-                bitrate: audio.delivery?.bitrate, sampleRate: audio.delivery?.sampleRate, duration: audio.duration,
-                expiresAtMs: audio.expiresAt.map { $0.timeIntervalSince1970 * 1000 }), for: key)
+            guard fresh.url != rejecting else { throw MusicServiceError.invalidMediaCandidate }
+            if !MusicAudioHeaderProbe.isMeasured(fresh.delivery) {
+                if let measured = try await MusicAudioHeaderProbe.probe(url: fresh.url, headers: fresh.headers) {
+                    fresh = .init(url: fresh.url, headers: fresh.headers, expiresAt: fresh.expiresAt,
+                        fileCachePolicy: fresh.fileCachePolicy, delivery: measured,
+                        playbackAuthorization: fresh.playbackAuthorization, duration: fresh.duration ?? measured.duration)
+                }
+            }
+            try urlCache.put(.init(url: fresh.url, full: fresh.fileCachePolicy, actualQuality: fresh.delivery?.quality,
+                bitrate: fresh.delivery?.bitrate, sampleRate: fresh.delivery?.sampleRate,
+                duration: fresh.duration ?? fresh.delivery?.duration,
+                expiresAtMs: fresh.expiresAt.map { $0.timeIntervalSince1970 * 1000 }), for: key)
+            audio = fresh
         }
+        guard let audio else { throw MusicServiceError.audioUnavailable }
         try await accountSessions.check(account)
         let authorization = authorizations[account.platform] ?? MusicQueueAuthorization()
         authorizations[account.platform] = authorization
         return .init(url: audio.url, headers: audio.headers, expiresAt: audio.expiresAt, fileCachePolicy: audio.fileCachePolicy,
             delivery: audio.delivery, playbackAuthorization: authorization, duration: audio.duration)
+    }
+    private func storedDelivery(_ cached: MusicCachedAudio) -> MusicAudioDelivery? {
+        guard let quality = cached.actualQuality, !quality.isEmpty else { return nil }
+        return MusicAudioDelivery(quality: quality, evidence: .officialResponse, bitrate: cached.bitrate,
+            sampleRate: cached.sampleRate, duration: cached.duration)
     }
     public func cached(_ source: MusicSongSource, quality: String) async throws -> MusicAudioDeliveryResult? {
         guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return nil }
@@ -100,9 +138,7 @@ public actor MusicOfficialAudioClient {
         let authorization = authorizations[platform] ?? MusicQueueAuthorization()
         authorizations[platform] = authorization
         return .init(url: value.url, expiresAt: value.expiresAt, fileCachePolicy: value.full == true,
-            delivery: value.actualQuality.flatMap { $0.isEmpty ? nil : $0 }.map { .init(quality: $0, evidence: .officialResponse,
-                bitrate: value.bitrate, sampleRate: value.sampleRate, duration: value.duration) },
-            playbackAuthorization: authorization, duration: value.duration)
+            delivery: storedDelivery(value), playbackAuthorization: authorization, duration: value.duration)
     }
     public func revoke(platform: MusicAccountPlatform) async throws {
         let pending = work.filter { $0.value.platform == platform }

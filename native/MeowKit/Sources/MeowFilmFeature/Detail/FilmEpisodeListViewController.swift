@@ -18,14 +18,34 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     private var projection = IndexedDiffableProjection<Int, String, FilmDirectoryItem>()
     private var dataSource: UITableViewDiffableDataSource<Int, String>!
     private var rows: [FilmDirectoryItem] = []
+    private var episodesByID: [String: FilmEpisode] = [:]
     private var descending = false
     private var directory: FilmPlaybackSnapshot.Directory?
     private let footer = UIView()
     private let footerIndicator = UIActivityIndicatorView(style: .medium)
-    private let footerButton = UIButton(type: .system)
-    private let footerLabel = UILabel()
     private let seasonButton = UIButton(type: .system)
-    private let sortButton = PageHeaderButton(image: UIImage(systemName: "arrow.up")!, accessibilityLabel: "正序")
+    private let sortButton = PageHeaderButton(
+        image: UIImage(systemName: "arrow.up",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))!,
+        accessibilityLabel: "正序"
+    )
+    private let rangeScroll = UIScrollView()
+    private let rangeStack = UIStackView()
+    private var rangeHeight: NSLayoutConstraint!
+    private var rangeSignature: [String] = []
+    private struct EpisodeRangeBucket {
+        let title: String
+        let firstItemID: String
+    }
+    private struct ScrollIdentity: Equatable {
+        let source: String?
+        let line: String?
+        let season: Int?
+        let descending: Bool
+        let activeID: String?
+    }
+    private var lastScrollIdentity: ScrollIdentity?
+    private var pendingScrollRow: Int?
 
     public init(
         model: FilmPlaybackModel?,
@@ -55,6 +75,9 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             }
             observeDistinct(model.$snapshot.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.render()
+            }
+            observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+                self?.updateVisiblePlaybackState()
             }
         }
         render()
@@ -88,16 +111,37 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
 
     private func configureTable() {
+        rangeScroll.showsHorizontalScrollIndicator = false
+        rangeScroll.alwaysBounceHorizontal = true
+        rangeScroll.translatesAutoresizingMaskIntoConstraints = false
+        rangeStack.axis = .horizontal
+        rangeStack.alignment = .center
+        rangeStack.spacing = 8
+        rangeStack.translatesAutoresizingMaskIntoConstraints = false
+        rangeScroll.addSubview(rangeStack)
+        rangeScroll.isHidden = true
+        view.addSubview(rangeScroll)
+
         table.translatesAutoresizingMaskIntoConstraints = false
         table.delegate = self
         table.separatorStyle = .none
         table.backgroundColor = .clear
         table.register(FilmEpisodeListTableCell.self, forCellReuseIdentifier: FilmEpisodeListTableCell.reuseIdentifier)
         view.addSubview(table)
+        rangeHeight = rangeScroll.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
+            rangeScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            rangeScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            rangeScroll.topAnchor.constraint(equalTo: contentTopAnchor),
+            rangeHeight,
+            rangeStack.leadingAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            rangeStack.trailingAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            rangeStack.topAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.topAnchor),
+            rangeStack.bottomAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.bottomAnchor),
+            rangeStack.heightAnchor.constraint(equalTo: rangeScroll.frameLayoutGuide.heightAnchor),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            table.topAnchor.constraint(equalTo: contentTopAnchor),
+            table.topAnchor.constraint(equalTo: rangeScroll.bottomAnchor),
             table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
@@ -107,7 +151,20 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
                 for: indexPath
             ) as! FilmEpisodeListTableCell
             if let self, let item = self.projection[identifier] {
-                cell.configure(item, images: self.images, theme: self.theme, poster: self.posterURL)
+                let episode = self.episodesByID[identifier] ?? FilmPlaybackPresentation.episode(
+                    from: item,
+                    mode: self.directory?.mode ?? "episodes",
+                    fallbackArtworkURL: self.posterURL
+                )
+                cell.configure(
+                    item,
+                    episode: episode,
+                    images: self.images,
+                    theme: self.theme,
+                    poster: self.posterURL,
+                    isActive: item.active,
+                    isPlaying: self.filmPlaybackModel?.playbackStatus == .playing
+                )
             }
             return cell
         }
@@ -116,24 +173,10 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     private func configureFooter() {
         footer.frame.size.height = 44
         footer.addSubview(footerIndicator)
-        footer.addSubview(footerButton)
-        footer.addSubview(footerLabel)
         footerIndicator.translatesAutoresizingMaskIntoConstraints = false
-        footerButton.translatesAutoresizingMaskIntoConstraints = false
-        footerLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerButton.setTitle("加载更多", for: .normal)
-        footerButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
-        footerButton.addTarget(self, action: #selector(loadMore), for: .touchUpInside)
-        footerLabel.text = "暂无更多"
-        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
-        footerLabel.textAlignment = .center
         NSLayoutConstraint.activate([
             footerIndicator.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
             footerIndicator.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            footerButton.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
-            footerButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            footerLabel.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
-            footerLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
         ])
         table.tableFooterView = footer
     }
@@ -148,10 +191,19 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         directory = snapshot.directory
         let items = descending ? Array(snapshot.directory.items.reversed()) : snapshot.directory.items
         rows = items
+        let episodes = FilmPlaybackPresentation.episodes(
+            from: items,
+            mode: snapshot.directory.mode,
+            fallbackArtworkURL: posterURL
+        )
+        episodesByID = Dictionary(zip(items.map(\.id), episodes), uniquingKeysWith: { first, _ in first })
         let update = projection.update(section: 0, items: rows, id: \.id)
         dataSource.applyIfNeeded(update)
         updateHeader(snapshot)
+        updateEpisodeRanges(makeEpisodeRanges(items: items, mode: snapshot.directory.mode))
         updateFooter()
+        updateVisiblePlaybackState()
+        scrollToActiveEpisodeIfNeeded(snapshot)
     }
 
     private func updateHeader(_ snapshot: FilmPlaybackSnapshot) {
@@ -166,15 +218,16 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         ) : nil, for: .normal)
         seasonButton.isUserInteractionEnabled = selectable
         seasonButton.accessibilityLabel = title
-        sortButton.setImage(UIImage(systemName: descending ? "arrow.down" : "arrow.up"), for: .normal)
+        sortButton.setImage(
+            UIImage(systemName: descending ? "arrow.down" : "arrow.up",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)),
+            for: .normal
+        )
         sortButton.accessibilityLabel = descending ? "倒序" : "正序"
     }
 
     private func updateFooter() {
         guard let directory else { return }
-        footerIndicator.isHidden = !directory.loadingMore
-        footerButton.isHidden = directory.loadingMore || !directory.canLoadMore
-        footerLabel.isHidden = directory.loadingMore || directory.canLoadMore || rows.isEmpty
         if directory.loadingMore {
             footerIndicator.startAnimating()
         } else {
@@ -184,20 +237,16 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
 
     private func sizeFooter() {
-        var frame = footer.frame
-        frame.size.width = table.bounds.width
-        frame.size.height = 44
-        footer.frame = frame
+        let height: CGFloat = directory?.loadingMore == true ? 44 : 0
+        let width = table.bounds.width
+        guard footer.frame.width != width || footer.frame.height != height else { return }
+        footer.frame = CGRect(x: 0, y: 0, width: width, height: height)
         table.tableFooterView = footer
     }
 
     @objc private func toggleSort() {
         descending.toggle()
         render()
-    }
-
-    @objc private func loadMore() {
-        filmPlaybackModel?.command("episodes.more")
     }
 
     private func loadMoreIfNeeded() {
@@ -211,6 +260,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         sizeFooter()
+        applyPendingScroll()
     }
 
     public override func pageDidBecomeVisible() {
@@ -223,9 +273,8 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
 
     public override func applyTheme() {
         super.applyTheme()
-        footerButton.setTitleColor(UIColor(theme.muted), for: .normal)
-        footerLabel.textColor = UIColor(theme.muted)
         footerIndicator.color = UIColor(theme.muted)
+        applyEpisodeRangeTheme()
         seasonButton.setTitleColor(UIColor(theme.ink), for: .normal)
         sortButton.tintColor = UIColor(theme.ink)
         table.visibleCells.compactMap { $0 as? FilmEpisodeListTableCell }.forEach {
@@ -233,9 +282,107 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         }
     }
 
+    private func updateVisiblePlaybackState() {
+        guard isViewLoaded else { return }
+        let playing = filmPlaybackModel?.playbackStatus == .playing
+        for indexPath in table.indexPathsForVisibleRows ?? [] {
+            guard indexPath.row < rows.count,
+                  let cell = table.cellForRow(at: indexPath) as? FilmEpisodeListTableCell else { continue }
+            cell.updateState(isActive: rows[indexPath.row].active, isPlaying: playing, theme: theme)
+        }
+    }
+
+    private func makeEpisodeRanges(items: [FilmDirectoryItem], mode: String) -> [EpisodeRangeBucket] {
+        guard mode != "movies" else { return [] }
+        var firstByBucket: [Int: String] = [:]
+        var bucketOrder: [Int] = []
+        for item in items {
+            let number = item.episode ?? (item.index + 1)
+            let bucket = max(0, (number - 1) / 50)
+            if firstByBucket[bucket] == nil {
+                firstByBucket[bucket] = item.id
+                bucketOrder.append(bucket)
+            }
+        }
+        guard bucketOrder.count > 1 else { return [] }
+        return bucketOrder.sorted().compactMap { key in
+            guard let firstID = firstByBucket[key] else { return nil }
+            let start = key * 50 + 1
+            return EpisodeRangeBucket(title: "\(start)-\(start + 49)", firstItemID: firstID)
+        }
+    }
+
+    private func updateEpisodeRanges(_ buckets: [EpisodeRangeBucket]) {
+        let signature = buckets.map { "\($0.title)|\($0.firstItemID)" }
+        guard signature != rangeSignature else { return }
+        rangeSignature = signature
+        rangeStack.arrangedSubviews.forEach {
+            rangeStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        for bucket in buckets {
+            let button = UIButton(type: .system)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.setTitle(bucket.title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 12, weight: .regular)
+            button.layer.cornerRadius = 14
+            button.layer.borderWidth = 1
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            button.accessibilityIdentifier = "film.episodes.range.\(bucket.title)"
+            button.addAction(UIAction { [weak self] _ in
+                self?.scrollToEpisode(id: bucket.firstItemID)
+            }, for: .touchUpInside)
+            rangeStack.addArrangedSubview(button)
+        }
+        rangeScroll.isHidden = buckets.isEmpty
+        rangeHeight.constant = buckets.isEmpty ? 0 : 28
+        applyEpisodeRangeTheme()
+    }
+
+    private func applyEpisodeRangeTheme() {
+        for case let button as UIButton in rangeStack.arrangedSubviews {
+            button.backgroundColor = UIColor(theme.chip)
+            button.layer.borderColor = UIColor(theme.border).cgColor
+            button.setTitleColor(UIColor(theme.ink), for: .normal)
+        }
+    }
+
+    private func scrollToEpisode(id: String) {
+        guard let row = rows.firstIndex(where: { $0.id == id }) else { return }
+        table.layoutIfNeeded()
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: true)
+    }
+
+    private func scrollToActiveEpisodeIfNeeded(_ snapshot: FilmPlaybackSnapshot) {
+        let activeID = rows.first(where: { $0.active })?.id
+        let identity = ScrollIdentity(
+            source: snapshot.sourceMenu.selectedID,
+            line: snapshot.lineMenu.selectedID,
+            season: snapshot.directory.selectedSeason,
+            descending: descending,
+            activeID: activeID
+        )
+        guard identity != lastScrollIdentity else { return }
+        lastScrollIdentity = identity
+        guard let activeID, let row = rows.firstIndex(where: { $0.id == activeID }) else { return }
+        pendingScrollRow = row
+        applyPendingScroll()
+    }
+
+    private func applyPendingScroll() {
+        guard let row = pendingScrollRow else { return }
+        guard row < rows.count else { pendingScrollRow = nil; return }
+        guard table.bounds.height > 0 else { return }
+        pendingScrollRow = nil
+        table.layoutIfNeeded()
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: true)
+    }
+
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let row = rows[indexPath.row]
         guard row.isPlayable else { return }
+        tableView.deselectRow(at: indexPath, animated: true)
         filmPlaybackModel?.selectItem(row.id)
         onPresentPlayback?()
     }
@@ -259,10 +406,14 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
     static let reuseIdentifier = "film.episode"
 
     private let artwork = ArtworkView(size: 0)
+    private let playOverlay = UIView()
+    private let playIcon = UIImageView()
     private let titleLabel = UILabel()
     private let summaryLabel = UILabel()
     private let metaLabel = UILabel()
     private var imageViewWidth: NSLayoutConstraint!
+    private var isActive = false
+    private var isPlaying = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -271,6 +422,25 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         selectionStyle = .none
         artwork.layer.cornerRadius = 8
         artwork.clipsToBounds = true
+        artwork.portraitCropFocus = true
+        playOverlay.isUserInteractionEnabled = false
+        playOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        playOverlay.isHidden = true
+        playOverlay.translatesAutoresizingMaskIntoConstraints = false
+        playIcon.contentMode = .scaleAspectFit
+        playIcon.tintColor = .white
+        playIcon.isHidden = true
+        playIcon.translatesAutoresizingMaskIntoConstraints = false
+        artwork.addSubview(playOverlay)
+        playOverlay.addSubview(playIcon)
+        NSLayoutConstraint.activate([
+            playOverlay.leadingAnchor.constraint(equalTo: artwork.leadingAnchor),
+            playOverlay.trailingAnchor.constraint(equalTo: artwork.trailingAnchor),
+            playOverlay.topAnchor.constraint(equalTo: artwork.topAnchor),
+            playOverlay.bottomAnchor.constraint(equalTo: artwork.bottomAnchor),
+            playIcon.centerXAnchor.constraint(equalTo: playOverlay.centerXAnchor),
+            playIcon.centerYAnchor.constraint(equalTo: playOverlay.centerYAnchor),
+        ])
 
         titleLabel.font = .systemFont(ofSize: 15, weight: .regular)
         titleLabel.numberOfLines = 1
@@ -311,6 +481,10 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         artwork.load(nil)
         artwork.layer.borderWidth = 0
         artwork.layer.borderColor = nil
+        isActive = false
+        isPlaying = false
+        playOverlay.isHidden = true
+        playIcon.isHidden = true
         titleLabel.text = nil
         summaryLabel.text = nil
         metaLabel.text = nil
@@ -321,24 +495,30 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard contentView.bounds.width > 0 else { return }
-        imageViewWidth.constant = min(168, max(130, contentView.bounds.width * 0.38))
+        imageViewWidth.constant = min(136, max(112, contentView.bounds.width * 0.32))
     }
 
-    func configure(_ item: FilmDirectoryItem, images: ArtworkImages, theme: PageTheme, poster: URL?) {
+    func configure(_ item: FilmDirectoryItem, episode: FilmEpisode, images: ArtworkImages, theme: PageTheme, poster: URL?, isActive: Bool, isPlaying: Bool) {
+        self.isActive = isActive
+        self.isPlaying = isPlaying
         artwork.attachImages(images)
-        let still = URL(string: item.still)
-        artwork.load(still ?? poster, displayIdentity: item.id)
-        titleLabel.text = item.title.isEmpty ? item.numberLabel : item.title
-        summaryLabel.text = item.summary
-        summaryLabel.isHidden = item.summary.isEmpty
-        let metadata = [item.duration, item.airDate].filter { !$0.isEmpty }
+        artwork.load(episode.artworkURL ?? poster, displayIdentity: item.id)
+        titleLabel.text = episode.title.isEmpty ? item.numberLabel : episode.title
+        summaryLabel.text = episode.summary
+        summaryLabel.isHidden = episode.summary.isEmpty
+        let metadata = [episode.duration, episode.releaseDate].compactMap { $0 }.filter { !$0.isEmpty }
         metaLabel.text = metadata.joined(separator: " · ")
         metaLabel.isHidden = metadata.isEmpty
-        artwork.layer.borderWidth = item.active ? 2 : 0
-        artwork.layer.borderColor = item.active ? UIColor(theme.accent).cgColor : nil
-        let width = min(168, max(130, contentView.bounds.width * 0.38))
+        let width = min(136, max(112, contentView.bounds.width * 0.32))
         imageViewWidth.constant = width
         applyTheme(theme)
+    }
+
+    func updateState(isActive: Bool, isPlaying: Bool, theme: PageTheme) {
+        guard self.isActive != isActive || self.isPlaying != isPlaying else { return }
+        self.isActive = isActive
+        self.isPlaying = isPlaying
+        updateActiveAppearance(theme: theme)
     }
 
     func applyTheme(_ theme: PageTheme) {
@@ -346,6 +526,20 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         summaryLabel.textColor = UIColor(theme.muted)
         metaLabel.textColor = UIColor(theme.muted).withAlphaComponent(0.75)
         artwork.applyTheme(theme)
+        updateActiveAppearance(theme: theme)
+    }
+
+    private func updateActiveAppearance(theme: PageTheme) {
+        artwork.layer.borderWidth = isActive ? 2 : 0
+        artwork.layer.borderColor = isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
+        playOverlay.isHidden = !isActive
+        playIcon.isHidden = !isActive
+        if isActive {
+            playIcon.image = UIImage(
+                systemName: isPlaying ? "pause.fill" : "play.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+            )
+        }
     }
 }
 #endif

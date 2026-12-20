@@ -54,9 +54,23 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         }
     }
     override func render() {
-        manager.setRows(visible.map { source in .init(id: source.id, title: source.name,
-            detail: ([NovelSourceProtocol(rawValue: source.protocol)?.title ?? source.protocol, source.group, source.errorCode.map { $0 == "CORRUPT_STORAGE" ? "书源数据损坏" : $0 } ?? ""].filter { !$0.isEmpty }).joined(separator: " · "), enabled: source.enabled, failed: source.errorCode != nil,
-            edit: { [weak self] in self?.edit(source) }, toggle: { [weak self] value in self?.update(source, ["enabled": .bool(value)]) }, menu: rowMenu(source)) },
+        manager.setRows(visible.map { source -> ManagementListView.Row in
+            let badge: (status: SettingsStatusBadge.Status, text: String)
+            if let code = source.errorCode {
+                badge = (.danger, code == "CORRUPT_STORAGE" ? "书源数据损坏" : code)
+            } else if !source.enabled {
+                badge = (.neutral, "已停用")
+            } else {
+                badge = (.success, "已启用")
+            }
+            return .init(id: source.id, title: source.name,
+                detail: [NovelSourceProtocol(rawValue: source.protocol)?.title ?? source.protocol, source.group]
+                    .filter { !$0.isEmpty }.joined(separator: " · "),
+                enabled: source.enabled, failed: source.errorCode != nil,
+                edit: { [weak self] in self?.edit(source) },
+                toggle: { [weak self] value in self?.update(source, ["enabled": .bool(value)]) },
+                menu: rowMenu(source), statusBadge: badge)
+        },
             total: feature.sources.count, validIDs: Set(feature.sources.map(\.id)), emptyMessage: feature.sources.isEmpty ? "暂无书源" : "没有匹配的书源")
         menus()
     }

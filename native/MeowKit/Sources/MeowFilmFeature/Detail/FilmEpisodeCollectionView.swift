@@ -47,6 +47,7 @@ struct FilmEpisodeListItem {
     let accessibilityID: String
     var enabled: Bool
     var isActive: Bool = false
+    var isPlaying: Bool = false
     let onSelect: (@MainActor () -> Void)?
 }
 
@@ -69,6 +70,12 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     var contentOffset: CGPoint { collectionView.contentOffset }
     func setContentOffset(_ offset: CGPoint, animated: Bool = false) {
         collectionView.setContentOffset(offset, animated: animated)
+    }
+
+    func scrollToItem(id: String, animated: Bool) {
+        guard let indexPath = dataSource.indexPath(for: id), !collectionView.bounds.isEmpty else { return }
+        collectionView.layoutIfNeeded()
+        collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: animated)
     }
 
     init(images: ArtworkImages, theme: PageTheme) {
@@ -120,7 +127,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
             id: { $0.id },
             isChanged: { prev, next in
                 prev.episode != next.episode || prev.enabled != next.enabled || prev.isActive != next.isActive ||
-                    prev.accessibilityID != next.accessibilityID
+                    prev.isPlaying != next.isPlaying || prev.accessibilityID != next.accessibilityID
             }
         )
         dataSource.applyIfNeeded(update, animatingDifferences: false)
@@ -193,6 +200,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let id = dataSource.itemIdentifier(for: indexPath),
               let item = projection[id], item.enabled else { return }
+        collectionView.deselectItem(at: indexPath, animated: false)
         item.onSelect?()
     }
 
@@ -211,6 +219,10 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     static let reuseIdentifier = "film.detail.episode.cell"
 
     private var artwork: ArtworkView?
+    private let playOverlay = UIView()
+    private let playIcon = UIImageView()
+    private var isActive = false
+    private var isPlaying = false
     private let heading = UILabel()
     private let summary = UILabel()
     private let textStack = UIStackView()
@@ -251,6 +263,10 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         feedback.setPressed(false)
         currentURL = nil
         artwork?.load(nil)
+        isActive = false
+        isPlaying = false
+        playOverlay.isHidden = true
+        playIcon.isHidden = true
         accessibilityIdentifier = nil
         accessibilityLabel = nil
     }
@@ -265,10 +281,29 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         let created = ArtworkView(size: 0, images: images)
         created.layer.cornerRadius = 8
         created.clipsToBounds = true
+        created.portraitCropFocus = true
         created.translatesAutoresizingMaskIntoConstraints = false
         stack.insertArrangedSubview(created, at: 0)
         stack.addArrangedSubview(textStack)
         created.heightAnchor.constraint(equalTo: created.widthAnchor, multiplier: 9.0 / 16.0).isActive = true
+        playOverlay.isUserInteractionEnabled = false
+        playOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        playOverlay.isHidden = true
+        playOverlay.translatesAutoresizingMaskIntoConstraints = false
+        playIcon.contentMode = .scaleAspectFit
+        playIcon.tintColor = .white
+        playIcon.isHidden = true
+        playIcon.translatesAutoresizingMaskIntoConstraints = false
+        created.addSubview(playOverlay)
+        playOverlay.addSubview(playIcon)
+        NSLayoutConstraint.activate([
+            playOverlay.leadingAnchor.constraint(equalTo: created.leadingAnchor),
+            playOverlay.trailingAnchor.constraint(equalTo: created.trailingAnchor),
+            playOverlay.topAnchor.constraint(equalTo: created.topAnchor),
+            playOverlay.bottomAnchor.constraint(equalTo: created.bottomAnchor),
+            playIcon.centerXAnchor.constraint(equalTo: playOverlay.centerXAnchor),
+            playIcon.centerYAnchor.constraint(equalTo: playOverlay.centerYAnchor),
+        ])
         artwork = created
         return created
     }
@@ -289,9 +324,9 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         accessibilityIdentifier = item.accessibilityID
         accessibilityLabel = [heading.text, episode.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         setItemEnabled(item.enabled)
+        isActive = item.isActive
+        isPlaying = item.isPlaying
         applyTheme(theme)
-        art.layer.borderWidth = item.isActive ? 2 : 0
-        art.layer.borderColor = item.isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
     }
 
     func setItemEnabled(_ enabled: Bool) {
@@ -303,6 +338,21 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         artwork?.backgroundColor = UIColor(theme.chip)
         heading.textColor = UIColor(theme.ink)
         summary.textColor = UIColor(theme.muted)
+        updateActiveAppearance(theme: theme)
+    }
+
+    private func updateActiveAppearance(theme: PageTheme) {
+        guard let artwork else { return }
+        artwork.layer.borderWidth = isActive ? 2 : 0
+        artwork.layer.borderColor = isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
+        playOverlay.isHidden = !isActive
+        playIcon.isHidden = !isActive
+        if isActive {
+            playIcon.image = UIImage(
+                systemName: isPlaying ? "pause.fill" : "play.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+            )
+        }
     }
 }
 #endif

@@ -10,13 +10,11 @@ final class MeowfilmDockView: UIView, PageThemeable {
     private let surface: any PageDockPlayerHosting
     private let navigation = UIStackView()
     private let navigationHost = UIView()
-    private let stack = UIStackView()
     private var buttons: [MeowfilmPrimaryPage: UIButton] = [:]
     private var selected = MeowfilmPrimaryPage.recommend
     private var navigationVisible = true
     private var surfaceHeight: NSLayoutConstraint!
-    private var navigationHeight: NSLayoutConstraint!
-    private var stackBottom: NSLayoutConstraint!
+    private var navigationBottom: NSLayoutConstraint!
     private var dockVisible = true
     private var playerSurfaceVisible = true
     private var currentTheme = PageTheme()
@@ -58,23 +56,26 @@ final class MeowfilmDockView: UIView, PageThemeable {
         navigationHost.clipsToBounds = true
         navigationHost.addSubview(navigation)
         navigation.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(surfaceHost)
-        stack.addArrangedSubview(navigationHost)
-        stack.axis = .vertical
-        addSubview(stack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stackBottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        addSubview(navigationHost)
+        addSubview(surfaceHost)
+        navigationHost.translatesAutoresizingMaskIntoConstraints = false
+        surfaceHost.translatesAutoresizingMaskIntoConstraints = false
+        navigationBottom = navigationHost.bottomAnchor.constraint(equalTo: bottomAnchor)
         surfaceHeight = surfaceHost.heightAnchor.constraint(equalToConstant: surface.dockHeight)
-        navigationHeight = navigationHost.heightAnchor.constraint(equalToConstant: PageLayoutMetrics.navigation)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: PageLayoutMetrics.dockTop),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            stackBottom, surfaceHeight, navigationHeight,
+            navigationBottom,
+            navigationHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            navigationHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            navigationHost.heightAnchor.constraint(equalToConstant: PageLayoutMetrics.navigation),
             navigation.topAnchor.constraint(equalTo: navigationHost.topAnchor),
             navigation.leadingAnchor.constraint(equalTo: navigationHost.leadingAnchor),
             navigation.trailingAnchor.constraint(equalTo: navigationHost.trailingAnchor),
-            navigation.heightAnchor.constraint(equalToConstant: PageLayoutMetrics.navigation),
+            navigation.bottomAnchor.constraint(equalTo: navigationHost.bottomAnchor),
+            surfaceHost.topAnchor.constraint(equalTo: topAnchor, constant: PageLayoutMetrics.dockTop),
+            surfaceHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            surfaceHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            surfaceHost.bottomAnchor.constraint(equalTo: navigationHost.topAnchor),
+            surfaceHeight,
         ])
         let dockView = surface.dockView
         surfaceHost.addSubview(dockView)
@@ -82,7 +83,7 @@ final class MeowfilmDockView: UIView, PageThemeable {
         dockView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         surface.onDockLayoutChange = { [weak self] in
             guard let self else { return }
-            self.surfaceHeight.constant = self.playerSurfaceVisible ? self.surface.dockHeight : 0
+            self.surfaceHeight.constant = self.surface.dockHeight
             self.invalidateIntrinsicContentSize()
             self.onDockHeightChanged?()
         }
@@ -94,7 +95,20 @@ final class MeowfilmDockView: UIView, PageThemeable {
 
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
-        stackBottom?.constant = -safeAreaInsets.bottom
+        navigationBottom?.constant = -safeAreaInsets.bottom
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        if playerSurfaceVisible, !surfaceHost.isHidden, surfaceHost.alpha > 0.01,
+           let hit = surfaceHost.hitTest(surfaceHost.convert(point, from: self), with: event) {
+            return hit
+        }
+        if navigationVisible, navigationHost.isUserInteractionEnabled, !navigationHost.isHidden,
+           let hit = navigationHost.hitTest(navigationHost.convert(point, from: self), with: event) {
+            return hit
+        }
+        return nil
     }
 
     func select(_ page: MeowfilmPrimaryPage) {
@@ -104,13 +118,18 @@ final class MeowfilmDockView: UIView, PageThemeable {
 
     func setNavigationVisible(_ visible: Bool) {
         navigationVisible = visible
-        // Collapse by height only: the row keeps its horizontal layout, so
-        // showing it again never animates the buttons sideways.
         navigationHost.isUserInteractionEnabled = visible
         navigationHost.accessibilityElementsHidden = !visible
-        navigationHeight.constant = visible ? PageLayoutMetrics.navigation : 0
-        surfaceHeight.constant = playerSurfaceVisible ? surface.dockHeight : 0
         isUserInteractionEnabled = occupiesBottom
+        applyNavigationTransform(visible: visible)
+    }
+
+    /// The tab row keeps its fixed height and only slides vertically, so the
+    /// surface stays glued above it with no unfolding and no home-indicator leak.
+    func applyNavigationTransform(visible: Bool) {
+        let transform = visible ? .identity : CGAffineTransform(translationX: 0, y: PageLayoutMetrics.navigation)
+        surfaceHost.transform = transform
+        navigation.transform = transform
     }
 
     func setDockVisible(_ visible: Bool) {
@@ -122,7 +141,6 @@ final class MeowfilmDockView: UIView, PageThemeable {
     func setPlayerSurfaceVisible(_ visible: Bool) {
         playerSurfaceVisible = visible
         surfaceHost.isHidden = !visible
-        surfaceHeight.constant = visible ? surface.dockHeight : 0
         isUserInteractionEnabled = occupiesBottom
         surface.dockView.isHidden = !(dockVisible && playerSurfaceVisible)
         setNeedsLayout()

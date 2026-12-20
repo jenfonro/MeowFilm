@@ -46,15 +46,21 @@ public struct PanProvider: Equatable, Sendable, Identifiable {
         return PanProvider(id: id, credentialFields: fields,
                            login: [.baidu, .quark, .uc].contains(id), refresh: true)
     }
+    /// Fields a manual login form may supply. `refreshedAt` is runtime-owned state
+    /// carried in the credential row, never user input.
+    public var editableCredentialFields: [PanCredentialField] {
+        credentialFields.filter { $0 != .refreshedAt }
+    }
     private init(id: PanProviderID, credentialFields: [PanCredentialField], login: Bool, refresh: Bool) {
         self.id = id; self.credentialFields = credentialFields; self.login = login; self.refresh = refresh
     }
     public func credentials(from draft: [String: String]) throws -> RuntimeValue {
-        guard Set(draft.keys).isSubset(of: Set(credentialFields.map(\.rawValue))) else {
+        let editable = editableCredentialFields
+        guard Set(draft.keys).isSubset(of: Set(editable.map(\.rawValue))) else {
             throw RuntimeHTTPError.remote("INVALID_REQUEST")
         }
         var fields = RuntimeObject()
-        for field in credentialFields {
+        for field in editable {
             let raw = draft[field.rawValue] ?? ""
             let text = field == .password ? raw : raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }

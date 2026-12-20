@@ -14,14 +14,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     let model: MusicFeature
     weak var router: (any MusicUIRouting)?
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
-    private lazy var heartbeat = MusicLibraryHeartbeatButton { [weak self] in
-        guard let self, self.isPageActive else { return }
-
-        self.runPageTask { [weak self] in
-            guard let self else { return }
-            try await self.model.queue.startHeartbeat()
-        }
-    }
     var projection = IndexedDiffableProjection<Int, Data, MusicCollection>()
     private var dataSource: UICollectionViewDiffableDataSource<Int, Data>!
     private let emptyLabel = UILabel()
@@ -38,9 +30,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     }
     public override func viewDidLoad() {
         super.viewDidLoad()
-        heartbeat.accessibilityIdentifier = "music.library.heartbeat"
-        view.addSubview(heartbeat)
-        heartbeat.translatesAutoresizingMaskIntoConstraints = false
         collection.backgroundColor = .clear
         collection.delegate = self
         collection.alwaysBounceVertical = true
@@ -89,17 +78,12 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
         NSLayoutConstraint.activate([
             collection.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            heartbeat.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            heartbeat.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            heartbeat.topAnchor.constraint(equalTo: contentTopAnchor, constant: PageLayoutMetrics.contentGap),
-            heartbeat.heightAnchor.constraint(equalToConstant: 48),
-            collection.topAnchor.constraint(equalTo: heartbeat.bottomAnchor, constant: 8),
+            collection.topAnchor.constraint(equalTo: contentTopAnchor),
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         emptyLabel.textAlignment = .center
         loadingIndicator.hidesWhenStopped = true
         observeDistinct(model.library.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.queue.$isChangingQueue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHeartbeat() }
         observeDistinct(model.library.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
         observeDistinct(appearance.$preferences.map(\.playlistView).dropFirst().eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) {
             [weak self] _ in
@@ -123,7 +107,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
             emptyLabel.textColor = UIColor(theme.muted)
             loadingIndicator.color = UIColor(theme.muted)
             collection.refreshControl?.tintColor = UIColor(theme.accent)
-            renderHeartbeat()
             for cell in collection.visibleCells { (cell as? MusicLibraryCell)?.applyTheme(theme) }
             for case let header as MusicLibrarySectionHeader in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
                 header.applyTheme(theme)
@@ -262,7 +245,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
 
     private func render() {
         guard dataSource != nil else { return }
-        renderHeartbeat()
         let values = model.library.collections
         var sections: [(id: Int, items: [MusicCollection])] = []
         for section in [0, 1] {
@@ -272,12 +254,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
         let update = projection.update(sections: sections, id: { Data($0.id.utf8) })
         dataSource.applyIfNeeded(update, animatingDifferences: false)
         renderState()
-    }
-
-    private func renderHeartbeat() {
-        heartbeat.isEnabled = !model.queue.isChangingSimilarMode &&
-            !model.queue.isChangingQueueRecommendations && !model.queue.isChangingQueue
-        heartbeat.applyTheme(theme)
     }
 
     private func updateVisibleCells() {
@@ -374,46 +350,6 @@ private final class MusicLibraryCell: UICollectionViewCell, PageThemeable {
             width: iconSide,
             height: iconSide
         )
-    }
-}
-
-@MainActor
-private final class MusicLibraryHeartbeatButton: UIButton, PageThemeable {
-    private var currentTheme = PageTheme()
-
-    init(action: @escaping @MainActor () -> Void) {
-        super.init(frame: .zero)
-        var config = UIButton.Configuration.plain()
-        config.title = "云喜欢心动"
-        config.image = MusicPlaybackModeIcon.image(.heartbeat)
-        config.imagePadding = 10
-        config.contentInsets = .init(top: 10, leading: 14, bottom: 10, trailing: 14)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var attributes = incoming
-            attributes.font = .systemFont(ofSize: 15, weight: .regular)
-            return attributes
-        }
-        configuration = config
-        contentHorizontalAlignment = .leading
-        layer.cornerRadius = 12
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 1
-        accessibilityLabel = "云喜欢心动"
-        addAction(UIAction { _ in action() }, for: .touchUpInside)
-        configurationUpdateHandler = { [weak self] button in
-            guard let self else { return }
-            button.configuration?.background.backgroundColor = UIColor(button.isHighlighted ? currentTheme.chip : currentTheme.surface)
-            button.alpha = button.isEnabled ? 1 : 0.45
-        }
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func applyTheme(_ theme: PageTheme) {
-        currentTheme = theme
-        configuration?.baseForegroundColor = UIColor(theme.ink)
-        layer.borderColor = UIColor(theme.border).cgColor
-        configurationUpdateHandler?(self)
     }
 }
 

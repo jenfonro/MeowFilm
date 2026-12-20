@@ -35,7 +35,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
     open var fixedCardMaxHeight: CGFloat { 540 }
     open var usesCompactHeader: Bool { false }
     open var cardMaxWidth: CGFloat { 420 }
-    open var cardCornerRadius: CGFloat { 22 }
+    open var cardCornerRadius: CGFloat { 16 }
 
     private var themeables = ThemeableRegistry()
     private var primaryLabels = WeakLabelRegistry()
@@ -143,7 +143,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         headerStack.addArrangedSubview(titleLabel)
 
         closeButton.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)),
             for: .normal
         )
         closeButton.accessibilityLabel = "关闭"
@@ -395,7 +395,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
 
     open func applyTypography() {
         titleLabel.font = UIFontMetrics(forTextStyle: usesCompactHeader ? .headline : .title3)
-            .scaledFont(for: .systemFont(ofSize: usesCompactHeader ? 17 : 19, weight: .regular),
+            .scaledFont(for: .systemFont(ofSize: 17, weight: .regular),
                         compatibleWith: traitCollection)
         errorLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
     }

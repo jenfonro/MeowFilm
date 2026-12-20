@@ -208,6 +208,10 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronizeRecords() },
             presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronizeRecords() },
             presentation.queue.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
+            presentation.queue.$tracksByID.receive(on: RunLoop.main).sink { [weak self] _ in
+                self?.readRecordSongs()
+                self?.synchronizeRecords()
+            },
             presentation.queue.$fmPlayback.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
             presentation.queue.$similarMode.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
             presentation.library.$collections.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
@@ -495,6 +499,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             records.cancel()
             recordScroll.setContentOffset(CGPoint(x: recordScroll.bounds.width, y: 0), animated: false)
         }
+        readRecordSongs()
         synchronizeRecords()
         updateSource()
         updateLyricPreview(force: true)
@@ -692,7 +697,8 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 recordImages[url] = image
                 continue
             }
-            recordReads[url] = Task { [weak self, images = presentation.metadata.artworkImages] in
+            recordReads[url] = Task { @MainActor [weak self, images = presentation.metadata.artworkImages] in
+                defer { self?.recordReads[url] = nil }
                 do {
                     let (image, _, _) = try await images.read(url)
                     guard let self else { return }

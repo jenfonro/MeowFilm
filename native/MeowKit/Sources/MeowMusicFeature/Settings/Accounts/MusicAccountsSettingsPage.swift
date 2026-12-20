@@ -78,11 +78,14 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     var stagingDirectory: URL?
     private var transferTask: Task<Void, Never>?
     private var committingImport = false
+    private var transferRow: TransferRow?
     private let appearance: MusicAppearancePreferencesStore
     private weak var filePicker: UIDocumentPickerViewController?
     private var exportingFile = false
     private weak var router: (any MusicUIRouting)?
     weak var detail: MusicAccountDetailViewController?
+
+    private enum TransferRow { case importing, exporting }
 
     init(model: MusicFeature, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, tempRoot: URL, router: (any MusicUIRouting)?) {
         self.model = model
@@ -195,23 +198,27 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             }
             if !rows.isEmpty { sections.append(SettingsListSection(id: "sync", title: "歌单同步", rows: rows)) }
         }
-        var transferRows = [
-            SettingsListRow(id: "music.accounts.import", title: "导入账号", enabled: isPageActive && !transferBusy,
+        let transferRows = [
+            SettingsListRow(id: "music.accounts.import", title: "导入账号",
+                accessory: transferBusy && transferRow == .importing
+                    ? .loading(accessibilityLabel: "导入账号") : .none,
+                enabled: isPageActive && !transferBusy,
                 action: { [weak self] in self?.openAccountFile() }),
-            SettingsListRow(id: "music.accounts.export", title: "导出账号", enabled: isPageActive && !transferBusy,
+            SettingsListRow(id: "music.accounts.export", title: "导出账号",
+                accessory: transferBusy && transferRow == .exporting
+                    ? .loading(accessibilityLabel: "导出账号") : .none,
+                enabled: isPageActive && !transferBusy,
                 action: { [weak self] in self?.exportFile() })
         ]
-        if transferBusy {
-            transferRows.append(SettingsListRow(id: "music.accounts.transferBusy", title: "账号导入导出中",
-                accessory: .loading(accessibilityLabel: "账号导入导出中"), enabled: false))
-        }
         sections.append(SettingsListSection(id: "transfer", rows: transferRows))
         applySections(sections)
     }
 
     func openAccountFile() {
         guard canPresentPageAlert, beginSelection() else { return }
+        transferRow = .importing
         exportingFile = false
+        render()
         presentPicker(UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true))
     }
     private func saveFile(_ url: URL) {
@@ -219,7 +226,9 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             selectionCancelled()
             return
         }
+        transferRow = .exporting
         exportingFile = true
+        render()
         presentPicker(UIDocumentPickerViewController(forExporting: [url], asCopy: true))
     }
     private func presentPicker(_ picker: UIDocumentPickerViewController) {
@@ -239,6 +248,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         if exportingFile {
             cleanupExport()
             transferBusy = false
+            transferRow = nil
             render()
             return
         }
@@ -327,6 +337,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     func confirmDestructiveSync() {
         guard sync.needsDestructiveConfirmation else { return }
         confirm(title: "确认继续同步？", message: destructiveConfirmationSummary, action: "继续同步") { [weak self] in
+            self?.detail?.beginSyncAction(.confirmDestructive)
             self?.runPageTask { [weak self] in await self?.sync.synchronize(confirmDestructive: true) }
         }
     }
@@ -334,6 +345,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         guard canExecuteSyncReset(for: platform) else { return }
         let message = [platform.title, syncBlockedIssue(for: platform)?.title].compactMap { $0 }.joined(separator: " · ")
         confirm(title: "重置同步状态？", message: message, action: "重置") { [weak self] in
+            self?.detail?.beginSyncAction(.reset)
             self?.runPageTask { [weak self] in await self?.sync.resetAccount(platform) }
         }
     }
@@ -405,11 +417,14 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         importPlan = nil
         transferTask = nil
         transferBusy = false
+        transferRow = nil
         cleanupExport()
         render()
     }
     func importFile(_ url: URL) {
         guard transferBusy else { return }
+        transferRow = .importing
+        render()
         let access = model.accounts.snapshots
         var task: Task<Void, Never>?
         task = Task { [self] in
@@ -444,6 +459,8 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
     func exportFile() {
         guard beginSelection() else { return }
+        transferRow = .exporting
+        render()
         let access = model.accounts.snapshots
         var task: Task<Void, Never>?
         task = Task { [self] in

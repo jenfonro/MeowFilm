@@ -326,9 +326,27 @@ public struct FilmSelectionOption: Equatable, Sendable {
     public let provider: String?
     public let state: String?
     public let error: String?
+    public let triggerLabel: String
 
     public var displayTitle: String {
         subtitle.isEmpty ? label : "\(label) · \(subtitle)"
+    }
+
+    init(id: String, label: String, kind: String, sourceKey: String? = nil,
+         detailID: FilmPlaybackIdentifier? = nil, subtitle: String = "", season: Int? = nil,
+         provider: String? = nil, state: String? = nil, error: String? = nil,
+         triggerLabel: String? = nil) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.sourceKey = sourceKey
+        self.detailID = detailID
+        self.subtitle = subtitle
+        self.season = season
+        self.provider = provider
+        self.state = state
+        self.error = error
+        self.triggerLabel = triggerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? label
     }
 }
 
@@ -346,7 +364,8 @@ private extension FilmSelectionOption {
                   season: number,
                   provider: menu == .line ? fields["provider"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } : nil,
                   state: menu == .source ? fields["state"]?.filmText : nil,
-                  error: menu == .source ? fields["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } : nil)
+                  error: menu == .source ? fields["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } : nil,
+                  triggerLabel: fields["triggerLabel"]?.filmText)
     }
 }
 
@@ -475,7 +494,7 @@ public struct FilmDirectoryItem: Equatable, Sendable {
         direct = fields["direct"]?.filmObject
     }
 
-    public var isPlayable: Bool { !id.hasPrefix("raw:") }
+    public var isPlayable: Bool { !id.hasPrefix("raw:") || direct != nil }
 }
 
 public struct FilmPlayerOption: Equatable, Sendable {

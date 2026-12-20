@@ -14,7 +14,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     let phoneField = UITextField()
     let codeField = UITextField()
     let regionButton = UIButton(type: .system)
-    let sendCodeButton = UIButton(type: .system)
+    private var sendCodeButton: SettingsActionButton!
     let qrImageView = UIImageView()
     private let qrContainer = UIStackView()
     private let smsContainer = UIStackView()
@@ -138,10 +138,18 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         regionButton.accessibilityLabel = "区号"
         regionButton.isEnabled = platform != .kugou
         regionButton.setContentHuggingPriority(.required, for: .horizontal)
-        sendCodeButton.accessibilityIdentifier = "music.accounts.login.sendCode"
-        sendCodeButton.addAction(UIAction { [weak self] _ in self?.model.sendSMS() }, for: .touchUpInside)
-        sendCodeButton.setContentHuggingPriority(.required, for: .horizontal)
-        for (field, accessory, leading) in [(phoneField, regionButton, true), (codeField, sendCodeButton, false)] {
+        let sendCode = SettingsActionButton(title: "获取验证码", style: .secondary, theme: theme) { [weak self] in
+            self?.model.sendSMS()
+        }
+        sendCode.accessibilityIdentifier = "music.accounts.login.sendCode"
+        registerThemeable(sendCode)
+        sendCode.setContentHuggingPriority(.required, for: .horizontal)
+        sendCodeButton = sendCode
+        let accessories: [(UITextField, UIView, Bool)] = [
+            (phoneField, regionButton, true),
+            (codeField, sendCode, false),
+        ]
+        for (field, accessory, leading) in accessories {
             let divider = SettingsDividerView(axis: .vertical)
             divider.heightAnchor.constraint(equalToConstant: 22).isActive = true
             let row = UIStackView(arrangedSubviews: leading ? [accessory, divider, field] : [field, divider, accessory])
@@ -215,8 +223,11 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             }))
         }
         let seconds = model.retryAt.map { max(0, Int(ceil($0.timeIntervalSinceNow))) } ?? 0
-        sendCodeButton.setTitle(seconds > 0 ? "\(seconds) 秒后重发" : model.retryAt == nil ? "获取验证码" : "重新获取", for: .normal)
+        let title = seconds > 0 ? "\(seconds) 秒后重发" : model.retryAt == nil ? "获取验证码" : "重新获取"
+        sendCodeButton.configuration?.title = title
+        sendCodeButton.isBusy = model.sendingSMS
         sendCodeButton.isEnabled = model.canSendSMS
+        submit.isBusy = model.submittingSMS
         submit.isEnabled = model.canSubmitSMS
     }
     override func applyTheme() {
@@ -226,7 +237,6 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             field.tintColor = UIColor(theme.settings.accent)
         }
         regionButton.tintColor = UIColor(theme.settings.ink)
-        sendCodeButton.tintColor = UIColor(theme.settings.accent)
         qrSpinner.color = UIColor(theme.settings.muted)
     }
     private func finishIfSignedIn() {

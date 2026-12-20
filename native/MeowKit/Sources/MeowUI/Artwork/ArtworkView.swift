@@ -21,6 +21,9 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
 
     public var onImage: ((UIImage, Data?) -> Void)?
     public var onFailure: ((URL) -> Void)?
+    public var portraitCropFocus: Bool = false {
+        didSet { updateContentsRect() }
+    }
     private var images: ArtworkImages?
     private var task: Task<Void, Never>?
     private var representedURL: URL?
@@ -28,6 +31,16 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     private var completed = false
     private enum Failure { case retryable, deterministic }
     private var failure: Failure?
+    private var focalCache: (imageID: ObjectIdentifier, y: CGFloat)?
+    private var computingFocalID: ObjectIdentifier?
+    private var focalTask: Task<Void, Never>?
+    private static let defaultFocalY: CGFloat = 0.24
+
+    public override var image: UIImage? {
+        didSet {
+            if image == nil { updateContentsRect() }
+        }
+    }
 
     public init(size: CGFloat = 48, images: ArtworkImages? = nil) {
         self.images = images
@@ -103,7 +116,10 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
         }
     }
 
-    open func didLoadImage(_ image: UIImage, data: Data?) { onImage?(image, data) }
+    open func didLoadImage(_ image: UIImage, data: Data?) {
+        updateContentsRect()
+        onImage?(image, data)
+    }
     open func didFailImage(_ url: URL) { onFailure?(url) }
     open func didFailImage(_ url: URL, error: Error) { didFailImage(url) }
 
@@ -114,5 +130,87 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     }
 
     public var hasRetryableFailure: Bool { failure == .retryable }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateContentsRect()
+    }
+
+    private func updateContentsRect() {
+        guard portraitCropFocus,
+              let image,
+              bounds.width > 0, bounds.height > 0,
+              bounds.width > bounds.height * 1.15,
+              image.size.height > image.size.width * 1.05 else {
+            layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            computingFocalID = nil
+            focalTask?.cancel()
+            focalTask = nil
+            return
+        }
+        let rawHeight = (bounds.height / bounds.width) * (image.size.width / image.size.height)
+        let height = min(0.999, max(0, rawHeight))
+        let id = ObjectIdentifier(image)
+        let focal: CGFloat
+        if let cached = focalCache, cached.imageID == id {
+            focal = cached.y
+        } else {
+            focal = Self.defaultFocalY
+            if computingFocalID != id {
+                computingFocalID = id
+                startFocalComputation(for: image, id: id)
+            }
+        }
+        let y = max(0, min(1 - height, focal - height * 0.5))
+        layer.contentsRect = CGRect(x: 0, y: y, width: 1, height: height)
+    }
+
+    private func startFocalComputation(for image: UIImage, id: ObjectIdentifier) {
+        focalTask?.cancel()
+        focalTask = Task { [weak self] in
+            let focal = await Task.detached(priority: .utility) { portraitFocalY(for: image) }.value
+            guard let self, let focal, !Task.isCancelled,
+                  let current = self.image, ObjectIdentifier(current) == id else { return }
+            self.computingFocalID = nil
+            self.focalCache = (id, focal)
+            self.updateContentsRect()
+        }
+    }
+}
+
+/// Downsampled 32×48 edge-energy centroid biased toward the upper third so a
+/// portrait poster shown in a landscape frame keeps its subject in view.
+private func portraitFocalY(for image: UIImage) -> CGFloat? {
+    guard let cgImage = image.cgImage else { return nil }
+    let width = 32, height = 48
+    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    let rendered = bytes.withUnsafeMutableBytes { storage -> Bool in
+        guard let context = CGContext(
+            data: storage.baseAddress, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else { return false }
+        context.interpolationQuality = .low
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
+    }
+    guard rendered else { return nil }
+    func luminance(_ offset: Int) -> Double {
+        0.2126 * Double(bytes[offset]) + 0.7152 * Double(bytes[offset + 1]) + 0.0722 * Double(bytes[offset + 2])
+    }
+    var weighted = 0.0
+    var total = 0.0
+    for row in 1..<height {
+        var energy = 0.0
+        for column in 0..<width {
+            let offset = (row * width + column) * 4
+            energy += abs(luminance(offset) - luminance(offset - width * 4))
+        }
+        weighted += energy * (Double(row) + 0.5) / Double(height)
+        total += energy
+    }
+    guard total > 0 else { return nil }
+    return min(0.34, max(0.18, CGFloat(weighted / total)))
 }
 #endif

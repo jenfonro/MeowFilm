@@ -3,11 +3,11 @@ import UIKit
 
 @MainActor
 public final class SettingsStatusBadge: UIView, PageThemeable {
-    public enum Status: Sendable {
-        case neutral, success, warning, danger
+    public enum Status: Equatable, Hashable, Sendable {
+        case neutral, info, success, warning, danger
     }
 
-    private let label = UILabel(), icon = UIImageView()
+    private let label = UILabel(), dot = UIView()
     private var status: Status
     private var theme: PageTheme
 
@@ -16,17 +16,18 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
         super.init(frame: .zero)
         label.text = text; label.numberOfLines = 0
         label.adjustsFontForContentSizeCategory = true
-        icon.contentMode = .scaleAspectFit
-        let stack = UIStackView(arrangedSubviews: [icon, label])
-        stack.alignment = .center; stack.spacing = 4
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.layer.cornerRadius = 3
+        let stack = UIStackView(arrangedSubviews: [dot, label])
+        stack.alignment = .center; stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false; addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            icon.widthAnchor.constraint(equalToConstant: 12),
-            icon.heightAnchor.constraint(equalToConstant: 12),
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
         ])
         setContentHuggingPriority(.defaultHigh, for: .vertical)
         isAccessibilityElement = true; accessibilityLabel = text
@@ -49,18 +50,19 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
     public func applyTheme(_ theme: PageTheme) {
         self.theme = theme
         let colors = theme.settings
-        let ink: PageColor, symbol: String
+        let ink: PageColor
         switch status {
-        case .neutral: ink = colors.muted; symbol = "minus.circle"
-        case .success: ink = colors.success; symbol = "checkmark.circle"
-        case .warning: ink = colors.warning; symbol = "exclamationmark.circle"
-        case .danger: ink = colors.danger; symbol = "xmark.circle"
+        case .neutral: ink = colors.muted
+        case .info: ink = colors.info
+        case .success: ink = colors.success
+        case .warning: ink = colors.warning
+        case .danger: ink = colors.danger
         }
         label.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12),
             compatibleWith: traitCollection)
-        label.textColor = UIColor(ink); icon.tintColor = UIColor(ink)
-        icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular))
-        backgroundColor = UIColor(colors.surface.mixed(with: ink, ratio: theme.dark ? 0.12 : 0.08))
+        label.textColor = UIColor(ink)
+        dot.backgroundColor = UIColor(ink)
+        backgroundColor = UIColor(colors.surface.mixed(with: ink, ratio: theme.dark ? 0.14 : 0.09))
         invalidateIntrinsicContentSize()
     }
 
