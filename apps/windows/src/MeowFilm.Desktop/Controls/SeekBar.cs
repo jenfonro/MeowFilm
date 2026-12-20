@@ -148,7 +148,7 @@ public sealed class SeekBar : Slider
         cache.IsHitTestVisible = played.IsHitTestVisible = marker.IsHitTestVisible = false;
         shade.IsHitTestVisible = false;
         preview.Child = previewText;
-        Panel.SetZIndex(preview, 1);
+        Canvas.SetZIndex(preview, 1);
 
         ActualThemeChanged += (_, _) => RefreshHover(animate: false);
         ValueChanged += (_, _) => OnValueChanged();
