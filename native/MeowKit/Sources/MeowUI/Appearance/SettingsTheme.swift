@@ -3,6 +3,7 @@
 public struct SettingsTheme: Equatable, Sendable {
     public let ink, muted, accent, onAccent, surface, border, separator: PageColor
     public let input, inputBorder, selected, danger, success, warning: PageColor
+    public let info: PageColor
 
     public init(dark: Bool) {
         ink = .init(rgb: dark ? 0xf5f5f7 : 0x1c1c1e)
@@ -18,6 +19,7 @@ public struct SettingsTheme: Equatable, Sendable {
         danger = .init(rgb: dark ? 0xff8f96 : 0xb4232c)
         success = .init(rgb: dark ? 0x7fd6a4 : 0x1f7046)
         warning = .init(rgb: dark ? 0xe8bb70 : 0x8a5600)
+        info = .init(rgb: dark ? 0x60A5FA : 0x2563EB)
     }
 }
 

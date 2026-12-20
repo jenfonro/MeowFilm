@@ -15,6 +15,7 @@ open class ManagementDialog: FloatingCardDialogController {
     private let actionTitle: String
     private let buttonSpacer = UIView()
     private var didResolve = false
+    private var isSubmitting = false
 
     open override var dismissesOnBackdropTap: Bool { false }
     open override var showsCloseButton: Bool { false }
@@ -44,6 +45,13 @@ open class ManagementDialog: FloatingCardDialogController {
         acceptButton.addAction(UIAction { [weak self] _ in self?.commit() }, for: .touchUpInside)
 
         submitIndicator.hidesWhenStopped = true
+        submitIndicator.isUserInteractionEnabled = false
+        submitIndicator.translatesAutoresizingMaskIntoConstraints = false
+        acceptButton.addSubview(submitIndicator)
+        NSLayoutConstraint.activate([
+            submitIndicator.centerXAnchor.constraint(equalTo: acceptButton.centerXAnchor),
+            submitIndicator.centerYAnchor.constraint(equalTo: acceptButton.centerYAnchor),
+        ])
 
         for button in [cancelButton, acceptButton] {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -55,7 +63,7 @@ open class ManagementDialog: FloatingCardDialogController {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         }
         footerStack.spacing = 10
-        for child in [buttonSpacer, submitIndicator, cancelButton, acceptButton] {
+        for child in [buttonSpacer, cancelButton, acceptButton] {
             footerStack.addArrangedSubview(child)
         }
         applyTypography()
@@ -98,11 +106,12 @@ open class ManagementDialog: FloatingCardDialogController {
         cancelButton.layer.cornerRadius = 10
         cancelButton.layer.cornerCurve = .continuous
         acceptButton.setTitleColor(UIColor(settings.onAccent), for: .normal)
+        acceptButton.setTitleColor(isSubmitting ? .clear : UIColor(settings.onAccent), for: .disabled)
         acceptButton.backgroundColor = UIColor(settings.accent)
-        acceptButton.alpha = acceptButton.isEnabled ? 1 : 0.45
+        acceptButton.alpha = isSubmitting ? 0.85 : (acceptButton.isEnabled ? 1 : 0.45)
         acceptButton.layer.cornerRadius = 10
         acceptButton.layer.cornerCurve = .continuous
-        submitIndicator.color = UIColor(settings.muted)
+        submitIndicator.color = UIColor(settings.onAccent)
     }
 
     open override func dialogWillClose() {
@@ -147,12 +156,9 @@ open class ManagementDialog: FloatingCardDialogController {
         guard !didResolve, !hasActiveDialogTask(key: "submit") else { return }
         view.endEditing(true)
         setErrorMessage(nil)
-        acceptButton.isEnabled = false
-        acceptButton.alpha = 0.45
-        cancelButton.isEnabled = false
-        submitIndicator.startAnimating()
+        setSubmitting(true)
         guard let submit else {
-            submitIndicator.stopAnimating()
+            setSubmitting(false)
             didResolve = true
             let onAccept = accepted
             accepted = nil
@@ -163,11 +169,7 @@ open class ManagementDialog: FloatingCardDialogController {
         runDialogTask(
             key: "submit",
             onFinally: { [weak self] in
-                guard let self else { return }
-                self.submitIndicator.stopAnimating()
-                self.acceptButton.isEnabled = true
-                self.acceptButton.alpha = 1
-                self.cancelButton.isEnabled = true
+                self?.setSubmitting(false)
             },
             onError: { [weak self] error in
                 guard let self else { return }
@@ -183,6 +185,16 @@ open class ManagementDialog: FloatingCardDialogController {
                 self.dismissSelf(animated: true) { onAccept?() }
             }
         }
+    }
+
+    private func setSubmitting(_ submitting: Bool) {
+        isSubmitting = submitting
+        acceptButton.isEnabled = !submitting
+        cancelButton.isEnabled = !submitting
+        acceptButton.alpha = submitting ? 0.85 : 1
+        acceptButton.setTitleColor(submitting ? .clear : UIColor(theme.settings.onAccent), for: .disabled)
+        submitIndicator.color = UIColor(theme.settings.onAccent)
+        if submitting { submitIndicator.startAnimating() } else { submitIndicator.stopAnimating() }
     }
 
     open override func requestDismiss() {

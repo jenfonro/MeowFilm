@@ -157,30 +157,16 @@ actor PanSettingsStore {
                           fields: fields, status: fields.isEmpty ? .signedOut : .unverified)
     }
 
+    /// Binds the cached online outcome to the account identity rather than its
+    /// credential bytes: Node rotates cookies/tokens under the same
+    /// `accountRevision`, and that must not demote a verified `signedIn` account.
     private static func signature(_ record: FilmPanAccountRecord?, _ provider: PanProviderID) -> Data {
-        let fields = PanProvider.all.first { $0.id == provider }!.credentialFields
         var hasher = SHA256()
-        func feed(_ text: String?) {
-            if let text {
-                var len = UInt64(text.utf8.count).littleEndian
-                withUnsafeBytes(of: &len) { hasher.update(bufferPointer: $0) }
-                hasher.update(data: Data(text.utf8))
-            } else {
-                var sentinel = UInt64.max.littleEndian
-                withUnsafeBytes(of: &sentinel) { hasher.update(bufferPointer: $0) }
-            }
-        }
+        hasher.update(data: Data(provider.rawValue.utf8))
         var rev = (record?.accountRevision ?? 0).littleEndian
         withUnsafeBytes(of: &rev) { hasher.update(bufferPointer: $0) }
-        for field in fields {
-            switch field {
-            case .cookie: feed(record?.cookie)
-            case .username: feed(record?.username)
-            case .password: feed(record?.password)
-            case .authorization: feed(record?.authorization)
-            case .refreshedAt: feed(record?.refreshedAtMs.map(String.init))
-            }
-        }
+        let configured = snapshot(record, provider).configured == true
+        hasher.update(data: Data([configured ? UInt8(1) : UInt8(0)]))
         return Data(hasher.finalize())
     }
 }

@@ -62,18 +62,25 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
     override func pageDidBecomeHidden() { state.hide(self) }
 
     func render() {
-        allRows = MusicAccountPlatform.allCases.map { platform in
+        let officialRows: [ManagementListView.Row] = MusicAccountPlatform.allCases.map { platform -> ManagementListView.Row in
             let id = "official:" + platform.rawValue
+            let checking = state.checking.contains(id)
+            let badge = Self.healthBadge(state.officialChecks[platform].map { $0 ? "ok" : "failed" }, checking: checking)
             return ManagementListView.Row(id: id, title: platform.title,
-                detail: state.checking.contains(id) ? "检测中" : "内置 · " + Self.healthName(state.officialChecks[platform].map { $0 ? "ok" : "failed" }),
-                enabled: state.officialEnabled(platform), failed: state.officialChecks[platform] == false,
+                detail: "内置",
+                enabled: state.officialEnabled(platform),
+                failed: badge.status == .danger,
                 controlsEnabled: state.isActive, toggleEnabled: !state.savingOfficial,
                 toggle: { [weak state] in state?.setOfficial(platform, enabled: $0) },
-                menu: PageMenu(items: [PageMenuItem(title: "检测") { [weak state] in state?.checkOfficial(platform) }]))
-        } + state.scripts.map { item in
-            ManagementListView.Row(id: item.id, title: item.name,
-                detail: MusicScriptSourceDetailViewController.status(item.state) + " · " + Self.healthName(item.check?.summary),
-                enabled: state.scriptEnabled(item), failed: item.state == .failed || item.check?.summary == "failed",
+                menu: PageMenu(items: [PageMenuItem(title: "检测") { [weak state] in state?.checkOfficial(platform) }]),
+                statusBadge: badge)
+        }
+        allRows = officialRows + state.scripts.map { item -> ManagementListView.Row in
+            let checking = state.checking.contains(item.id)
+            let badge = Self.scriptStatusBadge(item, checking: checking)
+            return ManagementListView.Row(id: item.id, title: item.name,
+                detail: MusicScriptSourceDetailViewController.status(item.state),
+                enabled: state.scriptEnabled(item), failed: badge.status == .danger,
                 controlsEnabled: state.isActive && !state.isPending(item.id),
                 edit: { [weak self] in self?.edit(item.id) },
                 open: { [weak self] in self?.openScript(item.id) },
@@ -81,7 +88,8 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
                 menu: PageMenu(items: [
                     PageMenuItem(title: "检测", isEnabled: !state.isPending(item.id)) { [weak state] in state?.checkScript(item.id) },
                     PageMenuItem(title: "更新", isEnabled: !state.isPending(item.id)) { [weak self] in self?.update(item.id) }
-                ]))
+                ]),
+                statusBadge: badge)
         }
         applyFilteredRows()
         if let error = state.error {
@@ -124,7 +132,10 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         input.accessibilityIdentifier = "music.sources.url"
         input.keyboardType = .URL
         dialog.addInput(input, title: "网络地址")
-        dialog.accepted = { [weak state] in state?.download(input.text ?? "") }
+        dialog.submit = { [weak state] in
+            guard let state else { return false }
+            return try await state.submitDownload(input.text ?? "")
+        }
         presentPageModal(dialog)
     }
     func update(_ id: String) {
@@ -149,7 +160,10 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
                 dialog.addInput(input, title: "网络地址")
                 return input
             }
-            dialog.accepted = { [weak state] in state?.edit(id, name: name.text ?? "", url: address?.text) }
+            dialog.submit = { [weak state] in
+                guard let state else { return false }
+                return try await state.submitEdit(id, name: name.text ?? "", url: address?.text)
+            }
             presentPageModal(dialog)
         }
     }
@@ -160,8 +174,12 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         let preview = ManagementImportView(items: items.map { .init(title: $0.name, detail: $0.version, status: "删除") })
         dialog.addBodyView(preview)
         dialog.registerThemeable(preview)
-        dialog.accepted = { [weak state] in
-            for index in preview.selected { state?.remove(items[index].id) }
+        dialog.submit = { [weak state] in
+            guard let state else { return false }
+            let ids = preview.selected.sorted().compactMap { index in
+                items.indices.contains(index) ? items[index].id : nil
+            }
+            return try await state.submitRemove(ids)
         }
         presentPageModal(dialog)
     }
@@ -171,12 +189,34 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
     }
     static func healthName(_ summary: String?) -> String {
         switch summary {
-        case "ok": "正常"
-        case "abnormal": "异常"
-        case "failed": "失败"
+        case "ok", "normal": "正常"
+        case "partial": "部分可用"
+        case "abnormal", "failed": "异常"
         case "unsupported": "不支持"
         default: "未检测"
         }
+    }
+    static func healthBadge(_ summary: String?, checking: Bool = false) -> (status: SettingsStatusBadge.Status, text: String) {
+        if checking { return (.info, "检测中") }
+        switch summary {
+        case "ok", "normal": return (.success, "正常")
+        case "partial": return (.warning, "部分可用")
+        case "abnormal", "failed": return (.danger, "异常")
+        case "unsupported": return (.neutral, "不支持")
+        default: return (.neutral, "未检测")
+        }
+    }
+    static func scriptStatusBadge(_ item: MusicScriptSourceItem, checking: Bool) -> (status: SettingsStatusBadge.Status, text: String) {
+        if checking { return (.info, "检测中") }
+        switch item.state {
+        case .failed: return (.danger, "异常")
+        case .starting: return (.info, "启动中")
+        case .disabled: return (.neutral, "已停用")
+        default: break
+        }
+        if item.check?.summary == "partial" { return (.warning, "部分可用") }
+        if item.check?.summary == "abnormal" { return (.danger, "异常") }
+        return healthBadge(item.check?.summary)
     }
 }
 

@@ -168,9 +168,8 @@ private final class PanAccountTableCell: UITableViewCell {
     private let platformIcon = UIImageView(image: UIImage(systemName: "externaldrive"))
     private let platformTitle = UILabel()
     private let platformStack: UIStackView
-    private let statusSpinner = UIActivityIndicatorView(style: .medium)
     private let statusBadge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
-    private var actionButtons: [UIButton] = []
+    private var actionButtons: [PanAccountActionButton] = []
     private var boundActions: [PanAccountAction] = []
     private var onAction: (@MainActor (PanAccountAction) -> Void)?
 
@@ -216,12 +215,8 @@ private final class PanAccountTableCell: UITableViewCell {
         platformStack.isHidden = true
         columns.columns[0].addArrangedSubview(platformStack)
 
-        statusSpinner.hidesWhenStopped = true
-        statusSpinner.accessibilityLabel = "正在操作账号"
-        statusSpinner.isHidden = true
         statusBadge.accessibilityIdentifier = "pan.accounts.status"
         statusBadge.isHidden = true
-        columns.columns[1].addArrangedSubview(statusSpinner)
         columns.columns[1].addArrangedSubview(statusBadge)
     }
 
@@ -230,7 +225,7 @@ private final class PanAccountTableCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        statusSpinner.stopAnimating()
+        for button in actionButtons { button.setBusy(false, color: .clear) }
         onAction = nil
         boundActions.removeAll()
         accessibilityIdentifier = nil
@@ -244,14 +239,11 @@ private final class PanAccountTableCell: UITableViewCell {
     private func ensureActionButtons(count: Int) {
         while actionButtons.count < count {
             let index = actionButtons.count
-            let button = UIButton(configuration: .plain(), primaryAction: UIAction { [weak self] _ in
+            let button = PanAccountActionButton(frame: .zero)
+            button.addAction(UIAction { [weak self] _ in
                 self?.invokeAction(at: index)
-            })
+            }, for: .touchUpInside)
             button.contentHorizontalAlignment = .center
-            button.titleLabel?.numberOfLines = 0
-            button.titleLabel?.textAlignment = .center
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             button.isHidden = true
             columns.columns[2].addArrangedSubview(button)
             actionButtons.append(button)
@@ -274,12 +266,11 @@ private final class PanAccountTableCell: UITableViewCell {
             label.isHidden = false
         }
         platformStack.isHidden = true
-        statusSpinner.stopAnimating()
-        statusSpinner.isHidden = true
         statusBadge.isHidden = true
         for button in actionButtons {
             button.isHidden = true
             button.accessibilityIdentifier = nil
+            button.setBusy(false, color: .clear)
         }
     }
 
@@ -306,16 +297,13 @@ private final class PanAccountTableCell: UITableViewCell {
         platformTitle.textColor = UIColor(theme.settings.ink)
         platformStack.isHidden = false
 
-        if row.busy {
-            columns.columns[1].alignment = .fill
-            statusBadge.isHidden = true
-            statusSpinner.color = UIColor(theme.settings.muted)
-            statusSpinner.isHidden = false
-            if !statusSpinner.isAnimating { statusSpinner.startAnimating() }
+        let status: SettingsStatusBadge.Status
+        let statusText: String
+        if row.isVerifying {
+            status = .info
+            statusText = "验证中"
         } else {
-            statusSpinner.stopAnimating()
-            statusSpinner.isHidden = true
-            let status: SettingsStatusBadge.Status
+            statusText = row.statusTitle
             switch row.account?.status {
             case .signedIn: status = .success
             case .expired: status = .danger
@@ -323,17 +311,17 @@ private final class PanAccountTableCell: UITableViewCell {
             case .signedOut: status = .neutral
             case nil: status = row.account?.errorCode == .corruptStorage ? .danger : .neutral
             }
-            columns.columns[1].alignment = accessibilityLayout ? .fill : .leading
-            statusBadge.update(status: status, text: row.statusTitle, theme: theme)
-            statusBadge.isHidden = false
         }
+        columns.columns[1].alignment = accessibilityLayout ? .fill : .leading
+        statusBadge.update(status: status, text: statusText, theme: theme)
+        statusBadge.isHidden = false
 
         ensureActionButtons(count: row.actions.count)
-        let foreground = UIColor(row.busy ? theme.settings.muted : theme.settings.accent)
         for (index, button) in actionButtons.enumerated() {
             guard row.actions.indices.contains(index) else {
                 button.isHidden = true
                 button.accessibilityIdentifier = nil
+                button.setBusy(false, color: .clear)
                 continue
             }
             let action = row.actions[index]
@@ -344,23 +332,83 @@ private final class PanAccountTableCell: UITableViewCell {
             case .refresh: labelText = "刷新"; suffix = "refresh"
             case .logout: labelText = "退出登录"; suffix = "logout"
             }
-            var configuration = button.configuration ?? UIButton.Configuration.plain()
+            let colors = actionColors(action, theme: theme)
+            let spinning = (action == .refresh && row.isRefreshing) || (action == .logout && row.isLoggingOut)
+            var configuration = button.configuration ?? UIButton.Configuration.filled()
+            configuration.cornerStyle = .capsule
             configuration.title = labelText
-            configuration.baseForegroundColor = foreground
+            configuration.baseBackgroundColor = colors.background
+            configuration.baseForegroundColor = spinning ? .clear : colors.foreground
+            configuration.background.strokeWidth = colors.border == nil ? 0 : SettingsVisualMetrics.cardBorderWidth
+            configuration.background.strokeColor = colors.border
             configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
                 var attributes = $0
-                attributes.foregroundColor = foreground
                 attributes.font = font
                 return attributes
             }
             configuration.titleAlignment = .center
             configuration.titleLineBreakMode = .byWordWrapping
-            configuration.contentInsets = .init(top: 6, leading: 0, bottom: 6, trailing: 0)
+            configuration.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
             button.configuration = configuration
-            button.titleLabel?.font = font
+            button.titleLabel?.numberOfLines = 0
+            button.titleLabel?.textAlignment = .center
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.accessibilityLabel = labelText
             button.accessibilityIdentifier = "pan.accounts.\(row.id.rawValue).\(suffix)"
+            button.setBusy(spinning, color: colors.foreground)
             button.isEnabled = !row.busy
             button.isHidden = false
+        }
+    }
+
+    private func actionColors(
+        _ action: PanAccountAction,
+        theme: PageTheme
+    ) -> (background: UIColor, foreground: UIColor, border: UIColor?) {
+        let settings = theme.settings
+        switch action {
+        case .login:
+            return (UIColor(settings.accent), UIColor(settings.onAccent), nil)
+        case .replaceCredentials:
+            return (UIColor(settings.surface), UIColor(settings.ink), UIColor(settings.border))
+        case .refresh:
+            return (UIColor(settings.surface.mixed(with: settings.accent, ratio: theme.dark ? 0.20 : 0.12)),
+                    UIColor(settings.accent), nil)
+        case .logout:
+            return (UIColor(settings.surface.mixed(with: settings.danger, ratio: theme.dark ? 0.16 : 0.10)),
+                    UIColor(settings.danger), nil)
+        }
+    }
+}
+
+/// Capsule action button whose inline spinner replaces only its own title while
+/// the capsule keeps its column width.
+@MainActor
+private final class PanAccountActionButton: UIButton {
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        spinner.hidesWhenStopped = true
+        spinner.isUserInteractionEnabled = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setBusy(_ busy: Bool, color: UIColor) {
+        spinner.color = color
+        if busy {
+            if !spinner.isAnimating { spinner.startAnimating() }
+        } else {
+            spinner.stopAnimating()
         }
     }
 }

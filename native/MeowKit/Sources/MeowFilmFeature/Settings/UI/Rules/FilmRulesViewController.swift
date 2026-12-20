@@ -52,6 +52,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private var actionHeights: [NSLayoutConstraint] = []
     private(set) var editors: [FilmRuleEditorView] = []
     private(set) var writing = false
+    private var writingButton: WritingButton?
     private(set) var testing = false
     private(set) var result: FilmRuleResult?
     private var renderedRules: [FilmMatchRule] = []
@@ -71,6 +72,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
         guard let self else { return }
         if testing { cancelTest() } else { runTest() }
     }
+    private enum WritingButton { case save, restore }
 
     init(owner: FilmRulesDraft, group: FilmRuleGroup, themeProvider: any PageThemeProviding) {
         self.owner = owner; self.group = group
@@ -175,6 +177,8 @@ final class FilmRulePageViewController: SettingsFormViewController {
         let enabled = owner.draft != nil && !owner.busy && !writing
         for editor in editors { editor.setEnabled(enabled) }
         saveButton.isEnabled = owner.draft != nil && !owner.busy && !writing
+        saveButton.isBusy = writing && writingButton == .save
+        restoreButton.isBusy = writing && writingButton == .restore
         addButton.isEnabled = enabled; restoreButton.isEnabled = enabled
         testButton.isEnabled = testing || enabled
         testButton.setTitle(testing ? "取消" : "测试", for: .normal)
@@ -202,16 +206,16 @@ final class FilmRulePageViewController: SettingsFormViewController {
     func save() {
         guard isPageActive, !owner.busy, !writing else { return }
         cancelTest()
-        view.endEditing(true); writing = true; render()
+        view.endEditing(true); writing = true; writingButton = .save; render()
         Task { [weak self, owner, group] in
             do {
                 try await owner.save(group)
                 guard let self else { return }
-                writing = false; render()
+                writing = false; writingButton = nil; render()
                 if isPageVisible { enqueueNotice(title: "已保存") }
             } catch {
                 guard let self else { return }
-                writing = false; render()
+                writing = false; writingButton = nil; render()
                 if isPageActive { enqueueError(error.localizedDescription) }
             }
         }
@@ -220,8 +224,8 @@ final class FilmRulePageViewController: SettingsFormViewController {
     func debugSave() async throws {
         guard isPageActive, !owner.busy, !writing else { return }
         cancelTest()
-        view.endEditing(true); writing = true; render()
-        defer { writing = false; render() }
+        view.endEditing(true); writing = true; writingButton = .save; render()
+        defer { writing = false; writingButton = nil; render() }
         try await owner.save(group)
     }
 
@@ -239,8 +243,8 @@ final class FilmRulePageViewController: SettingsFormViewController {
         guard isPageActive, !owner.busy, !writing else { return }
         if owner.draft == nil { try await owner.load() }
         cancelTest()
-        view.endEditing(true); writing = true; render()
-        defer { writing = false; render() }
+        view.endEditing(true); writing = true; writingButton = .restore; render()
+        defer { writing = false; writingButton = nil; render() }
         try await owner.restore(group)
     }
 
@@ -307,12 +311,13 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private func restore() {
         guard isPageActive, !owner.busy, !writing else { return }
         cancelTest()
-        view.endEditing(true); writing = true; render()
+        view.endEditing(true); writing = true; writingButton = .restore; render()
         runPageTask(
             key: "restore",
             onFinally: { [weak self] in
                 guard let self else { return }
                 self.writing = false
+                self.writingButton = nil
                 self.render()
             }
         ) { [owner, group] in
@@ -320,7 +325,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
         }
     }
     override func pageDidBecomeHidden() { cancelTest() }
-    override func pageDidBecomeInactive() { cancelTest(); writing = false }
+    override func pageDidBecomeInactive() { cancelTest(); writing = false; writingButton = nil; if isViewLoaded { updateControls() } }
 }
 #endif
 

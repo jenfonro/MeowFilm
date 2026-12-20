@@ -11,7 +11,14 @@ public final class SettingsActionButton: UIButton, PageThemeable {
     }
 
     public let buttonStyle: Style
+    public var isBusy: Bool = false {
+        didSet {
+            guard oldValue != isBusy else { return }
+            setNeedsUpdateConfiguration()
+        }
+    }
     private var currentTheme: PageTheme
+    private let busySpinner = UIActivityIndicatorView(style: .medium)
 
     public init(
         title: String,
@@ -37,6 +44,14 @@ public final class SettingsActionButton: UIButton, PageThemeable {
         configurationUpdateHandler = { [weak self] button in
             self?.refreshConfiguration(button)
         }
+        busySpinner.hidesWhenStopped = true
+        busySpinner.isUserInteractionEnabled = false
+        busySpinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(busySpinner)
+        NSLayoutConstraint.activate([
+            busySpinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            busySpinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
         heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
         addAction(UIAction { _ in action() }, for: .touchUpInside)
         setNeedsUpdateConfiguration()
@@ -68,9 +83,26 @@ public final class SettingsActionButton: UIButton, PageThemeable {
             config.background.strokeWidth = SettingsVisualMetrics.cardBorderWidth
             config.background.strokeColor = UIColor(s.border)
         }
-        config.showsActivityIndicator = !button.isEnabled && button.tag == 1
-        button.alpha = button.isEnabled ? 1 : 0.6
+        if isBusy {
+            config.baseForegroundColor = .clear
+            busySpinner.color = busyForegroundColor(s)
+            busySpinner.startAnimating()
+            isUserInteractionEnabled = false
+            alpha = 0.85
+        } else {
+            busySpinner.stopAnimating()
+            isUserInteractionEnabled = isEnabled
+            alpha = isEnabled ? 1 : 0.6
+        }
         button.configuration = config
+    }
+
+    private func busyForegroundColor(_ settings: SettingsTheme) -> UIColor {
+        switch buttonStyle {
+        case .primary: UIColor(settings.onAccent)
+        case .destructive: .white
+        case .secondary: UIColor(settings.ink)
+        }
     }
 }
 #endif

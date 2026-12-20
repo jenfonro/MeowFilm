@@ -15,16 +15,15 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
     private let lineScroll = UIScrollView()
     private let lineStack = UIStackView()
     private let footer = UIView()
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let moreSpinner = UIActivityIndicatorView(style: .medium)
     private let moreButton = UIButton(type: .system)
     private let footerLabel = UILabel()
     private var dataSource: UITableViewDiffableDataSource<Int, String>!
     private var projection = IndexedDiffableProjection<Int, String, Row>()
     private var rows: [Row] = []
     private var cancellables = Set<AnyCancellable>()
+    private var lineSignature: [String] = []
 
-    public override var cardMaxWidth: CGFloat { 510 }
-    public override var cardCornerRadius: CGFloat { 22 }
     public override var showsCloseButton: Bool { true }
     public override var dismissesOnBackdropTap: Bool { true }
     public override var showsHeaderDivider: Bool { false }
@@ -45,8 +44,16 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
     public override func viewDidLoad() {
         super.viewDidLoad()
         buildBody()
-        model?.$presentation.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &cancellables)
-        model?.$snapshot.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &cancellables)
+        model?.$presentation
+            .removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
+            })
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &cancellables)
+        model?.$snapshot
+            .removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
+            })
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &cancellables)
         render()
     }
 
@@ -62,7 +69,7 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
         table.separatorStyle = .none
         table.backgroundColor = .clear
         table.rowHeight = UITableView.automaticDimension
-        table.estimatedRowHeight = 68
+        table.estimatedRowHeight = 58
         table.refreshControl = UIRefreshControl()
         table.refreshControl?.addTarget(self, action: #selector(refreshSources), for: .valueChanged)
         table.register(FilmSourcePickerRowCell.self, forCellReuseIdentifier: FilmSourcePickerRowCell.reuseIdentifier)
@@ -95,18 +102,26 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
             return cell
         }
 
-        footer.addSubview(spinner)
+        footer.addSubview(moreSpinner)
         footer.addSubview(moreButton)
         footer.addSubview(footerLabel)
         moreButton.setTitle("加载更多", for: .normal)
+        moreButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+        moreButton.layer.cornerRadius = 16
+        moreButton.layer.borderWidth = 1
+        moreButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
+        moreButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        moreSpinner.hidesWhenStopped = true
+        moreSpinner.isUserInteractionEnabled = false
+        moreButton.addSubview(moreSpinner)
         moreButton.addAction(UIAction { [weak self] _ in self?.loadMore() }, for: .touchUpInside)
         footerLabel.textAlignment = .center
-        [spinner, moreButton, footerLabel].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
+        [moreSpinner, moreButton, footerLabel].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             moreButton.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
             moreButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            moreSpinner.centerXAnchor.constraint(equalTo: moreButton.centerXAnchor),
+            moreSpinner.centerYAnchor.constraint(equalTo: moreButton.centerYAnchor),
             footerLabel.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
             footerLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
         ])
@@ -122,9 +137,17 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
             Row(option: option, selected: option.id == snapshot.sourceMenu.selectedID)
         }
         dataSource?.applyIfNeeded(projection.update(section: 0, items: rows, id: { $0.option.id }))
-        lineStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if snapshot.lineMenu.visible, !snapshot.lineMenu.options.isEmpty {
-            snapshot.lineMenu.options.forEach { option in
+        let lineOptions = snapshot.lineMenu.visible && snapshot.lineMenu.options.count > 1
+            ? snapshot.lineMenu.options
+            : []
+        let signature = lineOptions.map { "\($0.id)|\($0.displayTitle)|\($0.id == snapshot.lineMenu.selectedID)" }
+        if signature != lineSignature {
+            lineSignature = signature
+            lineStack.arrangedSubviews.forEach {
+                lineStack.removeArrangedSubview($0)
+                $0.removeFromSuperview()
+            }
+            for option in lineOptions {
                 let button = UIButton(type: .system)
                 button.setTitle(option.displayTitle, for: .normal)
                 button.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
@@ -135,25 +158,32 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
                 }, for: .touchUpInside)
                 lineStack.addArrangedSubview(button)
             }
-            lineScroll.isHidden = false
-        } else {
-            lineScroll.isHidden = true
         }
+        lineScroll.isHidden = lineOptions.isEmpty
         updateFooter(snapshot.sourceMenu)
         applyTheme()
     }
 
     private func updateFooter(_ menu: FilmPlaybackSnapshot.SourceMenu) {
-        spinner.isHidden = !menu.loadingMore
-        moreButton.isHidden = menu.loadingMore || !menu.canLoadMore
+        moreButton.isHidden = !menu.canLoadMore && !menu.loadingMore
+        moreButton.isEnabled = menu.canLoadMore && !menu.loadingMore
+        if menu.loadingMore { moreSpinner.startAnimating() } else { moreSpinner.stopAnimating() }
         footerLabel.isHidden = menu.loadingMore || menu.canLoadMore
         footerLabel.text = rows.isEmpty ? "暂无可用站点数据源" : "暂无更多"
-        if menu.loadingMore { spinner.startAnimating() } else { spinner.stopAnimating() }
+        styleMoreButton(loading: menu.loadingMore)
     }
 
     private func loadMore() {
-        guard let menu = currentSnapshot?.sourceMenu, !rows.isEmpty, menu.canLoadMore, !menu.loadingMore else { return }
+        guard let menu = currentSnapshot?.sourceMenu, menu.canLoadMore, !menu.loadingMore else { return }
         model?.command("search.more")
+    }
+
+    private func styleMoreButton(loading: Bool) {
+        moreButton.backgroundColor = UIColor(theme.chip)
+        moreButton.layer.borderColor = UIColor(theme.border).cgColor
+        moreButton.setTitleColor(loading ? .clear : UIColor(theme.accent), for: .normal)
+        moreButton.setTitleColor(loading ? .clear : UIColor(theme.accent).withAlphaComponent(0.45), for: .disabled)
+        moreSpinner.color = UIColor(theme.muted)
     }
 
     @objc private func refreshSources() {
@@ -201,7 +231,7 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
         }
         table.visibleCells.compactMap { $0 as? FilmSourcePickerRowCell }.forEach { $0.applyTheme(theme) }
         table.refreshControl?.tintColor = UIColor(theme.accent)
-        moreButton.setTitleColor(UIColor(theme.muted), for: .normal)
+        styleMoreButton(loading: currentSnapshot?.sourceMenu.loadingMore ?? false)
         footerLabel.textColor = UIColor(theme.muted)
     }
 }
@@ -213,7 +243,10 @@ private final class FilmSourcePickerRowCell: UITableViewCell {
     private let titleLabel = UILabel()
     private let detailLabel = UILabel()
     private let indicator = UIView()
-    private let checkmark = UIImageView(image: UIImage(systemName: "checkmark"))
+    private let checkmark = UIImageView(
+        image: UIImage(systemName: "checkmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .regular))
+    )
     private var row: Row?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -241,7 +274,7 @@ private final class FilmSourcePickerRowCell: UITableViewCell {
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
             accentBar.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             accentBar.topAnchor.constraint(equalTo: card.topAnchor),
             accentBar.bottomAnchor.constraint(equalTo: card.bottomAnchor),
@@ -251,8 +284,8 @@ private final class FilmSourcePickerRowCell: UITableViewCell {
             labels.centerYAnchor.constraint(equalTo: card.centerYAnchor),
             indicator.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
             indicator.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            indicator.widthAnchor.constraint(equalToConstant: 22),
-            indicator.heightAnchor.constraint(equalToConstant: 22),
+            indicator.widthAnchor.constraint(equalToConstant: 18),
+            indicator.heightAnchor.constraint(equalToConstant: 18),
             checkmark.centerXAnchor.constraint(equalTo: indicator.centerXAnchor),
             checkmark.centerYAnchor.constraint(equalTo: indicator.centerYAnchor),
         ])
@@ -292,7 +325,7 @@ private final class FilmSourcePickerRowCell: UITableViewCell {
             : UIColor(theme.chip).withAlphaComponent(0.55)
         accentBar.backgroundColor = selected ? UIColor(theme.accent) : .clear
         indicator.backgroundColor = selected ? UIColor(theme.accent) : .clear
-        indicator.layer.cornerRadius = 11
+        indicator.layer.cornerRadius = 9
         indicator.layer.borderWidth = selected ? 0 : 1
         indicator.layer.borderColor = UIColor(theme.border).cgColor
         checkmark.isHidden = !selected

@@ -26,8 +26,10 @@ public protocol VideoOutput: FrameOutput {
     func invalidate()
     func fail()
     func readNextFrame()
+    func flush(removingImage: Bool)
     @MainActor func cancelPendingFrame()
     @MainActor func waitForFirstFrame() async throws
+    @MainActor func waitAndRenderSeekFrame(timeout: Duration) async
 }
 
 public enum FrameOutputError: Error {
@@ -179,19 +181,23 @@ public final class MetalPlayView: UIView, VideoOutput {
     #endif
 
     public func flush() {
+        flush(removingImage: false)
+    }
+
+    public func flush(removingImage: Bool) {
         outputGeneration = UUID()
         lastAcceptedFrame = nil
         lastPresentedFrame = nil
         pixelBuffer = nil
         if legacyPreview {
             legacyPreview = false
-            metalView?.clear()
             metalView?.isHidden = true
         }
-        if displayView.isHidden {
+        if removingImage {
+            displayView.displayLayer.flushAndRemoveImage()
             metalView?.clear()
         } else {
-            displayView.displayLayer.flushAndRemoveImage()
+            displayView.displayLayer.flush()
         }
     }
 
@@ -267,6 +273,21 @@ public final class MetalPlayView: UIView, VideoOutput {
             guard ContinuousClock.now < deadline else { throw FrameOutputError.timedOut }
             // Apple exposes a displayed-buffer query, not a completion event.
             try await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    /// Renders the frame at the current position without starting playback.
+    /// Used after a paused-state seek so the destination picture appears at once.
+    @MainActor
+    public func waitAndRenderSeekFrame(timeout: Duration = .milliseconds(800)) async {
+        let gen = outputGeneration
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !invalidated, gen == outputGeneration, !failed, ContinuousClock.now < deadline {
+            readNextFrame()
+            if lastAcceptedFrame != nil || lastPresentedFrame != nil {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(16))
         }
     }
 

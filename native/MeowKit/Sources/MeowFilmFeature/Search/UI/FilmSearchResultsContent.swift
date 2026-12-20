@@ -27,9 +27,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private var theme: PageTheme
     private var observation: AnyCancellable?
     private var errorObservation: AnyCancellable?
-    private let rawSwitch = SettingsSwitch(), rawLabel = UILabel()
-    private let loadingLabel = UILabel()
+    private let rawSwitch: CompactSettingsSwitch
+    private let rawLabel: UILabel
+    private let emptyIndicator = UIActivityIndicatorView(style: .medium)
+    private let footerIndicator = UIActivityIndicatorView(style: .medium)
     private let empty = UILabel()
+    private let accessoryStack: UIStackView
+    public var trailingAccessoryView: UIView? { accessoryStack }
     private var raw = false
     var debugRawListMode: Bool { raw }
     private(set) var projection = IndexedDiffableProjection<Int, Data, CardEntry>()
@@ -41,7 +45,29 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public init(service: FilmSearchService, images: ArtworkImages, theme: PageTheme) {
         self.service = service; self.images = images; self.theme = theme
+        let rawLabel = UILabel()
+        rawLabel.text = "原始列表"
+        rawLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        rawLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let rawSwitch = CompactSettingsSwitch()
+        rawSwitch.accessibilityIdentifier = "film.search.mode"
+        rawSwitch.accessibilityLabel = "原始列表"
+        rawSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let accessory = UIStackView(arrangedSubviews: [rawLabel, rawSwitch])
+        accessory.axis = .horizontal
+        accessory.alignment = .center
+        accessory.spacing = 6
+        self.rawLabel = rawLabel
+        self.rawSwitch = rawSwitch
+        accessoryStack = accessory
         super.init(nibName: nil, bundle: nil)
+        rawSwitch.changed = { [weak self] isOn in
+            guard let self else { return }
+            self.offsets[self.raw] = self.collection.contentOffset
+            self.raw = isOn
+            self.render(restoringOffset: self.offsets[self.raw] ?? .zero)
+        }
+        applyTheme(theme)
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -50,19 +76,6 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         super.viewDidLoad()
         view.backgroundColor = .clear
         view.accessibilityIdentifier = "film.search.results"
-        rawSwitch.accessibilityIdentifier = "film.search.mode"
-        rawSwitch.accessibilityLabel = "原始列表"
-        rawSwitch.changed = { [weak self] isOn in
-            guard let self else { return }
-            self.offsets[self.raw] = self.collection.contentOffset
-            self.raw = isOn
-            self.render(restoringOffset: self.offsets[self.raw] ?? .zero)
-        }
-        rawLabel.text = "原始列表"
-        rawLabel.font = .preferredFont(forTextStyle: .subheadline)
-        rawLabel.adjustsFontForContentSizeCategory = true
-        rawLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        rawSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
         collection.backgroundColor = .clear
         collection.alwaysBounceVertical = true
         collection.delaysContentTouches = false
@@ -87,24 +100,18 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         empty.font = .systemFont(ofSize: 15)
         empty.textAlignment = .center
         collection.backgroundView = empty
-        loadingLabel.textAlignment = .center
-        loadingLabel.font = .preferredFont(forTextStyle: .subheadline)
-        let controls = UIStackView(arrangedSubviews: [UIView(), rawLabel, rawSwitch])
-        controls.axis = .horizontal; controls.alignment = .center; controls.spacing = 12
-        for child in [controls, collection, loadingLabel] {
+        emptyIndicator.hidesWhenStopped = true
+        footerIndicator.isHidden = true
+        for child in [collection, footerIndicator] {
             view.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
-            controls.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            controls.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            controls.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            controls.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            collection.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 8),
+            collection.topAnchor.constraint(equalTo: view.topAnchor),
             collection.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            loadingLabel.centerXAnchor.constraint(equalTo: collection.centerXAnchor),
-            loadingLabel.bottomAnchor.constraint(equalTo: collection.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            footerIndicator.centerXAnchor.constraint(equalTo: collection.centerXAnchor),
+            footerIndicator.bottomAnchor.constraint(equalTo: collection.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
         applyTheme(theme)
         render()
@@ -163,11 +170,12 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     public func applyTheme(_ theme: PageTheme) {
         let changed = self.theme != theme
         self.theme = theme
-        guard isViewLoaded, dataSource != nil else { return }
-        empty.textColor = UIColor(theme.muted)
-        loadingLabel.textColor = UIColor(theme.muted)
         rawLabel.textColor = UIColor(theme.ink)
         rawSwitch.applyTheme(theme)
+        guard isViewLoaded, dataSource != nil else { return }
+        empty.textColor = UIColor(theme.muted)
+        emptyIndicator.color = UIColor(theme.muted)
+        footerIndicator.color = UIColor(theme.muted)
         guard changed else { return }
         for cell in collection.visibleCells {
             (cell as? PosterCatalogCell)?.applyTheme(theme)
@@ -223,11 +231,27 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private func renderStatus() {
         guard isViewLoaded, let state = session?.snapshot else { return }
         let visible = raw ? state.rawCards : state.cards
-        empty.isHidden = !visible.isEmpty || state.loading
         let cancelled = state.siteState == .cancelled || state.metadataState == .cancelled
         empty.text = state.failed || session?.error != nil ? (session?.error?.localizedDescription ?? "搜索失败") : cancelled ? "已取消" : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
-        loadingLabel.isHidden = !state.loading
-        loadingLabel.text = "加载中"
+        let loadingMore = !visible.isEmpty && state.loading
+        footerIndicator.isHidden = !loadingMore
+        if loadingMore {
+            footerIndicator.startAnimating()
+        } else {
+            footerIndicator.stopAnimating()
+        }
+        if visible.isEmpty, state.loading {
+            empty.isHidden = true
+            emptyIndicator.startAnimating()
+            collection.backgroundView = emptyIndicator
+        } else if visible.isEmpty {
+            empty.isHidden = false
+            emptyIndicator.stopAnimating()
+            collection.backgroundView = empty
+        } else {
+            emptyIndicator.stopAnimating()
+            collection.backgroundView = nil
+        }
         if state.failed || session?.error != nil {
             let message = session?.error?.localizedDescription ?? "影视搜索失败"
             ancestorPage?.syncErrorSource(

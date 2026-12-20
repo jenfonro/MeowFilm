@@ -125,6 +125,7 @@ public actor MusicQueueService {
         if let previous = value.currentID { value.history.append(previous) }
         value.currentID = id
         value.priority.removeAll { $0 == id }
+        value.failed.removeAll { $0 == id }
         return try updateState(value, expectedRevision: expectedRevision)
     }
 
@@ -176,6 +177,25 @@ public actor MusicQueueService {
         guard value.entries.contains(where: { $0.id == id }) else { throw MusicServiceError.notFound }
         if !value.failed.contains(id) { value.failed.append(id) }
         return try updateState(value, expectedRevision: expectedRevision)
+    }
+
+    /// A confirmed play clears any earlier transient failure for the occurrence.
+    public func clearFailed(_ id: String) async throws -> MusicQueueState {
+        let value = try state()
+        guard value.failed.contains(id) else { return value }
+        var next = value
+        next.failed.removeAll { $0 == id }
+        return try updateState(next, expectedRevision: value.revision)
+    }
+
+    /// Replaying the same occurrence starts from the beginning, never a stale
+    /// paused or sought position.
+    public func resetDurablePosition(for id: String) async throws -> MusicQueueState {
+        let value = try state()
+        try dataDatabase.transactionSync { db in
+            try preferences.saveDurablePosition(db, occurrenceID: id, seconds: 0)
+        }
+        return value
     }
 
     public func close() throws {

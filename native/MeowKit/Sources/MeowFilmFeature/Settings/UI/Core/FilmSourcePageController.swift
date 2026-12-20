@@ -9,6 +9,7 @@ final class FilmSourcePageState {
     private let onRender: @MainActor () -> Void
     private(set) var snapshot: FilmSourceSnapshot?
     private(set) var busy = false
+    private(set) var busyRowID: String?
     private(set) var stopBatchRequested = false
     private var snapshotNeedsRender = false
 
@@ -56,17 +57,20 @@ final class FilmSourcePageState {
     }
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void,
-                 success: String? = nil) {
+                 success: String? = nil,
+                 busyRowID: String? = nil) {
         guard !busy else { return }
-        busy = true; onRender()
+        busy = true; self.busyRowID = busyRowID; onRender()
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await operation()
-                snapshot = await service.snapshot; busy = false; onRender()
+                snapshot = await service.snapshot
+                busy = false; self.busyRowID = nil; onRender()
                 if let success { host?.enqueueNotice(title: success) }
             } catch {
-                snapshot = await service.snapshot; busy = false; onRender()
+                snapshot = await service.snapshot
+                busy = false; self.busyRowID = nil; onRender()
                 host?.enqueueError(error.localizedDescription)
             }
         }
@@ -77,7 +81,7 @@ final class FilmSourcePageState {
         _ operation: @escaping @MainActor () async throws -> Void
     ) {
         guard !busy, let host, host.isPageActive, host.isPageVisible else { return }
-        busy = true; stopBatchRequested = false; onRender()
+        busy = true; busyRowID = nil; stopBatchRequested = false; onRender()
         host.runPageTask(key: "batch") { [weak self, service] in
             guard let self else { return }
             do {
@@ -85,6 +89,7 @@ final class FilmSourcePageState {
                 let stopped = self.stopBatchRequested
                 self.snapshot = await service.snapshot
                 self.busy = false
+                self.busyRowID = nil
                 self.stopBatchRequested = false
                 self.onRender()
                 if !stopped, self.host?.isPageActive == true, self.host?.isPageVisible == true {
@@ -93,11 +98,13 @@ final class FilmSourcePageState {
             } catch is CancellationError {
                 self.snapshot = await service.snapshot
                 self.busy = false
+                self.busyRowID = nil
                 self.stopBatchRequested = false
                 self.onRender()
             } catch {
                 self.snapshot = await service.snapshot
                 self.busy = false
+                self.busyRowID = nil
                 self.stopBatchRequested = false
                 self.onRender()
                 if self.host?.isPageActive == true {
@@ -133,6 +140,7 @@ class FilmSourcePageController: SettingsListViewController {
     private lazy var state = FilmSourcePageState(service: service, host: self) { [weak self] in self?.render() }
     var snapshot: FilmSourceSnapshot? { state.snapshot }
     var busy: Bool { state.busy }
+    var busyRowID: String? { state.busyRowID }
 
     init(service: FilmSourceService, themeProvider: any PageThemeProviding) {
         self.service = service
@@ -152,12 +160,13 @@ class FilmSourcePageController: SettingsListViewController {
     override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); state.didBecomeVisible() }
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void,
-                 success: String? = nil) {
-        state.perform(operation, success: success)
+                 success: String? = nil,
+                 busyRowID: String? = nil) {
+        state.perform(operation, success: success, busyRowID: busyRowID)
     }
 
     func sourceStateRows(empty: Bool) -> [SettingsListRow] {
-        if busy || snapshot == nil { return [SettingsListRow(id: "film.sources.busy", accessory: .loading(accessibilityLabel: "加载中"), enabled: false)] }
+        if snapshot == nil { return [SettingsListRow(id: "film.sources.busy", accessory: .loading(accessibilityLabel: "加载中"), enabled: false)] }
         if empty { return [SettingsListRow(id: "film.sources.empty", title: "无来源", enabled: false)] }
         return []
     }
@@ -169,6 +178,7 @@ class FilmSourceManagementController: ManagementPageViewController {
     private lazy var state = FilmSourcePageState(service: service, host: self) { [weak self] in self?.render() }
     var snapshot: FilmSourceSnapshot? { state.snapshot }
     var busy: Bool { state.busy }
+    var busyRowID: String? { state.busyRowID }
 
     init(service: FilmSourceService, themeProvider: any PageThemeProviding) {
         self.service = service
@@ -190,8 +200,9 @@ class FilmSourceManagementController: ManagementPageViewController {
     override func pageDidBecomeInactive() { state.cancelBatch() }
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void,
-                 success: String? = nil) {
-        state.perform(operation, success: success)
+                 success: String? = nil,
+                 busyRowID: String? = nil) {
+        state.perform(operation, success: success, busyRowID: busyRowID)
     }
 
     func runBatch(
@@ -221,6 +232,18 @@ func filmTextField(_ placeholder: String, id: String, value: String = "",
     field.smartQuotesType = .no; field.smartDashesType = .no
     field.accessibilityIdentifier = id; field.accessibilityLabel = placeholder
     return field
+}
+
+func filmSourceStatusBadge(_ state: String) -> (status: SettingsStatusBadge.Status, text: String) {
+    let status: SettingsStatusBadge.Status
+    switch state {
+    case "ready", "updated", "unchanged", "success", "valid": status = .success
+    case "starting", "updating", "checking": status = .info
+    case "unsupported": status = .warning
+    case "failed", "error", "invalid", "search_error", "category_error": status = .danger
+    default: status = .neutral
+    }
+    return (status, filmSourceState(state))
 }
 
 func filmSourceDate(_ timestamp: Int64?) -> String {

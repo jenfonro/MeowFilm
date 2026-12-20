@@ -53,6 +53,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
     private var tmdbSaved: FilmTMDBSettings?
     private var doubanSaved: FilmDoubanSettings?
     private var tmdbBusy = false, doubanBusy = false
+    private var tmdbSaving = false, doubanSaving = false
     private var tmdbApiBase = "", tmdbImageBase = "", tmdbApiToken = "", tmdbLanguage = "", tmdbRegion = ""
     private var tmdbIncludeAdult = false
     private var doubanDataRoute: FilmDoubanDataRoute = .direct
@@ -89,6 +90,9 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
         render()
     }
     public override func pageDidBecomeActive() { render(); loadSelectedProvider() }
+    public override func pageDidBecomeInactive() {
+        if tmdbSaving || doubanSaving { tmdbSaving = false; doubanSaving = false; render() }
+    }
 
     private func field(_ title: String, id: String, change: @escaping (String) -> Void) -> SettingsTextField {
         let input = filmTextField(title, id: id)
@@ -116,7 +120,9 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
             if !input.isFirstResponder, input.text != value { input.text = value }
         }
         let isTMDB = provider.selectedSegmentIndex == 0
-        let enabled = isTMDB ? tmdbSaved != nil && !tmdbBusy : doubanSaved != nil && !doubanBusy
+        let enabled = isTMDB
+            ? tmdbSaved != nil && !tmdbBusy && !tmdbSaving
+            : doubanSaved != nil && !doubanBusy && !doubanSaving
         var sections = [SettingsListSection(id: "provider", rows: [SettingsListRow(id: "film.dataSources.provider.row", embeddedContent: provider)])]
         func inputSection(_ title: String, _ input: SettingsTextField) -> SettingsListSection {
             input.isEnabled = enabled
@@ -139,8 +145,13 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
             if doubanImageRoute == .custom { sections.append(inputSection("豆瓣图片代理地址", imageProxy)) }
             sections.append(inputSection("豆瓣搜索 Cookie", cookie))
         }
-        sections.append(SettingsListSection(id: "save", rows: [SettingsListRow(id: isTMDB ? "film.tmdb.save" : "film.douban.save", title: "保存", enabled: enabled,
-            action: { [weak self] in self?.save(isTMDB: isTMDB) })]))
+        let saving = isTMDB ? tmdbSaving : doubanSaving
+        sections.append(SettingsListSection(id: "save", rows: [
+            SettingsListRow(id: isTMDB ? "film.tmdb.save" : "film.douban.save", title: "保存",
+                accessory: saving ? .loading(accessibilityLabel: "保存") : .none,
+                enabled: enabled,
+                action: { [weak self] in self?.save(isTMDB: isTMDB) }),
+        ]))
         applySections(sections)
     }
     private func chooseDataRoute() {
@@ -154,8 +165,15 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
         })
     }
     private func save(isTMDB: Bool) {
+        guard isPageActive else { return }
         view.endEditing(true)
-        runPageTask(key: "saveDataSourceSettings") { [weak self] in
+        if isTMDB { tmdbSaving = true } else { doubanSaving = true }
+        render()
+        runPageTask(key: "saveDataSourceSettings", onFinally: { [weak self] in
+            guard let self else { return }
+            if isTMDB { self.tmdbSaving = false } else { self.doubanSaving = false }
+            self.render()
+        }) { [weak self] in
             guard let self else { return }
             do {
                 if isTMDB { try await self.saveTMDB() } else { try await self.saveDouban() }
@@ -174,7 +192,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
         applyTMDB(value)
     }
     private func saveTMDB() async throws {
-        guard !tmdbBusy, tmdbSaved != nil else { return }
+        guard tmdbSaved != nil else { return }
         tmdbBusy = true; defer { tmdbBusy = false }
         let previous = tmdbSaved
         let patch: RuntimeObject = [
@@ -201,7 +219,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
         applyDouban(value)
     }
     private func saveDouban() async throws {
-        guard !doubanBusy, doubanSaved != nil else { return }
+        guard doubanSaved != nil else { return }
         doubanBusy = true; defer { doubanBusy = false }
         let previous = doubanSaved
         let data = doubanDataRoute.addresses

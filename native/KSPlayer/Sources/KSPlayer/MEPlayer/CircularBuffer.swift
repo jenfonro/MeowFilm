@@ -18,6 +18,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
     private let expanding: Bool
     private let sorted: Bool
     private var destroyed = false
+    private var flushGeneration: UInt64 = 0
     @inline(__always)
     private var _count: Int { Int(tailIndex &- headIndex) }
     @inline(__always)
@@ -43,10 +44,13 @@ public class CircularBuffer<Item: ObjectQueueItem> {
     public func push(_ value: Item) {
         condition.lock()
         defer { condition.unlock() }
+        let generation = flushGeneration
         while !destroyed, !expanding, _count == maxCount {
             condition.wait()
         }
-        if destroyed {
+        // A flush while this producer was waiting for capacity invalidates the
+        // value it held: everything queued before the flush is stale.
+        if destroyed || generation != flushGeneration {
             return
         }
         if _buffer[Int(tailIndex & mask)] != nil {
@@ -143,9 +147,82 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         return result
     }
 
+    /// Reads the oldest queued element without removing it.
+    public func peekFirst() -> Item? {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !destroyed, headIndex < tailIndex else { return nil }
+        return _buffer[Int(headIndex & mask)]
+    }
+
+    /// Reads the newest queued element without removing it.
+    public func peekLast() -> Item? {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !destroyed, headIndex < tailIndex else { return nil }
+        return _buffer[Int((tailIndex &- 1) & mask)]
+    }
+
+    /// Reports whether any queued element satisfies `predicate`.
+    public func contains(where predicate: (Item) -> Bool) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !destroyed else { return false }
+        var i = headIndex
+        while i < tailIndex {
+            if let item = _buffer[Int(i & mask)], predicate(item) {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// Drops leading elements that satisfy `shouldDrop` and keeps the tail intact.
+    public func dropPrefix(while shouldDrop: (Item) -> Bool) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !destroyed else { return }
+        var dropped = false
+        while headIndex < tailIndex {
+            let index = Int(headIndex & mask)
+            guard let item = _buffer[index], shouldDrop(item) else { break }
+            _buffer[index] = nil
+            headIndex &+= 1
+            dropped = true
+        }
+        if dropped {
+            condition.broadcast()
+        }
+    }
+
+    /// Advances the head to the last element satisfying `anchor`, clearing only
+    /// the skipped slots before it and leaving `[anchorIndex, tailIndex)` intact.
+    public func dropPrefixKeepingFromLast(where anchor: (Item) -> Bool) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !destroyed, headIndex < tailIndex else { return false }
+        var anchorIndex: UInt?
+        var i = headIndex
+        while i < tailIndex {
+            if let item = _buffer[Int(i & mask)], anchor(item) {
+                anchorIndex = i
+            }
+            i += 1
+        }
+        guard let anchorIndex else { return false }
+        while headIndex < anchorIndex {
+            _buffer[Int(headIndex & mask)] = nil
+            headIndex &+= 1
+        }
+        condition.broadcast()
+        return true
+    }
+
     public func flush() {
         condition.lock()
         defer { condition.unlock() }
+        flushGeneration &+= 1
         headIndex = 0
         tailIndex = 0
         _buffer.removeAll(keepingCapacity: !destroyed)

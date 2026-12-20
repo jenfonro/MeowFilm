@@ -66,11 +66,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let bottomGradientLayer = CAGradientLayer()
     private let transport = UIStackView(), sourceControls = UIStackView(), controlGroups = UIStackView()
     private let titleLabel = UILabel(), sourceLabel = UILabel(), stateLabel = UILabel()
-    private let activity = UIActivityIndicatorView(style: .large)
+    private let activity = UIActivityIndicatorView(style: .medium)
     private let centralStatus = UIStackView()
-    private let stateProgress = UIView(), stateProgressFill = UIView()
-    private let stateProgressGradient = CAGradientLayer()
-    private var stateProgressWidth: NSLayoutConstraint!
     private let play = FilmPlayerButton(type: .system), previous = FilmPlayerButton(type: .system), nextButton = FilmPlayerButton(type: .system)
     private let seek = FilmProgressSlider(), volume = UISlider()
     private let seekTrack = UIView(), bufferedTrackFill = UIView(), seekFill = UIView()
@@ -118,6 +115,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private static let pauseIcon = UIImage(systemName: "pause.fill")
     private static let mutedIcon = UIImage(systemName: "speaker.slash.fill")
     private static let soundIcon = UIImage(systemName: "speaker.wave.2.fill")
+    private static let standardSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular, scale: .medium)
+    private static let wideSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .medium)
+    private static let wideSymbols: Set<String> = [
+        "info.circle", "pip", "pip.enter", "pip.exit",
+        "speaker.wave.2.fill", "speaker.slash.fill", "gearshape.fill",
+    ]
+    /// Player-scoped dark menu theme seeded from the player's `#22C55E` accent so
+    /// `PagePopupMenu` never falls back to a light page palette over black video.
+    private static let playerMenuTheme = PageTheme(colors: .custom(0x22C55E), dark: true)
+    private static let bottomContentInset: CGFloat = 10
 
     public init(model: FilmPlaybackModel, themeProvider: any PageThemeProviding) {
         self.model = model
@@ -179,50 +186,27 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         view.accessibilityIdentifier = "film.player"
         view.backgroundColor = .black
         video.backgroundColor = .black
         video.accessibilityIdentifier = "film.player.video"
         view.addSubview(video); video.pinEdges(to: view)
         activity.color = .white
-        stateLabel.font = .systemFont(ofSize: 22, weight: .regular)
+        stateLabel.font = .systemFont(ofSize: 15, weight: .regular)
         stateLabel.textColor = UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
-        stateLabel.textAlignment = .center; stateLabel.numberOfLines = 2
+        stateLabel.textAlignment = .center; stateLabel.numberOfLines = 0
         stateLabel.accessibilityIdentifier = "film.player.state"
         centralStatus.addArrangedSubview(activity)
         centralStatus.addArrangedSubview(stateLabel)
-        centralStatus.addArrangedSubview(stateProgress)
-        centralStatus.axis = .vertical; centralStatus.spacing = 12; centralStatus.alignment = .center
+        centralStatus.axis = .vertical; centralStatus.spacing = 10; centralStatus.alignment = .center
         centralStatus.isUserInteractionEnabled = false; centralStatus.translatesAutoresizingMaskIntoConstraints = false
-        stateProgress.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-        stateProgress.layer.cornerRadius = 3; stateProgress.clipsToBounds = true
-        stateProgress.accessibilityIdentifier = "film.player.state-progress"
-        stateProgress.translatesAutoresizingMaskIntoConstraints = false
-        stateProgressFill.translatesAutoresizingMaskIntoConstraints = false
-        stateProgressFill.layer.cornerRadius = 3; stateProgressFill.clipsToBounds = true
-        stateProgressGradient.startPoint = CGPoint(x: 0, y: 0.5)
-        stateProgressGradient.endPoint = CGPoint(x: 1, y: 0.5)
-        stateProgressGradient.colors = [
-            UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: 1).cgColor,
-            UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1).cgColor,
-            UIColor(red: 99/255, green: 102/255, blue: 241/255, alpha: 1).cgColor,
-        ]
-        stateProgressFill.layer.addSublayer(stateProgressGradient)
-        stateProgress.addSubview(stateProgressFill)
         view.addSubview(centralStatus)
         NSLayoutConstraint.activate([
             centralStatus.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             centralStatus.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             centralStatus.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, multiplier: 0.7),
-            stateProgress.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
-            stateProgress.widthAnchor.constraint(equalTo: centralStatus.widthAnchor),
-            stateProgress.heightAnchor.constraint(equalToConstant: 6),
-            stateProgressFill.leadingAnchor.constraint(equalTo: stateProgress.leadingAnchor),
-            stateProgressFill.topAnchor.constraint(equalTo: stateProgress.topAnchor),
-            stateProgressFill.bottomAnchor.constraint(equalTo: stateProgress.bottomAnchor),
         ])
-        stateProgressWidth = stateProgressFill.widthAnchor.constraint(equalToConstant: 0)
-        stateProgressWidth.isActive = true
         configureTop()
         configureTransport()
         configureBottom()
@@ -290,7 +274,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         bottomGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); bottomGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
         topGradientView.layer.addSublayer(topGradientLayer); bottomGradientView.layer.addSublayer(bottomGradientLayer)
         topGradientBottom = topGradientView.bottomAnchor.constraint(equalTo: top.bottomAnchor)
-        bottomGradientTop = bottomGradientView.topAnchor.constraint(equalTo: bottom.topAnchor)
+        bottomGradientTop = bottomGradientView.topAnchor.constraint(equalTo: bottom.topAnchor, constant: -72)
         NSLayoutConstraint.activate([
             topGradientView.leadingAnchor.constraint(equalTo: view.leadingAnchor), topGradientView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topGradientView.topAnchor.constraint(equalTo: view.topAnchor), topGradientBottom,
@@ -300,16 +284,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func configureSideButtons() {
-        let rotateImage = UIImage(systemName: "rectangle.portrait.rotate", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
-        rotateButton.setImage(rotateImage, for: .normal)
-        rotateButton.tintColor = .white; rotateButton.backgroundColor = UIColor.black.withAlphaComponent(0.42)
-        rotateButton.layer.cornerRadius = 22; rotateButton.accessibilityIdentifier = "film.player.rotate"
-        rotateButton.accessibilityLabel = "旋转屏幕"; rotateButton.translatesAutoresizingMaskIntoConstraints = false
-        rotateButton.addAction(UIAction { [weak self] _ in self?.toggleOrientationPreference() }, for: .touchUpInside)
+        configureSideButton(rotateButton, symbol: "rectangle.portrait.rotate", id: "rotate")
+        rotateButton.accessibilityLabel = "旋转屏幕"
+        rotateButton.addAction(UIAction { [weak self] _ in
+            self?.toggleOrientationPreference()
+            self?.showControls()
+        }, for: .touchUpInside)
         view.addSubview(rotateButton)
-        lockButton.tintColor = .white; lockButton.backgroundColor = UIColor.black.withAlphaComponent(0.42)
-        lockButton.layer.cornerRadius = 22; lockButton.accessibilityIdentifier = "film.player.lock"
-        lockButton.translatesAutoresizingMaskIntoConstraints = false
+        configureSideButton(lockButton, symbol: "lock.open", id: "lock")
         lockButton.addAction(UIAction { [weak self] _ in self?.toggleScreenLock() }, for: .touchUpInside)
         view.addSubview(lockButton)
         rotateLeading = rotateButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: edgeLeading)
@@ -321,17 +303,41 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         updateLockButton()
     }
 
+    private func configureSideButton(_ button: FilmPlayerButton, symbol: String, id: String) {
+        var configuration = UIButton.Configuration.plain()
+        configuration.cornerStyle = .capsule
+        configuration.baseForegroundColor = .white
+        configuration.contentInsets = .init(top: 0, leading: 0, bottom: 0, trailing: 0)
+        configuration.background.backgroundInsets = .init(top: 4, leading: 4, bottom: 4, trailing: 4)
+        configuration.background.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        configuration.background.strokeWidth = 1
+        configuration.background.strokeColor = UIColor.white.withAlphaComponent(0.10)
+        configuration.image = UIImage(systemName: symbol)
+        configuration.preferredSymbolConfigurationForImage = Self.standardSymbolConfiguration
+        button.configuration = configuration
+        button.tintColor = .white
+        button.accessibilityIdentifier = "film.player.\(id)"
+        button.translatesAutoresizingMaskIntoConstraints = false
+    }
+
     private func updateEdgeInsets() {
         guard isViewLoaded, topLeading != nil else { return }
         let inset = view.safeAreaInsets
         let landscape = view.bounds.width > view.bounds.height
-        edgeLeading = landscape ? (inset.left > 24 ? max(18, inset.left - 14) : 18) : 16
-        edgeTrailing = landscape ? (inset.right > 24 ? max(18, inset.right - 14) : 18) : 16
+        let cornerClearance: CGFloat = 18
+        edgeLeading = landscape ? cornerClearance : 16
+        edgeTrailing = landscape ? cornerClearance : 16
         topLeading.constant = edgeLeading; bottomLeading.constant = edgeLeading
         topTrailing.constant = -edgeTrailing; bottomTrailing.constant = -edgeTrailing
         topTop.constant = max(8, inset.top)
         bottomBottom.constant = -(landscape ? max(10, inset.bottom - 8) : max(12, inset.bottom))
-        if rotateLeading != nil { rotateLeading.constant = edgeLeading; lockTrailing.constant = -edgeTrailing }
+        if rotateLeading != nil {
+            let orientation = view.window?.windowScene?.interfaceOrientation
+            let leftCutout = landscape && orientation == .landscapeRight
+            let rightCutout = landscape && orientation == .landscapeLeft
+            rotateLeading.constant = leftCutout ? max(cornerClearance, inset.left) : edgeLeading
+            lockTrailing.constant = -(rightCutout ? max(cornerClearance, inset.right) : edgeTrailing)
+        }
     }
 
     private func currentOrientationMask() -> UIInterfaceOrientationMask {
@@ -378,7 +384,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func updateLockButton() {
         let symbol = isScreenLocked ? "lock.fill" : "lock.open"
-        lockButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        lockButton.configuration?.image = UIImage(systemName: symbol)
         lockButton.accessibilityLabel = isScreenLocked ? "解锁屏幕" : "锁定屏幕"
     }
 
@@ -457,11 +463,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         seek.minimumTrackTintColor = .clear; seek.maximumTrackTintColor = .clear
         seek.setThumbImage(UIImage(), for: .normal); seek.setThumbImage(UIImage(), for: .highlighted)
         bufferedTrackFill.backgroundColor = UIColor.white.withAlphaComponent(0.60)
-        bufferedTrackFill.layer.cornerRadius = 4
+        bufferedTrackFill.layer.cornerRadius = 2
         seekTrack.backgroundColor = UIColor.white.withAlphaComponent(0.25)
-        seekTrack.layer.cornerRadius = 4; seekTrack.clipsToBounds = true
+        seekTrack.layer.cornerRadius = 2; seekTrack.clipsToBounds = true
         seekFill.backgroundColor = UIColor(red: 255/255, green: 0, blue: 51/255, alpha: 1)
-        seekFill.layer.cornerRadius = 4
+        seekFill.layer.cornerRadius = 2
         for child in [seekTrack, seekThumb] {
             child.translatesAutoresizingMaskIntoConstraints = false
             bottom.addSubview(child)
@@ -470,16 +476,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         bufferedTrackFill.translatesAutoresizingMaskIntoConstraints = false
         seekTrack.addSubview(seekFill); seekFill.translatesAutoresizingMaskIntoConstraints = false
         seekThumb.backgroundColor = UIColor(red: 255/255, green: 0, blue: 51/255, alpha: 1)
-        seekThumb.layer.cornerRadius = 7
+        seekThumb.layer.cornerRadius = 6
         seekFillWidth = seekFill.widthAnchor.constraint(equalToConstant: 0)
         bufferedFillWidth = bufferedTrackFill.widthAnchor.constraint(equalToConstant: 0)
         seekThumbCenter = seekThumb.centerXAnchor.constraint(equalTo: seek.leadingAnchor)
         bottom.addArrangedSubview(seek)
         NSLayoutConstraint.activate([
             seek.heightAnchor.constraint(equalToConstant: 14),
-            seek.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 2),
-            seek.trailingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: -2),
-            seek.topAnchor.constraint(equalTo: bottom.topAnchor, constant: 2),
             bufferedTrackFill.leadingAnchor.constraint(equalTo: seekTrack.leadingAnchor),
             bufferedTrackFill.topAnchor.constraint(equalTo: seekTrack.topAnchor),
             bufferedTrackFill.bottomAnchor.constraint(equalTo: seekTrack.bottomAnchor),
@@ -487,13 +490,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             seekTrack.leadingAnchor.constraint(equalTo: seek.leadingAnchor),
             seekTrack.trailingAnchor.constraint(equalTo: seek.trailingAnchor),
             seekTrack.centerYAnchor.constraint(equalTo: seek.centerYAnchor),
-            seekTrack.heightAnchor.constraint(equalToConstant: 8),
+            seekTrack.heightAnchor.constraint(equalToConstant: 4),
             seekFill.leadingAnchor.constraint(equalTo: seekTrack.leadingAnchor),
             seekFill.topAnchor.constraint(equalTo: seekTrack.topAnchor),
             seekFill.bottomAnchor.constraint(equalTo: seekTrack.bottomAnchor),
             seekFillWidth,
-            seekThumb.widthAnchor.constraint(equalToConstant: 14),
-            seekThumb.heightAnchor.constraint(equalToConstant: 14),
+            seekThumb.widthAnchor.constraint(equalToConstant: 12),
+            seekThumb.heightAnchor.constraint(equalToConstant: 12),
             seekThumb.centerYAnchor.constraint(equalTo: seek.centerYAnchor),
             seekThumbCenter,
         ])
@@ -552,6 +555,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         controlGroups.distribution = .equalSpacing; controlGroups.spacing = 12
         controlGroups.addArrangedSubview(transport); controlGroups.addArrangedSubview(sourceControls)
         bottom.axis = .vertical; bottom.spacing = 0
+        bottom.isLayoutMarginsRelativeArrangement = true
+        bottom.directionalLayoutMargins = .init(top: 8, leading: Self.bottomContentInset, bottom: 8, trailing: Self.bottomContentInset)
+        bottom.backgroundColor = UIColor(white: 20.0 / 255, alpha: 0.45)
+        bottom.layer.cornerRadius = 20
+        bottom.layer.cornerCurve = .continuous
+        bottom.clipsToBounds = true
         bottom.addArrangedSubview(controlGroups)
         bottom.accessibilityIdentifier = "film.player.bottom-controls"
         bottom.translatesAutoresizingMaskIntoConstraints = false
@@ -574,7 +583,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let width = transport.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width +
             sourceControls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 12
         updateEdgeInsets()
-        let available = view.bounds.width - edgeLeading - edgeTrailing
+        let available = view.bounds.width - edgeLeading - edgeTrailing -
+            bottom.layoutMargins.left - bottom.layoutMargins.right
         let axis: NSLayoutConstraint.Axis = width <= available ? .horizontal : .vertical
         guard controlGroups.axis != axis else { return }
         controlGroups.axis = axis
@@ -592,8 +602,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         super.viewDidLayoutSubviews()
         topGradientLayer.frame = topGradientView.bounds
         bottomGradientLayer.frame = bottomGradientView.bounds
-        stateProgressWidth.constant = stateProgress.bounds.width * stageProgress(for: model.playbackStatus)
-        stateProgressGradient.frame = stateProgressFill.bounds
         let fraction = CGFloat(seek.value)
         updateSeekVisuals(fraction: fraction)
         bufferedFillWidth.constant = seek.bounds.width * CGFloat(model.mediaState.duration > 0
@@ -679,7 +687,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let heading = UILabel()
         heading.text = "详细信息"; heading.font = .systemFont(ofSize: 16, weight: .regular); heading.textColor = .white
         let close = UIButton(type: .system)
-        close.setTitle("×", for: .normal); close.titleLabel?.font = .systemFont(ofSize: 24, weight: .regular)
+        close.setImage(
+            UIImage(systemName: "xmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)),
+            for: .normal
+        )
+        close.tintColor = .white
+        close.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        close.heightAnchor.constraint(equalToConstant: 44).isActive = true
         close.accessibilityLabel = "关闭"
         close.addAction(UIAction { [weak self] _ in
             self?.infoPanel.isHidden = true; self?.infoButton.isSelected = false; self?.showControls()
@@ -752,7 +767,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private func confirmBlock() {
         guard let snapshot = model.snapshot,
               let occurrenceID = snapshot.current?.occurrenceID else { return }
-        presentPageConfirmation(
+        let alert = presentPageConfirmation(
             title: "片源错误",
             message: snapshot.work.title,
             confirmTitle: "屏蔽并换源",
@@ -765,6 +780,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 self?.showControls()
             }
         )
+        alert?.overrideUserInterfaceStyle = .dark
     }
 
     func render() {
@@ -809,7 +825,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             updateSeekVisuals(fraction: CGFloat(positionValue))
         }
         bufferedFillWidth.constant = seek.bounds.width * CGFloat(maxSeek > 0 ? min(1, state.bufferedPosition / state.duration) : 0)
-        seek.isEnabled = playing && state.duration > 0
+        let seekEnabled = playing && state.duration > 0
+        if seek.isEnabled != seekEnabled {
+            seek.isEnabled = seekEnabled
+            if !seekEnabled, scrubbing {
+                scrubbing = false
+                sliderIdentity = nil
+            }
+        }
         let positionText = time(panInteraction?.previewPosition ?? (scrubbing ? Double(seek.value) * state.duration : state.position))
         if position.text != positionText { position.text = positionText }
         let durationText = time(state.duration)
@@ -837,10 +860,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             skipChapter.accessibilityLabel = skipTitle
             skipChapter.isHidden = false
         } else { skipChapter.isHidden = true }
-        let selected = model.executionStage != nil && (activeSource != nil || model.hasPlayableResolution) && snapshot?.noSources != true
-        pan.isEnabled = selected; quality.isEnabled = selected
-        change.isEnabled = snapshot?.player.canSwitchSource == true
-        block.isEnabled = snapshot?.player.canBlockSource == true
+        let playable = model.hasPlayableResolution
+        pan.isEnabled = playable; quality.isEnabled = playable
+        change.isEnabled = playable && snapshot?.player.canSwitchSource == true
+        block.isEnabled = playable && snapshot?.player.canBlockSource == true
         let panTitle = (snapshot?.player.activePan).flatMap(FilmPanProvider.init(rawValue:))?.title ??
             activeSource?.provider.flatMap(FilmPanProvider.init(rawValue:))?.title ?? "网盘"
         let qualityTitle = (snapshot?.player.activeQuality).flatMap(FilmResourceQuality.init(rawValue:))?.title ??
@@ -850,34 +873,26 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         pan.accessibilityValue = panTitle; quality.accessibilityValue = qualityTitle
         selectMenu(pan, value: snapshot?.player.activePan.isEmpty == false ? snapshot?.player.activePan : activeSource?.provider)
         selectMenu(quality, value: snapshot?.player.activeQuality)
-        let busy = model.playbackStatus.busy
-        let isPlaybackError = model.playbackStatus == .failed || model.playbackStatus == .unavailable
-        if busy { activity.startAnimating() } else { activity.stopAnimating() }
-        activity.isHidden = !busy
-        let showCentralStatus = busy || isPlaybackError
-        centralStatus.isHidden = !showCentralStatus
-        stateProgress.isHidden = !showCentralStatus
-        let nextStateText = model.playbackStatus == .playing ? nil : (model.detailStatusTitle ?? model.playbackStatus.title)
-        if stateLabel.text != nextStateText { stateLabel.text = nextStateText }
-        stateLabel.isHidden = !showCentralStatus
-        stateLabel.textColor = isPlaybackError
-            ? UIColor(red: 254/255, green: 226/255, blue: 226/255, alpha: 250/255)
-            : UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
-        stateProgressGradient.colors = isPlaybackError
-            ? [UIColor(red: 248/255, green: 113/255, blue: 113/255, alpha: 1).cgColor,
-               UIColor(red: 251/255, green: 146/255, blue: 60/255, alpha: 1).cgColor]
-            : [UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: 1).cgColor,
-               UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1).cgColor,
-               UIColor(red: 99/255, green: 102/255, blue: 241/255, alpha: 1).cgColor]
-        stateProgressWidth.constant = stateProgress.bounds.width * stageProgress(for: model.playbackStatus)
-        stateProgressGradient.frame = stateProgressFill.bounds
-        if let notice = model.currentErrorNotice {
-            syncErrorSource("playback", message: notice.message, token: AnyHashable(notice.token), acknowledged: { [weak self, weak model] in
-                self?.clearErrorSource("playback")
-                model?.acknowledgeError(token: notice.token)
-            })
+        if let errorMessage = model.playerErrorMessage {
+            activity.stopAnimating()
+            activity.isHidden = true
+            centralStatus.isHidden = false
+            if stateLabel.text != errorMessage { stateLabel.text = errorMessage }
+            stateLabel.isHidden = false
+            stateLabel.textColor = UIColor(red: 254/255, green: 226/255, blue: 226/255, alpha: 250/255)
+        } else if let stageTitle = model.playerStatusTitle {
+            activity.isHidden = false
+            activity.startAnimating()
+            centralStatus.isHidden = false
+            if stateLabel.text != stageTitle { stateLabel.text = stageTitle }
+            stateLabel.isHidden = false
+            stateLabel.textColor = UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
         } else {
-            clearErrorSource("playback")
+            activity.stopAnimating()
+            activity.isHidden = true
+            centralStatus.isHidden = true
+            if stateLabel.text != nil { stateLabel.text = nil }
+            stateLabel.isHidden = true
         }
         if keepsControlsVisible && !controlsHiddenByTap { controlsRequested = true }
         updateControls()
@@ -887,7 +902,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         model.mediaState.paused || activity.isAnimating || model.mediaState.occurrenceID == nil ||
             scrubbing || panInteraction != nil || holdToken != nil ||
             hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
-            model.actionError != nil || model.observationError != nil || model.snapshot?.error != nil ||
+            model.playerErrorMessage != nil ||
             UIAccessibility.isVoiceOverRunning
     }
 
@@ -909,13 +924,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 }
                 if !self.isScreenLocked { self.lockButton.alpha = controlsAlpha }
             }
+        } else if !isScreenLocked, lockButton.alpha != controlsAlpha {
+            lockButton.alpha = controlsAlpha
         }
         for overlay in [top, bottom, skipChapter, topGradientView, bottomGradientView, rotateButton] {
             overlay.isUserInteractionEnabled = visible
             overlay.accessibilityElementsHidden = !visible
         }
         if !isScreenLocked {
-            lockButton.alpha = controlsAlpha
             lockButton.isUserInteractionEnabled = visible
             lockButton.accessibilityElementsHidden = !visible
         }
@@ -955,6 +971,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         button.setPageMenu(options: { [weak self, weak button] in
             PagePopupMenu.PresentationOptions(
                 preferredAnchorEdge: .above,
+                themeOverride: Self.playerMenuTheme,
                 onWillOpen: { [weak self, weak button] in
                     guard let self, let button else { return }
                     self.openMenus.insert(ObjectIdentifier(button))
@@ -1014,27 +1031,50 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let button = FilmPlayerButton(type: .system)
         button.accessibilityIdentifier = "film.player.\(id)"
         button.accessibilityLabel = title
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 12, weight: .regular)
-        button.layer.cornerRadius = 16
-        button.layer.borderWidth = 1
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = title
+        configuration.cornerStyle = .fixed
+        configuration.background.cornerRadius = 16
+        configuration.background.strokeWidth = 1
+        configuration.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 4)
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var next = attributes
+            next.font = .systemFont(ofSize: 12, weight: .regular)
+            return next
+        }
+        button.configuration = configuration
+        button.configurationUpdateHandler = { button in
+            guard var configuration = button.configuration else { return }
+            let selected = button.isSelected
+            let highlighted = button.isHighlighted
+            let green = UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1)
+            configuration.background.backgroundColor = selected
+                ? green.withAlphaComponent(0.30)
+                : UIColor.white.withAlphaComponent(highlighted ? 0.24 : 0.06)
+            configuration.background.strokeColor = selected
+                ? green.withAlphaComponent(0.80)
+                : UIColor.white.withAlphaComponent(highlighted ? 0.28 : 0.10)
+            configuration.baseForegroundColor = selected
+                ? UIColor(red: 134/255, green: 239/255, blue: 172/255, alpha: 1)
+                : UIColor.white.withAlphaComponent(0.92)
+            button.configuration = configuration
+        }
+        button.updateConfiguration()
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
     }
 
     private func setGridSelection(_ button: UIButton, selected: Bool) {
-        button.backgroundColor = selected
-            ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.18)
-            : UIColor.white.withAlphaComponent(0.06)
-        button.layer.borderColor = selected
-            ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.55).cgColor
-            : UIColor.white.withAlphaComponent(0.10).cgColor
-        button.setTitleColor(selected ? UIColor(red: 74/255, green: 222/255, blue: 128/255, alpha: 1) : UIColor.white.withAlphaComponent(0.92), for: .normal)
+        guard button.isSelected != selected else { return }
+        button.isSelected = selected
+        button.setNeedsUpdateConfiguration()
     }
 
     private func updateSeekVisuals(fraction: CGFloat) {
-        seekFillWidth.constant = seek.bounds.width * fraction
-        seekThumbCenter.constant = 7 + max(0, seek.bounds.width - 14) * fraction
+        let width = seek.bounds.width
+        let thumbCenter = 6 + max(0, width - 12) * fraction
+        seekThumbCenter.constant = thumbCenter
+        seekFillWidth.constant = fraction <= 0 ? 0 : (fraction >= 1 ? width : thumbCenter)
     }
 
     private func rateTitle(for value: Double) -> String {
@@ -1046,16 +1086,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         case 1.5: "1.5x"
         case 2: "2.0x"
         default: "\(value)x"
-        }
-    }
-
-    private func stageProgress(for status: FilmPlaybackStatus) -> CGFloat {
-        switch status {
-        case .loading, .searching: 0.28
-        case .preparing: 0.58
-        case .buffering: 0.82
-        case .failed, .unavailable: 1
-        default: 0
         }
     }
 
@@ -1076,11 +1106,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         dismissing = true; cancelAutoHide()
         Task { [weak self] in
             guard let self else { return }
-            await model.close(allowSystemOwner: true)
-            guard model.canLeave || model.hasSystemOwner else {
-                dismissing = false; render()
-                return
-            }
+            await model.exitPlayer(allowSystemOwner: true)
             let presenter = presentingViewController
             let orientation = returnOrientation
             let finish: () -> Void = { [weak self, weak presenter] in
@@ -1121,7 +1147,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             onDismiss = nil
         }
         Task {
-            await model.close(allowSystemOwner: true)
+            await model.exitPlayer(allowSystemOwner: true)
             dismissCallback?()
         }
     }
@@ -1185,7 +1211,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configuration.cornerStyle = .capsule
         configuration.baseForegroundColor = .white
         configuration.contentInsets = .init(top: 0, leading: symbol == nil ? 10 : 5, bottom: 0, trailing: symbol == nil ? 10 : 5)
-        configuration.background.backgroundInsets = .init(top: 5, leading: symbol == nil ? 0 : 5, bottom: 5, trailing: symbol == nil ? 0 : 5)
+        configuration.background.backgroundInsets = .init(top: symbol == nil ? 5 : 4, leading: symbol == nil ? 0 : 4, bottom: symbol == nil ? 5 : 4, trailing: symbol == nil ? 0 : 4)
         configuration.background.strokeWidth = 1
         configuration.titleLineBreakMode = .byTruncatingTail
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
@@ -1195,7 +1221,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if let symbol {
             configuration.image = UIImage(systemName: symbol)
-            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+            configuration.preferredSymbolConfigurationForImage = Self.wideSymbols.contains(symbol)
+                ? Self.wideSymbolConfiguration
+                : Self.standardSymbolConfiguration
             button.widthAnchor.constraint(equalToConstant: 44).isActive = true
         } else { configuration.title = title }
         button.configuration = configuration
@@ -1204,13 +1232,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             let selected = button.isSelected
             let emphasized = button.isHighlighted || selected
             configuration.baseForegroundColor = selected
-                ? UIColor(red: 74/255, green: 222/255, blue: 128/255, alpha: 1)
+                ? UIColor(red: 134/255, green: 239/255, blue: 172/255, alpha: 1)
                 : UIColor.white.withAlphaComponent(button.isEnabled ? 0.92 : 0.38)
             configuration.background.backgroundColor = selected
-                ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.18)
-                : UIColor.white.withAlphaComponent(emphasized ? 0.14 : 0.06)
+                ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.30)
+                : UIColor.white.withAlphaComponent(emphasized ? 0.24 : 0.06)
             configuration.background.strokeColor = selected
-                ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.55)
+                ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.80)
                 : UIColor.white.withAlphaComponent(emphasized ? 0.28 : (symbol == nil ? 0.12 : 0.08))
             button.configuration = configuration
         }

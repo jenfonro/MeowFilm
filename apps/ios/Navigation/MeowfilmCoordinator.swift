@@ -150,9 +150,9 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         let hidesDock = immersiveReading || policy.hidesDock
         let hidesMiniPlayer = settingsBranch || immersiveReading || policy.hidesMiniPlayer || policy.hidesDock
         let showsRootNavigation = page === main && !hidesDock
-        root.setRootVisible(showsRootNavigation, animated: animated)
-        root.setMiniPlayerHidden(hidesMiniPlayer)
         root.setDockHidden(hidesDock)
+        root.setMiniPlayerHidden(hidesMiniPlayer)
+        root.setRootVisible(showsRootNavigation, animated: animated)
     }
 
     func becameActive() {

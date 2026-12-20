@@ -54,6 +54,8 @@
 
 同来源同游标只保留一个在途请求。成功续批只追加，不抢当前；请求在途、失败或耗尽不阻塞既有队列循环。关闭续播保留候选、种子及迟到结果，但不自动并入；重新开启在真实播放边界消费缓冲批。页面关闭只退休显示读取，不撤销播放拥有的搜索候选。替换、清队、账号或访问撤销拒绝旧响应；物理 worker 仍追踪到 drain，取消 ACK 不冒充收尾。
 
+自动播放遇 `.previewOnly`／`.permissionDenied` 时进入迭代自动跳曲：本次连续跳过维护受限集合（人工切歌、重播或停止时清空），按优先插队 → 漫游／FM 持续续拉 → 普通列表顺延的顺序选下一首；普通列表全队列均受限时熔断并在最后一首报告一次错误，不循环狂切；手动换源／换音质不触发自动跳曲。漫游／FM 的自动跳过通过 `advanceTailIfNeeded(allowBeforeTail: true)` 在未到队尾也可续拉，且单批候选全部去重为空但 `hasMore != false` 时继续翻页直到取得可追加内容或真实耗尽。普通全队列回路在 `.single` 单曲循环下也会被自动跳过强制顺延到下一首而不是重播受限曲。
+
 原列表来源、推荐 provider 和音频 provider 分离。`_recommendation` 是无凭据标签；只有活 lease 下实际入队且网易录音一致的 occurrence 才获得逐曲推荐来源授权。`MusicRecommendationService` 的统一 occurrence map 在队列 CAS 后保留逐曲来源，队列移除后修剪，访问撤销／关闭时清除；新插入的同曲 occurrence 不继承旧 proof。
 
 FM 首批、续取及关闭续播时缓冲的批次同时保留歌曲和逐曲 alg；补展示元数据不覆盖响应外层 alg。相似保留真实歌曲／艺人 seed IDs；心动保留真实喜欢歌单与本次实际 seed；单曲推荐保留原始 `algMap/sourceMap`。FM／相似／风格日推通过中性 `MusicPlaybackFeedbackOrigin` 传递真实动作与来源，不据接口名称猜造网易 wire source。搜索保留关键词，外平台歌单／专辑 ID 不作为网易集合 ID。新暴露的算法文本同样拒绝反射凭据。

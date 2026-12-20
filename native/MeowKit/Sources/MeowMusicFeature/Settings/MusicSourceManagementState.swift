@@ -95,15 +95,6 @@ final class MusicSourceManagementState: ObservableObject {
         guard let item = item(id), item.enabled != enabled else { return }
         perform(id, enabled: enabled) { try await $0.setScriptSourceEnabled(id, enabled: enabled) }
     }
-    func remove(_ id: String) {
-        perform(id) {
-            try await $0.removeScriptSource(id)
-            return nil
-        }
-    }
-    func edit(_ id: String, name: String, url: String?) {
-        perform(id) { try await $0.editScriptSource(id, name: name, networkURL: url) }
-    }
     func update(_ id: String, file: URL? = nil) {
         let access = accounts.snapshots
         perform(id, allowHidden: file != nil) { [self] service in
@@ -175,6 +166,82 @@ final class MusicSourceManagementState: ObservableObject {
             if current(access) { replace(value) }
         }
     }
+
+    // MARK: - Awaitable modal submissions
+
+    /// Awaitable counterparts of the fire-and-forget handlers above so
+    /// `ManagementDialog.submit` keeps its inline accept-button spinner running
+    /// until the operation settles and leaves the dialog open on error.
+    func submitDownload(_ text: String) async throws -> Bool {
+        guard isActive, importWork == nil else { throw MusicServiceError.busy }
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw MusicServiceError.insecureScriptURL
+        }
+        let access = accounts.snapshots
+        importing = true
+        defer { importing = false }
+        let value: MusicScriptSourceItem
+        do {
+            value = try await services.scripts.downloadScriptSource(from: url)
+        } catch {
+            throw Self.submissionError(error)
+        }
+        if current(access) {
+            noticeHost?.clearNotice(key: "music.settings.sources")
+            replace(value)
+        }
+        await services.resolver.sourceConfigurationChanged()
+        if visible { reload(force: true) }
+        return true
+    }
+
+    func submitEdit(_ id: String, name: String, url: String?) async throws -> Bool {
+        guard isActive, !isPending(id), item(id) != nil else { throw MusicServiceError.notFound }
+        let access = accounts.snapshots
+        let value: MusicScriptSourceItem
+        do {
+            value = try await services.scripts.editScriptSource(id, name: name, networkURL: url)
+        } catch {
+            throw Self.submissionError(error)
+        }
+        if current(access) {
+            noticeHost?.clearNotice(key: "music.settings.sources")
+            replace(value)
+            if visible { readDetail(id) }
+        }
+        await services.resolver.sourceConfigurationChanged()
+        if visible { reload(force: true) }
+        return true
+    }
+
+    func submitRemove(_ ids: [String]) async throws -> Bool {
+        guard isActive, !ids.isEmpty else { return false }
+        for id in ids where isPending(id) { throw MusicServiceError.busy }
+        let access = accounts.snapshots
+        for id in ids {
+            do {
+                try await services.scripts.removeScriptSource(id)
+            } catch {
+                throw Self.submissionError(error)
+            }
+            if current(access) {
+                noticeHost?.clearNotice(key: "music.settings.sources")
+                scripts.removeAll { $0.id == id }
+                selected.remove(id)
+                details[id] = nil
+            }
+        }
+        await services.resolver.sourceConfigurationChanged()
+        if visible { reload(force: true) }
+        return true
+    }
+    /// A cancelled submission is a silent dismissal for `ManagementDialog`, not an
+    /// error message shown inside the still-open dialog.
+    private static func submissionError(_ error: Error) -> Error {
+        let failure = MusicServiceError.sanitized(error)
+        return failure == .cancelled ? CancellationError() : failure
+    }
+
     private func beginImport(_ operation: @escaping @MainActor ([MusicAccountPlatform: MusicAccountSnapshot]) async throws -> Void) {
         guard isActive, importWork == nil else { return }
         let access = accounts.snapshots

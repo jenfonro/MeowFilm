@@ -14,7 +14,6 @@ public actor MusicSourceSession {
     private let settings: MusicPlaybackPreferences
     private var options: [MusicSourceProbe]?
     private var results: [MusicSourceResult] = []
-    private var files: [(url: URL, display: MusicResolvedSource)] = []
     private var attempted = Set<String>()
     private var rejected = Set<String>()
     private var invalidMedia = Set<URL>()
@@ -46,15 +45,47 @@ public actor MusicSourceSession {
         let quality = source.delivery?.quality.isEmpty == false ? source.delivery!.quality : source.selection.quality
         return MusicQualityPolicy.inspectionQualities.firstIndex(of: quality) ?? Int.max
     }
+    private static func effectiveQuality(_ source: MusicResolvedSource) -> String {
+        if let quality = source.delivery?.quality, !quality.isEmpty { return quality }
+        return source.selection.quality
+    }
+    private static func measuredIdentity(_ source: MusicResolvedSource) -> String {
+        source.selection.installationId + "\u{1F}" + source.selection.siteId + "\u{1F}" +
+            source.selection.sourceKey + "\u{1F}" + effectiveQuality(source)
+    }
+    private static func measuredConfidence(_ source: MusicResolvedSource) -> Int {
+        guard let delivery = source.delivery, !delivery.quality.isEmpty else { return 0 }
+        switch delivery.evidence {
+        case .decodedFile: return 4
+        case .officialResponse: return 3
+        case .decodedStream: return 2
+        }
+    }
     private func snapshot() -> MusicResolvedSourcesSnapshot {
-        let unsorted = files.map(\.display) + results.filter { !rejected.contains($0.selection.sourceKey) && !invalidMedia.contains($0.audio.url) }.map(\.display)
-        let sorted = unsorted.enumerated().sorted { lhs, rhs in
+        let visible = results.filter { !rejected.contains($0.selection.sourceKey) && !invalidMedia.contains($0.audio.url) }
+        var deduped: [MusicSourceResult] = []
+        var indexByIdentity: [String: Int] = [:]
+        for result in visible {
+            let identity = Self.measuredIdentity(result.display)
+            if let index = indexByIdentity[identity] {
+                if Self.measuredConfidence(result.display) > Self.measuredConfidence(deduped[index].display) {
+                    deduped[index] = result
+                }
+            } else {
+                indexByIdentity[identity] = deduped.count
+                deduped.append(result)
+            }
+        }
+        let sorted = deduped.map(\.display).enumerated().sorted { lhs, rhs in
             let lRank = Self.qualityRank(lhs.element), rRank = Self.qualityRank(rhs.element)
             return lRank != rRank ? lRank < rRank : lhs.offset < rhs.offset
         }.map(\.element)
         return .init(song: song, sources: sorted,
             hasMore: !closed && (!discovered || options == nil || options!.contains { probe in
-                probe.option.qualities.contains { !attempted.contains(key(probe, quality: $0, cached: false)) }
+                !rejected.contains(probe.source.sourceKey) && probe.option.qualities.contains { quality in
+                    MusicQualityPolicy.inspectionQualities.contains(quality) &&
+                        !attempted.contains(key(probe, quality: quality, cached: false))
+                }
             }), isLoading: loading)
     }
     public func updates() -> AsyncThrowingStream<MusicResolvedSourcesSnapshot, Error> {
@@ -154,21 +185,22 @@ public actor MusicSourceSession {
         let qualities = quality.map { [$0] } ?? MusicQualityPolicy.ordered(settings, automatic: true)
         probeErrors.removeAll()
         if let sourceID {
-            if let result = results.first(where: { $0.display.id == sourceID }), !rejected.contains(result.selection.sourceKey), !invalidMedia.contains(result.audio.url) { return try await prepare(result) }
-            guard let file = files.first(where: { $0.display.id == sourceID }), !rejected.contains(file.display.selection.sourceKey), !invalidMedia.contains(file.url), let candidate = try await owner.playbackSession.prepareCachedSource(occurrenceID: occurrenceID, quality: file.display.selection.quality) else { throw MusicServiceError.notFound }
-            return candidate
+            guard let result = results.first(where: { $0.display.id == sourceID }), !rejected.contains(result.selection.sourceKey), !invalidMedia.contains(result.audio.url) else { throw MusicServiceError.notFound }
+            return try await prepare(result)
         }
+        // Play an already-downloaded or in-flight cached song before probing higher
+        // tiers over the live network.
         for tier in qualities {
             if let cached = try await owner.playbackSession.prepareCachedSource(occurrenceID: occurrenceID, quality: tier) {
                 if rejected.contains(cached.resolvedSelection.sourceKey) || invalidMedia.contains(cached.url) {
                     await owner.playbackSession.discardSource(attemptID: cached.attemptId)
                 } else {
-                    let display = MusicResolvedSource(id: cached.attemptId, selection: cached.resolvedSelection, title: "本地缓存", delivery: cached.delivery)
-                    files.removeAll { $0.url == cached.url || $0.display.id == cached.attemptId }; files.append((cached.url, display))
                     return cached
                 }
             }
             if let hit = try await explore(tier, cached: true, firstOnly: true) { return try await prepare(hit) }
+        }
+        for tier in qualities {
             if let hit = try await explore(tier, cached: false, firstOnly: true) { return try await prepare(hit) }
             if !discovered {
                 song = try await owner.discover(song, force: false)
@@ -202,9 +234,8 @@ public actor MusicSourceSession {
         return snapshot()
     }
     public func adopt(sourceID: String) async throws -> MusicPlaybackCandidate {
-        if let result = results.first(where: { $0.display.id == sourceID }), !rejected.contains(result.selection.sourceKey), !invalidMedia.contains(result.audio.url) { return try await prepare(result) }
-        guard case .playback(let occurrenceID) = target, let file = files.first(where: { $0.display.id == sourceID }), !rejected.contains(file.display.selection.sourceKey), !invalidMedia.contains(file.url), let candidate = try await owner.playbackSession.prepareCachedSource(occurrenceID: occurrenceID, quality: file.display.selection.quality) else { throw MusicServiceError.notFound }
-        return candidate
+        guard let result = results.first(where: { $0.display.id == sourceID }), !rejected.contains(result.selection.sourceKey), !invalidMedia.contains(result.audio.url) else { throw MusicServiceError.notFound }
+        return try await prepare(result)
     }
 
     private func inspectedResult(sourceID: String, songID: String) async throws -> MusicSourceResult {
@@ -229,13 +260,15 @@ public actor MusicSourceSession {
         try await owner.reject(songID: song.songID, sourceKey: sourceKey)
         rejected.insert(sourceKey)
         results.removeAll { $0.selection.sourceKey == sourceKey }
-        files.removeAll { $0.display.selection.sourceKey == sourceKey }
         publish()
     }
     public func rejectMedia(_ candidate: MusicPlaybackCandidate) async {
         invalidMedia.insert(candidate.url)
         results.removeAll { $0.audio.url == candidate.url }
-        files.removeAll { $0.url == candidate.url || $0.display.id == candidate.attemptId }
+        let selection = candidate.resolvedSelection
+        let optionPrefix = selection.installationId + ":" + selection.siteId + ":" + selection.sourceKey + ":"
+        let liveSuffix = ":" + selection.quality + ":live"
+        attempted = Set(attempted.filter { !($0.hasPrefix(optionPrefix) && $0.hasSuffix(liveSuffix)) })
         await owner.rejectMedia(songID: song.songID, url: candidate.url)
         publish()
     }
@@ -249,7 +282,6 @@ public actor MusicSourceSession {
         observers.removeAll()
         options = nil
         results = []
-        files = []
     }
     func drain() async {
         for task in Array(probes.values) { await task.value }

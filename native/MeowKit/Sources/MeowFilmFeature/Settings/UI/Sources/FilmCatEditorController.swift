@@ -17,6 +17,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
     let sourceURL = filmTextField("URL", id: "film.cat.editor.url")
     private(set) var file: FilmScriptFileSnapshot?
     private var busy = false
+    private var busyRowID: String?
     var onSaved: (() -> Void)?
 
     init(service: FilmSourceService, mode: Mode, themeProvider: any PageThemeProviding) {
@@ -66,6 +67,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
                 SettingsListRow(
                     id: "film.cat.editor.file",
                     title: file?.fileName ?? "选择 .js 文件",
+                    accessory: busyAccessory("film.cat.editor.file"),
                     enabled: !busy,
                     action: { [weak self] in self?.chooseFile() }
                 ),
@@ -74,12 +76,17 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
         sections.append(SettingsListSection(id: "save", rows: [
             SettingsListRow(
                 id: "film.cat.editor.save",
-                title: busy ? "处理中" : "保存",
+                title: "保存",
+                accessory: busyAccessory("film.cat.editor.save"),
                 enabled: !busy,
                 action: { [weak self] in self?.save() }
             ),
         ]))
         applySections(sections)
+    }
+
+    private func busyAccessory(_ rowID: String) -> SettingsListRow.Accessory {
+        busy && busyRowID == rowID ? .loading(accessibilityLabel: "处理中") : .none
     }
 
     func chooseFile() {
@@ -97,12 +104,13 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
 
     func readFile(_ url: URL) {
         guard !busy else { return }
-        busy = true; render()
+        busy = true; busyRowID = "film.cat.editor.file"; render()
         runPageTask(
             key: "readFile",
             onFinally: { [weak self] in
                 guard let self else { return }
                 self.busy = false
+                self.busyRowID = nil
                 self.render()
             }
         ) { [weak self] in
@@ -119,6 +127,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
         onSaved = nil
         if busy {
             busy = false
+            busyRowID = nil
             render()
         }
     }
@@ -136,7 +145,7 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
 
     private func commit() {
         guard !busy else { return }
-        view.endEditing(true); busy = true; render()
+        view.endEditing(true); busy = true; busyRowID = "film.cat.editor.save"; render()
         let name = name.text ?? "", url = sourceURL.text ?? "", source = file?.source
         Task { [weak self] in
             guard let self else { return }
@@ -148,11 +157,11 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
                 case .edit(let cat): _ = try await service.editCat(cat.installationId, name: name, sourceURL: local ? nil : url)
                 case .updateLocal(let cat): _ = try await service.updateCat(cat.installationId, source: source)
                 }
-                busy = false; render()
+                busy = false; busyRowID = nil; render()
                 if isPageActive, isPageVisible, let onSaved { onSaved() }
                 else { enqueueNotice(title: "已保存") }
             } catch {
-                busy = false; render()
+                busy = false; busyRowID = nil; render()
                 if error is CancellationError || (error as? CancellationErrorRepresentable)?.isCancellationError == true || (error as? FilmSourceError)?.code == "CANCELLED" { return }
                 enqueueError(error.localizedDescription)
             }

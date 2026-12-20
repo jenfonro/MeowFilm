@@ -178,7 +178,11 @@ public final class MusicQueueController: ObservableObject {
             try permission.check()
             guard accounts?.snapshots == access, !closed else { throw MusicServiceError.staleAccess }
             let changedSelection = before.currentID != value.currentID
-            if startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
+            var replaysEnded = false
+            if startPlayback, automatic, !changedSelection, let currentID = value.currentID {
+                replaysEnded = (await playback?.replayEndedOccurrence(currentID)) ?? false
+            }
+            if !replaysEnded, startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
             try await syncTracks(for: value)
             queueState = value
             bindPendingPlaybackToCurrent()
@@ -191,7 +195,7 @@ public final class MusicQueueController: ObservableObject {
                 queueRecommendations = nil
                 fmPlayback = nil
             }
-            if startPlayback, permission.isActive { playback?.beginPrepareCurrent(automatic: automatic) }
+            if startPlayback, permission.isActive, !replaysEnded { playback?.beginPrepareCurrent(automatic: automatic) }
             lastError = nil
         } catch {
             if permission.isActive, accounts?.snapshots == access, MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription }
@@ -240,7 +244,10 @@ public final class MusicQueueController: ObservableObject {
 
     public func selectOccurrence(_ id: String) async throws {
         try await change(startPlayback: true, preservingRecommendations: true) { revision, _ in
-            try await self.services.queue.selectEntry(id, expectedRevision: revision)
+            let previous = try await self.services.queue.state()
+            let state = try await self.services.queue.selectEntry(id, expectedRevision: revision)
+            if previous.currentID == id { return try await self.services.queue.resetDurablePosition(for: id) }
+            return state
         }
     }
 
@@ -321,6 +328,15 @@ public final class MusicQueueController: ObservableObject {
         return eligible.last?.id == state.currentID || state.entries.last?.id == state.currentID
     }
 
+    /// Active FM / similar-mode / queue-recommendation continuation, independent of the
+    /// ordinary playback mode.
+    public var isRecommendationActive: Bool {
+        if isFMActive { return true }
+        if similarMode?.active == true { return true }
+        if queueRecommendations?.active == true { return true }
+        return false
+    }
+
     public func previewID(_ direction: MusicDirection) -> String? {
         Self.nextEntry(in: queueState, mode: preferences.mode, direction: direction, automatic: false, random: { $0.first?.id })
     }
@@ -337,34 +353,83 @@ public final class MusicQueueController: ObservableObject {
             if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
         }) { revision, _ in
             var value = try await self.services.queue.state()
+            let previous = value.currentID
             if direction == .previous, self.preferences.mode == .shuffle {
                 while let last = value.history.popLast() {
                     if last == selected { break }
                 }
-            } else if let old = value.currentID, old != selected { value.history.append(old) }
+            } else if let old = previous, old != selected { value.history.append(old) }
             value.currentID = selected
             value.priority.removeAll { $0 == selected }
-            return try await self.services.queue.updateState(value, expectedRevision: revision)
+            let state = try await self.services.queue.updateState(value, expectedRevision: revision)
+            if previous == selected { return try await self.services.queue.resetDurablePosition(for: selected) }
+            return state
         }
     }
 
+    /// Advances past tracks whose playback is restricted (`previewOnly` /
+    /// `permissionDenied`). Priority entries are consumed first, recommendation
+    /// continuation pulls fresh tracks when the queue has no eligible entry left,
+    /// and `.single` repeat always steps forward instead of replaying the restricted
+    /// item. Returns `nil` once no eligible entry remains (circuit breaker).
+    @discardableResult
+    public func advanceSkippingRestricted(excluding restrictedIDs: Set<String>,
+                                          onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws -> MusicQueueEntry? {
+        guard !closed else { throw MusicServiceError.closed }
+        for _ in 0..<6 {
+            try Task.checkCancellation()
+            if let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: .next,
+                                             automatic: false, restricted: restrictedIDs,
+                                             random: { $0.randomElement()?.id }) {
+                try await change(startPlayback: true, preservingRecommendations: true, automatic: true, onCommitted: { value in
+                    if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
+                }) { revision, _ in
+                    var value = try await self.services.queue.state()
+                    if let old = value.currentID, old != selected { value.history.append(old) }
+                    value.currentID = selected
+                    value.priority.removeAll { $0 == selected }
+                    return try await self.services.queue.updateState(value, expectedRevision: revision)
+                }
+                return queueState.entries.first { $0.id == selected }
+            }
+            guard isRecommendationActive, canExtendRecommendationTail else { return nil }
+            let extended = try await services.recommendations.advanceTailIfNeeded(allowBeforeTail: true)
+            try await refreshRecommendations()
+            guard extended else { return nil }
+        }
+        return nil
+    }
+
     private static func nextEntry(in state: MusicQueueState, mode: MusicPlaybackMode, direction: MusicDirection, automatic: Bool,
+                                  restricted: Set<String> = [],
                                   random: ([MusicQueueEntry]) -> String?) -> String? {
-        let eligible = state.entries.filter { !state.failed.contains($0.id) }
+        // `.single` repeat and a single-song list always replay the same occurrence,
+        // before failed-entry filtering could hide it.
+        if automatic, restricted.isEmpty, let current = state.currentID {
+            if mode == .single, state.priority.isEmpty, state.entries.contains(where: { $0.id == current }) { return current }
+            if mode == .loop, state.entries.count == 1, state.entries[0].id == current { return current }
+        }
+        // Manual navigation (Next/Previous, swipe deck, adjacent previews) walks every
+        // entry in the queue; automatic advancement and the restricted-skip chain leave
+        // out entries already marked failed.
+        let excludesFailed = automatic || !restricted.isEmpty
+        let eligible = state.entries.filter { !restricted.contains($0.id) && (!excludesFailed || !state.failed.contains($0.id)) }
         guard !eligible.isEmpty else { return nil }
-        if automatic, mode == .single, let current = state.currentID, eligible.contains(where: { $0.id == current }), state.priority.isEmpty { return current }
         if direction == .next, let priority = state.priority.first(where: { id in eligible.contains { $0.id == id } }) { return priority }
         guard let index = eligible.firstIndex(where: { $0.id == state.currentID }) else {
             guard let currentIndex = state.entries.firstIndex(where: { $0.id == state.currentID }) else { return eligible.first?.id }
             for offset in 1...state.entries.count {
                 let candidateIndex = (currentIndex + (direction == .next ? offset : state.entries.count - offset)) % state.entries.count
                 let candidate = state.entries[candidateIndex]
-                if !state.failed.contains(candidate.id) { return candidate.id }
+                if eligible.contains(where: { $0.id == candidate.id }) { return candidate.id }
             }
             return nil
         }
         if mode == .shuffle, direction == .next { return random(eligible.filter { $0.id != state.currentID }) ?? eligible[index].id }
-        if mode == .shuffle, direction == .previous { return state.history.reversed().first { id in id != state.currentID && eligible.contains(where: { $0.id == id }) } }
+        if mode == .shuffle, direction == .previous {
+            return state.history.reversed().first { id in id != state.currentID && eligible.contains(where: { $0.id == id }) }
+                ?? eligible[(index + eligible.count - 1) % eligible.count].id
+        }
         return eligible[(index + (direction == .next ? 1 : eligible.count - 1)) % eligible.count].id
     }
 
@@ -500,7 +565,6 @@ public final class MusicQueueController: ObservableObject {
         guard let current, !isFMActive, similarMode?.active != true else { return false }
         return tracksByID[current.songID]?.sources.contains { $0.platform == "wy" && !$0.nativeID.isEmpty } == true
     }
-    public func startHeartbeat() async throws { try await startSimilarMode(.heartbeat) }
     public func startSongRecommendations(occurrenceID: String, expectedRevision: Int) async throws {
         try await startSimilarMode(.recommendations(occurrenceID: occurrenceID, expectedRevision: expectedRevision))
     }

@@ -14,6 +14,7 @@ public final class MusicSourceSessionController: ObservableObject {
         case candidate(String)
     }
     @Published public private(set) var activeAudioDelivery: MusicAudioDelivery?
+    @Published public private(set) var activeSourceTitle: String?
     @Published public private(set) var sources: [MusicResolvedSource] = []
     @Published public private(set) var isResolving = false
     @Published public private(set) var hasMore = true
@@ -37,6 +38,9 @@ public final class MusicSourceSessionController: ObservableObject {
     private var pendingFailure: MusicPlaybackFact?
     private var recoveryWantsPlayback: Bool?
     private var authorizationObservation: Task<Void, Never>?
+    private var titleObservation: Set<AnyCancellable> = []
+    private var titleSelection: MusicPlaybackSelection?
+    private var titleTask: Task<Void, Never>?
     private var closed = false
 
     public init(services: MusicNativeApplication, queue: MusicQueueController, transport: MusicPlaybackCoordinator) {
@@ -51,6 +55,26 @@ public final class MusicSourceSessionController: ObservableObject {
     func bind(playback: MusicPlaybackController, accounts: MusicAccountAccessStore) {
         self.playback = playback
         self.accounts = accounts
+        titleObservation = [
+            playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncActiveSourceTitle() },
+            playback.$activeAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncActiveSourceTitle() },
+            playback.$phase.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncActiveSourceTitle() }
+        ]
+    }
+
+    func syncActiveSourceTitle() {
+        let selection = activeSelection
+        guard selection != titleSelection else { return }
+        titleSelection = selection
+        titleTask?.cancel()
+        titleTask = nil
+        guard let selection else { activeSourceTitle = nil; return }
+        let resolver = self.resolver
+        titleTask = Task { [weak self] in
+            let title = await resolver.displayTitle(for: selection)
+            guard !Task.isCancelled, let self, self.titleSelection == selection else { return }
+            self.activeSourceTitle = title
+        }
     }
 
     private func currentSession() async throws -> MusicSourceSession {
@@ -151,7 +175,9 @@ public final class MusicSourceSessionController: ObservableObject {
                 candidate = selected
                 do {
                     let resource = try selected.resource()
-                    let donor = oldNative.flatMap { transport.isCurrent($0) ? $0 : nil }
+                    let donor = (playback.phase != .ended && playback.terminalAttemptID == nil)
+                        ? oldNative.flatMap { transport.isCurrent($0) ? $0 : nil } : nil
+                    if let oldNative, donor == nil { transport.stop(attempt: oldNative) }
                     let mediaTask = Task {
                         if let donor { return try await self.transport.prepareReplacement(resource: resource, replacing: donor) }
                         return try await self.transport.preparePlayback(resource: resource, owner: "music",
@@ -209,7 +235,10 @@ public final class MusicSourceSessionController: ObservableObject {
             if !permission.isActive { throw MusicServiceError.cancelled }
             if selection === permission {
                 lastError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
-                if oldNative == nil || pendingFailure != nil { playback.sourceFailed(error) }
+                if oldNative == nil || pendingFailure != nil {
+                    if case .automatic = requested { playback.sourceFailed(error, automatic: true) }
+                    else { playback.sourceFailed(error, automatic: false) }
+                }
             }
             throw error
         }
@@ -304,7 +333,7 @@ public final class MusicSourceSessionController: ObservableObject {
                 try await self.select(desired, recovering: true, position: fact.position, autoplay: playing)
             } catch {
                 guard !Task.isCancelled, self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { return }
-                playback.sourceFailed(error)
+                playback.sourceFailed(error, automatic: desired == .automatic)
                 playback.finishFailedFact(fact)
             }
         }
@@ -369,11 +398,20 @@ public final class MusicSourceSessionController: ObservableObject {
         isResolving = recovery != nil
     }
 
+    func clearActiveSourceTitle() {
+        titleSelection = nil
+        titleTask?.cancel()
+        titleTask = nil
+        activeSourceTitle = nil
+    }
+
     func waitForRecovery() async { await recovery?.value }
 
     func close() async {
         closed = true
         cancelSelection()
+        clearActiveSourceTitle()
+        titleObservation.removeAll()
         authorizationObservation?.cancel()
         updates?.cancel()
         await session?.close()

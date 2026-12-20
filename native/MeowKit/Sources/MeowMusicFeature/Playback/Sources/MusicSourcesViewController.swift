@@ -9,8 +9,6 @@ import UIKit
 
 @MainActor
 final class MusicSourcesViewController: FloatingCardDialogController, UITableViewDelegate, UIScrollViewDelegate {
-    override var cardMaxWidth: CGFloat { 510 }
-    override var cardCornerRadius: CGFloat { 22 }
     override var showsCloseButton: Bool { true }
     override var dismissesOnBackdropTap: Bool { true }
     override var showsHeaderDivider: Bool { false }
@@ -38,8 +36,8 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private let currentQuality = UILabel()
     private let currentSource = UILabel()
     private let footer = UIView()
-    private let spinner = UIActivityIndicatorView(style: .medium)
     private let more = UIButton(type: .system)
+    private let moreSpinner = UIActivityIndicatorView(style: .medium)
     private let footerLabel = UILabel()
     private var session: MusicSourceSession?
     private var snapshot: MusicResolvedSourcesSnapshot?
@@ -84,7 +82,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         currentTitle.font = .systemFont(ofSize: 12, weight: .regular)
         currentBadge.textAlignment = .center
         currentBadge.font = .systemFont(ofSize: 11, weight: .regular)
-        currentBadge.layer.cornerRadius = 15
+        currentBadge.layer.cornerRadius = 13
         currentBadge.clipsToBounds = true
         currentBadge.translatesAutoresizingMaskIntoConstraints = false
         currentQuality.font = .systemFont(ofSize: 15, weight: .regular)
@@ -98,14 +96,14 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         summaryStack.translatesAutoresizingMaskIntoConstraints = false
         currentCard.addSubview(summaryStack)
         NSLayoutConstraint.activate([
-            currentBadge.widthAnchor.constraint(equalToConstant: 30), currentBadge.heightAnchor.constraint(equalToConstant: 30),
+            currentBadge.widthAnchor.constraint(equalToConstant: 26), currentBadge.heightAnchor.constraint(equalToConstant: 26),
             summaryStack.leadingAnchor.constraint(equalTo: currentCard.leadingAnchor, constant: 12),
             summaryStack.trailingAnchor.constraint(equalTo: currentCard.trailingAnchor, constant: -12),
             summaryStack.topAnchor.constraint(equalTo: currentCard.topAnchor, constant: 12),
             summaryStack.bottomAnchor.constraint(equalTo: currentCard.bottomAnchor, constant: -12)
         ])
         table.backgroundColor = .clear; table.separatorStyle = .none; table.delegate = self
-        table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 72
+        table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 58
         table.register(MusicSourceRowCell.self, forCellReuseIdentifier: MusicSourceRowCell.reuseIdentifier)
         table.translatesAutoresizingMaskIntoConstraints = false
         contentStack.addArrangedSubview(table)
@@ -127,25 +125,33 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         }
         refresh.addTarget(self, action: #selector(refreshSources), for: .valueChanged)
         table.refreshControl = refresh
-        footer.addSubview(spinner); footer.addSubview(more); footer.addSubview(footerLabel)
         more.setTitle("加载更多", for: .normal)
         more.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
-        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        more.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
+        more.layer.cornerRadius = 17
+        more.clipsToBounds = true
         more.addAction(UIAction { [weak self] _ in self?.loadMore() }, for: .touchUpInside)
+        moreSpinner.hidesWhenStopped = true
+        moreSpinner.isUserInteractionEnabled = false
+        more.addSubview(moreSpinner)
+        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
         footerLabel.textAlignment = .center
         footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
         table.tableFooterView = footer
-        spinner.translatesAutoresizingMaskIntoConstraints = false; more.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(more); footer.addSubview(footerLabel)
+        moreSpinner.translatesAutoresizingMaskIntoConstraints = false; more.translatesAutoresizingMaskIntoConstraints = false
         footerLabel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(equalTo: footer.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            moreSpinner.centerXAnchor.constraint(equalTo: more.centerXAnchor), moreSpinner.centerYAnchor.constraint(equalTo: more.centerYAnchor),
             more.centerXAnchor.constraint(equalTo: footer.centerXAnchor), more.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            more.heightAnchor.constraint(equalToConstant: 34),
             footerLabel.centerXAnchor.constraint(equalTo: footer.centerXAnchor), footerLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
         queue.$queueState.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileAccess() }.store(in: &observations)
         accounts.$snapshots.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileAccess() }.store(in: &observations)
         sourceSession.activeAttemptPublisher.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
         sourceSession.$activeAudioDelivery.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        sourceSession.$activeSourceTitle.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
         render()
     }
 
@@ -233,12 +239,12 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         }
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
+        guard readError == nil, !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
               scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 120 else { return }
         loadMore()
     }
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
+        guard readError == nil, !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
               indexPath.row >= max(0, tableView.numberOfRows(inSection: 0) - 3) else { return }
         loadMore()
     }
@@ -291,42 +297,62 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         currentBadge.textColor = UIColor(theme.accent)
         currentQuality.textColor = UIColor(theme.ink); currentSource.textColor = UIColor(theme.muted)
         refresh.tintColor = UIColor(theme.accent)
-        spinner.color = UIColor(theme.muted)
-        more.setTitleColor(UIColor(theme.muted), for: .normal)
+        moreSpinner.color = UIColor(theme.muted)
+        more.backgroundColor = UIColor(theme.chip)
+        more.layer.borderColor = UIColor(theme.border).cgColor
+        more.layer.borderWidth = 1
+        let moreTitleColor = isLoadingMore ? UIColor.clear : UIColor(theme.muted)
+        more.setTitleColor(moreTitleColor, for: .normal)
+        more.setTitleColor(moreTitleColor, for: .disabled)
         footerLabel.textColor = UIColor(theme.muted)
         for cell in table.visibleCells { (cell as? MusicSourceRowCell)?.applyTheme(theme) }
     }
 
+    private var isLoadingMore: Bool { loading || snapshot?.isLoading == true }
+    /// The active playback identity may come from the transparent file cache with a
+    /// zero generation; the row match therefore keys on the stable source identity.
+    private static func matches(_ source: MusicResolvedSource, _ selection: MusicPlaybackSelection) -> Bool {
+        guard source.selection.installationId == selection.installationId,
+              source.selection.siteId == selection.siteId,
+              source.selection.sourceKey == selection.sourceKey else { return false }
+        if source.selection.quality == selection.quality { return true }
+        let measured = source.delivery?.quality ?? ""
+        return !measured.isEmpty && measured == selection.quality
+    }
     private func render() {
         guard dataSource != nil else { return }
         let activeDelivery = sourceSession.activeAudioDelivery
         let current = sourceSession.activeSelection
-        let activeSource = (snapshot?.sources ?? []).first { $0.selection == current }
-        let showCurrent = inspectingCurrent && queue.current?.songID == tracks.first(where: { $0.songID == queue.current?.songID })?.songID && activeDelivery != nil && activeSource != nil
+        let activeSource = current.flatMap { selection in
+            (snapshot?.sources ?? []).first { Self.matches($0, selection) }
+        }
+        let showCurrent = inspectingCurrent && queue.current?.songID == tracks.first(where: { $0.songID == queue.current?.songID })?.songID && activeDelivery != nil
         currentCardContainer.isHidden = !showCurrent
-        if let delivery = activeDelivery, let source = activeSource {
+        if let delivery = activeDelivery {
             currentBadge.text = MusicQualityLabel.badge(delivery.quality)
             currentQuality.text = MusicQualityLabel.name(delivery.quality)
-            currentSource.text = source.title
+            currentSource.text = activeSource?.title ?? sourceSession.activeSourceTitle ?? ""
+        }
+        let selectedID: String? = current.flatMap { selection in
+            (snapshot?.sources ?? []).first { Self.matches($0, selection) }?.id
         }
         let rows = (snapshot?.sources ?? []).map { source -> Row in
-            let selected = source.selection == current
-            let projected = selected && activeDelivery != nil
+            let selected = activeDelivery != nil && source.id == selectedID
+            let projected = selected
                 ? MusicResolvedSource(id: source.id, selection: source.selection, title: source.title, delivery: activeDelivery)
                 : source
-            return Row(source: projected, isCurrent: selected && activeDelivery != nil)
+            return Row(source: projected, isCurrent: selected)
         }
         let update = rowProjection.update(section: 0, items: rows, id: { $0.source.id },
             isChanged: { $0.source.title != $1.source.title || $0.source.selection != $1.source.selection || $0.source.delivery != $1.source.delivery || $0.isCurrent != $1.isCurrent })
         dataSource.applyIfNeeded(update, animatingDifferences: false)
-        let isLoading = loading || snapshot?.isLoading == true
+        let isLoading = isLoadingMore
         let hasMore = snapshot?.hasMore ?? true
-        spinner.isHidden = !isLoading
-        if isLoading { spinner.startAnimating() } else { spinner.stopAnimating() }
-        more.isHidden = isLoading || !hasMore
+        if isLoading { moreSpinner.startAnimating() } else { moreSpinner.stopAnimating() }
+        more.isHidden = !hasMore
+        more.isEnabled = admitted && !changing && !isLoading
         footerLabel.isHidden = isLoading || hasMore
         footerLabel.text = rows.isEmpty ? "暂无已确认可切换音源" : "暂无更多"
-        more.isEnabled = admitted && !changing
         table.backgroundColor = .clear
         setErrorMessage(admitted ? actionError ?? readError : nil)
         applyTheme()
@@ -342,29 +368,29 @@ private final class MusicSourceRowCell: UITableViewCell {
     private let title = UILabel()
     private let detail = UILabel()
     private let indicator = UIView()
-    private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)))
+    private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .regular)))
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear; contentView.backgroundColor = .clear; selectionStyle = .none
         card.layer.cornerRadius = 12; card.clipsToBounds = true; card.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(card)
         accent.translatesAutoresizingMaskIntoConstraints = false
-        badge.layer.cornerRadius = 17; badge.clipsToBounds = true; badge.textAlignment = .center
+        badge.layer.cornerRadius = 13; badge.clipsToBounds = true; badge.textAlignment = .center
         let stack = UIStackView(arrangedSubviews: [title, detail]); stack.axis = .vertical; stack.spacing = 3
-        title.font = .systemFont(ofSize: 16, weight: .regular); detail.font = .systemFont(ofSize: 12, weight: .regular)
-        badge.font = .systemFont(ofSize: 12, weight: .regular)
+        title.font = .systemFont(ofSize: 15, weight: .regular); detail.font = .systemFont(ofSize: 12, weight: .regular)
+        badge.font = .systemFont(ofSize: 11, weight: .regular)
         badge.translatesAutoresizingMaskIntoConstraints = false; stack.translatesAutoresizingMaskIntoConstraints = false
-        indicator.layer.cornerRadius = 11; indicator.layer.borderWidth = 1; indicator.translatesAutoresizingMaskIntoConstraints = false
+        indicator.layer.cornerRadius = 9; indicator.layer.borderWidth = 1; indicator.translatesAutoresizingMaskIntoConstraints = false
         check.translatesAutoresizingMaskIntoConstraints = false; check.contentMode = .scaleAspectFit; indicator.addSubview(check)
         card.addSubview(accent); card.addSubview(badge); card.addSubview(stack); card.addSubview(indicator)
         NSLayoutConstraint.activate([
             card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16), card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4), card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
             accent.leadingAnchor.constraint(equalTo: card.leadingAnchor), accent.topAnchor.constraint(equalTo: card.topAnchor), accent.bottomAnchor.constraint(equalTo: card.bottomAnchor), accent.widthAnchor.constraint(equalToConstant: 3),
-            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12), badge.centerYAnchor.constraint(equalTo: card.centerYAnchor), badge.widthAnchor.constraint(equalToConstant: 34), badge.heightAnchor.constraint(equalToConstant: 34),
+            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12), badge.centerYAnchor.constraint(equalTo: card.centerYAnchor), badge.widthAnchor.constraint(equalToConstant: 26), badge.heightAnchor.constraint(equalToConstant: 26),
             stack.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12), stack.centerYAnchor.constraint(equalTo: card.centerYAnchor), stack.trailingAnchor.constraint(lessThanOrEqualTo: indicator.leadingAnchor, constant: -8),
-            indicator.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12), indicator.centerYAnchor.constraint(equalTo: card.centerYAnchor), indicator.widthAnchor.constraint(equalToConstant: 22), indicator.heightAnchor.constraint(equalToConstant: 22),
+            indicator.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12), indicator.centerYAnchor.constraint(equalTo: card.centerYAnchor), indicator.widthAnchor.constraint(equalToConstant: 18), indicator.heightAnchor.constraint(equalToConstant: 18),
             check.centerXAnchor.constraint(equalTo: indicator.centerXAnchor), check.centerYAnchor.constraint(equalTo: indicator.centerYAnchor)
         ])
     }
@@ -377,8 +403,6 @@ private final class MusicSourceRowCell: UITableViewCell {
         applyTheme(PageTheme(), current: false)
     }
     func configure(source: MusicResolvedSource, isCurrent: Bool, theme: PageTheme) {
-        let platform = MusicPlatformID(rawValue: source.selection.siteId)?.title ?? source.selection.siteId
-        let quality = source.delivery.map { MusicQualityLabel.name($0.quality) } ?? "请求\(MusicQualityLabel.name(source.selection.quality)) · 实际音质未确认"
         title.text = MusicQualityLabel.name(source.delivery?.quality ?? source.selection.quality)
         detail.text = source.title
         badge.text = MusicQualityLabel.badge(source.delivery?.quality ?? source.selection.quality)

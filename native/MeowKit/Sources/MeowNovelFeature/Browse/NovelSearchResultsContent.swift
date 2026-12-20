@@ -13,8 +13,10 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     private let table = UITableView(frame: .zero, style: .plain)
     private var dataSource: UITableViewDiffableDataSource<Int, String>!
     private let sources = UIButton(type: .system)
-    private let loadingLabel = UILabel()
     private let emptyLabel = UILabel()
+    private let emptyIndicator = UIActivityIndicatorView(style: .medium)
+    private let footerIndicator = UIActivityIndicatorView(style: .medium)
+    private let footer = UIView(frame: .zero)
     private var subscription: AnyCancellable?
     private var active = false
     private var renderedStates: [NovelSearchSourceState]?
@@ -44,7 +46,14 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
         dataSource.defaultRowAnimation = .none
         sources.setTitle("书源", for: .normal)
         emptyLabel.textAlignment = .center
-        loadingLabel.text = "加载中"; loadingLabel.textAlignment = .center
+        emptyIndicator.hidesWhenStopped = true
+        footerIndicator.hidesWhenStopped = true
+        footer.addSubview(footerIndicator)
+        footerIndicator.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            footerIndicator.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
+            footerIndicator.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+        ])
         view.addSubview(table); table.pinEdges(to: view)
         view.addSubview(sources); sources.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([sources.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16), sources.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)])
@@ -92,13 +101,13 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     public func applyTheme(_ theme: PageTheme) {
         guard isViewLoaded else { return }
         emptyLabel.textColor = UIColor(theme.muted)
-        loadingLabel.textColor = UIColor(theme.muted)
+        emptyIndicator.color = UIColor(theme.muted)
+        footerIndicator.color = UIColor(theme.muted)
         sources.tintColor = UIColor(theme.ink)
         for cell in table.visibleCells { (cell as? NovelBookCell)?.applyTheme(theme) }
     }
     private func render() {
         applyRowsSnapshot(rows)
-        loadingLabel.isHidden = !session.loading
         sources.isEnabled = !session.states.isEmpty
         if renderedStates != session.states {
             renderedStates = session.states
@@ -110,17 +119,38 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             }))
         }
         if rows.isEmpty, session.loading {
-            loadingLabel.text = "加载中"
-            table.backgroundView = loadingLabel
+            emptyIndicator.startAnimating()
+            table.backgroundView = emptyIndicator
         } else if rows.isEmpty {
+            emptyIndicator.stopAnimating()
             emptyLabel.text = session.states.isEmpty ? "没有可搜索书源" :
                 session.allSourcesFailed ? "搜索失败" :
                 session.allSourcesCancelled ? "搜索已取消" : "未找到书籍"
             table.backgroundView = emptyLabel
         } else {
+            emptyIndicator.stopAnimating()
             table.backgroundView = nil
         }
+        updateFooter()
         if let error = session.error, presentError(error) { session.error = nil }
+    }
+    private func updateFooter() {
+        let loadingMore = !rows.isEmpty && session.loading
+        if loadingMore {
+            footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
+            footerIndicator.startAnimating()
+            if table.tableFooterView !== footer { table.tableFooterView = footer }
+        } else {
+            footerIndicator.stopAnimating()
+            if table.tableFooterView != nil { table.tableFooterView = nil }
+        }
+    }
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if table.tableFooterView === footer, footer.frame.width != table.bounds.width {
+            footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
+            table.tableFooterView = footer
+        }
     }
     private func presentError(_ error: String) -> Bool {
         var ancestor = parent

@@ -30,18 +30,23 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
                 .contains { $0.localizedCaseInsensitiveContains(normalizedQuery) }
         }
         let detectable = Set((snapshot?.cats ?? []).filter(\.canDetect).map(\.installationId))
-        let rows = videos.map { video in
+        let rows: [ManagementListView.Row] = videos.map { video -> ManagementListView.Row in
             let identifier = rowID(video.key)
             let checking = detectingKeys.contains(video.key)
             let canDetect = detectable.contains(video.key.installationId)
-            let status = checking ? "检测中" : (video.detection.map { filmSourceState($0.result) } ?? "未检测")
+            let result = video.detection?.result
+            let badge: (status: SettingsStatusBadge.Status, text: String)
+            if checking { badge = (.info, "检测中") }
+            else if let result { badge = filmSourceStatusBadge(result) }
+            else { badge = (.neutral, "未检测") }
             let open = { [weak self] in
                 guard let self, isPageActive, isPageVisible else { return }
                 navigationController?.pushViewController(FilmVideoDetailController(service: service, key: video.key,
                     themeProvider: themeProvider), animated: true)
             }
             return ManagementListView.Row(id: identifier, title: video.name,
-                detail: status, enabled: video.options.enabled, failed: video.detection?.result == "failed",
+                detail: video.detection.map { filmSourceDate($0.checkedAt) } ?? "",
+                enabled: video.options.enabled, failed: badge.status == .danger,
                 controlsEnabled: !busy,
                 edit: open, open: open, toggle: { [weak self] enabled in
                     guard let self, !busy else { return }
@@ -53,7 +58,7 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
                         guard let self else { return }
                         if detecting { cancelDetection(); render() } else { detect([video.key]) }
                     },
-                ]))
+                ]), statusBadge: badge)
         }
         manager.setRows(rows, total: allVideos.count,
                         validIDs: Set(allVideos.map { rowID($0.key) }),
@@ -162,11 +167,13 @@ final class FilmVideoDetailController: FilmSourcePageController {
                 SettingsListRow(
                     id: "film.video.option.\(id)",
                     title: title,
-                    accessory: .toggle(isOn: video.options[keyPath: path], enabled: !busy) { [weak self] value in
-                        guard let self else { return }
-                        var changed = video.options; changed[keyPath: path] = value
-                        saveOptions(changed)
-                    },
+                    accessory: busy && busyRowID == "film.video.option.\(id)"
+                        ? .loading(accessibilityLabel: "处理中")
+                        : .toggle(isOn: video.options[keyPath: path], enabled: !busy, onChange: { [weak self] value in
+                            guard let self else { return }
+                            var changed = video.options; changed[keyPath: path] = value
+                            saveOptions(changed, busyRowID: "film.video.option.\(id)")
+                        }),
                     enabled: !busy
                 )
             }),
@@ -176,6 +183,7 @@ final class FilmVideoDetailController: FilmSourcePageController {
             ]),
             SettingsListSection(id: "actions", title: "操作", rows: [
                 SettingsListRow(id: "film.video.detect", title: detecting ? "取消检测" : "检测",
+                                accessory: detecting ? .loading(accessibilityLabel: "检测中") : .none,
                                 enabled: !busy && (canDetect || detecting),
                                 action: { [weak self] in self?.detect() }),
             ]),
@@ -187,14 +195,12 @@ final class FilmVideoDetailController: FilmSourcePageController {
                 SettingsListRow(id: "film.video.step.\(index)", title: "\(step.operation) · \(filmSourceState(step.state))", detail: step.error)
             }))
         }
-        if busy {
-            sections.append(SettingsListSection(id: "busy", rows: sourceStateRows(empty: false)))
-        }
         applySections(sections)
     }
 
-    func saveOptions(_ options: FilmVideoOptions, order: Int? = nil) {
-        perform({ [service, key] in try await service.saveVideoOptions(key, options: options, order: order) })
+    func saveOptions(_ options: FilmVideoOptions, order: Int? = nil, busyRowID: String? = nil) {
+        perform({ [service, key] in try await service.saveVideoOptions(key, options: options, order: order) },
+                busyRowID: busyRowID)
     }
 
     private func editOrder(_ video: FilmVideoSource) {

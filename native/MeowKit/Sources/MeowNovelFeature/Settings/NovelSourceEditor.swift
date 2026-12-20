@@ -157,9 +157,10 @@ final class NovelSourceEditor: SettingsFormViewController {
     private func save() {
         guard !hasActivePageTask(key: "save") else { return }; view.endEditing(true)
         do {
-            let definition = try draft.definition(); saveButton.isEnabled = false
+            let definition = try draft.definition(); saveButton.isEnabled = false; saveButton.isBusy = true
             runPageTask(key: "save", onFinally: { [weak self] in
                 self?.saveButton.isEnabled = true
+                self?.saveButton.isBusy = false
             }) { [weak self] in
                 guard let self else { return }
                 if let source { self.source = try await feature.sourcesConfig.save(source, definition: definition) }

@@ -17,6 +17,14 @@ public protocol PrimaryPageHeaderConfiguring: AnyObject {
 /// hidden and empty, so appearance and transitions are not constrained by it.
 @MainActor
 public final class PageHeaderButton: UIButton {
+    private let busySpinner = UIActivityIndicatorView(style: .medium)
+    public var isBusy: Bool = false {
+        didSet {
+            guard oldValue != isBusy else { return }
+            updateBusyAppearance()
+        }
+    }
+
     public override var intrinsicContentSize: CGSize { CGSize(width: 44, height: 44) }
     public override var isHighlighted: Bool {
         get { false }
@@ -53,6 +61,32 @@ public final class PageHeaderButton: UIButton {
         adjustsImageWhenHighlighted = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        busySpinner.hidesWhenStopped = true
+        busySpinner.isUserInteractionEnabled = false
+        busySpinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(busySpinner)
+        NSLayoutConstraint.activate([
+            busySpinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            busySpinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    public override func tintColorDidChange() {
+        super.tintColorDidChange()
+        if isBusy { busySpinner.color = tintColor }
+    }
+
+    private func updateBusyAppearance() {
+        if isBusy {
+            busySpinner.color = tintColor
+            busySpinner.startAnimating()
+            imageView?.alpha = 0
+            isUserInteractionEnabled = false
+        } else {
+            busySpinner.stopAnimating()
+            imageView?.alpha = 1
+            isUserInteractionEnabled = true
+        }
     }
 
     @available(*, unavailable)
@@ -61,6 +95,14 @@ public final class PageHeaderButton: UIButton {
 
 @MainActor
 public final class PageHeaderTextButton: UIButton, PageThemeable {
+    private let busySpinner = UIActivityIndicatorView(style: .medium)
+    public var isBusy: Bool = false {
+        didSet {
+            guard oldValue != isBusy else { return }
+            updateBusyAppearance()
+        }
+    }
+
     public override var intrinsicContentSize: CGSize {
         CGSize(width: max(44, super.intrinsicContentSize.width), height: 44)
     }
@@ -79,20 +121,43 @@ public final class PageHeaderTextButton: UIButton, PageThemeable {
         addAction(UIAction { _ in action() }, for: .touchUpInside)
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        busySpinner.hidesWhenStopped = true
+        busySpinner.isUserInteractionEnabled = false
+        busySpinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(busySpinner)
+        NSLayoutConstraint.activate([
+            busySpinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            busySpinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func applyTheme(_ theme: PageTheme) {
+        tintColor = UIColor(theme.ink)
         if var updated = configuration {
             updated.baseForegroundColor = UIColor(theme.ink)
             configuration = updated
-            return
+        } else {
+            setTitleColor(UIColor(theme.ink), for: .normal)
+            setTitleColor(UIColor(theme.muted), for: .disabled)
+            setTitleColor(UIColor(theme.ink), for: .highlighted)
         }
-        setTitleColor(UIColor(theme.ink), for: .normal)
-        setTitleColor(UIColor(theme.muted), for: .disabled)
-        setTitleColor(UIColor(theme.ink), for: .highlighted)
+        if isBusy { busySpinner.color = tintColor }
+    }
+
+    private func updateBusyAppearance() {
+        if isBusy {
+            busySpinner.color = tintColor
+            busySpinner.startAnimating()
+            titleLabel?.alpha = 0
+            isUserInteractionEnabled = false
+        } else {
+            busySpinner.stopAnimating()
+            titleLabel?.alpha = 1
+            isUserInteractionEnabled = true
+        }
     }
 }
 

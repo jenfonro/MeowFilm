@@ -361,6 +361,13 @@ final class MusicRecordDiscView: UIView {
     private var rotationStartTime: CFTimeInterval?
     private var rotationStartAngle: CGFloat = 0
     private static let rotationDuration: CFTimeInterval = 32
+    private static let twinkleKeyTimes: [NSNumber] = [0, 0.32, 0.46, 0.60, 1.0]
+
+    /// Staggered quiet baseline for a paused disc, so the 24 glints never sit at
+    /// equal brightness at once.
+    private static func baselineOpacity(_ index: Int) -> Double {
+        0.04 + Double((index * 7) % 12) * (0.34 / 11)
+    }
 
     override var isHidden: Bool {
         didSet { updateRotation() }
@@ -377,25 +384,27 @@ final class MusicRecordDiscView: UIView {
         shadowMask.fillRule = .evenOdd
         addSubview(coverHost)
         layer.addSublayer(sheen)
-        layer.addSublayer(glintsLayer)
+        // Glints ride on the rotor so they turn with the record; sheen and the
+        // outer shadow stay fixed on the stationary disc surface.
+        coverHost.layer.addSublayer(glintsLayer)
         glintsLayer.mask = glintsMask
-        stars = (0..<24).map { _ in
+        stars = (0..<24).map { index in
             let star = CALayer()
-            star.opacity = 0.72
+            star.opacity = Float(Self.baselineOpacity(index))
             let halo = CAGradientLayer()
             halo.type = .radial
             halo.startPoint = CGPoint(x: 0.5, y: 0.5)
             halo.endPoint = CGPoint(x: 1, y: 1)
-            halo.colors = [UIColor.white.withAlphaComponent(0.72).cgColor,
-                           UIColor.white.withAlphaComponent(0.23).cgColor,
+            halo.colors = [UIColor.white.withAlphaComponent(0.38).cgColor,
+                           UIColor.white.withAlphaComponent(0.10).cgColor,
                            UIColor.white.withAlphaComponent(0).cgColor]
-            halo.locations = [0, 0.3, 1]
+            halo.locations = [0, 0.45, 1]
             star.addSublayer(halo)
             let shape = CAShapeLayer()
             shape.fillColor = UIColor(PageColor(rgb: 0xffffef)).cgColor
             shape.shadowColor = UIColor(PageColor(rgb: 0xffffdf)).cgColor
-            shape.shadowOpacity = 0.55
-            shape.shadowRadius = 4
+            shape.shadowOpacity = 0.28
+            shape.shadowRadius = 2
             shape.shadowOffset = .zero
             star.addSublayer(shape)
             glintsLayer.addSublayer(star)
@@ -462,6 +471,15 @@ final class MusicRecordDiscView: UIView {
             outerShadow.shadowOpacity = 1
             outerShadow.shadowRadius = shadowRadius
             outerShadow.shadowOffset = CGSize(width: 0, height: 8)
+            let core = PageColor(rgb: theme.dark ? 0xefe9ff : 0xfffff2)
+            let tint = UIColor(core.mixed(with: material.reflect, ratio: theme.dark ? 0.38 : 0.28))
+            for glint in stars {
+                glint.shape.fillColor = tint.cgColor
+                glint.shape.shadowColor = tint.cgColor
+                glint.halo.colors = [tint.withAlphaComponent(0.38).cgColor,
+                                     tint.withAlphaComponent(0.10).cgColor,
+                                     tint.withAlphaComponent(0).cgColor]
+            }
             CATransaction.commit()
             if shadowChanged { setNeedsLayout() }
         }
@@ -508,22 +526,27 @@ final class MusicRecordDiscView: UIView {
     private func setTwinkling(_ enabled: Bool) {
         guard twinkling != enabled else { return }
         twinkling = enabled
+        let keyTimes = Self.twinkleKeyTimes
+        let peak: Double = theme.dark ? 0.72 : 0.86
+        let opacityValues = [0.04, 0.04, peak, 0.04, 0.04].map { NSNumber(value: $0) }
+        let scaleValues = [0.55, 0.55, 1.0, 0.55, 0.55].map { NSNumber(value: $0) }
         for (index, glint) in stars.enumerated() {
             let star = glint.layer
             star.removeAnimation(forKey: "record.star")
             guard enabled else { continue }
             let scale = CAKeyframeAnimation(keyPath: "transform.scale")
-            scale.values = [0.65, 1.45, 0.65]
-            scale.keyTimes = [0, 0.5, 1]
+            scale.values = scaleValues
+            scale.keyTimes = keyTimes
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.32, 0.96, 0.32]
-            opacity.keyTimes = [0, 0.5, 1]
+            opacity.values = opacityValues
+            opacity.keyTimes = keyTimes
             let pulse = CAAnimationGroup()
             pulse.animations = [scale, opacity]
-            pulse.duration = 3.4 + Double(index % 7) * 0.43
-            scale.duration = pulse.duration
-            opacity.duration = pulse.duration
-            pulse.timeOffset = Double(index) * 0.43
+            let duration = 6.5 + Double((index * 5) % 11) * 0.45
+            pulse.duration = duration
+            scale.duration = duration
+            opacity.duration = duration
+            pulse.timeOffset = Double(index) * 1.6180339887 * 1.73
             pulse.repeatCount = .infinity
             pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             star.add(pulse, forKey: "record.star")
@@ -532,36 +555,40 @@ final class MusicRecordDiscView: UIView {
 
     private func updateRotation() {
         let animate = rotating && window != nil && !isHidden && !suspended && !UIAccessibility.isReduceMotionEnabled
-        setTwinkling(animate)
         guard animate else {
+            setTwinkling(false)
             freezeRotation()
             return
         }
         let layer = coverHost.layer
-        if rotationStartTime != nil {
-            guard layer.animation(forKey: "record.rotation") == nil else { return }
+        if rotationStartTime != nil, layer.animation(forKey: "record.rotation") == nil {
             // If UIKit discarded the animation, its clock still identifies the phase.
             freezeRotation()
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let offset = layer.timeOffset
-        layer.speed = 1
-        layer.timeOffset = 0
-        layer.beginTime = 0
-        layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - offset
-        let time = layer.convertTime(CACurrentMediaTime(), from: nil)
-        rotationStartTime = time
-        rotationStartAngle = atan2(layer.transform.m12, layer.transform.m11)
-        let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-        rotation.fromValue = rotationStartAngle
-        rotation.toValue = rotationStartAngle + .pi * 2
-        rotation.duration = Self.rotationDuration
-        rotation.beginTime = time
-        rotation.repeatCount = .infinity
-        rotation.timingFunction = CAMediaTimingFunction(name: .linear)
-        layer.add(rotation, forKey: "record.rotation")
-        CATransaction.commit()
+        if rotationStartTime == nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let offset = layer.timeOffset
+            layer.speed = 1
+            layer.timeOffset = 0
+            layer.beginTime = 0
+            layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - offset
+            let time = layer.convertTime(CACurrentMediaTime(), from: nil)
+            rotationStartTime = time
+            rotationStartAngle = atan2(layer.transform.m12, layer.transform.m11)
+            let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+            rotation.fromValue = rotationStartAngle
+            rotation.toValue = rotationStartAngle + .pi * 2
+            rotation.duration = Self.rotationDuration
+            rotation.beginTime = time
+            rotation.repeatCount = .infinity
+            rotation.timingFunction = CAMediaTimingFunction(name: .linear)
+            layer.add(rotation, forKey: "record.rotation")
+            CATransaction.commit()
+        }
+        // Twinkle only after the rotor clock runs, so child animations never
+        // attach to the paused `speed = 0` clock.
+        setTwinkling(true)
     }
 
     private func freezeRotation() {
@@ -601,16 +628,16 @@ final class MusicRecordDiscView: UIView {
         coverHost.bounds = CGRect(origin: .zero, size: bounds.size)
         coverHost.center = CGPoint(x: bounds.midX, y: bounds.midY)
         sheen.frame = bounds
-        glintsLayer.frame = bounds
-        glintsMask.frame = bounds
+        glintsLayer.frame = coverHost.bounds
+        glintsMask.frame = coverHost.bounds
         for (index, glint) in stars.enumerated() {
             let star = glint.layer
             let angle = CGFloat(index) * 2.399963 + 0.45
             let radius = bounds.width * (0.312 + CGFloat((index * 47) % 160) / 1000)
-            let size = bounds.width * (0.017 + CGFloat(index % 5) * 0.0045)
+            let size = bounds.width * (0.009 + CGFloat(index % 4) * 0.0022)
             star.bounds = CGRect(x: 0, y: 0, width: size, height: size)
             star.position = CGPoint(x: bounds.midX + cos(angle) * radius, y: bounds.midY + sin(angle) * radius)
-            glint.halo.frame = star.bounds.insetBy(dx: -size * 0.6, dy: -size * 0.6)
+            glint.halo.frame = star.bounds.insetBy(dx: -size * 0.2, dy: -size * 0.2)
             let shape = glint.shape
             shape.frame = star.bounds
             let points: [CGPoint] = [

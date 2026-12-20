@@ -29,6 +29,7 @@ public actor MusicPlaybackSessionService {
         public let candidate: MusicPlaybackCandidate
         public var started = false
         public var ended = false
+        public var terminal = false
         public var position: Double = 0
     }
     private struct Prepared: Sendable {
@@ -85,16 +86,17 @@ public actor MusicPlaybackSessionService {
         let id = UUID()
         captures[id] = Task {
             _ = await sink.result()
-            self.finishCapture(id: id, attemptID: attemptID, authorization: authorization)
+            self.finishCapture(id: id, attemptID: attemptID, sink: sink, authorization: authorization)
         }
     }
-    private func finishCapture(id: UUID, attemptID: String, authorization: MusicQueueAuthorization) {
+    private func finishCapture(id: UUID, attemptID: String, sink: NativeMusicAudioCacheSink,
+                               authorization: MusicQueueAuthorization) {
         captures.removeValue(forKey: id)
         if active?.source.attemptId == attemptID {
             active?.captureCompleted = true
         } else if prepared[attemptID] != nil {
             prepared[attemptID]?.captureCompleted = true
-        } else {
+        } else if !sink.hasReboundReader {
             authorization.revoke()
         }
     }
@@ -176,12 +178,39 @@ public actor MusicPlaybackSessionService {
         }
         for scope in scopes {
             let authorization = MusicQueueAuthorization()
-            let hit = try await audioFileCache.lookup(scope: scope, songID: song.songID, authorization: authorization) { identity in
+            let accepts: @Sendable (MusicAudioFileCacheIdentity) -> Bool = { identity in
                 identity.requestedQuality == quality && !excluded.contains(identity.sourceKey) &&
                     song.sources.contains { $0.sourceKey == identity.sourceKey && $0.platform == identity.platform } &&
                     !providerExclusions.contains { $0.platform == identity.platform && $0.provider == MusicSourceExclusion.providerID(identity.provider, platform: identity.platform) } &&
                     (selection == nil || selection!.sourceKey == identity.sourceKey && selection!.installationId == identity.provider)
             }
+            // An in-flight capture of this exact identity keeps feeding the new
+            // playback directly, with no second search or download.
+            if let pending = try await audioFileCache.pendingPlayback(scope: scope, songID: song.songID,
+                authorization: authorization, accepts: accepts) {
+                do {
+                    let latest = try await current(occurrenceID).0
+                    guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
+                    let id = UUID().uuidString.lowercased()
+                    let position = try preferences.durablePositionSync()
+                    let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
+                        url: pending.url, headers: pending.headers, title: song.title,
+                        startPosition: position.occurrenceID == occurrenceID ? position.seconds : 0,
+                        requestedQuality: quality, resolvedSelection: pending.identity.selection,
+                        expiresAt: pending.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
+                        delivery: pending.delivery, playbackAuthorization: pending.playbackAuthorization,
+                        byteSource: pending.reader)
+                    let value = candidate
+                    prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settings: settings,
+                        authorization: authorization, captureAuthorization: nil, sink: nil,
+                        file: nil, identity: pending.identity)
+                    return value
+                } catch {
+                    authorization.revoke()
+                    throw error
+                }
+            }
+            let hit = try await audioFileCache.lookup(scope: scope, songID: song.songID, authorization: authorization, accepts: accepts)
             guard let hit else { continue }
             do {
                 let latest = try await current(occurrenceID).0
@@ -225,7 +254,8 @@ public actor MusicPlaybackSessionService {
         value.file?.readLease?.release()
         value.authorization.revoke()
         if value.sink == nil || value.captureCompleted {
-            value.captureAuthorization?.revoke()
+            // A capture rebound to a newer playback reader outlives this attempt.
+            if value.sink?.hasReboundReader != true { value.captureAuthorization?.revoke() }
         }
     }
     public func record(_ fact: MusicPlaybackFact) async throws -> Bool {
@@ -246,7 +276,8 @@ public actor MusicPlaybackSessionService {
         try active.authorization.check()
         let state = try await queue.state()
         guard state.currentID == fact.occurrenceId else { throw MusicServiceError.targetChanged }
-        guard !attempt.ended else { return false }
+        guard !attempt.terminal else { return false }
+        if fact.kind == .playing { _ = try await queue.clearFailed(fact.occurrenceId) }
         attempt.position = fact.kind == .ended ? 0 : fact.position
         self.attempt = attempt
         if fact.kind == .playing, !attempt.started {
@@ -280,6 +311,8 @@ public actor MusicPlaybackSessionService {
             _ = try await queue.markFailed(fact.occurrenceId, expectedRevision: state.revision)
         }
         if [.ended, .stopped, .failed].contains(fact.kind) { attempt.ended = true }
+        if [.stopped, .failed].contains(fact.kind) { attempt.terminal = true }
+        if fact.kind == .playing { attempt.ended = false }
         self.attempt = attempt
         if fact.kind == .stopped, let currentActive = self.active { self.active = nil; release(currentActive) }
         if fact.kind == .playing || fact.kind == .ended || fact.kind == .failed { try await recommendations.record(fact) }

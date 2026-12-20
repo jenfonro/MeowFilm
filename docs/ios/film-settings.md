@@ -114,17 +114,18 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 ### 网盘账号
 
-普通字号保留平台、状态、操作三列，适配窄屏；辅助字号改为三个全宽纵向内容区，避免平台名与操作逐字竖排，不压缩字体。平台主文字及操作仍为 Body Regular，表头为 Subheadline Regular，平台图标保持 24pt。操作表头及按钮在同一内容区居中，离散状态采用公共小胶囊、浅色底及同色深文字／图标。未登录／不可用为中性，已登录为成功，未验证为警告，失效／配置损坏为错误；busy 继续显示真实操作进度。登录浮窗（`PanLoginViewController`）继承纯 UIKit `FloatingCardDialogController`，沿用 `MeowUI/Settings` 的共享输入、`SettingsBadgeView` 与 `SettingsActionButton`，不依赖音乐账号组件、服务或存储。刷新、整份替换、退出与二维码取消以[网盘公共契约](../runtime/pan-runtime.md#设置页)为唯一来源。
-
+普通字号保留平台、状态、操作三列，适配窄屏；辅助字号改为三个全宽纵向内容区，避免平台名与操作逐字竖排，不压缩字体。平台主文字及操作仍为 Body Regular，表头为 Subheadline Regular，平台图标保持 24pt。操作表头及按钮在同一内容区居中；状态统一由 `SettingsStatusBadge` 五档圆点语义胶囊呈现：未登录／不可用为中性，已登录为成功，未验证为警告，失效／配置损坏为错误，后台验证中为信息蓝「验证中」。行操作按钮为语义圆角胶囊，被点击的按钮内部显示转圈（不再另设状态列转圈）。登录浮窗（`PanLoginViewController`）继承纯 UIKit `FloatingCardDialogController`，沿用 `MeowUI/Settings` 的共享输入、`SettingsBadgeView` 与 `SettingsActionButton`（保存按钮内嵌转圈），不依赖音乐账号组件、服务或存储。刷新、整份替换、退出与二维码取消以[网盘公共契约](../runtime/pan-runtime.md#设置页)为唯一来源。
 行内动作统一为 `signedOut: [登录]`、`unverified: [编辑, 刷新, 退出登录]`、`signedIn: [编辑, 刷新, 退出登录]`、`expired: [重新登录, 退出登录]`；非密码凭据字段按去空白校验（纯空白视作未配置，导入拒绝 CR/LF 污染凭据），编辑打开登录浮层并默认显示手动凭据输入，不自动发起二维码请求，登录状态只随当前账号身份的真实观察变化。各影视设置页（偏好、Manual／屏蔽库、内置网盘接管、网盘账号）首载后驻留内存缓存，重访不无条件重读 SQLite／IPC 或闪烁忙碌置灰，仅在未初始化、实际写入、外部变更或导入后刷新。
 
-原生 `PanProviderID` 只声明百度、普通夸克、普通 UC、天翼、移动五个平台；登录表单直接按各平台现行凭证字段生成。`PanAccountService` 只消费所选平台的真实 revision 和已知凭据，手动输入先投影本平台凭据，再整份替换所选已知凭据。其他已知平台账号保持不变；设置只接受当前声明的类型字段，不保存未知平台或扩展字段。
+猫源与视频源管理表同样以圆点语义状态胶囊显示运行／更新／检测状态（就绪与成功为成功，启动／检测中为信息蓝，不支持为警告，失败与异常为错误，未检测／未更新／已停用为中性），详情列表不再以纯文字承担状态；触发的操作行在忙碌时直接在该行显示加载转圈，不再追加独立底部加载行或改写行标题。登录浮窗在「扫码 ↔ 手动」页签间切换时暂停而非取消未过期二维码，切回扫码直接续轮询，保留同一登录会话与手动草稿。
 
-`PanAccountsModel.start()` 通过后台 SQLite 队列异步读取原生 providers／accounts，不连接运行器或自动刷新账号。`PanAccountService(settingsRepository:connection:)` 的 replace／clear 直接提交同一数据库中所属 provider 的账号行及 account／row revision；仅有配置时显示「未验证」，真实在线观察才可显示已登录／失效，且绑定当前 revision、字段及凭据内容身份。
+原生 `PanProviderID` 只声明百度、普通夸克、普通 UC、天翼、移动五个平台；登录表单只渲染可编辑凭据字段，不暴露运行器维护的 `refreshedAt` 内部时间字段，而持久化契约仍保留该字段以对齐运行器回执。`PanAccountService` 只消费所选平台的真实 revision 和已知凭据，手动输入先投影本平台凭据，再整份替换所选已知凭据。其他已知平台账号保持不变；设置只接受当前声明的类型字段，不保存未知平台或扩展字段。
+
+`PanAccountsModel.start()` 每次进入（首次冷加载与已加载重进）先非阻塞调用 `pan.settings.get` 同步运行器已判定的 `expired` 状态：仅对 `status == "expired"` 且 `revision` 与本地账号记录一致的项目按本地凭据签名标记失效，使运行期鉴权失效的账号进入设置页即显示「失效」；运行器未连或调用失败时保留已加载的本地 SQLite 行，不清空状态。随后通过后台 SQLite 队列异步读取原生 providers／accounts，并对已配置但未验证的账号发起按 `(provider, accountRevision)` 去重的非阻塞后台 `pan.refresh`：验证期间该行显示信息蓝「验证中」胶囊，结果回写运行器确认的账号状态，瞬时失败只保留原「未验证」状态。`PanAccountService(settingsRepository:connection:)` 的 replace／clear 直接提交同一数据库中所属 provider 的账号行及 account／row revision；仅有配置时显示「未验证」，真实在线观察才可显示已登录／失效。本地已验态缓存按 `(provider, accountRevision, hasConfiguredCredentials)` 绑定账号身份，不绑定原始凭据字节，Node 在相同 revision 下自动轮换 Cookie／token 时不会把已登录账号降回「未验证」。刷新按行拆分忙碌状态，刷新与退出登录各自在对应按钮内显示转圈。
 
 单个账号记录损坏时，`PanAccount` 与运行器 `settings.get` 的 `{provider,errorCode:"CORRUPT_STORAGE"}` 对齐；不伪造 revision、configured、fields 或 status。该行显示「账号数据损坏」、不提供账号操作，健康兄弟仍可读取、保存和验证。数据库读取或设置块投影失败仍整体报错；坏账号不自动重置，不覆盖原始记录。错误快照不能成为扫码确认或刷新成功回执，原 provider／session 身份、凭据签名及提交 CAS 约束不变。
 
-扫码、二维码轮询、显式刷新与真实网盘请求仍由运行器执行；新凭据通过受信 `pan.accounts` CAS 写回同一原生 owner。手动保存完成与扫码 confirmed 分开，不因离线无法验证而撤回已保存配置。关闭、离页及后台停止扫码轮询，已确认账号不因关闭浮层退出；手动表单仍只有当前草稿、不回显旧 Cookie／密码／token，保存则写入上述原生 SQLite 账号行。
+扫码、二维码轮询、显式刷新与真实网盘请求仍由运行器执行；新凭据通过受信 `pan.accounts` CAS 写回同一原生 owner。手动保存写入后立即在忙碌态内调用 `pan.refresh` 做真实在线校验：鉴权失败保留浮窗并提示，瞬时网络异常提示未验证但不撤回已保存配置，不冒充已登录。关闭、离页及后台停止扫码轮询，已确认账号不因关闭浮层退出；手动表单仍只有当前草稿、不回显旧 Cookie／密码／token，保存则写入上述原生 SQLite 账号行。
 
 ### 关闭与同进程数据重置
 

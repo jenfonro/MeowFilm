@@ -8,6 +8,8 @@ import UIKit
 
 @MainActor
 final class MusicSearchResultTabsView: UIView {
+    private static let defaultSpacing: CGFloat = 16
+    private static let minimumSpacing: CGFloat = 10
     var onSelect: ((Int) -> Void)?
     private let indicator = UIView()
     private var buttons: [UIButton] = []
@@ -20,6 +22,7 @@ final class MusicSearchResultTabsView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         accessibilityIdentifier = "music.search.results.tabs"
+        clipsToBounds = true
         indicator.isUserInteractionEnabled = false
         indicator.layer.cornerRadius = 1.5
         indicator.accessibilityIdentifier = "music.search.results.tab.indicator"
@@ -35,7 +38,7 @@ final class MusicSearchResultTabsView: UIView {
         self.theme = theme
         if self.titles != titles {
             self.titles = titles
-            let font = UIFont.systemFont(ofSize: 17, weight: .regular)
+            let font = UIFont.systemFont(ofSize: 15, weight: .regular)
             titleWidths = titles.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
             for button in buttons { button.removeFromSuperview() }
             buttons = titles.enumerated().map { index, title in
@@ -80,10 +83,11 @@ final class MusicSearchResultTabsView: UIView {
         let totalTitleWidth = titleWidths.reduce(CGFloat.zero, +)
         let gaps = max(1, buttons.count - 1)
         let spacing: CGFloat
-        if buttons.count > 1, bounds.width > 0, totalTitleWidth + CGFloat(gaps) * 32 > bounds.width {
-            spacing = max(12, floor((bounds.width - totalTitleWidth) / CGFloat(gaps)))
+        if buttons.count > 1, bounds.width > 0,
+           totalTitleWidth + CGFloat(gaps) * Self.defaultSpacing > bounds.width {
+            spacing = max(Self.minimumSpacing, floor((bounds.width - totalTitleWidth) / CGFloat(gaps)))
         } else {
-            spacing = 32
+            spacing = Self.defaultSpacing
         }
         var x: CGFloat = 0
         for (index, button) in buttons.enumerated() {
@@ -119,6 +123,26 @@ final class MusicSearchResultTabsView: UIView {
     }
 }
 
+@MainActor
+private final class MusicSearchTrailingAccessoryHost: UIView {
+    private(set) var accessory: UIView?
+
+    func mount(_ view: UIView?) {
+        guard accessory !== view else { return }
+        accessory?.removeFromSuperview()
+        accessory = view
+        guard let view else {
+            return
+        }
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            view.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+}
 
 @MainActor
 public final class MusicSearchResultsViewController: SearchPageViewController, UITableViewDelegate {
@@ -162,11 +186,20 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     var actionTask: Task<Void, Never>?
     private var loadingPlaylistID: String?
     private var emptyStateLabels: [Kind: UILabel] = [:]
+    private var emptyStateContainers: [Kind: UIView] = [:]
+    private var emptyStateSpinners: [Kind: UIActivityIndicatorView] = [:]
+    private struct FooterKey: Hashable { let kind: Kind; let section: Int }
+    private var footerSpinnerViews: [FooterKey: (footer: UIView, spinner: UIActivityIndicatorView)] = [:]
     var kinds: [Kind] {
         (results.preferences.searchPlaylists || !additionalCategories.isEmpty ? Kind.music : [.songs])
             + additionalCategories.map { .additional($0.target.id) }
     }
     private let categories = MusicSearchResultTabsView()
+    private let tabRow = UIView()
+    private let trailingAccessoryHost = MusicSearchTrailingAccessoryHost()
+    private var categoriesTrailingToRow: NSLayoutConstraint!
+    private var categoriesTrailingToAccessory: NSLayoutConstraint!
+    private var accessoryWidth: NSLayoutConstraint!
     private var categoryTitles: [String] = []
     private lazy var pager = RetainedPagesController(pageFactories: allKinds.map { kind in
         { [unowned self] in
@@ -231,18 +264,34 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             pages[kind] = page
         }
         addChild(pager)
-        view.addSubview(categories)
+        view.addSubview(tabRow)
+        tabRow.addSubview(categories)
+        tabRow.addSubview(trailingAccessoryHost)
         view.addSubview(pager.view)
+        tabRow.translatesAutoresizingMaskIntoConstraints = false
         categories.translatesAutoresizingMaskIntoConstraints = false
+        trailingAccessoryHost.translatesAutoresizingMaskIntoConstraints = false
         pager.view.translatesAutoresizingMaskIntoConstraints = false
+        trailingAccessoryHost.isHidden = true
+        categoriesTrailingToRow = categories.trailingAnchor.constraint(equalTo: tabRow.trailingAnchor)
+        categoriesTrailingToAccessory = categories.trailingAnchor.constraint(equalTo: trailingAccessoryHost.leadingAnchor, constant: -12)
+        accessoryWidth = trailingAccessoryHost.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            categories.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            categories.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            categories.topAnchor.constraint(equalTo: contentTopAnchor),
-            categories.heightAnchor.constraint(equalToConstant: 48),
+            tabRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            tabRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            tabRow.topAnchor.constraint(equalTo: contentTopAnchor),
+            tabRow.heightAnchor.constraint(equalToConstant: 48),
+            categories.leadingAnchor.constraint(equalTo: tabRow.leadingAnchor),
+            categories.topAnchor.constraint(equalTo: tabRow.topAnchor),
+            categories.bottomAnchor.constraint(equalTo: tabRow.bottomAnchor),
+            categoriesTrailingToRow,
+            trailingAccessoryHost.trailingAnchor.constraint(equalTo: tabRow.trailingAnchor),
+            trailingAccessoryHost.topAnchor.constraint(equalTo: tabRow.topAnchor),
+            trailingAccessoryHost.bottomAnchor.constraint(equalTo: tabRow.bottomAnchor),
+            accessoryWidth,
             pager.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             pager.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            pager.view.topAnchor.constraint(equalTo: categories.bottomAnchor),
+            pager.view.topAnchor.constraint(equalTo: tabRow.bottomAnchor),
             pager.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         pager.didMove(toParent: self)
@@ -308,6 +357,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         categories.applyTheme(theme)
         for content in additionalContents.values { content.applyTheme(theme) }
         for label in emptyStateLabels.values { label.textColor = UIColor(theme.muted) }
+        for spinner in emptyStateSpinners.values { spinner.color = UIColor(theme.muted) }
+        for entry in footerSpinnerViews.values { entry.spinner.color = UIColor(theme.muted) }
         render()
         for page in pages.values {
             for path in page.table.indexPathsForVisibleRows ?? [] {
@@ -383,32 +434,26 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }
         categories.applyTheme(theme)
         categories.setSelectedIndex(kinds.firstIndex(of: selected)!)
+        updateTrailingAccessory()
         songRows = Dictionary(uniqueKeysWithValues: results.songs.enumerated().map { (Data($0.element.id.utf8), ($0.element, $0.offset)) })
         for (kind, page) in pages {
             let centeredMessage = emptyStateMessage(kind)
-            if let centeredMessage {
-                let label = emptyStateLabels[kind] ?? UILabel()
-                emptyStateLabels[kind] = label
+            let showsEmptySpinner = isEmptyLoading(kind)
+            if centeredMessage != nil || showsEmptySpinner {
+                let (background, label, spinner) = emptyStateBackground(for: kind, table: page.table)
                 label.text = centeredMessage
-                label.textColor = UIColor(theme.muted)
-                label.font = .systemFont(ofSize: 15, weight: .regular)
-                label.textAlignment = .center
-                label.numberOfLines = 0
-                let background = UIView(frame: page.table.bounds)
-                background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                background.addSubview(label)
-                label.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([
-                    label.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 24),
-                    label.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -24),
-                    label.centerYAnchor.constraint(equalTo: background.centerYAnchor),
-                    label.topAnchor.constraint(greaterThanOrEqualTo: background.topAnchor, constant: 24),
-                    label.bottomAnchor.constraint(lessThanOrEqualTo: background.bottomAnchor, constant: -24)
-                ])
+                label.isHidden = centeredMessage == nil
+                if showsEmptySpinner, isPageVisible, selected == kind {
+                    spinner.startAnimating()
+                } else {
+                    spinner.stopAnimating()
+                }
                 page.table.backgroundView = background
                 page.dataSource.applyIfNeeded(page.projection.update(sections: [], id: \.id), animatingDifferences: false)
+                for (key, entry) in footerSpinnerViews where key.kind == kind { entry.spinner.stopAnimating() }
                 continue
             }
+            emptyStateSpinners[kind]?.stopAnimating()
             page.table.backgroundView = nil
             let columns = playlistColumns(page.table)
             var sections: [(id: Int, items: [MusicSearchTableController.RowProjection])] = []
@@ -443,8 +488,80 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             }
             page.columns = columns
             page.dataSource.applyIfNeeded(page.projection.update(sections: sections, id: \.id), animatingDifferences: false)
+            for (key, entry) in footerSpinnerViews where key.kind == kind {
+                let loading = key.section == 0 ? results.songsLoading : results.playlistsLoading
+                if !loading { entry.spinner.stopAnimating() }
+            }
         }
         showSearchFailure()
+    }
+
+    private func emptyStateBackground(for kind: Kind, table: UITableView) -> (UIView, UILabel, UIActivityIndicatorView) {
+        if let background = emptyStateContainers[kind],
+           let label = emptyStateLabels[kind],
+           let spinner = emptyStateSpinners[kind] {
+            return (background, label, spinner)
+        }
+        let background = UIView(frame: table.bounds)
+        background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        let label = UILabel()
+        label.textColor = UIColor(theme.muted)
+        label.font = .systemFont(ofSize: 15, weight: .regular)
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.hidesWhenStopped = true
+        spinner.color = UIColor(theme.muted)
+        background.addSubview(label)
+        background.addSubview(spinner)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -24),
+            label.centerYAnchor.constraint(equalTo: background.centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: background.topAnchor, constant: 24),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: background.bottomAnchor, constant: -24),
+            spinner.centerXAnchor.constraint(equalTo: background.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: background.centerYAnchor),
+        ])
+        emptyStateContainers[kind] = background
+        emptyStateLabels[kind] = label
+        emptyStateSpinners[kind] = spinner
+        return (background, label, spinner)
+    }
+
+    private func isEmptyLoading(_ kind: Kind) -> Bool {
+        let songsEmpty = results.songs.isEmpty
+        let playlistsEmpty = results.playlists.isEmpty
+        if kind == .all {
+            return songsEmpty && playlistsEmpty && (results.songsLoading || results.playlistsLoading)
+        }
+        let isSongs = kind == .songs
+        let empty = isSongs ? songsEmpty : playlistsEmpty
+        let loading = isSongs ? results.songsLoading : results.playlistsLoading
+        return empty && loading
+    }
+
+    private func updateTrailingAccessory() {
+        let accessory: UIView?
+        if case .additional(let id) = selected {
+            accessory = additionalContents[id]?.trailingAccessoryView
+        } else {
+            accessory = nil
+        }
+        let width = accessory.map { ceil($0.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) } ?? 0
+        trailingAccessoryHost.mount(accessory)
+        trailingAccessoryHost.isHidden = accessory == nil
+        if accessory == nil {
+            categoriesTrailingToAccessory.isActive = false
+            accessoryWidth.constant = 0
+            categoriesTrailingToRow.isActive = true
+        } else {
+            categoriesTrailingToRow.isActive = false
+            accessoryWidth.constant = width
+            categoriesTrailingToAccessory.isActive = true
+        }
     }
 
     private func emptyStateMessage(_ kind: Kind) -> String? {
@@ -744,11 +861,18 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     private func setPlaylistVisibility(_ visible: Bool) {
         for (kind, page) in pages {
+            let active = visible && selected == kind
             for cell in page.table.visibleCells.compactMap({ $0 as? MusicSearchPlaylistCell }) {
-                cell.setDisplayVisible(visible && selected == kind)
+                cell.setDisplayVisible(active)
                 if !visible { cell.resetPressFeedback() }
             }
-            for skeleton in page.skeletons.values { skeleton.setDisplayVisible(visible && selected == kind) }
+            for (key, entry) in footerSpinnerViews where key.kind == kind {
+                let loading = key.section == 0 ? results.songsLoading : results.playlistsLoading
+                if active, loading { entry.spinner.startAnimating() } else { entry.spinner.stopAnimating() }
+            }
+            if let spinner = emptyStateSpinners[kind] {
+                if active, isEmptyLoading(kind) { spinner.startAnimating() } else { spinner.stopAnimating() }
+            }
         }
     }
     func showSearchFailure(section requested: Int? = nil, force: Bool = false) {
@@ -777,20 +901,14 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     private func statusView(kind: Kind, section: Int) -> UIView? {
         guard let state = footerState(kind: kind, section: section) else { return nil }
+        if state.showsSkeleton, state.message == nil, state.label == nil {
+            return footerSpinnerFooter(kind: kind, section: section)
+        }
         let footer = UIStackView()
         footer.axis = .vertical
         footer.spacing = 8
         footer.isLayoutMarginsRelativeArrangement = true
         footer.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 16, right: 16)
-        if state.showsSkeleton, let page = pages[kind] {
-            let skeleton = page.skeletons[section] ?? LoadingSkeletonView()
-            if page.skeletons[section] == nil {
-                skeleton.heightAnchor.constraint(equalToConstant: LoadingSkeletonView.preferredHeight).isActive = true
-            }
-            page.skeletons[section] = skeleton
-            skeleton.configure(loading: true, visible: isPageVisible && selected == kind, theme: theme)
-            footer.addArrangedSubview(skeleton)
-        }
         if let message = state.message {
             let text = UILabel()
             text.text = message
@@ -800,14 +918,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             text.textAlignment = .center
             footer.addArrangedSubview(text)
         }
-        if state.label == "加载中" {
-            let text = UILabel()
-            text.text = state.label
-            text.textColor = UIColor(theme.muted)
-            text.font = .systemFont(ofSize: 14, weight: .regular)
-            text.textAlignment = .center
-            footer.addArrangedSubview(text)
-        } else if let label = state.label, let action = state.action {
+        if let label = state.label, let action = state.action {
             let button = UIButton(type: .system)
             button.setTitle(label, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 14)
@@ -829,6 +940,28 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         return footer
     }
 
+    private func footerSpinnerFooter(kind: Kind, section: Int) -> UIView {
+        let key = FooterKey(kind: kind, section: section)
+        if let existing = footerSpinnerViews[key] {
+            if isPageVisible, selected == kind { existing.spinner.startAnimating() } else { existing.spinner.stopAnimating() }
+            return existing.footer
+        }
+        let footer = UIView()
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.hidesWhenStopped = true
+        spinner.color = UIColor(theme.muted)
+        footer.addSubview(spinner)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        if isPageVisible, selected == kind { spinner.startAnimating() }
+        footerSpinnerViews[key] = (footer, spinner)
+        return footer
+    }
+
     func footerState(kind: Kind, section: Int) -> MusicSearchFooterState? {
         guard section == 0 ? kind != .playlists : kind != .songs else { return nil }
         let loading = section == 0 ? results.songsLoading : results.playlistsLoading
@@ -836,7 +969,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let noPlatforms = section == 0 ? results.songPlatformsEmpty : results.playlistPlatformsEmpty
         let loaded = section == 0 ? results.songsLoaded : results.playlistsLoaded
         let empty = section == 0 ? results.songs.isEmpty : results.playlists.isEmpty
-        let showsSkeleton = loading && empty && !loaded
+        var showsLoading = false
         var message: String?
         var label: String?
         var action: MusicSearchFooterState.Action?
@@ -844,14 +977,14 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         else if !failures.isEmpty {
             // Failures and retry are surfaced via unified PageViewController alert overlays.
         } else if loading {
-            label = "加载中"
+            showsLoading = true
         } else if loaded && empty { message = section == 0 ? "未找到歌曲" : "未找到歌单" }
         else if kind == .all, (section == 0 ? results.songs.count : results.playlists.count) > 5 {
             label = "查看更多"
             action = .category
         }
-        guard message != nil || label != nil else { return nil }
-        return .init(message: message, label: label, action: action, showsSkeleton: showsSkeleton, query: results.query)
+        guard message != nil || label != nil || showsLoading else { return nil }
+        return .init(message: message, label: label, action: action, showsSkeleton: showsLoading, query: results.query)
     }
 }
 #endif

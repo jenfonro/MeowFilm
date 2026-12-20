@@ -23,7 +23,11 @@ public struct FilmPlaybackTransport: Sendable {
         borrowedProducer = { await connection.currentBorrowed() }
         request = { operation, parameters in
             let client = try await connection.client()
-            return try await client.call(module: .film, operation: operation, parameters: parameters)
+            let timeout: RuntimeCallTimeout = switch operation {
+            case "play.resolve", "session.command", "play.block", "session.open": .unlimited
+            default: .standard
+            }
+            return try await client.call(module: .film, operation: operation, parameters: parameters, timeout: timeout)
         }
         observation = { sessionID, after, receive in
             let client = try await connection.client()
@@ -95,8 +99,13 @@ private actor FilmPlaybackConnection {
 
 extension FilmPlaybackError {
     public static func isCancelled(_ error: Error) -> Bool {
-        error is CancellationError || (error as? FilmPlaybackError)?.code == "CANCELLED" ||
-            (error as? RuntimeHTTPError) == .cancelled || (error as? RuntimeHTTPError) == .remote("CANCELLED")
+        if error is CancellationError { return true }
+        if let playback = error as? FilmPlaybackError,
+           playback.code == "CANCELLED" || playback.code == "MEDIA_CANCELLED" { return true }
+        if let http = error as? RuntimeHTTPError,
+           http == .cancelled || http == .remote("CANCELLED") || http == .remote("MEDIA_CANCELLED") { return true }
+        if let videoError = error as? PlaybackVideoError, videoError == .cancelled || videoError == .staleAttempt { return true }
+        return false
     }
     public static func from(_ error: Error, defaultCode: String = "FAILED") -> FilmPlaybackError {
         if let error = error as? FilmPlaybackError { return error }

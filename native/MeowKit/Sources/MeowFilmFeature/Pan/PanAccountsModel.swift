@@ -6,6 +6,9 @@ public struct PanAccountRow: Identifiable, Equatable {
     public let provider: PanProvider
     public let account: PanAccount?
     public let busy: Bool
+    public let isVerifying: Bool
+    public let isRefreshing: Bool
+    public let isLoggingOut: Bool
     public var id: PanProviderID { provider.id }
     public var actions: [PanAccountAction] { account?.status?.actions ?? [] }
     public var statusTitle: String {
@@ -27,12 +30,26 @@ public final class PanAccountsModel: ObservableObject {
     private enum Operation { case refresh, logout, login }
     private var pending: [PanProviderID: Operation] = [:]
     private var operations: [PanProviderID: Task<Void, Never>] = [:]
+    private var verifyingProviders: Set<PanProviderID> = []
+    private struct VerificationKey: Hashable {
+        let provider: PanProviderID
+        let accountRevision: Int64
+    }
+    private var attemptedVerifications: Set<VerificationKey> = []
     private var loadID: UUID?
     private var active = false
     private var loading: Task<Void, Never>?
+    private var syncing: Task<Void, Never>?
     private var loaded = false
 
     public init(service: PanAccountService) { self.service = service }
+
+    private var refreshingProviders: Set<PanProviderID> {
+        Set(pending.compactMap { $0.value == .refresh ? $0.key : nil })
+    }
+    private var loggingOutProviders: Set<PanProviderID> {
+        Set(pending.compactMap { $0.value == .logout ? $0.key : nil })
+    }
 
     /// Entry and foreground read the native owner off the main thread. They neither
     /// wait for retired online operations nor validate credentials upstream.
@@ -40,7 +57,11 @@ public final class PanAccountsModel: ObservableObject {
         active = true
         notice = nil
         providers = service.providers()
-        guard !loaded, loading == nil else { publish(); return }
+        guard !loaded, loading == nil else {
+            publish()
+            if loaded { syncRuntimeStatusesAndVerify() }
+            return
+        }
         beginLoad()
     }
 
@@ -70,13 +91,41 @@ public final class PanAccountsModel: ObservableObject {
             self.loading = nil
             self.loadID = nil
             self.publish()
+            self.syncRuntimeStatusesAndVerify()
         }
+    }
+
+    /// Entering the page mirrors runtime-detected expiry (`pan.settings.get`) before any
+    /// local `pan.refresh` verification. Offline runtime failures keep the loaded rows.
+    private func syncRuntimeStatusesAndVerify() {
+        guard active, syncing == nil else { return }
+        var task: Task<Void, Never>?
+        task = Task { [weak self, service] in
+            let synced: [PanAccount]?
+            do { synced = try await service.syncRuntimeStatuses() }
+            catch {
+                if !panCancelled(error) {
+                    DebugRuntime.logError(.storage, sub: "pan.accounts", event: "runtime.status.sync.error", error: error)
+                }
+                synced = nil
+            }
+            guard let self, self.active, self.syncing == task, !Task.isCancelled else { return }
+            if let synced {
+                for account in synced { self.accept(account) }
+                self.publish()
+            }
+            self.syncing = nil
+            self.verifyUnverifiedAccounts()
+        }
+        syncing = task
     }
 
     public func close() async {
         active = false
         loaded = false
         loading?.cancel()
+        syncing?.cancel()
+        syncing = nil
         for (provider, operation) in pending where operation == .refresh { operations[provider]?.cancel() }
         closeLogin()
         let load = loading
@@ -90,6 +139,7 @@ public final class PanAccountsModel: ObservableObject {
 
     deinit {
         loading?.cancel()
+        syncing?.cancel()
         for (provider, operation) in pending where operation == .refresh { operations[provider]?.cancel() }
     }
 
@@ -163,9 +213,12 @@ public final class PanAccountsModel: ObservableObject {
     public func closeLogin() {
         guard let login else { return }
         let provider = login.provider.id
+        let notice = login.saved ? login.notice : nil
         login.close(); self.login = nil
         closing = accountOperations.drainAll()
-        pending[provider] = nil; publish()
+        pending[provider] = nil
+        if let notice { self.notice = notice }
+        publish()
     }
 
     private func begin(_ provider: PanProviderID, _ operation: Operation) {
@@ -180,7 +233,55 @@ public final class PanAccountsModel: ObservableObject {
         accounts[account.provider] = account
     }
     private func publish() {
-        rows = providers.map { .init(provider: $0, account: accounts[$0.id], busy: pending[$0.id] != nil) }
+        rows = providers.map { provider in
+            .init(provider: provider,
+                  account: accounts[provider.id],
+                  busy: pending[provider.id] != nil,
+                  isVerifying: verifyingProviders.contains(provider.id),
+                  isRefreshing: refreshingProviders.contains(provider.id),
+                  isLoggingOut: loggingOutProviders.contains(provider.id))
+        }
+    }
+
+    private func verifyUnverifiedAccounts() {
+        guard active else { return }
+        for provider in providers {
+            guard let account = accounts[provider.id], account.configured == true,
+                  account.status == .unverified, pending[provider.id] == nil else { continue }
+            verify(provider.id, account: account)
+        }
+    }
+
+    /// Unverified local credentials are validated in the background once per
+    /// `(provider, accountRevision)`; the row shows `验证中` while it runs.
+    private func verify(_ provider: PanProviderID, account: PanAccount) {
+        guard active, let revision = account.revision,
+              attemptedVerifications.insert(.init(provider: provider, accountRevision: revision)).inserted else { return }
+        verifyingProviders.insert(provider)
+        publish()
+        let drain = accountOperations.drain(provider)
+        Task { [weak self, service] in
+            await drain?.value
+            do {
+                let verified = try await service.refresh(provider)
+                if let self, self.active { self.accept(verified) }
+            } catch {
+                if let self, self.active, !panCancelled(error) {
+                    do {
+                        if let current = try await service.accounts().first(where: { $0.provider == provider }),
+                           self.active {
+                            self.accept(current)
+                        }
+                    } catch let reloadError {
+                        DebugRuntime.logError(.storage, sub: "pan.accounts", event: "verify.reload.error", error: reloadError,
+                                              data: .object(["provider": .string(provider.rawValue)]))
+                    }
+                }
+            }
+            guard let self else { return }
+            self.verifyingProviders.remove(provider)
+            self.publish()
+        }
     }
 }
 

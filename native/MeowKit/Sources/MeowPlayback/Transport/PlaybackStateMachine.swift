@@ -284,8 +284,10 @@ struct PlaybackStateMachine {
         self.position = boundedPosition(actualPosition)
         if let duration = snapshot.duration, self.position >= duration {
             end(generation: seek.generation, naturally: true)
-        } else {
-            updatePendingPhase()
+        } else if !wantsPlayback || isInterrupted {
+            // The seek kept the non-buffering phase; playback observation
+            // drives `.playing`/`.buffering` from here.
+            snapshot.phase = .paused
         }
         recordProgress(discontinuity: true)
     }
@@ -293,7 +295,9 @@ struct PlaybackStateMachine {
     mutating func failSeek(_ seek: Seek) {
         guard acceptsSeek(seek) else { return }
         clearOutstandingSeek()
-        updatePendingPhase()
+        if !wantsPlayback || isInterrupted {
+            snapshot.phase = .paused
+        }
         recordProgress(force: true, discontinuity: true)
     }
 
@@ -468,7 +472,9 @@ struct PlaybackStateMachine {
             snapshot.phase = .paused
         } else if !isReady {
             snapshot.phase = .preparing
-        } else {
+        } else if outstandingSeek == nil {
+            // A seek keeps the current non-buffering phase. Only a transport
+            // observation of real starvation may publish `.buffering`.
             // Only an actual transport observation can say "playing".
             snapshot.phase = .buffering
         }

@@ -185,7 +185,13 @@ public final class FilmPlaybackMedia {
             if current === record { current = nil; lastAttempt = nil }
         case .failed:
             if current === record {
-                record.receive(.failed(occurrenceID: occurrenceID, error: FilmPlaybackError.from(event.error ?? .outputFailed)))
+                let error = event.error ?? .outputFailed
+                if error != .cancelled, error != .staleAttempt {
+                    let playbackError = FilmPlaybackError.from(error)
+                    if !FilmPlaybackError.isCancelled(playbackError) {
+                        record.receive(.failed(occurrenceID: occurrenceID, error: playbackError))
+                    }
+                }
             }
         case .seekFailed:
             if current === record {

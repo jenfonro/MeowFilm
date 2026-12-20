@@ -11,6 +11,8 @@ import MeowUI
     @Published public private(set) var rows: [MusicAccountStatus] = []
     @Published public private(set) var isBusy = false
     @Published public private(set) var refreshingPlatform: MusicAccountPlatform?
+    @Published public private(set) var refreshingProfilePlatform: MusicAccountPlatform?
+    @Published public private(set) var loggingOutPlatform: MusicAccountPlatform?
     @Published public var error: String?
     @Published public private(set) var challenge: MusicLoginChallenge?
     @Published public private(set) var progress = MusicLoginProgress.waiting
@@ -57,6 +59,8 @@ import MeowUI
         self.polling = nil
         smsAttempt = nil
         refreshingPlatform = nil
+        refreshingProfilePlatform = nil
+        loggingOutPlatform = nil
         sendingSMS = false
         submittingSMS = false
         loginPlatform = nil
@@ -77,13 +81,23 @@ import MeowUI
         }
     }
     private func drainLogin() async throws {
-        polling?.cancel()
-        let old = polling, qr = challenge?.id
-        polling = nil
+        let old = polling
+        pauseQRPolling()
+        let qr = challenge?.id
         challenge = nil
         smsAttempt = nil
         await old?.value
         if let qr { try await service.cancelQR(challengeID: qr) }
+    }
+    /// Pauses QR polling without cancelling the unexpired challenge so a tab
+    /// switch back to QR resumes the same login session.
+    private func pauseQRPolling() {
+        polling?.cancel()
+        polling = nil
+    }
+    private var hasResumableChallenge: Bool {
+        guard let challenge else { return false }
+        return Date() < challenge.expiresAt && progress != .expired && progress != .confirmed
     }
     private func perform(transition: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
         guard active, transition || !isBusy else { return }
@@ -125,6 +139,8 @@ import MeowUI
     public func reload() { perform { [self] in try await readStatuses() } }
     public func refreshProfile(_ platform: MusicAccountPlatform) {
         perform { [self] in
+            refreshingProfilePlatform = platform
+            defer { refreshingProfilePlatform = nil }
             _ = try await service.refreshProfile(platform: platform)
             try await readStatuses()
         }
@@ -167,28 +183,39 @@ import MeowUI
     public func selectMethod(_ method: MusicAccountLoginMethod) {
         guard active, let platform = loginPlatform, method != loginMethod,
               method != .sms || supportsSMS(platform) else { return }
+        if method == .sms {
+            pauseQRPolling()
+            loginMethod = .sms
+            code = ""
+            error = nil
+            return
+        }
+        loginMethod = .qr
+        code = ""
+        if hasResumableChallenge, let challenge {
+            perform(transition: true) { [self] in
+                guard active, !Task.isCancelled, loginMethod == .qr, self.challenge?.id == challenge.id else { return }
+                poll(challenge)
+            }
+            return
+        }
         perform(transition: true) { [self] in
             try await drainLogin()
             guard active, !Task.isCancelled else { return }
-            loginMethod = method
-            loginPlatform = platform
-            code = ""
-            if method == .qr {
-                let value = try await service.createQR(platform: platform)
-                guard active, !Task.isCancelled else {
-                    try await service.cancelQR(challengeID: value.id)
-                    return
-                }
-                challenge = value
-                progress = .waiting
-                poll(value)
+            let value = try await service.createQR(platform: platform)
+            guard active, !Task.isCancelled else {
+                try await service.cancelQR(challengeID: value.id)
+                return
             }
+            challenge = value
+            progress = .waiting
+            poll(value)
         }
     }
     private func poll(_ value: MusicLoginChallenge) {
         polling = Task { [self] in
             do {
-                while active, !Task.isCancelled, challenge?.id == value.id {
+                while active, !Task.isCancelled, loginMethod == .qr, challenge?.id == value.id {
                     let wait = min(3.0, max(0, value.expiresAt.timeIntervalSinceNow))
                     if wait == 0 {
                         progress = .expired
@@ -198,7 +225,7 @@ import MeowUI
                     try await Task.sleep(for: .seconds(wait))
                     try Task.checkCancellation()
                     let result = try await service.pollQR(challengeID: value.id)
-                    guard active, !Task.isCancelled, challenge?.id == value.id else { return }
+                    guard active, !Task.isCancelled, loginMethod == .qr, challenge?.id == value.id else { return }
                     progress = result
                     if result == .confirmed || result == .expired {
                         if result == .confirmed {
@@ -257,6 +284,8 @@ import MeowUI
     }
     public func logout(_ platform: MusicAccountPlatform) {
         perform { [self] in
+            loggingOutPlatform = platform
+            defer { loggingOutPlatform = nil }
             try await drainLogin()
             try await service.signOut(platform: platform)
             try await readStatuses()

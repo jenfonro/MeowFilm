@@ -99,7 +99,7 @@ final class PanLoginViewController: FloatingCardDialogController {
 
         manualContainer.axis = .vertical
         manualContainer.spacing = 12
-        for field in model.provider.credentialFields {
+        for field in model.provider.editableCredentialFields {
             let input = SettingsTextField()
             input.inputAppearance = .outlined
             input.font = .preferredFont(forTextStyle: .body)
@@ -211,6 +211,7 @@ final class PanLoginViewController: FloatingCardDialogController {
                 }
                 entry.input.isEnabled = !model.busy
             }
+            saveButton.isBusy = model.saving
             saveButton.isEnabled = !model.busy
         }
 

@@ -184,7 +184,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         return max(confirmedPosition, value)
     }
     public var isBuffering: Bool {
-        guard !cancelled, let player else { return false }
+        guard !cancelled, let player, player.isPlaying, !isSeeking else { return false }
         return player.loadState == .loading
     }
     public var videoSize: CGSize {
@@ -272,7 +272,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         self.options = opts
         opts.isAccurateSeek = true
         opts.inputFormat = format
-        opts.maxBufferDuration = 8
+        opts.maxBufferDuration = 20
         opts.startPlayTime = confirmedPosition
         if !headers.isEmpty {
             opts.appendHeader(headers)
@@ -392,7 +392,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         let wasPlaying = player.isPlaying
         let activeRate = player.playbackRate > 0 ? player.playbackRate : 1.0
         isSeeking = true
-        player.pause()
+        if wasPlaying { player.pause() }
 
         do {
             let landed: Double = try await withTaskCancellationHandler {
@@ -421,10 +421,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             isSeeking = false
             try check()
             confirmedPosition = landed
-            updateSubtitleOverlay()
             if committed, wasPlaying {
                 try? setRate(activeRate)
+            } else if !wasPlaying {
+                await player.presentCurrentFrameIfPaused()
             }
+            updateSubtitleOverlay()
             return landed
         } catch {
             // Decision 4: preserve confirmedPosition and hold paused on seek failure/cancellation.

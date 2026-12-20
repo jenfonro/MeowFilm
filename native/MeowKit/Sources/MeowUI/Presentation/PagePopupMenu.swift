@@ -17,6 +17,7 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
         public var style: Style
         public var matchAnchorWidth: Bool
         public var alignToAnchorLeading: Bool
+        public var themeOverride: PageTheme?
         public var onWillOpen: (@MainActor () -> Void)?
         public var onDidClose: (@MainActor () -> Void)?
 
@@ -36,6 +37,7 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
             style: Style = .standard,
             matchAnchorWidth: Bool = false,
             alignToAnchorLeading: Bool = false,
+            themeOverride: PageTheme? = nil,
             onWillOpen: (@MainActor () -> Void)? = nil,
             onDidClose: (@MainActor () -> Void)? = nil
         ) {
@@ -46,6 +48,7 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
             self.style = style
             self.matchAnchorWidth = matchAnchorWidth
             self.alignToAnchorLeading = alignToAnchorLeading
+            self.themeOverride = themeOverride
             self.onWillOpen = onWillOpen
             self.onDidClose = onDidClose
         }
@@ -107,7 +110,7 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
     ) -> PagePopupMenu? {
         guard !menu.isEmpty, let window = anchor.window else { return nil }
         dismissActive(animated: false)
-        let resolved = theme ?? resolveTheme(from: anchor)
+        let resolved = options.themeOverride ?? theme ?? resolveTheme(from: anchor)
         let popup = PagePopupMenu(
             mode: .standard(stack: [menu]),
             anchorView: anchor,
@@ -130,11 +133,12 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
         guard !menu.isEmpty else { return nil }
         dismissActive(animated: false)
         let rect = CGRect(x: pointInWindow.x - 1, y: pointInWindow.y - 1, width: 2, height: 2)
+        let resolved = options.themeOverride ?? theme
         let popup = PagePopupMenu(
             mode: .standard(stack: [menu]),
             anchorView: nil,
             anchorRectInWindow: rect,
-            theme: theme,
+            theme: resolved,
             options: options
         )
         popup.mount(in: window)
@@ -936,6 +940,13 @@ extension PagePopupMenu: UICollectionViewDelegate, UICollectionViewDelegateFlowL
 // MARK: - Internal Row Views
 
 @MainActor
+private extension PageTheme {
+    /// Dark popup menus need a visibly stronger row highlight than the faint page chip tint.
+    var popupRowHighlight: UIColor { dark ? UIColor(white: 1, alpha: 0.2) : UIColor(chip) }
+    var popupRowSelected: UIColor { dark ? UIColor(white: 1, alpha: 0.16) : UIColor(chip) }
+}
+
+@MainActor
 private final class PagePopupMenuRowButton: UIControl {
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
@@ -1012,11 +1023,13 @@ private final class PagePopupMenuRowButton: UIControl {
         if item.isSelected { traits.insert(.selected) }
         if !item.isEnabled { traits.insert(.notEnabled) }
         accessibilityTraits = traits
-        highlightColor = centeredPill ? UIColor(theme.chip).withAlphaComponent(0.65) : UIColor(theme.chip)
+        highlightColor = centeredPill && !theme.dark
+            ? theme.popupRowHighlight.withAlphaComponent(0.65)
+            : theme.popupRowHighlight
         layer.cornerRadius = centeredPill ? 10 : 0
         layer.cornerCurve = .continuous
         clipsToBounds = centeredPill
-        baseBackgroundColor = centeredPill && item.isSelected ? UIColor(theme.chip) : .clear
+        baseBackgroundColor = centeredPill && item.isSelected ? theme.popupRowSelected : .clear
         backgroundColor = baseBackgroundColor
 
         let inkColor: UIColor = !item.isEnabled
@@ -1081,7 +1094,7 @@ private final class PagePopupMenuRowButton: UIControl {
 
     func configureBackHeader(title: String, theme: PageTheme) {
         isEnabled = true
-        highlightColor = UIColor(theme.chip)
+        highlightColor = theme.popupRowHighlight
         baseBackgroundColor = .clear
         backgroundColor = baseBackgroundColor
         iconView.image = PageIcon.image(.back, size: 16)
@@ -1112,7 +1125,7 @@ private final class PageReorderableMenuCell: UICollectionViewCell, PageThemeable
 
     override var isHighlighted: Bool {
         didSet {
-            contentView.backgroundColor = isHighlighted ? UIColor(currentTheme.chip) : .clear
+            contentView.backgroundColor = isHighlighted ? currentTheme.popupRowHighlight : .clear
         }
     }
 
@@ -1174,7 +1187,7 @@ private final class PageReorderableMenuCell: UICollectionViewCell, PageThemeable
     }
 
     func setLifted(_ lifted: Bool) {
-        contentView.backgroundColor = lifted ? UIColor(currentTheme.chip) : .clear
+        contentView.backgroundColor = lifted ? currentTheme.popupRowHighlight : .clear
         layer.shadowOpacity = lifted ? 0.16 : 0
         layer.shadowRadius = lifted ? 10 : 0
         layer.shadowOffset = lifted ? CGSize(width: 0, height: 4) : .zero

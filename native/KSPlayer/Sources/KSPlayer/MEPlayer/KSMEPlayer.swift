@@ -219,11 +219,9 @@ extension KSMEPlayer: MEPlayerDelegate {
 
     func sourceDidChange(loadingState: LoadingState) {
         guard !isShutdown, !hasFailed else { return }
-        if loadingState.isEndOfFile {
-            playableTime = duration
-        } else {
-            playableTime = currentPlaybackTime + loadingState.loadedTime
-        }
+        playableTime = duration > 0
+            ? min(duration, max(currentPlaybackTime, playerItem.bufferedEndTime))
+            : currentPlaybackTime
         if loadState == .playable {
             if !loadingState.isEndOfFile, loadingState.frameCount == 0, loadingState.packetCount == 0, options.preferredForwardBufferDuration != 0 {
                 loadState = .loading
@@ -330,8 +328,10 @@ extension KSMEPlayer: MediaPlayerProtocol {
         seekGeneration = generation
         let time = max(time, 0)
         playbackState = .seeking
-        runOnMainThread { [weak self] in
-            self?.bufferingProgress = 0
+        if time > playerItem.bufferedEndTime {
+            runOnMainThread { [weak self] in
+                self?.bufferingProgress = 0
+            }
         }
         let seekTime: TimeInterval
         if time >= duration, options.isLoopPlay {
@@ -340,14 +340,14 @@ extension KSMEPlayer: MediaPlayerProtocol {
             seekTime = time
         }
         audioOutput.flush()
-        videoOutput?.flush()
+        videoOutput?.flush(removingImage: false)
         playerItem.seek(time: seekTime) { [weak self] result in
             guard let self, generation == self.seekGeneration else {
                 completion(false)
                 return
             }
             // Decoder callbacks from before the seek cannot be a new witness.
-            self.videoOutput?.flush()
+            self.videoOutput?.flush(removingImage: false)
             if result {
                 self.audioOutput.flush()
                 runOnMainThread { [weak self] in
@@ -366,7 +366,7 @@ extension KSMEPlayer: MediaPlayerProtocol {
     public func cancelSeek() {
         seekGeneration = UUID()
         playerItem.cancelSeek()
-        videoOutput?.flush()
+        videoOutput?.flush(removingImage: false)
     }
 
     public func prepareToPlay() {
@@ -410,7 +410,7 @@ extension KSMEPlayer: MediaPlayerProtocol {
         options.readVideoTime = 0
         options.decodeAudioTime = 0
         options.decodeVideoTime = 0
-        videoOutput?.flush()
+        videoOutput?.flush(removingImage: true)
     }
 
     /// Terminal close. No input, decoder, native audio or display-link work
@@ -430,10 +430,17 @@ extension KSMEPlayer: MediaPlayerProtocol {
             pending.enter()
             output.shutdown { pending.leave() }
             pending.notify(queue: .main) {
-                video?.flush()
+                video?.flush(removingImage: true)
                 continuation.resume()
             }
         }
+    }
+
+    /// Renders the destination frame after a paused-state seek without
+    /// starting audio or resuming playback.
+    @MainActor
+    public func presentCurrentFrameIfPaused() async {
+        await videoOutput?.waitAndRenderSeekFrame(timeout: .milliseconds(800))
     }
 
     /// Prepares only picture. It neither starts the playback clock nor audio.
@@ -492,7 +499,7 @@ extension KSMEPlayer: MediaPlayerProtocol {
         let isSeek = playerItem.select(track: track)
         if isSeek {
             audioOutput.flush()
-            videoOutput?.flush()
+            videoOutput?.flush(removingImage: false)
         }
     }
 }
