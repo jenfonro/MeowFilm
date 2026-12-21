@@ -675,7 +675,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         {
             if (NoSources || !CanPlay) return [];
             if (snapshot?.Player.AvailableQualities is { Count: > 0 } available)
+            {
+                if (!available.Any(option => option.IsSelected) && Session.HasOutput && Session.VideoWidth > 0 && Session.VideoHeight > 0)
+                    return available.Select(option => option with { IsSelected = option.Label == PlayerQualityLabel }).ToArray();
                 return available;
+            }
             string? quality = snapshot?.Player.Current?.Quality;
             return quality is { Length: > 0 } value
                 ? [new FilmPlayerOption(value, PlayerQualityName(value), value == PlayerQualityValue)]

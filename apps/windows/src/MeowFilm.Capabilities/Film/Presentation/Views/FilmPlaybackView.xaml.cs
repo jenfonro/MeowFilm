@@ -1424,7 +1424,7 @@ public partial class FilmPlaybackView : UserControl
         {
             double anchorCenter = anchor.TransformToVisual(PlayerOverlay).TransformPoint(new Point(anchor.ActualWidth / 2, 0)).X;
             ExtraMenuPanel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            double panelWidth = ExtraMenuPanel.ActualWidth > 0 ? ExtraMenuPanel.ActualWidth : ExtraMenuPanel.DesiredSize.Width;
+            double panelWidth = ExtraMenuPanel.DesiredSize.Width > 0 ? ExtraMenuPanel.DesiredSize.Width : ExtraMenuPanel.ActualWidth;
             double left = Math.Clamp(anchorCenter - panelWidth / 2, 12, Math.Max(12, PlayerOverlay.ActualWidth - panelWidth - 12));
             ExtraMenuOffset.X = left;
             ExtraMenuPanel.Margin = new Thickness(0, 12, 0, bottom);
