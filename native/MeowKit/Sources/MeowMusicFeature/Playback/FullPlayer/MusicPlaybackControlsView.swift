@@ -30,7 +30,13 @@ final class MusicPlaybackControlsView: UIView {
     private let presentation: MusicPlayerPresentationController
     private let title = LoopingTextView()
     private let cardTitle = LoopingTextView()
-    private(set) lazy var titleSwipe = MusicMiniPlayerTitleSwipeView(title: title)
+    private var titleSwipeStorage: MusicMiniPlayerTitleSwipeView?
+    var titleSwipe: MusicMiniPlayerTitleSwipeView {
+        if let existing = titleSwipeStorage { return existing }
+        let created = MusicMiniPlayerTitleSwipeView(title: title)
+        titleSwipeStorage = created
+        return created
+    }
     private let artist = UILabel(), lyricPreview = UILabel()
     private let elapsed = UILabel(), durationLabel = UILabel()
     private let play = UIButton(type: .system), queue = UIButton(type: .system)
@@ -56,7 +62,9 @@ final class MusicPlaybackControlsView: UIView {
     private var titleFont = UIFont.systemFont(ofSize: 14)
     private var displayedTheme: PageTheme?
     private struct ModeMenuState: Equatable {
-        let fence: MusicReferencePlayerFence
+        let occurrence: String?
+        let access: [MusicAccountPlatform: MusicAccountSnapshot]
+        let settingsRevision: Int
         let similarID: UUID?
         let recommendationID: UUID?
         let fmID: UUID?
@@ -159,7 +167,16 @@ final class MusicPlaybackControlsView: UIView {
         collapse.accessibilityIdentifier = "music.miniPlayer.collapse"
         collapse.addAction(UIAction { [weak self] _ in self?.onCollapse?() }, for: .touchUpInside)
         for button in [play, compactPlay] {
-            button.addAction(UIAction { [weak self] _ in self?.perform { try await $0.playback.togglePlayback() } }, for: .touchUpInside)
+            button.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let playback = self.presentation.playback
+                guard !playback.isClosed, !playback.isClosing else { return }
+                self.presentation.holdDock()
+                Task {
+                    do { try await playback.togglePlayback() }
+                    catch { playback.report(error) }
+                }
+            }, for: .touchUpInside)
         }
         previous.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -208,6 +225,7 @@ final class MusicPlaybackControlsView: UIView {
             presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$activeAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.playback.$restoredAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.metadata.$track.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMetadata() },
             presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
             presentation.metadata.$chorus.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
@@ -237,7 +255,9 @@ final class MusicPlaybackControlsView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var compactChromeViews: [UIView] { [titleSwipe, compactPlay, compactQueue] }
+    private var compactChromeViews: [UIView] {
+        (titleSwipeStorage.map { [$0] } ?? []) + [compactPlay, compactQueue]
+    }
     private var cardChromeViews: [UIView] {
         [cardTitle, artist, lyricPreview, collapse, progress, elapsed, durationLabel,
          favorite, previous, play, nextButton, queue]
@@ -249,15 +269,18 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     func setLayout(_ layout: Layout, compatibleWith traits: UITraitCollection, updateAlpha: Bool = true) {
-        if self.layout == .full, layout != .full {
-            titleSwipe.attachTitle()
-            addSubview(titleSwipe)
-            addSubview(cardTitle)
-        } else if self.layout != .full, layout == .full {
-            titleSwipe.cancel()
-            titleSwipe.removeFromSuperview()
+        if layout == .full {
+            if let swipe = titleSwipeStorage {
+                swipe.cancel()
+                swipe.removeFromSuperview()
+            }
             cardTitle.removeFromSuperview()
-            addSubview(title)
+            if title.superview !== self { addSubview(title) }
+            setVisible(title, true, updateAlpha: true)
+        } else {
+            titleSwipe.attachTitle()
+            if titleSwipe.superview !== self { addSubview(titleSwipe) }
+            if cardTitle.superview !== self { addSubview(cardTitle) }
         }
         self.layout = layout
         updateFonts(compatibleWith: traits)
@@ -434,7 +457,7 @@ final class MusicPlaybackControlsView: UIView {
         if scrubFence?.admits(presentation.fence, permitted: open) == false { cancelSeek() }
         let playing = presentation.playback.phase == .playing || (presentation.playback.phase == .buffering && presentation.playback.wantsPlayback)
         let playKind: PageIcon.Kind = layout == .full
-            ? (playing ? .playerPause : .playerPlay) : (playing ? .pause : .play)
+            ? (playing ? .pause : .play) : (playing ? .pause : .play)
         let loading = isPlaybackLoading && rendering
         play.setImage(loading ? nil : PageIcon.image(playKind, size: layout == .full ? 34 : 28), for: .normal)
         compactPlay.setImage(loading ? nil : PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
@@ -463,14 +486,9 @@ final class MusicPlaybackControlsView: UIView {
         let qualityName: String
         if sourceSession.isResolving {
             qualityName = "匹配中"
-        } else if playback.activeResourceID != nil {
-            qualityName = playback.activeAudioDelivery.map {
-                MusicQualityPolicy.group($0.quality) == "spatial" ? "空间" : MusicQualityLabel.name($0.quality)
-            } ?? "未匹配"
-        } else if playback.phase == .failed || playback.lastError != nil {
-            qualityName = "不可用"
         } else {
-            qualityName = "未匹配"
+            let delivery = playback.activeAudioDelivery ?? playback.restoredAudioDelivery
+            qualityName = delivery.map { MusicQualityPolicy.group($0.quality) == "spatial" ? "空间" : MusicQualityLabel.name($0.quality) } ?? "暂无音源"
         }
         let showQuality = layout == .full && currentTrack
         quality.setTitle(qualityName, for: .normal)
@@ -480,14 +498,14 @@ final class MusicPlaybackControlsView: UIView {
         let occurrence = presentation.queue.current?.id
         let enabled = MusicQualityPolicy.ordered(presentation.queue.preferences, automatic: false)
         let qualityState = QualityMenuState(occurrence: occurrence,
-            activeQuality: playback.activeAudioDelivery?.quality, enabledQualities: enabled)
+            activeQuality: (playback.activeAudioDelivery ?? playback.restoredAudioDelivery)?.quality, enabledQualities: enabled)
         if layout == .full, displayedQualityMenu != qualityState {
             displayedQualityMenu = qualityState
             func qualityItem(_ value: String) -> PageMenuItem {
                 PageMenuItem(
                     title: MusicQualityLabel.name(value),
                     id: "quality.\(value)",
-                    isSelected: playback.activeAudioDelivery?.quality == value
+                    isSelected: (playback.activeAudioDelivery ?? playback.restoredAudioDelivery)?.quality == value
                 ) { [weak self] in
                     self?.perform { presentation in
                         guard presentation.queue.current?.id == occurrence else { return }
@@ -518,7 +536,9 @@ final class MusicPlaybackControlsView: UIView {
     private var modeMenuState: ModeMenuState {
         let queue = self.presentation.queue, similar = self.presentation.queue.similarMode, recommendations = self.presentation.queue.queueRecommendations
         let radio = queue.fmPlayback
-        return ModeMenuState(fence: presentation.fence, similarID: similar?.id, recommendationID: recommendations?.id, fmID: radio?.id,
+        let fence = presentation.fence
+        return ModeMenuState(occurrence: fence.occurrence, access: fence.access, settingsRevision: fence.settingsRevision,
+            similarID: similar?.id, recommendationID: recommendations?.id, fmID: radio?.id,
             presentation: .init(mode: queue.preferences.mode, similar: similar, recommendations: recommendations, fm: radio),
             source: queue.playbackSourceTitle,
             activeSource: queue.isFMActive || radio != nil || similar?.active == true || recommendations?.active == true,
@@ -562,8 +582,7 @@ final class MusicPlaybackControlsView: UIView {
                 icon: UIImage(systemName: "arrow.uturn.backward"),
                 id: "mode.exit"
             ) { [weak self] in
-                guard let self, self.admitsModeAction(state) else { return }
-                self.perform { try await $0.queue.exitSimilarMode() }
+                self?.performModeAction(state: state) { try await $0.queue.exitSimilarMode() }
             })
         }
         if let special = presentation.special {
@@ -573,30 +592,29 @@ final class MusicPlaybackControlsView: UIView {
                 id: "mode.special",
                 isSelected: presentation.continuing
             ) { [weak self] in
-                guard let self, self.admitsModeAction(state) else { return }
-                if let radio { self.perform { try await $0.queue.setContinue(true, sessionID: radio.id) } }
-                else if let similar, similar.active {
-                    self.perform { try await $0.queue.setContinue(true, sessionID: similar.id) }
-                } else if let recommendations {
-                    self.perform { try await $0.queue.setContinue(true, sessionID: recommendations.id) }
+                self?.performModeAction(state: state) { presentation in
+                    if let radio { try await presentation.queue.setContinue(true, sessionID: radio.id) }
+                    else if let similar, similar.active {
+                        try await presentation.queue.setContinue(true, sessionID: similar.id)
+                    } else if let recommendations {
+                        try await presentation.queue.setContinue(true, sessionID: recommendations.id)
+                    }
                 }
             })
         } else if !state.activeSource && !state.canRetry && !state.loading {
             if state.canRecommend {
                 items.append(PageMenuItem(title: "推荐模式", icon: specialImage(.recommendations), id: "mode.recommend") { [weak self] in
-                    guard let self, self.admitsModeAction(state) else { return }
-                    self.perform { presentation in
-                        guard let occurrence = state.fence.occurrence else { return }
-                        try await presentation.queue.startSongRecommendations(occurrenceID: occurrence, expectedRevision: state.fence.queueRevision)
+                    self?.performModeAction(state: state) { presentation in
+                        guard let occurrence = state.occurrence, presentation.queue.current?.id == occurrence else { return }
+                        try await presentation.queue.startSongRecommendations(occurrenceID: occurrence, expectedRevision: presentation.queue.queueState.revision)
                     }
                 })
             }
             if state.canHeartbeat {
                 items.append(PageMenuItem(title: "心动模式", icon: specialImage(.heartbeat), id: "mode.heartbeat") { [weak self] in
-                    guard let self, self.admitsModeAction(state) else { return }
-                    self.perform { presentation in
-                        guard let occurrence = state.fence.occurrence else { return }
-                        try await presentation.queue.startCurrentHeartbeat(occurrenceID: occurrence, expectedRevision: state.fence.queueRevision)
+                    self?.performModeAction(state: state) { presentation in
+                        guard let occurrence = state.occurrence, presentation.queue.current?.id == occurrence else { return }
+                        try await presentation.queue.startCurrentHeartbeat(occurrenceID: occurrence, expectedRevision: presentation.queue.queueState.revision)
                     }
                 })
             }
@@ -609,15 +627,28 @@ final class MusicPlaybackControlsView: UIView {
                 id: "mode.\(choice.rawValue)",
                 isSelected: !presentation.continuing && presentation.mode == choice
             ) { [weak self] in
-                guard let self, self.admitsModeAction(state) else { return }
-                self.perform { try await $0.queue.setMode(choice) }
+                self?.performModeAction(state: state) { try await $0.queue.setMode(choice) }
             }
         }
         mode.setPageMenu(PageMenu(items: items))
     }
 
     private func admitsModeAction(_ state: ModeMenuState) -> Bool {
-        rendering && layout == .full && state.available && modeMenuState == state
+        let fence = presentation.fence
+        return !presentation.playback.isClosed && !presentation.playback.isClosing
+            && fence.occurrence == state.occurrence
+            && fence.access == state.access
+            && fence.settingsRevision == state.settingsRevision
+    }
+
+    private func performModeAction(state: ModeMenuState, _ operation: @escaping @MainActor (MusicPlayerPresentationController) async throws -> Void) {
+        guard admitsModeAction(state) else { return }
+        presentation.holdDock()
+        Task { [weak self] in
+            guard let self, self.admitsModeAction(state) else { return }
+            do { try await operation(self.presentation) }
+            catch { self.presentation.playback.report(error) }
+        }
     }
 
     private func updateFavorite() {
@@ -656,7 +687,7 @@ final class MusicPlaybackControlsView: UIView {
                             colorRanges: [], allowsMotion: allowsMotion,
                             running: rendering && layout == .card && !suspending,
                             gap: 28, pointsPerSecond: 24, minimumDuration: 0)
-        guard !titleSwipe.isSwiping else { return }
+        guard titleSwipeStorage?.isSwiping != true else { return }
         let compactText = MusicMiniPlayerText.compactTitle(track)
         title.configure(text: compactText,
                         font: compactTitleFont, color: UIColor(theme.ink),
@@ -784,7 +815,15 @@ final class MusicPlaybackControlsView: UIView {
         let duration = MusicMiniPlayerText.time(clock.duration)
         if durationLabel.text != duration { durationLabel.text = duration }
         if progress.buffers != clock.buffers { progress.buffers = clock.buffers }
-        let chorus = presentation.metadata.chorus.map { $0.start / max(1, clock.duration ?? 1) }
+        let chorus: Double?
+        if layout == .full,
+           let value = presentation.metadata.chorus,
+           let duration = clock.duration, duration.isFinite, duration > 0,
+           value.start.isFinite, value.start >= 0, value.start <= duration {
+            chorus = min(1, max(0, value.start / duration))
+        } else {
+            chorus = nil
+        }
         if progress.chorus != chorus { progress.chorus = chorus }
         if layout == .card {
             let text = presentation.metadata.currentLyricIndex.flatMap {

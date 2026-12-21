@@ -6,9 +6,9 @@ import UIKit
 @MainActor
 public enum PageIcon {
     public enum Kind: Hashable, Sendable {
-        case home, channels, film, novel, person, menu, search, recognize, plus, append, more, play, pause, queue, down
-        case playerDown, playerPlay, playerPause, lyricPlay, previous, next
-        case heart, translation, image, remove, playing, miniResume, reorder, multiSelect
+        case home, channels, film, novel, person, menu, search, plus, append, more, play, pause, queue, down
+        case previous, next
+        case heart, translation, image, remove, reorder, multiSelect
         case back, close, list, grid, settings
     }
     private struct CacheKey: Hashable {
@@ -31,11 +31,13 @@ public enum PageIcon {
             context.setLineWidth(strokeWidth(kind))
             let path = shape(kind)
             switch kind {
-            case .play, .pause, .more, .lyricPlay, .miniResume:
+            case .play:
+                context.addPath(path); context.fillPath()
+                context.setAlpha(0.2); context.setLineWidth(0.55); context.addPath(path); context.strokePath()
+            case .pause, .more:
                 context.addPath(path); context.fillPath()
             default:
-                let solid = kind == .playerPlay || kind == .playerPause ||
-                    kind == .previous || kind == .next || kind == .heart && filled
+                let solid = kind == .previous || kind == .next || kind == .heart && filled
                 if solid || filled {
                     context.setAlpha(solid ? 1 : 0.12)
                     context.addPath(path); context.fillPath()
@@ -56,10 +58,9 @@ public enum PageIcon {
     }
     private static func strokeWidth(_ kind: Kind) -> CGFloat {
         switch kind {
-        case .playerPlay, .playerPause, .previous, .next: 2
-        case .playerDown: 1.8
+        case .previous, .next: 2
+        case .down: 1.75
         case .translation, .image: 1.6
-        case .playing: 3
         default: 1.7
         }
     }
@@ -103,28 +104,19 @@ public enum PageIcon {
             for y in [6.0,12.0,18.0] { line([(4,y),(20,y)]) }
         case .search:
             p.addEllipse(in: .init(x: 3, y: 3, width: 15, height: 15)); line([(16,16),(21,21)])
-        case .recognize:
-            line([(4,8),(4,5),(6,3),(8,3)]); line([(16,3),(18,3),(20,5),(20,8)])
-            line([(20,16),(20,19),(18,21),(16,21)]); line([(8,21),(6,21),(4,19),(4,16)])
-            line([(8,10),(8,14)]); line([(12,7),(12,17)]); line([(16,10),(16,14)])
         case .plus: line([(12,4),(12,20)]); line([(4,12),(20,12)])
         case .append:
             line([(4,3),(17,11),(4,19)], close: true); line([(18,15),(18,22)]); line([(15,18.5),(21,18.5)])
         case .more:
             for y in [4.5,12.0,19.5] { p.addEllipse(in: .init(x: 10.5, y: y - 1.5, width: 3, height: 3)) }
-        case .play: line([(8,4),(20,12),(8,20)], close: true)
+        case .play:
+            p.move(to: .init(x: 6.5, y: 4.5)); p.addLine(to: .init(x: 19.5, y: 12)); p.addLine(to: .init(x: 6.5, y: 19.5)); p.closeSubpath()
         case .pause:
-            p.addRect(.init(x: 6, y: 4, width: 4, height: 16)); p.addRect(.init(x: 14, y: 4, width: 4, height: 16))
+            p.addRoundedRect(in: .init(x: 6, y: 4.5, width: 4, height: 15), cornerSize: .init(width: 1, height: 1)); p.addRoundedRect(in: .init(x: 14, y: 4.5, width: 4, height: 15), cornerSize: .init(width: 1, height: 1))
         case .queue:
             for y in [6.0,12.0,18.0] { line([(8,y),(21,y)]) }
             line([(2,4),(5,6),(2,8)], close: true)
-        case .down: line([(6,9),(12,15),(18,9)])
-        case .playerDown: line([(5,9),(12,16),(19,9)])
-        case .playerPlay: line([(5,3),(19,12),(5,21)], close: true)
-        case .playerPause:
-            p.addRect(.init(x: 6, y: 4, width: 4, height: 16)); p.addRect(.init(x: 14, y: 4, width: 4, height: 16))
-        case .lyricPlay: line([(8,5),(19,12),(8,19)], close: true)
-        case .miniResume: line([(8,5),(19,12),(8,19)], close: true)
+        case .down: line([(5.5,9),(12,15.5),(18.5,9)])
         case .previous: line([(19,20),(9,12),(19,4)], close: true); line([(5,19),(5,5)])
         case .next: line([(5,4),(15,12),(5,20)], close: true); line([(19,5),(19,19)])
         case .heart:
@@ -150,9 +142,6 @@ public enum PageIcon {
             line([(4,7),(20,7)]); line([(9,3),(15,3)])
             line([(6,7),(7,21),(17,21),(18,7)])
             line([(10,11),(10,17)]); line([(14,11),(14,17)])
-        case .playing:
-            line([(5,9),(5,15)]); line([(10,4),(10,20)])
-            line([(15,7),(15,17)]); line([(20,10),(20,14)])
         case .reorder:
             for y in [7.0, 12.0, 17.0] { line([(5,y),(19,y)]) }
         case .multiSelect:

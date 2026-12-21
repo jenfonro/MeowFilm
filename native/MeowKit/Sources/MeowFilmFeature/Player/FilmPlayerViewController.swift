@@ -111,15 +111,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     var dismissing = false
     private var didNotifyDismiss = false
     private var lastControlsVisible: Bool?
-    private static let playIcon = UIImage(systemName: "play.fill")
-    private static let pauseIcon = UIImage(systemName: "pause.fill")
+    private static let playIcon = PageIcon.image(.play, size: 14)
+    private static let pauseIcon = PageIcon.image(.pause, size: 14)
     private static let mutedIcon = UIImage(systemName: "speaker.slash.fill")
     private static let soundIcon = UIImage(systemName: "speaker.wave.2.fill")
     private static let standardSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular, scale: .medium)
     private static let wideSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .medium)
     private static let wideSymbols: Set<String> = [
         "info.circle", "pip", "pip.enter", "pip.exit",
-        "speaker.wave.2.fill", "speaker.slash.fill", "gearshape.fill",
+        "speaker.wave.2.fill", "speaker.slash.fill",
     ]
     /// Player-scoped dark menu theme seeded from the player's `#22C55E` accent so
     /// `PagePopupMenu` never falls back to a light page palette over black video.
@@ -235,7 +235,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func configureTop() {
         let close = FilmPlayerButton(type: .system)
-        configure(close, title: "返回", id: "close", symbol: "chevron.left") { [weak self] in self?.dismissPlayer() }
+        configure(close, title: "返回", id: "close", image: PageIcon.image(.back, size: 18)) { [weak self] in self?.dismissPlayer() }
         titleLabel.font = .systemFont(ofSize: 17, weight: .regular)
         titleLabel.textColor = .white; titleLabel.numberOfLines = 1
         titleLabel.accessibilityIdentifier = "film.player.title"
@@ -427,7 +427,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func configureTransport() {
         configure(previous, title: "上一集", id: "previous", symbol: "backward.end.fill") { [weak model] in model?.send("previous") }
-        configure(play, title: "播放", id: "play-pause", symbol: "play.fill") { [weak model] in model?.pauseOrResume() }
+        configure(play, title: "播放", id: "play-pause", image: Self.playIcon) { [weak model] in model?.pauseOrResume() }
         configure(nextButton, title: "下一集", id: "next", symbol: "forward.end.fill") { [weak model] in model?.send("next") }
         configure(sound, title: "音量", id: "volume-menu", symbol: "speaker.wave.2.fill") { [weak self] in
             guard let self else { return }
@@ -464,10 +464,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         seek.setThumbImage(UIImage(), for: .normal); seek.setThumbImage(UIImage(), for: .highlighted)
         bufferedTrackFill.backgroundColor = UIColor.white.withAlphaComponent(0.60)
         bufferedTrackFill.layer.cornerRadius = 2
+        bufferedTrackFill.isUserInteractionEnabled = false
         seekTrack.backgroundColor = UIColor.white.withAlphaComponent(0.25)
         seekTrack.layer.cornerRadius = 2; seekTrack.clipsToBounds = true
+        seekTrack.isUserInteractionEnabled = false
         seekFill.backgroundColor = UIColor(red: 255/255, green: 0, blue: 51/255, alpha: 1)
         seekFill.layer.cornerRadius = 2
+        seekFill.isUserInteractionEnabled = false
         for child in [seekTrack, seekThumb] {
             child.translatesAutoresizingMaskIntoConstraints = false
             bottom.addSubview(child)
@@ -477,12 +480,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         seekTrack.addSubview(seekFill); seekFill.translatesAutoresizingMaskIntoConstraints = false
         seekThumb.backgroundColor = UIColor(red: 255/255, green: 0, blue: 51/255, alpha: 1)
         seekThumb.layer.cornerRadius = 6
+        seekThumb.isUserInteractionEnabled = false
         seekFillWidth = seekFill.widthAnchor.constraint(equalToConstant: 0)
         bufferedFillWidth = bufferedTrackFill.widthAnchor.constraint(equalToConstant: 0)
         seekThumbCenter = seekThumb.centerXAnchor.constraint(equalTo: seek.leadingAnchor)
         bottom.addArrangedSubview(seek)
         NSLayoutConstraint.activate([
-            seek.heightAnchor.constraint(equalToConstant: 14),
+            seek.heightAnchor.constraint(equalToConstant: 24),
             bufferedTrackFill.leadingAnchor.constraint(equalTo: seekTrack.leadingAnchor),
             bufferedTrackFill.topAnchor.constraint(equalTo: seekTrack.topAnchor),
             bufferedTrackFill.bottomAnchor.constraint(equalTo: seekTrack.bottomAnchor),
@@ -540,7 +544,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if model.mediaState.pictureInPicture { model.stopPictureInPicture() }
             else { model.startPictureInPicture() }
         }
-        configure(settings, title: "设置", id: "settings", symbol: "gearshape.fill") { [weak self] in
+        configure(settings, title: "设置", id: "settings", image: PageIcon.image(.settings, size: 15)) { [weak self] in
             guard let self else { return }
             settingsPanel.isHidden.toggle()
             if !settingsPanel.isHidden { infoPanel.isHidden = true; infoButton.isSelected = false }
@@ -554,9 +558,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         controlGroups.axis = .horizontal; controlGroups.alignment = .center
         controlGroups.distribution = .equalSpacing; controlGroups.spacing = 12
         controlGroups.addArrangedSubview(transport); controlGroups.addArrangedSubview(sourceControls)
-        bottom.axis = .vertical; bottom.spacing = 0
+        bottom.axis = .vertical
         bottom.isLayoutMarginsRelativeArrangement = true
-        bottom.directionalLayoutMargins = .init(top: 8, leading: Self.bottomContentInset, bottom: 8, trailing: Self.bottomContentInset)
+        bottom.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10)
+        bottom.spacing = 4
         bottom.backgroundColor = UIColor(white: 20.0 / 255, alpha: 0.45)
         bottom.layer.cornerRadius = 20
         bottom.layer.cornerCurve = .continuous
@@ -687,11 +692,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let heading = UILabel()
         heading.text = "详细信息"; heading.font = .systemFont(ofSize: 16, weight: .regular); heading.textColor = .white
         let close = UIButton(type: .system)
-        close.setImage(
-            UIImage(systemName: "xmark",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)),
-            for: .normal
-        )
+        close.setImage(PageIcon.image(.close, size: 13), for: .normal)
         close.tintColor = .white
         close.widthAnchor.constraint(equalToConstant: 44).isActive = true
         close.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -809,7 +810,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
         updateInfoPanel()
         let playing = model.canControlPlayback
-        play.isEnabled = playing || model.canStartPlayback
+        play.isEnabled = playing || model.canStartPlayback || (model.snapshot?.noSources != true && !model.closed)
         let paused = !playing || state.paused
         setImage(paused ? Self.playIcon : Self.pauseIcon, on: play)
         play.accessibilityLabel = paused ? "播放" : "暂停"
@@ -1205,13 +1206,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         button.selectedValue = value
     }
 
-    private func configure(_ button: UIButton, title: String, id: String, symbol: String?, action: @escaping () -> Void) {
+    private func configure(_ button: UIButton, title: String, id: String, symbol: String? = nil, image: UIImage? = nil, action: @escaping () -> Void) {
+        let isIconOnly = symbol != nil || image != nil
         button.tintColor = .white
         var configuration = UIButton.Configuration.plain()
         configuration.cornerStyle = .capsule
         configuration.baseForegroundColor = .white
-        configuration.contentInsets = .init(top: 0, leading: symbol == nil ? 10 : 5, bottom: 0, trailing: symbol == nil ? 10 : 5)
-        configuration.background.backgroundInsets = .init(top: symbol == nil ? 5 : 4, leading: symbol == nil ? 0 : 4, bottom: symbol == nil ? 5 : 4, trailing: symbol == nil ? 0 : 4)
+        configuration.contentInsets = .init(top: 0, leading: isIconOnly ? 5 : 10, bottom: 0, trailing: isIconOnly ? 5 : 10)
+        configuration.background.backgroundInsets = .init(top: isIconOnly ? 4 : 5, leading: isIconOnly ? 4 : 0, bottom: isIconOnly ? 4 : 5, trailing: isIconOnly ? 4 : 0)
         configuration.background.strokeWidth = 1
         configuration.titleLineBreakMode = .byTruncatingTail
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
@@ -1219,7 +1221,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             attributes.font = .systemFont(ofSize: 12, weight: .regular)
             return attributes
         }
-        if let symbol {
+        if let image {
+            configuration.image = image
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        } else if let symbol {
             configuration.image = UIImage(systemName: symbol)
             configuration.preferredSymbolConfigurationForImage = Self.wideSymbols.contains(symbol)
                 ? Self.wideSymbolConfiguration
@@ -1239,7 +1244,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 : UIColor.white.withAlphaComponent(emphasized ? 0.24 : 0.06)
             configuration.background.strokeColor = selected
                 ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.80)
-                : UIColor.white.withAlphaComponent(emphasized ? 0.28 : (symbol == nil ? 0.12 : 0.08))
+                : UIColor.white.withAlphaComponent(emphasized ? 0.28 : (isIconOnly ? 0.08 : 0.12))
             button.configuration = configuration
         }
         button.accessibilityIdentifier = "film.player.\(id)"; button.accessibilityLabel = title
@@ -1259,8 +1264,77 @@ private class FilmPlayerButton: UIButton {
 
 @MainActor
 private final class FilmProgressSlider: UISlider {
+    private var suspendedRecognizers: [UIGestureRecognizer]?
+    private var followingTrackTouch: Bool { suspendedRecognizers != nil }
+
+    override var isEnabled: Bool {
+        didSet {
+            if !isEnabled { cancelTrackTouch() }
+        }
+    }
+
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -8, dy: -14).contains(point)
+        CGRect(x: -8, y: -8, width: bounds.width + 16, height: bounds.height + 8).contains(point)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        if !isTracking, let touch = touches.first { beginTrackTouch(at: touch.location(in: self)) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        if let touch = touches.first { moveTrackTouch(to: touch.location(in: self)) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        if let touch = touches.first { endTrackTouch(at: touch.location(in: self)) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        cancelTrackTouch()
+    }
+
+    private func beginTrackTouch(at point: CGPoint) {
+        guard isEnabled, !followingTrackTouch else { return }
+        let recognizers = (gestureRecognizers ?? []).filter(\.isEnabled)
+        recognizers.forEach { $0.isEnabled = false }
+        suspendedRecognizers = recognizers
+        sendActions(for: .touchDown)
+        moveTrackTouch(to: point)
+    }
+
+    private func moveTrackTouch(to point: CGPoint) {
+        guard followingTrackTouch else { return }
+        let target = value(at: point.x)
+        guard target != value else { return }
+        value = target
+        sendActions(for: .valueChanged)
+    }
+
+    private func endTrackTouch(at point: CGPoint) {
+        guard followingTrackTouch else { return }
+        moveTrackTouch(to: point)
+        stopFollowing()
+        sendActions(for: bounds.contains(point) ? .touchUpInside : .touchUpOutside)
+    }
+
+    private func cancelTrackTouch() {
+        guard followingTrackTouch else { return }
+        stopFollowing()
+        sendActions(for: .touchCancel)
+    }
+
+    private func stopFollowing() {
+        suspendedRecognizers?.forEach { $0.isEnabled = true }
+        suspendedRecognizers = nil
+    }
+
+    private func value(at x: CGFloat) -> Float {
+        let fraction = Float(min(1, max(0, (x - 6) / max(1, bounds.width - 12))))
+        return minimumValue + fraction * (maximumValue - minimumValue)
     }
 }
 

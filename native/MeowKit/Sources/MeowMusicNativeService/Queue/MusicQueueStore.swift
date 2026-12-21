@@ -43,7 +43,9 @@ enum MusicQueueStore {
             }
         }
         let entryIDs = Set(next.entries.map(\.id))
-        if let current = next.currentID, !entryIDs.contains(current) { next.currentID = nil }
+        if !next.entries.isEmpty && next.currentID.map({ entryIDs.contains($0) }) != true {
+            next.currentID = next.entries.first?.id
+        }
         next.priority.removeAll { !entryIDs.contains($0) }
         next.history.removeAll { !entryIDs.contains($0) }
         next.failed.removeAll { !entryIDs.contains($0) }
@@ -167,10 +169,11 @@ enum MusicQueueStore {
         let entries = rawEntries.map { row in
             MusicQueueEntry(id: row.id, songID: row.songID, context: row.contextID.flatMap { contexts[$0] } ?? .empty)
         }
+        let currentID = state.currentID.flatMap { id in entries.contains(where: { $0.id == id }) ? id : nil } ?? entries.first?.id
         let similar = similarRaw?(contexts)
 
         return MusicQueueState(
-            currentID: state.currentID,
+            currentID: currentID,
             serial: state.serial,
             revision: state.revision,
             runID: state.runID,

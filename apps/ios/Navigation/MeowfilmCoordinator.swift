@@ -32,6 +32,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private var startupErrorAcknowledged = false
     private var runtimeStartupErrorPresented = false
     private var filmNavigation: Task<Void, Never>?
+    private var pendingFilmPlayerPresentation: Task<Void, Never>?
     private(set) weak var filmPlayer: FilmPlayerViewController?
 
     init(window: UIWindow, assembly: MeowfilmAssembly,
@@ -48,6 +49,8 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         observations.removeAll()
         filmNavigation?.cancel()
         filmNavigation = nil
+        pendingFilmPlayerPresentation?.cancel()
+        pendingFilmPlayerPresentation = nil
         primaryPlaybackPresentation?.invalidate()
         root.removeNoticeBanner()
         PageViewController.invalidatePages(in: root)
@@ -490,25 +493,29 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             self.activateFilmPage(page)
         }
         page.onPresentPlayback = { [weak self, weak model] in
-            guard let self, let model,
-                  (self.navigation.topViewController as? any FilmPlaybackPage)?.filmPlaybackModel === model else { return }
-            self.presentFilmPlayer(model)
+            guard let self, let model else { return }
+            self.requestPresentFilmPlayer(model)
         }
         pushPage(page, animated: animated)
     }
 
     private func activateFilmPage(_ page: UIViewController) {
+        pendingFilmPlayerPresentation?.cancel()
+        pendingFilmPlayerPresentation = nil
+        let previous = filmNavigation
+        previous?.cancel()
         let model = (page as? any FilmPlaybackPage)?.filmPlaybackModel
+        let departingModel = model == nil ? assembly.filmPlayback : nil
         filmNavigation = Task { [weak self, weak page] in
-            guard let self else { return }
-            guard !Task.isCancelled, self.navigation.topViewController === page else { return }
+            await previous?.value
+            guard let self, !Task.isCancelled, let page, self.navigation.topViewController === page else { return }
             do {
                 if let model {
                     try await self.assembly.activateFilm(model)
                     guard !Task.isCancelled, self.navigation.topViewController === page else { return }
                     await model.open()?.value
                 } else {
-                    try await self.assembly.leaveFilm()
+                    try await self.assembly.leaveFilm(expected: departingModel)
                     guard !Task.isCancelled, self.navigation.topViewController === page else { return }
                 }
             } catch {
@@ -518,9 +525,24 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         }
     }
 
+    private func requestPresentFilmPlayer(_ model: FilmPlaybackModel) {
+        if assembly.filmPlayback === model { presentFilmPlayer(model); return }
+        guard let pending = filmNavigation else { return }
+        pendingFilmPlayerPresentation?.cancel()
+        pendingFilmPlayerPresentation = Task { [weak self, weak model] in
+            await pending.value
+            guard let self, let model, !Task.isCancelled,
+                  (self.navigation.topViewController as? any FilmPlaybackPage)?.filmPlaybackModel === model,
+                  self.assembly.filmPlayback === model else { return }
+            self.presentFilmPlayer(model)
+        }
+    }
+
     @discardableResult
     func presentFilmPlayer(_ model: FilmPlaybackModel, restoring: Bool = false,
                                    completion: (() -> Void)? = nil) -> Bool {
+        pendingFilmPlayerPresentation?.cancel()
+        pendingFilmPlayerPresentation = nil
         let applicationState = UIApplication.shared.applicationState
         guard filmPlayer == nil,
               restoring ? assembly.filmMediaPlayback === model : assembly.filmPlayback === model,

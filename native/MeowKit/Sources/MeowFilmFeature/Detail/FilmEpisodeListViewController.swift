@@ -29,14 +29,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))!,
         accessibilityLabel: "正序"
     )
-    private let rangeScroll = UIScrollView()
-    private let rangeStack = UIStackView()
-    private var rangeHeight: NSLayoutConstraint!
-    private var rangeSignature: [String] = []
-    private struct EpisodeRangeBucket {
-        let title: String
-        let firstItemID: String
-    }
+    private let rangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.episodes.range")
     private struct ScrollIdentity: Equatable {
         let source: String?
         let line: String?
@@ -111,16 +104,8 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
 
     private func configureTable() {
-        rangeScroll.showsHorizontalScrollIndicator = false
-        rangeScroll.alwaysBounceHorizontal = true
-        rangeScroll.translatesAutoresizingMaskIntoConstraints = false
-        rangeStack.axis = .horizontal
-        rangeStack.alignment = .center
-        rangeStack.spacing = 8
-        rangeStack.translatesAutoresizingMaskIntoConstraints = false
-        rangeScroll.addSubview(rangeStack)
-        rangeScroll.isHidden = true
-        view.addSubview(rangeScroll)
+        rangeBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rangeBar)
 
         table.translatesAutoresizingMaskIntoConstraints = false
         table.delegate = self
@@ -128,20 +113,13 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         table.backgroundColor = .clear
         table.register(FilmEpisodeListTableCell.self, forCellReuseIdentifier: FilmEpisodeListTableCell.reuseIdentifier)
         view.addSubview(table)
-        rangeHeight = rangeScroll.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            rangeScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            rangeScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            rangeScroll.topAnchor.constraint(equalTo: contentTopAnchor),
-            rangeHeight,
-            rangeStack.leadingAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            rangeStack.trailingAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            rangeStack.topAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.topAnchor),
-            rangeStack.bottomAnchor.constraint(equalTo: rangeScroll.contentLayoutGuide.bottomAnchor),
-            rangeStack.heightAnchor.constraint(equalTo: rangeScroll.frameLayoutGuide.heightAnchor),
+            rangeBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            rangeBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            rangeBar.topAnchor.constraint(equalTo: contentTopAnchor),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            table.topAnchor.constraint(equalTo: rangeScroll.bottomAnchor),
+            table.topAnchor.constraint(equalTo: rangeBar.bottomAnchor),
             table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
@@ -200,7 +178,9 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         let update = projection.update(section: 0, items: rows, id: \.id)
         dataSource.applyIfNeeded(update)
         updateHeader(snapshot)
-        updateEpisodeRanges(makeEpisodeRanges(items: items, mode: snapshot.directory.mode))
+        rangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] firstItemID in
+            self?.scrollToEpisode(id: firstItemID)
+        }
         updateFooter()
         updateVisiblePlaybackState()
         scrollToActiveEpisodeIfNeeded(snapshot)
@@ -274,7 +254,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     public override func applyTheme() {
         super.applyTheme()
         footerIndicator.color = UIColor(theme.muted)
-        applyEpisodeRangeTheme()
+        rangeBar.applyTheme(theme)
         seasonButton.setTitleColor(UIColor(theme.ink), for: .normal)
         sortButton.tintColor = UIColor(theme.ink)
         table.visibleCells.compactMap { $0 as? FilmEpisodeListTableCell }.forEach {
@@ -289,62 +269,6 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             guard indexPath.row < rows.count,
                   let cell = table.cellForRow(at: indexPath) as? FilmEpisodeListTableCell else { continue }
             cell.updateState(isActive: rows[indexPath.row].active, isPlaying: playing, theme: theme)
-        }
-    }
-
-    private func makeEpisodeRanges(items: [FilmDirectoryItem], mode: String) -> [EpisodeRangeBucket] {
-        guard mode != "movies" else { return [] }
-        var firstByBucket: [Int: String] = [:]
-        var bucketOrder: [Int] = []
-        for item in items {
-            let number = item.episode ?? (item.index + 1)
-            let bucket = max(0, (number - 1) / 50)
-            if firstByBucket[bucket] == nil {
-                firstByBucket[bucket] = item.id
-                bucketOrder.append(bucket)
-            }
-        }
-        guard bucketOrder.count > 1 else { return [] }
-        return bucketOrder.sorted().compactMap { key in
-            guard let firstID = firstByBucket[key] else { return nil }
-            let start = key * 50 + 1
-            return EpisodeRangeBucket(title: "\(start)-\(start + 49)", firstItemID: firstID)
-        }
-    }
-
-    private func updateEpisodeRanges(_ buckets: [EpisodeRangeBucket]) {
-        let signature = buckets.map { "\($0.title)|\($0.firstItemID)" }
-        guard signature != rangeSignature else { return }
-        rangeSignature = signature
-        rangeStack.arrangedSubviews.forEach {
-            rangeStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        for bucket in buckets {
-            let button = UIButton(type: .system)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.setTitle(bucket.title, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 12, weight: .regular)
-            button.layer.cornerRadius = 14
-            button.layer.borderWidth = 1
-            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            button.accessibilityIdentifier = "film.episodes.range.\(bucket.title)"
-            button.addAction(UIAction { [weak self] _ in
-                self?.scrollToEpisode(id: bucket.firstItemID)
-            }, for: .touchUpInside)
-            rangeStack.addArrangedSubview(button)
-        }
-        rangeScroll.isHidden = buckets.isEmpty
-        rangeHeight.constant = buckets.isEmpty ? 0 : 28
-        applyEpisodeRangeTheme()
-    }
-
-    private func applyEpisodeRangeTheme() {
-        for case let button as UIButton in rangeStack.arrangedSubviews {
-            button.backgroundColor = UIColor(theme.chip)
-            button.layer.borderColor = UIColor(theme.border).cgColor
-            button.setTitleColor(UIColor(theme.ink), for: .normal)
         }
     }
 
@@ -406,8 +330,7 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
     static let reuseIdentifier = "film.episode"
 
     private let artwork = ArtworkView(size: 0)
-    private let playOverlay = UIView()
-    private let playIcon = UIImageView()
+    private let playOverlay = FilmEpisodePlaybackOverlayView()
     private let titleLabel = UILabel()
     private let summaryLabel = UILabel()
     private let metaLabel = UILabel()
@@ -423,23 +346,13 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         artwork.layer.cornerRadius = 8
         artwork.clipsToBounds = true
         artwork.portraitCropFocus = true
-        playOverlay.isUserInteractionEnabled = false
-        playOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.28)
-        playOverlay.isHidden = true
         playOverlay.translatesAutoresizingMaskIntoConstraints = false
-        playIcon.contentMode = .scaleAspectFit
-        playIcon.tintColor = .white
-        playIcon.isHidden = true
-        playIcon.translatesAutoresizingMaskIntoConstraints = false
         artwork.addSubview(playOverlay)
-        playOverlay.addSubview(playIcon)
         NSLayoutConstraint.activate([
             playOverlay.leadingAnchor.constraint(equalTo: artwork.leadingAnchor),
             playOverlay.trailingAnchor.constraint(equalTo: artwork.trailingAnchor),
             playOverlay.topAnchor.constraint(equalTo: artwork.topAnchor),
             playOverlay.bottomAnchor.constraint(equalTo: artwork.bottomAnchor),
-            playIcon.centerXAnchor.constraint(equalTo: playOverlay.centerXAnchor),
-            playIcon.centerYAnchor.constraint(equalTo: playOverlay.centerYAnchor),
         ])
 
         titleLabel.font = .systemFont(ofSize: 15, weight: .regular)
@@ -483,8 +396,7 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         artwork.layer.borderColor = nil
         isActive = false
         isPlaying = false
-        playOverlay.isHidden = true
-        playIcon.isHidden = true
+        playOverlay.configure(active: false, playing: false)
         titleLabel.text = nil
         summaryLabel.text = nil
         metaLabel.text = nil
@@ -532,14 +444,7 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
     private func updateActiveAppearance(theme: PageTheme) {
         artwork.layer.borderWidth = isActive ? 2 : 0
         artwork.layer.borderColor = isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
-        playOverlay.isHidden = !isActive
-        playIcon.isHidden = !isActive
-        if isActive {
-            playIcon.image = UIImage(
-                systemName: isPlaying ? "pause.fill" : "play.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
-            )
-        }
+        playOverlay.configure(active: isActive, playing: isPlaying)
     }
 }
 #endif

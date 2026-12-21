@@ -123,10 +123,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.setContentHuggingPriority(.required, for: .horizontal)
 
-        closeButton.setImage(
-            UIImage(systemName: "xmark")?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)),
-            for: .normal
-        )
+        closeButton.setImage(PageIcon.image(.close, size: 12), for: .normal)
         closeButton.accessibilityLabel = "关闭"
         closeButton.accessibilityIdentifier = "page.notice.close"
         closeButton.translatesAutoresizingMaskIntoConstraints = false

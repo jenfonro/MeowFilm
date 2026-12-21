@@ -74,8 +74,9 @@ final class MusicProgressSlider: UISlider {
         buffered.path = path
         buffered.fillColor = tintColor.withAlphaComponent(0.24).cgColor
         marker.isHidden = chorus == nil
-        if let chorus {
-            marker.frame = CGRect(x: rect.minX + CGFloat(chorus) * rect.width - 2.5,
+        if let chorus, chorus.isFinite {
+            let ratio = min(1, max(0, chorus))
+            marker.frame = CGRect(x: rect.minX + CGFloat(ratio) * rect.width - 2.5,
                                   y: rect.midY - 2.5, width: 5, height: 5)
             marker.backgroundColor = tintColor.cgColor
         }

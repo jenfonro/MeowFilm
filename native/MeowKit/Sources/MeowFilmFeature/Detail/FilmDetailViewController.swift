@@ -32,6 +32,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private var heroCandidates: [URL] = []
     private var displayedHeroURLs: [URL] = []
     private var currentHeroURL: URL?
+    private var retryableHeroURL: URL?
+    private var heroUnavailable = false
+    private var hasLoadedHeroCandidates = false
     private var heroDisplayIdentity: String { "\(originalDetail.item.sourceID):\(originalDetail.item.id):hero" }
     private var logoDisplayIdentity: String { "\(originalDetail.item.sourceID):\(originalDetail.item.id):logo" }
     private var usesLightChrome = false
@@ -51,14 +54,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private let seasonSpacer = UIView()
     private lazy var seasonRow = UIStackView(arrangedSubviews: [seasonButton, seasonSpacer, episodeMore])
     private var seasonRowContainer: UIView?
-    private let episodeRangeScroll = UIScrollView()
-    private let episodeRangeStack = UIStackView()
-    private var episodeRangeHeight: NSLayoutConstraint!
-    private var episodeRangeSignature: [String] = []
-    private struct EpisodeRangeBucket {
-        let title: String
-        let firstItemID: String
-    }
+    private let episodeRangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.detail.episode-range")
     private let episodeLoadingSlot = UIView()
     private let episodeLoadingIndicator = UIActivityIndicatorView(style: .medium)
     private var episodeLoadingHeight: NSLayoutConstraint!
@@ -93,15 +89,12 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             (self?.navigationController as? PageNavigationController)?.requestBack()
         }
     lazy var more: PageHeaderButton = {
-        let image = UIImage(systemName: "ellipsis",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))!
-        let button = PageHeaderButton(image: image, accessibilityLabel: "更多")
+        let button = PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多")
         button.isEnabled = false
         return button
     }()
     lazy var episodeMore = PageHeaderButton(
-        image: UIImage(systemName: "ellipsis",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))!,
+        image: PageIcon.image(.more, size: 18),
         accessibilityLabel: "选集视图")
 
     public init(detail: FilmDetail, library: FilmLibrary, images: ArtworkImages,
@@ -153,10 +146,23 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         heroClip.clipsToBounds = true
         heroClip.layer.mask = heroMask
         poster.layer.cornerRadius = 0
+        poster.crossfadesOnImageChange = true
         poster.accessibilityIdentifier = "film.detail.hero"
         poster.backgroundColor = .clear
-        poster.onImage = { [weak self] _, _ in self?.updateHero() }
-        poster.onFailure = { [weak self] _ in self?.loadNextHeroCandidate() }
+        poster.onImage = { [weak self] _, _ in
+            guard let self else { return }
+            self.heroUnavailable = false
+            self.retryableHeroURL = nil
+            self.view.setNeedsLayout()
+            self.updateHero()
+        }
+        poster.onFailure = { [weak self] url in
+            guard let self else { return }
+            if self.poster.hasRetryableFailure && self.retryableHeroURL == nil {
+                self.retryableHeroURL = url
+            }
+            self.loadNextHeroCandidate()
+        }
         heroClip.addSubview(poster)
         view.addSubview(heroClip)
         heroScrim.accessibilityIdentifier = "film.detail.scrim"
@@ -223,13 +229,17 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         playbackActivationRequested = false
     }
 
-    public override func pageDidBecomeInactive() {
-        guard let model else { return }
-        Task { await model.close(allowSystemOwner: true) }
-    }
+    public override func pageDidBecomeInactive() {}
 
     private func resumeVisibleArtworks() {
-        if let url = currentHeroURL { poster.load(url, displayIdentity: heroDisplayIdentity) }
+        if poster.hasRetryableFailure {
+            poster.retryFailedLoad()
+        } else if let url = currentHeroURL ?? retryableHeroURL {
+            if currentHeroURL == nil {
+                currentHeroURL = url
+            }
+            poster.load(url, displayIdentity: heroDisplayIdentity)
+        }
         if let url = detail.logoURL { logo.load(url, displayIdentity: logoDisplayIdentity) }
         episodeCollection.resumeVisibleArtworks()
         castRail.resumeVisibleArtworks()
@@ -376,26 +386,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         content.addArrangedSubview(episodeLoadingSlot)
         content.setCustomSpacing(6, after: episodeLoadingSlot)
 
-        episodeRangeScroll.showsHorizontalScrollIndicator = false
-        episodeRangeScroll.alwaysBounceHorizontal = true
-        episodeRangeScroll.translatesAutoresizingMaskIntoConstraints = false
-        episodeRangeStack.axis = .horizontal
-        episodeRangeStack.alignment = .center
-        episodeRangeStack.spacing = 8
-        episodeRangeStack.translatesAutoresizingMaskIntoConstraints = false
-        episodeRangeScroll.addSubview(episodeRangeStack)
-        NSLayoutConstraint.activate([
-            episodeRangeStack.leadingAnchor.constraint(equalTo: episodeRangeScroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            episodeRangeStack.trailingAnchor.constraint(equalTo: episodeRangeScroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            episodeRangeStack.topAnchor.constraint(equalTo: episodeRangeScroll.contentLayoutGuide.topAnchor),
-            episodeRangeStack.bottomAnchor.constraint(equalTo: episodeRangeScroll.contentLayoutGuide.bottomAnchor),
-            episodeRangeStack.heightAnchor.constraint(equalTo: episodeRangeScroll.frameLayoutGuide.heightAnchor),
-        ])
-        episodeRangeHeight = episodeRangeScroll.heightAnchor.constraint(equalToConstant: 0)
-        episodeRangeHeight.isActive = true
-        episodeRangeScroll.isHidden = true
-        content.addArrangedSubview(episodeRangeScroll)
-        content.setCustomSpacing(8, after: episodeRangeScroll)
+        episodeRangeBar.isHidden = true
+        content.addArrangedSubview(episodeRangeBar)
+        content.setCustomSpacing(8, after: episodeRangeBar)
 
         episodeCollection.isHidden = true
         episodeCollection.onNearEnd = { [weak self] in
@@ -550,14 +543,24 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     }
 
     private func loadHeroCandidates() {
+        if detail.backdropURL == nil,
+           model != nil,
+           displayedSnapshot == nil,
+           model?.actionError == nil,
+           model?.observationError == nil {
+            return
+        }
         var candidates: [URL] = []
         for url in [detail.backdropURL, detail.item.largePosterURL, detail.item.posterURL]
             .compactMap({ $0 }) where !candidates.contains(url) {
             candidates.append(url)
         }
-        guard candidates != displayedHeroURLs else { return }
+        guard !hasLoadedHeroCandidates || candidates != displayedHeroURLs else { return }
+        hasLoadedHeroCandidates = true
         displayedHeroURLs = candidates
         heroCandidates = candidates
+        retryableHeroURL = nil
+        heroUnavailable = false
         currentHeroURL = nil
         loadNextHeroCandidate()
     }
@@ -579,6 +582,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         guard !heroCandidates.isEmpty else {
             currentHeroURL = nil
             poster.load(nil, displayIdentity: heroDisplayIdentity)
+            if poster.image == nil {
+                heroUnavailable = true
+                if isViewLoaded, heroSpaceHeight != nil {
+                    heroSpaceHeight.constant = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+                    view.setNeedsLayout()
+                }
+                updateHero()
+            }
             return
         }
         let next = heroCandidates.removeFirst()
@@ -588,9 +599,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
 
     private func renderFavorite() {
         let saved = library.contains(detail.item)
-        let symbol = saved ? "heart.fill" : "heart"
-        let configuration = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
-        let image = UIImage(systemName: symbol, withConfiguration: configuration)?.withRenderingMode(.alwaysTemplate)
+        let image = PageIcon.image(.heart, filled: saved, size: 20)
         favorite.setImage(image, for: .normal)
         favorite.tintColor = UIColor(saved ? theme.accent : theme.muted)
         favorite.backgroundColor = .clear
@@ -610,7 +619,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         play.configuration?.baseForegroundColor = UIColor(theme.onAccent)
         seasonButton.configuration?.baseForegroundColor = UIColor(seasonButton.isUserInteractionEnabled ? theme.accent : theme.ink)
         episodeLoadingIndicator.color = UIColor(theme.muted)
-        applyEpisodeRangeTheme()
+        episodeRangeBar.applyTheme(theme)
         for label in sectionTitles { label.textColor = UIColor(theme.ink) }
         episodeCollection.applyTheme(theme)
         castRail.applyTheme(theme)
@@ -629,7 +638,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.safeAreaLayoutGuide.layoutFrame.width
-        let height = min(340, width * 0.59) + view.safeAreaInsets.top + 150
+        let height = heroUnavailable
+            ? view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+            : min(340, width * 0.59) + view.safeAreaInsets.top + 150
         if heroSpaceHeight.constant != height { heroSpaceHeight.constant = height }
         updateScrollInsets()
         heroScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
@@ -772,16 +783,30 @@ extension FilmDetailViewController {
         presentPlaybackError()
 
         if let snapshot {
-            let metadataChanged = displayedSnapshot == nil || displayedSnapshot?.work != snapshot.work
+            let isFirstSnapshot = displayedSnapshot == nil
+            let metadataChanged = isFirstSnapshot || displayedSnapshot?.work != snapshot.work
+            displayedSnapshot = snapshot
+            var loadedHero = false
             if metadataChanged {
                 let next = FilmPlaybackPresentation.detail(snapshot, original: originalDetail)
                 let relatedChanged = detail.cast != next.cast || detail.similarItems != next.similarItems
-                if detail != next { detail = next; renderMetadata() }
+                if detail != next {
+                    detail = next
+                    renderMetadata()
+                    loadedHero = true
+                }
                 if relatedChanged { renderRelated() }
             }
-            displayedSnapshot = snapshot
+            if isFirstSnapshot && !loadedHero {
+                loadHeroCandidates()
+            }
         } else {
             displayedSnapshot = nil
+            if (model.actionError != nil || model.observationError != nil),
+               poster.image == nil,
+               currentHeroURL == nil {
+                loadHeroCandidates()
+            }
         }
         renderEpisodes()
         more.isEnabled = hasMoreMenuActions
@@ -828,7 +853,7 @@ extension FilmDetailViewController {
         let snapshot = model?.presentation
         let items = snapshot?.directory.items ?? []
         let loading = model != nil && !noSources &&
-            (snapshot.map { $0.directory.loading && $0.directory.items.isEmpty } ?? true)
+            (model?.opening == true || (snapshot?.directory.loading == true && snapshot?.directory.items.isEmpty == true))
         episodeLoadingSlot.isHidden = !loading
         episodeLoadingHeight.constant = loading ? 120 : 0
         if loading { episodeLoadingIndicator.startAnimating() } else { episodeLoadingIndicator.stopAnimating() }
@@ -844,68 +869,14 @@ extension FilmDetailViewController {
         guard !loading, !noSources, let snapshot, !items.isEmpty else {
             episodeCollection.isHidden = true
             clearEpisodeCollection()
-            updateEpisodeRanges([])
+            episodeRangeBar.configure(items: [], mode: "empty", theme: theme) { _ in }
             return
         }
         episodeCollection.isHidden = false
-        updateEpisodeRanges(makeEpisodeRanges(items: items, mode: snapshot.directory.mode))
+        episodeRangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] firstItemID in
+            self?.episodeCollection.scrollToItem(id: firstItemID, animated: true)
+        }
         applyEpisodeItems(items, snapshot: snapshot)
-    }
-
-    private func makeEpisodeRanges(items: [FilmDirectoryItem], mode: String) -> [EpisodeRangeBucket] {
-        guard mode != "movies" else { return [] }
-        var firstByBucket: [Int: String] = [:]
-        var bucketOrder: [Int] = []
-        for item in items {
-            let number = item.episode ?? (item.index + 1)
-            let bucket = max(0, (number - 1) / 50)
-            if firstByBucket[bucket] == nil {
-                firstByBucket[bucket] = item.id
-                bucketOrder.append(bucket)
-            }
-        }
-        guard bucketOrder.count > 1 else { return [] }
-        return bucketOrder.sorted().compactMap { key in
-            guard let firstID = firstByBucket[key] else { return nil }
-            let start = key * 50 + 1
-            return EpisodeRangeBucket(title: "\(start)-\(start + 49)", firstItemID: firstID)
-        }
-    }
-
-    private func updateEpisodeRanges(_ buckets: [EpisodeRangeBucket]) {
-        let signature = buckets.map { "\($0.title)|\($0.firstItemID)" }
-        guard signature != episodeRangeSignature else { return }
-        episodeRangeSignature = signature
-        episodeRangeStack.arrangedSubviews.forEach {
-            episodeRangeStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        for bucket in buckets {
-            let button = UIButton(type: .system)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.setTitle(bucket.title, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 12, weight: .regular)
-            button.layer.cornerRadius = 14
-            button.layer.borderWidth = 1
-            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            button.accessibilityIdentifier = "film.detail.episode-range.\(bucket.title)"
-            button.addAction(UIAction { [weak self] _ in
-                self?.episodeCollection.scrollToItem(id: bucket.firstItemID, animated: true)
-            }, for: .touchUpInside)
-            episodeRangeStack.addArrangedSubview(button)
-        }
-        episodeRangeScroll.isHidden = buckets.isEmpty
-        episodeRangeHeight.constant = buckets.isEmpty ? 0 : 28
-        applyEpisodeRangeTheme()
-    }
-
-    private func applyEpisodeRangeTheme() {
-        for case let button as UIButton in episodeRangeStack.arrangedSubviews {
-            button.backgroundColor = UIColor(theme.chip)
-            button.layer.borderColor = UIColor(theme.border).cgColor
-            button.setTitleColor(UIColor(theme.ink), for: .normal)
-        }
     }
 
     private func clearEpisodeCollection() {
@@ -1020,9 +991,8 @@ extension FilmDetailViewController {
 
     private func applyPendingActiveEpisodeScroll() {
         guard let pending = pendingActiveEpisodeScroll, let id = pending.itemID else { return }
-        guard episodeCollection.collectionView.bounds.width > 0 else { return }
-        pendingActiveEpisodeScroll = nil
-        episodeCollection.scrollToItem(id: id, animated: true)
+        guard !episodeCollection.isHidden, episodeCollection.collectionView.bounds.width > 0, episodeCollection.collectionView.bounds.height > 0 else { return }
+        if episodeCollection.scrollToItem(id: id, animated: true) { pendingActiveEpisodeScroll = nil }
     }
 
     func playSelection() {

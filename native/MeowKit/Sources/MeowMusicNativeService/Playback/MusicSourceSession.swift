@@ -275,6 +275,7 @@ public actor MusicSourceSession {
     /// A view/selection lifetime ends immediately; already dispatched probes finish in the resolver's drain lane.
     public func close() {
         closed = true
+        for task in probes.values { task.cancel() }
         let waiting = waiters.values
         waiters.removeAll()
         for waiter in waiting { waiter.resume() }

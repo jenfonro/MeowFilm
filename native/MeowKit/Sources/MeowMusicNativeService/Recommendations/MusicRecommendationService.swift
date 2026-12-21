@@ -541,27 +541,20 @@ public actor MusicRecommendationService {
         return .init(state: result, action: result.currentID == old.currentID ? .keepCurrent : .restoreOnly)
     }
     public func setContinue(_ enabled: Bool, sessionID: UUID) async throws {
+        if session == nil && sessionID == restoredSnapshotID { try await restore() }
         guard let session, session.id == sessionID else { throw MusicServiceError.targetChanged }
         try await check(session)
+        let previousContinue = continueEnabled
+        if enabled { try ensureLoopMode() }
         continueEnabled = enabled
-        if enabled {
-            try ensureLoopMode()
-        }
         var state = try await queue.state()
-        if enabled, let current = state.entries.first(where: { $0.id == state.currentID }),
-           state.entries.last(where: { !state.failed.contains($0.id) })?.id == current.id {
-            if !candidates.isEmpty { state = try await append(session, state: state) }
-            else if !exhausted, pending == nil {
-                _ = try await fetch(session)
-                let latest = try await queue.state()
-                if !candidates.isEmpty, latest.currentID == current.id,
-                   latest.entries.last(where: { !latest.failed.contains($0.id) })?.id == current.id {
-                    state = try await append(session, state: latest)
-                }
-            }
-        }
-        _ = try await persist(state)
+        do { state = try await persist(state) }
+        catch { continueEnabled = previousContinue; throw error }
         publish()
+        guard enabled, let current = state.entries.first(where: { $0.id == state.currentID }),
+              state.entries.last(where: { !state.failed.contains($0.id) })?.id == current.id else { return }
+        if !candidates.isEmpty { do { _ = try await append(session, state: state) } catch { return } }
+        else { schedule(session, occurrenceID: current.id, preview: false) }
     }
     @discardableResult
     private func append(_ value: Session, state: MusicQueueState) async throws -> MusicQueueState {

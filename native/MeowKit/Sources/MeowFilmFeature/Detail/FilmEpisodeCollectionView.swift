@@ -72,10 +72,12 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         collectionView.setContentOffset(offset, animated: animated)
     }
 
-    func scrollToItem(id: String, animated: Bool) {
-        guard let indexPath = dataSource.indexPath(for: id), !collectionView.bounds.isEmpty else { return }
+    @discardableResult
+    func scrollToItem(id: String, animated: Bool) -> Bool {
+        guard let indexPath = dataSource.indexPath(for: id), !collectionView.bounds.isEmpty else { return false }
         collectionView.layoutIfNeeded()
         collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: animated)
+        return true
     }
 
     init(images: ArtworkImages, theme: PageTheme) {
@@ -178,13 +180,16 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     private func updateCardSize() {
         let width = min(160, max(136, floor((viewportWidth - 42) / 2.25)))
         cardWidth = width
-        let hasAnySummary = projection.items.contains { !$0.episode.summary.isEmpty }
         let titleFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13))
         let summaryFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 11.5))
+        let maxSummaryHeight = projection.items.map { item -> CGFloat in
+            guard !item.episode.summary.isEmpty else { return 0 }
+            let rect = (item.episode.summary as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: summaryFont], context: nil)
+            return min(ceil(summaryFont.lineHeight * 3), ceil(rect.height))
+        }.max() ?? 0
         let stillHeight = round(width * 9 / 16)
         let titleHeight = ceil(titleFont.lineHeight)
-        let summaryHeight = ceil(summaryFont.lineHeight * 3)
-        let target = stillHeight + 5 + titleHeight + (hasAnySummary ? 2 + summaryHeight + 6 : 8)
+        let target = stillHeight + 5 + titleHeight + (maxSummaryHeight > 0 ? 2 + maxSummaryHeight + 6 : 8)
         if abs(heightConstraint.constant - target) > 0.5 || abs(cardHeight - target) > 0.5 {
             cardHeight = target
             heightConstraint.constant = target
@@ -219,8 +224,7 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     static let reuseIdentifier = "film.detail.episode.cell"
 
     private var artwork: ArtworkView?
-    private let playOverlay = UIView()
-    private let playIcon = UIImageView()
+    private let playOverlay = FilmEpisodePlaybackOverlayView()
     private var isActive = false
     private var isPlaying = false
     private let heading = UILabel()
@@ -251,7 +255,12 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
-        stack.pinEdges(to: contentView)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
+        ])
         isAccessibilityElement = true
     }
 
@@ -265,8 +274,7 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         artwork?.load(nil)
         isActive = false
         isPlaying = false
-        playOverlay.isHidden = true
-        playIcon.isHidden = true
+        playOverlay.configure(active: false, playing: false)
         accessibilityIdentifier = nil
         accessibilityLabel = nil
     }
@@ -286,23 +294,13 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         stack.insertArrangedSubview(created, at: 0)
         stack.addArrangedSubview(textStack)
         created.heightAnchor.constraint(equalTo: created.widthAnchor, multiplier: 9.0 / 16.0).isActive = true
-        playOverlay.isUserInteractionEnabled = false
-        playOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.28)
-        playOverlay.isHidden = true
         playOverlay.translatesAutoresizingMaskIntoConstraints = false
-        playIcon.contentMode = .scaleAspectFit
-        playIcon.tintColor = .white
-        playIcon.isHidden = true
-        playIcon.translatesAutoresizingMaskIntoConstraints = false
         created.addSubview(playOverlay)
-        playOverlay.addSubview(playIcon)
         NSLayoutConstraint.activate([
             playOverlay.leadingAnchor.constraint(equalTo: created.leadingAnchor),
             playOverlay.trailingAnchor.constraint(equalTo: created.trailingAnchor),
             playOverlay.topAnchor.constraint(equalTo: created.topAnchor),
             playOverlay.bottomAnchor.constraint(equalTo: created.bottomAnchor),
-            playIcon.centerXAnchor.constraint(equalTo: playOverlay.centerXAnchor),
-            playIcon.centerYAnchor.constraint(equalTo: playOverlay.centerYAnchor),
         ])
         artwork = created
         return created
@@ -345,14 +343,7 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         guard let artwork else { return }
         artwork.layer.borderWidth = isActive ? 2 : 0
         artwork.layer.borderColor = isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
-        playOverlay.isHidden = !isActive
-        playIcon.isHidden = !isActive
-        if isActive {
-            playIcon.image = UIImage(
-                systemName: isPlaying ? "pause.fill" : "play.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
-            )
-        }
+        playOverlay.configure(active: isActive, playing: isPlaying)
     }
 }
 #endif

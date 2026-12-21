@@ -45,7 +45,10 @@ final class MeowfilmLibraryViewController: PageViewController,
         allowsHorizontalPaging: true
     )
     private let wrappedFactories: [@MainActor () -> UIViewController]
-    private let tabsView = MeowfilmLibraryTabsView()
+    private lazy var tabsView = PageUnderlineTabsView(fontSize: 17, indicatorTone: .ink, indicatorBottomInset: 4) { [weak self] index in
+        guard let tab = Tab(rawValue: index) else { return }
+        self?.selectTab(tab, animated: true)
+    }
     private let onOpenSettings: (@MainActor () -> Void)?
     private lazy var settingsButton: PageHeaderButton = {
         let button = PageHeaderButton(image: PageIcon.image(.settings), accessibilityLabel: "设置") { [weak self] in self?.onOpenSettings?() }
@@ -91,10 +94,11 @@ final class MeowfilmLibraryViewController: PageViewController,
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "app.library.pager"
-        tabsView.onSelect = { [weak self] tab in
-            self?.selectTab(tab, animated: true)
-        }
-        tabsView.configure(selected: selectedTab, theme: theme)
+        tabsView.titles = Tab.allCases.map(\.title)
+        tabsView.itemAccessibilityIdentifiers = Tab.allCases.map { "app.library.tab.\($0.id)" }
+        tabsView.accessibilityIdentifier = "app.library.tabs"
+        tabsView.applyTheme(theme)
+        tabsView.setPosition(CGFloat(selectedTab.rawValue))
 
         pages.noticeHost = noticeHost
         pages.onScrollProgress = { [weak self] progress in
@@ -103,13 +107,13 @@ final class MeowfilmLibraryViewController: PageViewController,
         pages.willSelect = { [weak self] index, _ in
             guard let self, let tab = Tab(rawValue: index) else { return }
             self.selectedTab = tab
-            self.tabsView.setSelected(tab)
+
             self.updateHeaderTrailing()
         }
         pages.didSelect = { [weak self] index in
             guard let self, let tab = Tab(rawValue: index) else { return }
             self.selectedTab = tab
-            self.tabsView.configure(selected: tab, theme: self.theme)
+            self.tabsView.setPosition(CGFloat(tab.rawValue))
             self.updateHeaderTrailing()
         }
         addChild(pages)
@@ -163,7 +167,7 @@ final class MeowfilmLibraryViewController: PageViewController,
 
     func selectTab(_ tab: Tab, animated: Bool = true) {
         selectedTab = tab
-        tabsView.setSelected(tab)
+
         updateHeaderTrailing()
         guard isViewLoaded else {
             tabsView.setPosition(CGFloat(tab.rawValue))
@@ -196,124 +200,6 @@ final class MeowfilmLibraryViewController: PageViewController,
                     PageViewController.invalidatePages(in: page)
                 }
             }
-        }
-    }
-}
-
-// MARK: - Header Tabs View
-
-@MainActor
-private final class MeowfilmLibraryTabsView: UIView, PageThemeable {
-    var onSelect: ((MeowfilmLibraryViewController.Tab) -> Void)?
-
-    private let buttons: [UIButton]
-    private let buttonWidths: [CGFloat]
-    private let indicator = UIView()
-    private var theme = PageTheme()
-    private var selected: MeowfilmLibraryViewController.Tab = .music
-    private var position: CGFloat = 0
-
-    override init(frame: CGRect) {
-        let font = UIFont.systemFont(ofSize: 17, weight: .regular)
-        var createdButtons: [UIButton] = []
-        var widths: [CGFloat] = []
-        for tab in MeowfilmLibraryViewController.Tab.allCases {
-            let button = UIButton(type: .custom)
-            button.setTitle(tab.title, for: .normal)
-            button.titleLabel?.font = font
-            button.accessibilityIdentifier = "app.library.tab.\(tab.id)"
-            let textWidth = ceil((tab.title as NSString).size(withAttributes: [.font: font]).width)
-            widths.append(max(44, textWidth + 16))
-            createdButtons.append(button)
-        }
-        buttons = createdButtons
-        buttonWidths = widths
-        super.init(frame: frame)
-        accessibilityIdentifier = "app.library.tabs"
-        for (index, button) in buttons.enumerated() {
-            let tab = MeowfilmLibraryViewController.Tab.allCases[index]
-            button.addAction(UIAction { [weak self] _ in
-                self?.onSelect?(tab)
-            }, for: .touchUpInside)
-            addSubview(button)
-        }
-        indicator.layer.cornerRadius = 1.5
-        indicator.isUserInteractionEnabled = false
-        indicator.accessibilityIdentifier = "app.library.tab.indicator"
-        addSubview(indicator)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(selected: MeowfilmLibraryViewController.Tab, theme: PageTheme) {
-        self.selected = selected
-        self.theme = theme
-        setSelected(selected)
-        setPosition(CGFloat(selected.rawValue))
-    }
-
-    func setSelected(_ tab: MeowfilmLibraryViewController.Tab) {
-        selected = tab
-        for (index, button) in buttons.enumerated() {
-            button.accessibilityTraits = index == tab.rawValue ? [.button, .selected] : .button
-        }
-    }
-
-    func setPosition(_ value: CGFloat) {
-        let maxPos = CGFloat(max(0, buttons.count - 1))
-        position = min(maxPos, max(0, value))
-        applyVisualState()
-    }
-
-    func applyTheme(_ theme: PageTheme) {
-        self.theme = theme
-        applyVisualState()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let totalWidth = buttonWidths.reduce(0, +)
-        let gaps = CGFloat(max(1, buttons.count - 1))
-        let preferredSpacing: CGFloat = 14
-        let spacing: CGFloat = bounds.width > 0 && totalWidth + gaps * preferredSpacing > bounds.width
-            ? max(4, floor((bounds.width - totalWidth) / gaps))
-            : preferredSpacing
-        var x: CGFloat = 0
-        for (index, button) in buttons.enumerated() {
-            let w = buttonWidths[index]
-            button.frame = CGRect(x: x, y: 0, width: w, height: bounds.height)
-            x += w + spacing
-        }
-        applyVisualState()
-    }
-
-    private func applyVisualState() {
-        guard !buttons.isEmpty else { return }
-        indicator.backgroundColor = UIColor(theme.ink)
-        let clamped = min(CGFloat(buttons.count - 1), max(0, position))
-        let lowerIndex = Int(clamped)
-        let upperIndex = min(lowerIndex + 1, buttons.count - 1)
-        let progress = clamped - CGFloat(lowerIndex)
-
-        UIView.performWithoutAnimation {
-            for (index, button) in buttons.enumerated() {
-                let amount = max(0, 1 - abs(clamped - CGFloat(index)))
-                let blended = amount <= 0 ? theme.muted
-                    : amount >= 1 ? theme.ink
-                    : theme.muted.mixed(with: theme.ink, ratio: Double(amount))
-                button.setTitleColor(UIColor(blended), for: .normal)
-            }
-            guard buttons[lowerIndex].bounds.width > 0 else { return }
-            let lowerX = buttons[lowerIndex].frame.midX - 10
-            let upperX = buttons[upperIndex].frame.midX - 10
-            let interpolatedX = lowerX + (upperX - lowerX) * progress
-            indicator.frame = CGRect(
-                x: interpolatedX,
-                y: max(0, bounds.height - 4),
-                width: 20,
-                height: 3
-            )
         }
     }
 }

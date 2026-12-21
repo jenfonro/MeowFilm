@@ -7,17 +7,13 @@ import MeowUI
 final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable {
     static let reuseIdentifier = "novel.book"
 
-    private let coverContainer = UIView(), cover = UIImageView(), placeholder = UIImageView(image: UIImage(systemName: "book.closed"))
+    private let coverContainer = UIView(), cover = NovelCoverView()
     private let title = UILabel(), author = UILabel(), intro = UILabel(), chapter = UILabel()
     private let wordCount = NovelBookTagLabel(), source = NovelBookTagLabel()
     private let chapterBackground = UIView(), metadata = UIStackView(), metadataSpace = UIView()
     private var wordWidth: NSLayoutConstraint!
-    private nonisolated(unsafe) var pending: Task<Void, Never>?
-    private var representedCoverKey: NovelImageStore.Key?
-    private var lastLoadFailed = false
-    func debugDescribeImage() -> DebugImageSnapshot {
-        DebugImageSnapshot(state: pending != nil ? "loading" : lastLoadFailed ? "failed" : cover.image != nil ? "loaded" : "idle", address: representedCoverKey?.url ?? "", slot: nil, admitted: cover.image != nil, hasSource: representedCoverKey != nil, pixelWidth: cover.image?.cgImage?.width ?? 0, pixelHeight: cover.image?.cgImage?.height ?? 0, canRetry: lastLoadFailed, errorCode: lastLoadFailed ? "IMAGE_LOAD_FAILED" : nil)
-    }
+
+    func debugDescribeImage() -> DebugImageSnapshot { cover.debugDescribeImage() }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: .default, reuseIdentifier: reuseIdentifier)
@@ -28,7 +24,6 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         cover.contentMode = .scaleAspectFill; cover.clipsToBounds = true
         cover.isAccessibilityElement = true; cover.accessibilityIdentifier = "novel.book.cover"
         cover.accessibilityTraits = .image
-        placeholder.contentMode = .scaleAspectFit; placeholder.isAccessibilityElement = false
         for (label, name) in [(title, "title"), (author, "author"), (intro, "intro"),
                               (wordCount, "wordCount"), (source, "source"), (chapter, "chapter")] {
             label.accessibilityIdentifier = "novel.book." + name
@@ -38,8 +33,8 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         title.numberOfLines = 2
         source.lineBreakMode = .byTruncatingMiddle
         chapterBackground.addSubview(chapter)
-        for view in [cover, placeholder, chapterBackground] { coverContainer.addSubview(view) }
-        for view in [cover, placeholder, chapterBackground, chapter] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [cover, chapterBackground] { coverContainer.addSubview(view) }
+        for view in [cover, chapterBackground, chapter] { view.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             coverContainer.widthAnchor.constraint(equalToConstant: 74),
             coverContainer.heightAnchor.constraint(equalToConstant: 104),
@@ -47,10 +42,6 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
             cover.trailingAnchor.constraint(equalTo: coverContainer.trailingAnchor),
             cover.topAnchor.constraint(equalTo: coverContainer.topAnchor),
             cover.bottomAnchor.constraint(equalTo: coverContainer.bottomAnchor),
-            placeholder.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
-            placeholder.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
-            placeholder.widthAnchor.constraint(equalToConstant: 26),
-            placeholder.heightAnchor.constraint(equalToConstant: 26),
             chapterBackground.leadingAnchor.constraint(equalTo: cover.leadingAnchor),
             chapterBackground.trailingAnchor.constraint(equalTo: cover.trailingAnchor),
             chapterBackground.bottomAnchor.constraint(equalTo: cover.bottomAnchor),
@@ -91,21 +82,15 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        retireCoverBinding()
-        lastLoadFailed = false
-        representedCoverKey = nil
-        cover.image = nil
-        placeholder.isHidden = false
+        cover.prepareForReuse()
     }
 
     /// Retires the view binding without clearing an already-admitted cached image.
     func retireCoverBinding() {
-        pending = nil
-        lastLoadFailed = false
+        cover.cancelPendingLoad()
     }
 
     func configure(_ book: NovelBook, sourceCount: Int = 1, isCurrentSource: Bool = false, feature: NovelFeature, theme: PageTheme, loadCover: Bool) {
-        lastLoadFailed = false
         title.text = book.name
         let authorName = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
         setText(authorName.isEmpty ? nil : "作者：" + authorName, on: author)
@@ -121,47 +106,7 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         applyTheme(theme)
         applyTypography()
 
-        guard !book.coverUrl.isEmpty, let source = try? feature.source(for: book) else {
-            retireCoverBinding()
-            representedCoverKey = nil
-            cover.image = nil
-            placeholder.isHidden = false
-            return
-        }
-        let coverKey = NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")
-        if representedCoverKey == coverKey, cover.image != nil || (pending != nil && loadCover) {
-            return
-        }
-        retireCoverBinding()
-        representedCoverKey = coverKey
-        if let cached = feature.images.cached(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover") {
-            cover.image = cached
-            placeholder.isHidden = true
-            return
-        }
-        guard loadCover else { return }
-        pending = Task { [weak self] in
-            do {
-                let image = try await feature.images.read(source: source, book: book, url: book.coverUrl, kind: "cover")
-                guard !Task.isCancelled, self?.representedCoverKey == coverKey else { return }
-                self?.pending = nil
-                guard feature.accepts(source) else { return }
-                self?.cover.image = image
-                self?.placeholder.isHidden = true
-            } catch {
-                if !(error is CancellationError) && !Task.isCancelled && self?.representedCoverKey == coverKey {
-                    self?.pending = nil
-                    self?.lastLoadFailed = true
-                }
-                if (error as? NovelError) == .imageReleaseFailed { feature.error = error.localizedDescription }
-                if !(error is CancellationError) && !Task.isCancelled {
-                    DebugRuntime.logError(.novel, sub: "cover", event: "load.failed", error: error, data: .object([
-                        "sourceId": .string(source.id),
-                        "coverUrl": .string(book.coverUrl)
-                    ]), level: .warn)
-                }
-            }
-        }
+        cover.configure(book: book, source: try? feature.source(for: book), images: feature.images, load: loadCover)
     }
 
     func applyTheme(_ theme: PageTheme) {
@@ -171,7 +116,7 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         wordCount.textColor = secondary; wordCount.backgroundColor = UIColor(theme.chip)
         source.textColor = UIColor(theme.accent.contrastRatio(with: theme.chip) >= 4.5 ? theme.accent : theme.ink)
         source.backgroundColor = UIColor(theme.chip)
-        coverContainer.backgroundColor = UIColor(theme.chip); placeholder.tintColor = secondary
+        coverContainer.backgroundColor = UIColor(theme.chip); cover.applyTheme(theme)
         chapter.textColor = .white; chapterBackground.backgroundColor = UIColor.black.withAlphaComponent(0.68)
         selectedBackgroundView?.backgroundColor = UIColor(theme.buttonSelected)
     }
@@ -196,9 +141,6 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         wordWidth.isActive = !accessibility && !wordCount.isHidden && !source.isHidden
     }
 
-    nonisolated deinit {
-        pending?.cancel()
-    }
 }
 
 @MainActor

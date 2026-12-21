@@ -7,7 +7,7 @@ import MeowUI
 final class FilmCatSourcesViewController: FilmSourceManagementController {
     private var selected = Set<String>()
     private var query = ""
-    private lazy var addButton = PageHeaderButton(image: UIImage(systemName: "plus")!,
+    private lazy var addButton = PageHeaderButton(image: PageIcon.image(.plus, size: 20),
         accessibilityLabel: "导入猫源", pageMenu: PageMenu(items: [
             PageMenuItem(title: "本地导入") { [weak self] in self?.importSource(local: true) },
             PageMenuItem(title: "网络导入") { [weak self] in self?.importSource(local: false) },

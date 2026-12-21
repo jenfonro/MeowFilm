@@ -23,6 +23,7 @@ final class PlaybackAudioMedia {
     var duration: Double? { information?.duration }
     var position: Double { lastPosition }
     var isReady: Bool { prepared && !cancelled && failure == nil }
+    func silenceForTeardown() { session?.silenceImmediately() }
 
     init(resource: PlaybackResource, options: PlaybackNetworkOptions = .init()) {
         self.resource = resource
@@ -153,7 +154,10 @@ final class PlaybackAudioMedia {
 
     func close() async throws {
         if closing == nil {
-            cancel()
+            cancelled = true
+            preparing?.cancel()
+            input?.cancelReads()
+            route?.invalidate()
             let preparingTask = preparing
             let activeSession = session
             let activeInput = input
@@ -167,8 +171,9 @@ final class PlaybackAudioMedia {
                 var failure: Error?
                 do {
                     if let activeSession { try await activeSession.close() }
-                    else { try await activeInput?.close() }
+                    try await activeInput?.close()
                 } catch { failure = error }
+                self.resource.byteSource?.retire()
                 await activeRoute?.close()
                 if let failure { throw failure }
             }
@@ -183,11 +188,11 @@ final class PlaybackAudioMedia {
         let activeSource = resource.byteSource
         guard activeSession != nil || activeInput != nil || activeRoute != nil || activeSource != nil else { return }
         activeInput?.cancelReads()
-        activeSource?.retire()
         activeRoute?.invalidate()
         Task {
             if let activeSession { try? await activeSession.close() }
-            else { try? await activeInput?.close() }
+            try? await activeInput?.close()
+            activeSource?.retire()
             await activeRoute?.close()
         }
     }

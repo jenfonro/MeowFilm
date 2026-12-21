@@ -7,14 +7,18 @@ public struct PosterHomeConfiguration: Sendable {
     public let collectionAccessibilityID: String
     public let moreIdentifierPrefix: String
 
+    public let showsCardLabels: Bool
+
     public init(
         pageAccessibilityID: String,
         collectionAccessibilityID: String,
-        moreIdentifierPrefix: String
+        moreIdentifierPrefix: String,
+        showsCardLabels: Bool = false
     ) {
         self.pageAccessibilityID = pageAccessibilityID
         self.collectionAccessibilityID = collectionAccessibilityID
         self.moreIdentifierPrefix = moreIdentifierPrefix
+        self.showsCardLabels = showsCardLabels
     }
 }
 
@@ -243,7 +247,7 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
                                                                heightDimension: .fractionalHeight(1)))
             let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(
                 widthDimension: empty ? .fractionalWidth(1) : .absolute(metrics.width),
-                heightDimension: .absolute(metrics.height)), subitems: [item])
+                heightDimension: .absolute(metrics.height(showsLabel: self?.configuration.showsCardLabels ?? false))), subitems: [item])
             let section = NSCollectionLayoutSection(group: group)
             section.orthogonalScrollingBehavior = empty ? .none : .continuous
             section.interGroupSpacing = PosterCatalogMetrics.spacing

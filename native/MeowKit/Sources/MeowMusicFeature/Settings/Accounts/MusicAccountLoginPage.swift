@@ -152,18 +152,18 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         for (field, accessory, leading) in accessories {
             let divider = SettingsDividerView(axis: .vertical)
             divider.heightAnchor.constraint(equalToConstant: 22).isActive = true
-            let row = UIStackView(arrangedSubviews: leading ? [accessory, divider, field] : [field, divider, accessory])
-            row.alignment = .center
-            row.spacing = 12
-            row.isLayoutMarginsRelativeArrangement = true
-            row.layoutMargins = .init(top: 0, left: 14, bottom: 0, right: 14)
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-            let surface = SettingsRowBackgroundView(theme: theme)
-            row.insertSubview(surface, at: 0)
-            surface.pinEdges(to: row)
-            registerThemeable(surface)
+            let capsule = SettingsCapsuleView(theme: theme)
+            capsule.isLayoutMarginsRelativeArrangement = true
+            capsule.layoutMargins = .init(top: 0, left: 14, bottom: 0, right: 14)
+            capsule.spacing = 12
+            let children: [UIView] = leading ? [accessory, divider, field] : [field, divider, accessory]
+            for child in children {
+                capsule.addArrangedSubview(child)
+            }
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            registerThemeable(capsule)
             registerThemeable(divider)
-            smsContainer.addArrangedSubview(SettingsInputSection(title: field.accessibilityLabel ?? "", input: row))
+            smsContainer.addArrangedSubview(SettingsInputSection(title: field.accessibilityLabel ?? "", input: capsule))
         }
         submit = SettingsActionButton(title: "登录", style: .primary, theme: theme) { [weak self] in self?.model.submitSMS() }
         submit.accessibilityIdentifier = "music.accounts.login.submit"

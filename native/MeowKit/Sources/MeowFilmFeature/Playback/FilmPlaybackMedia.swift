@@ -217,9 +217,10 @@ public final class FilmPlaybackMedia {
         do { _ = try playback.setTemporaryVideoRate(rate, attempt: attempt) }
         catch { current?.model.reportMediaControlError(FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID")) }
     }
-    func resume(sessionID: UUID, userInitiated: Bool) {
-        guard current?.sessionID == sessionID else { return }
-        playback.resume(userInitiated: userInitiated)
+    @discardableResult
+    func resume(sessionID: UUID, userInitiated: Bool) -> Bool {
+        guard current?.sessionID == sessionID, let attempt = lastAttempt else { return false }
+        return playback.resume(attempt: attempt, userInitiated: userInitiated)
     }
     func seek(sessionID: UUID, to position: Double) {
         guard current?.sessionID == sessionID else { return }

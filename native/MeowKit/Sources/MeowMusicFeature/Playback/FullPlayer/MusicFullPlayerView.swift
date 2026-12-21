@@ -23,7 +23,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let presentation: MusicPlayerPresentationController
     let controls: MusicPlaybackControlsView
     lazy var close: PageHeaderButton = {
-        let button = PageHeaderButton(image: PageIcon.image(.playerDown, size: 25),
+        let button = PageHeaderButton(image: PageIcon.image(.down, size: 25),
                                       accessibilityLabel: "收起播放器") { [weak self] in self?.onClose?() }
         button.accessibilityIdentifier = "music.player.close"
         return button
@@ -179,7 +179,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         previewTime.accessibilityElementsHidden = true
         previewRule.isUserInteractionEnabled = false
         previewRule.accessibilityElementsHidden = true
-        previewSeek.setImage(PageIcon.image(.lyricPlay, size: 20), for: .normal)
+        previewSeek.setImage(PageIcon.image(.play, size: 20), for: .normal)
         previewSeek.accessibilityIdentifier = "music.player.lyricSeek"
         previewSeek.addAction(UIAction { [weak self] _ in self?.confirmLyric() }, for: .touchUpInside)
         followLyrics.setImage(UIImage(systemName: "scope"), for: .normal)
@@ -536,7 +536,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             return
         }
         guard scrollView === recordScroll, recordScroll.bounds.width > 0, records.accepts(presentation.fence),
-              !records.busy else { return }
+              !records.busy else { scrollView.setContentOffset(.init(x: max(0, (scrollView.contentSize.width - scrollView.bounds.width) / 2), y: scrollView.contentOffset.y), animated: false); return }
         let page = Int((recordScroll.contentOffset.x / recordScroll.bounds.width).rounded())
         if page == 1 {
             records.cancel()

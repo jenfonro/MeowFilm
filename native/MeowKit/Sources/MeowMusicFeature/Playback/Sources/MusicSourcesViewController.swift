@@ -35,10 +35,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private let currentBadge = UILabel()
     private let currentQuality = UILabel()
     private let currentSource = UILabel()
-    private let footer = UIView()
-    private let more = UIButton(type: .system)
-    private let moreSpinner = UIActivityIndicatorView(style: .medium)
-    private let footerLabel = UILabel()
+    private let footerView = LoadMoreTableFooterView()
     private var session: MusicSourceSession?
     private var snapshot: MusicResolvedSourcesSnapshot?
     private var loading = false
@@ -103,10 +100,9 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
             summaryStack.bottomAnchor.constraint(equalTo: currentCard.bottomAnchor, constant: -12)
         ])
         table.backgroundColor = .clear; table.separatorStyle = .none; table.delegate = self
-        table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 58
-        table.register(MusicSourceRowCell.self, forCellReuseIdentifier: MusicSourceRowCell.reuseIdentifier)
+        table.rowHeight = 64
+        table.register(SelectionCardTableCell.self, forCellReuseIdentifier: SelectionCardTableCell.reuseIdentifier)
         table.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(table)
         NSLayoutConstraint.activate([
             contentStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 8),
             contentStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
@@ -119,34 +115,16 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         ])
         dataSource = UITableViewDiffableDataSource<Int, String>(tableView: table) { [weak self] table, path, id in
             guard let self, let row = self.rowProjection[id] else { return nil }
-            let cell = table.dequeueReusableCell(withIdentifier: MusicSourceRowCell.reuseIdentifier, for: path) as! MusicSourceRowCell
-            cell.configure(source: row.source, isCurrent: row.isCurrent, theme: self.theme)
+            let cell = table.dequeueReusableCell(withIdentifier: SelectionCardTableCell.reuseIdentifier, for: path) as! SelectionCardTableCell
+            self.configure(cell, row: row)
             return cell
         }
         refresh.addTarget(self, action: #selector(refreshSources), for: .valueChanged)
         table.refreshControl = refresh
-        more.setTitle("加载更多", for: .normal)
-        more.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
-        more.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
-        more.layer.cornerRadius = 17
-        more.clipsToBounds = true
-        more.addAction(UIAction { [weak self] _ in self?.loadMore() }, for: .touchUpInside)
-        moreSpinner.hidesWhenStopped = true
-        moreSpinner.isUserInteractionEnabled = false
-        more.addSubview(moreSpinner)
-        footerLabel.font = .systemFont(ofSize: 13, weight: .regular)
-        footerLabel.textAlignment = .center
-        footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
-        table.tableFooterView = footer
-        footer.addSubview(more); footer.addSubview(footerLabel)
-        moreSpinner.translatesAutoresizingMaskIntoConstraints = false; more.translatesAutoresizingMaskIntoConstraints = false
-        footerLabel.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            moreSpinner.centerXAnchor.constraint(equalTo: more.centerXAnchor), moreSpinner.centerYAnchor.constraint(equalTo: more.centerYAnchor),
-            more.centerXAnchor.constraint(equalTo: footer.centerXAnchor), more.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            more.heightAnchor.constraint(equalToConstant: 34),
-            footerLabel.centerXAnchor.constraint(equalTo: footer.centerXAnchor), footerLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
-        ])
+        footerView.loadMoreAccessibilityIdentifier = "music.sources.more"
+        footerView.onLoadMore = { [weak self] in self?.loadMore() }
+        footerView.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
+        table.tableFooterView = footerView
         queue.$queueState.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileAccess() }.store(in: &observations)
         accounts.$snapshots.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileAccess() }.store(in: &observations)
         sourceSession.activeAttemptPublisher.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
@@ -164,9 +142,9 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if footer.frame.width != table.bounds.width {
-            footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
-            table.tableFooterView = footer
+        if footerView.frame.width != table.bounds.width {
+            footerView.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
+            table.tableFooterView = footerView
         }
     }
 
@@ -288,6 +266,18 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         let result = UISwipeActionsConfiguration(actions: [action]); result.performsFirstActionWithFullSwipe = false; return result
     }
 
+    private func configure(_ cell: SelectionCardTableCell, row: Row) {
+        let quality = row.source.delivery?.quality ?? row.source.selection.quality
+        cell.configure(
+            title: MusicQualityLabel.name(quality),
+            detail: row.source.title,
+            leadingBadgeText: MusicQualityLabel.badge(quality),
+            selected: row.isCurrent,
+            dimmed: false,
+            theme: theme
+        )
+    }
+
     override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
@@ -297,15 +287,14 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         currentBadge.textColor = UIColor(theme.accent)
         currentQuality.textColor = UIColor(theme.ink); currentSource.textColor = UIColor(theme.muted)
         refresh.tintColor = UIColor(theme.accent)
-        moreSpinner.color = UIColor(theme.muted)
-        more.backgroundColor = UIColor(theme.chip)
-        more.layer.borderColor = UIColor(theme.border).cgColor
-        more.layer.borderWidth = 1
-        let moreTitleColor = isLoadingMore ? UIColor.clear : UIColor(theme.muted)
-        more.setTitleColor(moreTitleColor, for: .normal)
-        more.setTitleColor(moreTitleColor, for: .disabled)
-        footerLabel.textColor = UIColor(theme.muted)
-        for cell in table.visibleCells { (cell as? MusicSourceRowCell)?.applyTheme(theme) }
+        footerView.applyTheme(theme)
+        if dataSource != nil {
+            for path in table.indexPathsForVisibleRows ?? [] {
+                guard let id = dataSource.itemIdentifier(for: path), let row = rowProjection[id],
+                      let cell = table.cellForRow(at: path) as? SelectionCardTableCell else { continue }
+                configure(cell, row: row)
+            }
+        }
     }
 
     private var isLoadingMore: Bool { loading || snapshot?.isLoading == true }
@@ -348,75 +337,15 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         dataSource.applyIfNeeded(update, animatingDifferences: false)
         let isLoading = isLoadingMore
         let hasMore = snapshot?.hasMore ?? true
-        if isLoading { moreSpinner.startAnimating() } else { moreSpinner.stopAnimating() }
-        more.isHidden = !hasMore
-        more.isEnabled = admitted && !changing && !isLoading
-        footerLabel.isHidden = isLoading || hasMore
-        footerLabel.text = rows.isEmpty ? "暂无已确认可切换音源" : "暂无更多"
+        footerView.configure(
+            hasMore: hasMore,
+            loading: isLoading,
+            exhaustedText: rows.isEmpty ? "暂无已确认可切换音源" : "暂无更多",
+            theme: theme
+        )
         table.backgroundColor = .clear
         setErrorMessage(admitted ? actionError ?? readError : nil)
         applyTheme()
-    }
-}
-
-@MainActor
-private final class MusicSourceRowCell: UITableViewCell {
-    static let reuseIdentifier = "music.source.row"
-    private let card = UIView()
-    private let accent = UIView()
-    private let badge = UILabel()
-    private let title = UILabel()
-    private let detail = UILabel()
-    private let indicator = UIView()
-    private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .regular)))
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear; contentView.backgroundColor = .clear; selectionStyle = .none
-        card.layer.cornerRadius = 12; card.clipsToBounds = true; card.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(card)
-        accent.translatesAutoresizingMaskIntoConstraints = false
-        badge.layer.cornerRadius = 13; badge.clipsToBounds = true; badge.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [title, detail]); stack.axis = .vertical; stack.spacing = 3
-        title.font = .systemFont(ofSize: 15, weight: .regular); detail.font = .systemFont(ofSize: 12, weight: .regular)
-        badge.font = .systemFont(ofSize: 11, weight: .regular)
-        badge.translatesAutoresizingMaskIntoConstraints = false; stack.translatesAutoresizingMaskIntoConstraints = false
-        indicator.layer.cornerRadius = 9; indicator.layer.borderWidth = 1; indicator.translatesAutoresizingMaskIntoConstraints = false
-        check.translatesAutoresizingMaskIntoConstraints = false; check.contentMode = .scaleAspectFit; indicator.addSubview(check)
-        card.addSubview(accent); card.addSubview(badge); card.addSubview(stack); card.addSubview(indicator)
-        NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16), card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4), card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
-            accent.leadingAnchor.constraint(equalTo: card.leadingAnchor), accent.topAnchor.constraint(equalTo: card.topAnchor), accent.bottomAnchor.constraint(equalTo: card.bottomAnchor), accent.widthAnchor.constraint(equalToConstant: 3),
-            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12), badge.centerYAnchor.constraint(equalTo: card.centerYAnchor), badge.widthAnchor.constraint(equalToConstant: 26), badge.heightAnchor.constraint(equalToConstant: 26),
-            stack.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12), stack.centerYAnchor.constraint(equalTo: card.centerYAnchor), stack.trailingAnchor.constraint(lessThanOrEqualTo: indicator.leadingAnchor, constant: -8),
-            indicator.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12), indicator.centerYAnchor.constraint(equalTo: card.centerYAnchor), indicator.widthAnchor.constraint(equalToConstant: 18), indicator.heightAnchor.constraint(equalToConstant: 18),
-            check.centerXAnchor.constraint(equalTo: indicator.centerXAnchor), check.centerYAnchor.constraint(equalTo: indicator.centerYAnchor)
-        ])
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        badge.text = nil
-        title.text = nil
-        detail.text = nil
-        applyTheme(PageTheme(), current: false)
-    }
-    func configure(source: MusicResolvedSource, isCurrent: Bool, theme: PageTheme) {
-        title.text = MusicQualityLabel.name(source.delivery?.quality ?? source.selection.quality)
-        detail.text = source.title
-        badge.text = MusicQualityLabel.badge(source.delivery?.quality ?? source.selection.quality)
-        applyTheme(theme, current: isCurrent)
-    }
-    func applyTheme(_ theme: PageTheme, current: Bool? = nil) {
-        let selected = current ?? (accent.isHidden == false)
-        card.backgroundColor = UIColor(theme.accent).withAlphaComponent(selected ? 0.12 : 0.001)
-        accent.backgroundColor = UIColor(theme.accent); accent.isHidden = !selected
-        badge.backgroundColor = UIColor(theme.chip); badge.textColor = UIColor(theme.ink)
-        title.textColor = UIColor(theme.ink); detail.textColor = UIColor(theme.muted)
-        indicator.layer.borderColor = UIColor(theme.muted).withAlphaComponent(0.45).cgColor
-        indicator.backgroundColor = selected ? UIColor(theme.accent) : .clear
-        check.tintColor = UIColor(theme.onAccent); check.isHidden = !selected
     }
 }
 #endif

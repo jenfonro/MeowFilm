@@ -142,10 +142,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headerStack.addArrangedSubview(titleLabel)
 
-        closeButton.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)),
-            for: .normal
-        )
+        closeButton.setImage(PageIcon.image(.close, size: 13), for: .normal)
         closeButton.accessibilityLabel = "关闭"
         closeButton.accessibilityIdentifier = "floating.dialog.close"
         closeButton.translatesAutoresizingMaskIntoConstraints = false

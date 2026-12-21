@@ -3,6 +3,10 @@
 import UIKit
 import MeowUI
 
+enum MusicSearchKeywordAction {
+    case remove, rotate
+}
+
 @MainActor
 class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
     private let heading = UILabel()
@@ -11,7 +15,7 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
     private var buttons: [String: MusicSearchKeywordButton] = [:]
     private var ordered: [MusicSearchKeywordButton] = []
     private var title = ""
-    private var symbol = ""
+    private var actionKind: MusicSearchKeywordAction = .remove
     private var prefix = ""
     private var expanded = true
     private var capsule = false
@@ -42,11 +46,11 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(words: [String], title: String, symbol: String, prefix: String, capsule: Bool, emptyText: Optional<String>, actionSuffix: String, actionAccessibilityLabel: String, reservesEmptyHeight: Bool, expanded: Bool,
+    func configure(words: [String], title: String, actionKind: MusicSearchKeywordAction, prefix: String, capsule: Bool, emptyText: Optional<String>, actionSuffix: String, actionAccessibilityLabel: String, reservesEmptyHeight: Bool, expanded: Bool,
                    theme: PageTheme, keyword: @escaping (String) -> Void, action: @escaping () -> Void,
                    toggle: (() -> Void)? = nil) {
         self.title = title
-        self.symbol = symbol
+        self.actionKind = actionKind
         self.prefix = prefix
         self.capsule = capsule
         self.emptyText = emptyText
@@ -80,9 +84,15 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
         heading.text = title
         heading.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16), compatibleWith: traitCollection)
         heading.textColor = UIColor(theme.ink)
-        action.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection), scale: .medium)), for: .normal)
+        switch actionKind {
+        case .remove: action.setImage(PageIcon.image(.remove, size: 16), for: .normal)
+        case .rotate: action.setImage(UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(
+            font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection),
+            scale: .medium)), for: .normal)
+        }
         action.tintColor = UIColor(theme.muted)
-        toggle.setImage(UIImage(systemName: expanded ? "chevron.up" : "chevron.down", withConfiguration: UIImage.SymbolConfiguration(font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 12, weight: .regular), compatibleWith: traitCollection), scale: .medium)), for: .normal)
+        toggle.setImage(PageIcon.image(.down, size: 12), for: .normal)
+        toggle.transform = expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
         toggle.tintColor = UIColor(theme.muted)
         empty.text = emptyText
         empty.font = font
@@ -115,7 +125,8 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
         let width = contentView.bounds.width
         heading.frame = CGRect(x: 16, y: 0, width: max(0, width - 128), height: headerHeight)
         action.frame = CGRect(x: max(16, width - 60), y: 0, width: 44, height: headerHeight)
-        toggle.frame = CGRect(x: max(16, width - 104), y: 0, width: 44, height: headerHeight)
+        toggle.bounds = CGRect(origin: .zero, size: CGSize(width: 44, height: headerHeight))
+        toggle.center = CGPoint(x: max(16, width - 104) + 22, y: headerHeight / 2)
         toggle.isHidden = toggleAction == nil || rows(width: width).frames.allSatisfy { $0.minY == 0 }
         for (button, frame) in zip(ordered, rows(width: width).frames) {
             button.isHidden = !expanded && frame.minY > 0
@@ -129,7 +140,7 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
 final class MusicSearchHistoryCell: MusicSearchKeywordCell {
     func configure(entries: [SearchHistoryEntry], expanded: Bool, theme: PageTheme,
                    onKeyword: @escaping (String) -> Void, onToggle: @escaping () -> Void, onClear: @escaping () -> Void) {
-        configure(words: entries.map(\.text), title: "搜索历史", symbol: "trash", prefix: "music.search.history",
+        configure(words: entries.map(\.text), title: "搜索历史", actionKind: .remove, prefix: "music.search.history",
             capsule: true, emptyText: nil, actionSuffix: ".clear", actionAccessibilityLabel: "清空搜索历史", reservesEmptyHeight: false, expanded: expanded, theme: theme, keyword: onKeyword, action: onClear, toggle: onToggle)
     }
 }
@@ -139,7 +150,7 @@ final class MusicSearchSuggestionsCell: MusicSearchKeywordCell {
     func configure(keywords: [String], theme: PageTheme, onKeyword: @escaping (String) -> Void, onRotate: @escaping () -> Void) {
         var seen = Set<Data>()
         let words = Array(keywords.filter { !$0.isEmpty && seen.insert(Data($0.utf8)).inserted }.prefix(6))
-        configure(words: words, title: "猜你喜欢", symbol: "arrow.clockwise", prefix: "music.search.suggestions",
+        configure(words: words, title: "猜你喜欢", actionKind: .rotate, prefix: "music.search.suggestions",
             capsule: true, emptyText: "暂无推荐关键词", actionSuffix: ".rotate", actionAccessibilityLabel: "换一组推荐关键词", reservesEmptyHeight: true, expanded: true, theme: theme, keyword: onKeyword, action: onRotate)
     }
 }

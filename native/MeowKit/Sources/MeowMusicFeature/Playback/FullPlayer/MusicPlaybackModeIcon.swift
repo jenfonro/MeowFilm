@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 enum MusicPlaybackModeIcon {
     enum Kind: String, CaseIterable {
-        case loop = "repeat", single, shuffle, heartbeat, fm, recommendations = "sparkles", `return`
+        case loop = "repeat", single, shuffle, heartbeat, fm, recommendations = "sparkles"
     }
     private struct Shape {
         let path: String
@@ -140,7 +140,6 @@ enum MusicPlaybackModeIcon {
             "heartbeat": Icon(24, [ Stroke("M 12 6.6 C 13.6 3.8 21 4.2 21 9.6 C 21 14.5 16.2 17.6 12 20.4 C 7.8 17.6 3 14.5 3 9.6 C 3 4.2 10.4 3.8 12 6.6 Z M 2 12 L 7 12 L 9 8 L 13 16 L 15 12 L 22 12", 1.65)]),
             "fm": Icon(24, [fm]),
             "sparkles": Icon(24, [ Fill("F1 M 12 3 Q 13.4 9.6 20 11 Q 13.4 12.4 12 19 Q 10.6 12.4 4 11 Q 10.6 9.6 12 3 Z M 20 1 Q 20.5 3.5 23 4 Q 20.5 4.5 20 7 Q 19.5 4.5 17 4 Q 19.5 3.5 20 1 Z M 4 17 Q 4.7 20.3 8 21 Q 4.7 21.7 4 24 Q 3.3 21.7 0 21 Q 3.3 20.3 4 17 Z")]),
-            "return": Icon(24, [Stroke("M 8 4 L 3 9 L 8 14 M 3 9 L 15 9 A 6 6 0 0 1 15 21 L 11 21", 1.8)]),
             "EXERCISE": Icon(32, [ Fill("F1 M 23 5 A 3 3 0 1 0 17 5 A 3 3 0 1 0 23 5 Z"), Stroke("M 19 11 L 15 18 L 20 22 L 22 28 M 14 19 L 10 24 L 5 24 M 19 11 L 12 9 L 7 12 M 19 11 L 23 14 L 28 11", 3.5)]),
             "SLEEP_HELP": Icon(32, [ Fill("F1 M 28 18 A 12 12 0 0 1 14 4 A 12 12 0 1 0 28 18 Z"), Stroke("M 22 4 L 28 4 L 22 11 L 28 11", 2)]),
             "RELAX": Icon(32, [ Fill("F1 M 20 7 A 3 3 0 1 0 14 7 A 3 3 0 1 0 20 7 Z"), Stroke("M 17 13 L 13 20 L 21 19 L 23 14 M 17 13 L 11 14 L 6 8 M 17 13 L 23 10 L 27 4 M 3 10 C 9 23 23 25 29 8 M 13 25 L 11 29 M 22 24 L 23 29", 2.8)]),

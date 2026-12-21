@@ -35,7 +35,7 @@ public final class MusicArtworkImages {
         images = ArtworkImages(maximumBytes: 4 * 1_024 * 1_024) { try await http.read($0) }
     }
 
-    func cached(_ url: URL) -> UIImage? { images.cached(url) }
+    func cached(_ url: URL, maxPixelSize: Int? = nil) -> UIImage? { images.cached(url, maxPixelSize: maxPixelSize) }
     var revision: UUID { images.revision }
 
     public func debugCacheStats() -> DebugJSONValue {
@@ -111,6 +111,7 @@ final class MusicArtworkView: ArtworkView {
     init(size: CGFloat = 48, images: MusicArtworkImages? = nil) {
         sharedImages = images
         super.init(size: size, images: images?.images)
+        decodeMaxPixelSize = size > 0 ? max(1, Int(ceil(size * 3))) : nil
     }
 
     @available(*, unavailable)
@@ -215,20 +216,4 @@ final class MusicArtworkView: ArtworkView {
 
 }
 
-enum MusicPagingTabTransition {
-    static func selectionAmount(position: CGFloat, index: Int) -> CGFloat {
-        max(0, 1 - abs(position - CGFloat(index)))
-    }
-
-    static func interval(position: CGFloat, count: Int) -> (lower: Int, upper: Int, progress: CGFloat)? {
-        guard count > 0 else { return nil }
-        let value = min(CGFloat(count - 1), max(0, position))
-        let lower = Int(value)
-        return (lower, min(lower + 1, count - 1), value - CGFloat(lower))
-    }
-
-    static func interpolate(_ lower: CGFloat, _ upper: CGFloat, progress: CGFloat) -> CGFloat {
-        lower + (upper - lower) * progress
-    }
-}
 #endif

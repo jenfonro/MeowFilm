@@ -62,6 +62,14 @@ public actor PlaybackOwnershipCoordinator {
         #endif
     }
 
+    @MainActor public var isAudioSessionActiveOnMain: Bool {
+        #if os(iOS)
+        return systemSession?.isActive == true
+        #else
+        return true
+        #endif
+    }
+
     func claimOwnership(
         owner: String,
         attempt: PlayAttempt,

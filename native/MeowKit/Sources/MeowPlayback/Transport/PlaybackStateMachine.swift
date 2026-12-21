@@ -185,7 +185,7 @@ struct PlaybackStateMachine {
     }
 
     @discardableResult
-    mutating func resume(userInitiated: Bool = false) -> Bool {
+    mutating func resume(userInitiated: Bool = false, requiresAudioAdmission: Bool = false) -> Bool {
         guard isPlayable, let token = generation else { return false }
         let needsTransition = !wantsPlayback || snapshot.phase == .ended
         if snapshot.phase == .ended {
@@ -197,7 +197,7 @@ struct PlaybackStateMachine {
             snapshot.phase = .paused
         }
         wantsPlayback = true
-        if userInitiated, isInterrupted {
+        if userInitiated && (isInterrupted || requiresAudioAdmission) {
             requestsAudioAdmission = true
         }
         if (error as? NativePlaybackError) == .audioSessionUnavailable {

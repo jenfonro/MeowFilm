@@ -23,13 +23,16 @@ public struct PosterCategoryConfiguration: Sendable {
     public let loadingAccessibilityID: String
     public let emptyText: String
 
+    public let showsCardLabels: Bool
+
     public init(
         pageAccessibilityID: String,
         collectionAccessibilityID: String,
         filterIdentifierPrefix: String,
         moreButtonAccessibilityID: String,
         loadingAccessibilityID: String,
-        emptyText: String
+        emptyText: String,
+        showsCardLabels: Bool = false
     ) {
         self.pageAccessibilityID = pageAccessibilityID
         self.collectionAccessibilityID = collectionAccessibilityID
@@ -37,6 +40,7 @@ public struct PosterCategoryConfiguration: Sendable {
         self.moreButtonAccessibilityID = moreButtonAccessibilityID
         self.loadingAccessibilityID = loadingAccessibilityID
         self.emptyText = emptyText
+        self.showsCardLabels = showsCardLabels
     }
 }
 
@@ -270,12 +274,12 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     }
 
     private func makeLayout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { _, environment in
+        UICollectionViewCompositionalLayout { [weak self] _, environment in
             let width = max(1, (environment.container.effectiveContentSize.width - 32 - 20) / 3)
             let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(width),
                                                                heightDimension: .fractionalHeight(1)))
             let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(
-                widthDimension: .fractionalWidth(1), heightDimension: .absolute(width * 1.5 + 39)),
+                widthDimension: .fractionalWidth(1), heightDimension: .absolute(width * 1.5 + ((self?.configuration.showsCardLabels ?? false) ? 59 : 39))),
                 repeatingSubitem: item, count: 3)
             group.interItemSpacing = .fixed(PosterCatalogMetrics.spacing)
             let section = NSCollectionLayoutSection(group: group)

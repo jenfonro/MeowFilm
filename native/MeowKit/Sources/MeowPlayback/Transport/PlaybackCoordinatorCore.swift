@@ -65,7 +65,8 @@ final class PlaybackCoordinatorCore {
     @discardableResult
     func resume(attempt: PlayAttempt?, userInitiated: Bool, forceTimeSync: Bool) -> Bool {
         if let attempt, state.attempt != attempt { return false }
-        guard let token = activeToken, state.resume(userInitiated: userInitiated) else { return false }
+        let needsAudioAdmission = !ownership.isAudioSessionActiveOnMain
+        guard let token = activeToken, state.resume(userInitiated: userInitiated, requiresAudioAdmission: needsAudioAdmission) else { return false }
         if state.requestsAudioAdmission { admitAudio(token: token, activate: true, forceTimeSync: forceTimeSync) }
         else { onDrive(token) }
         publish(forceTimeSync: forceTimeSync)

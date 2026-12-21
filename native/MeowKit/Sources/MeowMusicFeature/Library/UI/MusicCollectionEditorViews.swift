@@ -56,15 +56,15 @@ final class MusicCollectionEditorActionsView: UIView, PageThemeable {
     override init(frame: CGRect) {
         super.init(frame: frame)
         accessibilityIdentifier = "music.collection.editor.actions"
-        let items: [(UIButton, String, String, String)] = [
-            (enqueue, "下一首播放", "text.line.first.and.arrowtriangle.forward", "enqueue"),
-            (addToCollection, "收藏到歌单", "folder", "addToCollection"),
-            (deleteSelected, "删除", "trash", "delete")
+        let items: [(UIButton, String, UIImage?, String)] = [
+            (enqueue, "下一首播放", UIImage(systemName: "text.line.first.and.arrowtriangle.forward"), "enqueue"),
+            (addToCollection, "收藏到歌单", UIImage(systemName: "folder"), "addToCollection"),
+            (deleteSelected, "删除", PageIcon.image(.remove, size: 18), "delete")
         ]
-        for (button, title, symbol, identifier) in items {
+        for (button, title, image, identifier) in items {
             var config = UIButton.Configuration.plain()
             config.title = title
-            config.image = UIImage(systemName: symbol)
+            config.image = image
             config.imagePlacement = .top
             config.imagePadding = 5
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in

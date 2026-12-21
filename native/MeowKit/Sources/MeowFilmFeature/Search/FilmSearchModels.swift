@@ -59,6 +59,9 @@ public struct FilmSearchSnapshot: Equatable, Sendable {
     public var sequence: Int64 = -1
     public var siteState: FilmSearchChannelState = .idle
     public var metadataState: FilmSearchChannelState = .idle
+    public var sitesCompleted: Int? = nil
+    public var sitesTotal: Int? = nil
+    public var metadataError: String? = nil
     public var loading = false
     public var hasMore = false
     public var noSources = false
@@ -97,6 +100,9 @@ extension FilmSearchSnapshot {
         self.sequence = Int64(sequence)
         siteState = FilmSearchChannelState(rawValue: fields["siteState"]?.filmText ?? "") ?? .idle
         metadataState = FilmSearchChannelState(rawValue: fields["metadataState"]?.filmText ?? "") ?? .idle
+        sitesCompleted = fields["sitesCompleted"]?.filmInteger
+        sitesTotal = fields["sitesTotal"]?.filmInteger
+        metadataError = fields["metadataError"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         loading = try fields.filmBool("loading")
         hasMore = try fields.filmBool("hasMore")
         noSources = try fields.filmBool("noSources")

@@ -271,13 +271,14 @@ public actor AudioPlaybackSession {
         rate = 0
         ring.setPlaybackActive(false)
         stopProgressLoop()
+        teardownEngineSync()
+        ring.reset()
         let task = Task { [self] in
             activeSeekTask?.cancel()
             decoder.interrupt()
             if let activeSeekTask { _ = try? await activeSeekTask.value }
             self.activeSeekTask = nil
             await cancelDecodeLoop()
-            await teardownEngine()
             try await decoder.close()
             stateContinuation.finish()
             progressContinuation.finish()
@@ -285,6 +286,8 @@ public actor AudioPlaybackSession {
         closing = task
         try await task.value
     }
+
+    public nonisolated func silenceImmediately() { ring.setPlaybackActive(false) }
 
     // MARK: - Private
 
@@ -522,6 +525,8 @@ public actor AudioPlaybackSession {
     }
 
     private func teardownEngineSync() {
+        engine?.mainMixerNode.outputVolume = 0
+        timePitchNode?.reset()
         if let observer = configObserver {
             NotificationCenter.default.removeObserver(observer)
             configObserver = nil
@@ -549,6 +554,11 @@ private final class PlanarAudioRingBuffer: @unchecked Sendable {
     private let eofReached = Atomic<Bool>(false)
     private let playbackActive = Atomic<Bool>(false)
     private let endNotified = Atomic<Bool>(false)
+    private let resetGeneration = Atomic<UInt64>(0)
+    private var observedResetGeneration: UInt64 = 0
+    private var fadeGain: Float = 0
+    private var fadeFramesRemaining = 0
+    private var wasPlaybackActive = false
 
     init(capacityFrames: Int) {
         precondition(capacityFrames > 0 && (capacityFrames & (capacityFrames - 1)) == 0)
@@ -592,6 +602,7 @@ private final class PlanarAudioRingBuffer: @unchecked Sendable {
         renderedFrames.store(0, ordering: .releasing)
         eofReached.store(false, ordering: .releasing)
         endNotified.store(false, ordering: .releasing)
+        resetGeneration.add(1, ordering: .releasing)
     }
 
     func write(left srcLeft: UnsafePointer<Float>, right srcRight: UnsafePointer<Float>, count: Int) -> Int {
@@ -616,57 +627,101 @@ private final class PlanarAudioRingBuffer: @unchecked Sendable {
         return toWrite
     }
 
-    func render(
-        frameCount: Int,
-        leftOut: UnsafeMutablePointer<Float>,
-        rightOut: UnsafeMutablePointer<Float>
-    ) -> (rendered: Int, hitEnd: Bool, underrun: Bool) {
+    func render(frameCount: Int, leftOut: UnsafeMutablePointer<Float>, rightOut: UnsafeMutablePointer<Float>) -> (rendered: Int, hitEnd: Bool, underrun: Bool) {
         guard frameCount > 0 else { return (0, false, false) }
-        guard playbackActive.load(ordering: .acquiring) else {
-            leftOut.initialize(repeating: 0, count: frameCount)
-            rightOut.initialize(repeating: 0, count: frameCount)
-            return (0, false, false)
+        let currentReset = resetGeneration.load(ordering: .acquiring)
+        if currentReset != observedResetGeneration {
+            observedResetGeneration = currentReset
+            fadeGain = 0
+            fadeFramesRemaining = 0
+            wasPlaybackActive = false
+        }
+        let active = playbackActive.load(ordering: .acquiring)
+        if active && !wasPlaybackActive {
+            fadeFramesRemaining = 32
+        } else if !active && wasPlaybackActive {
+            fadeFramesRemaining = 64
+        }
+        wasPlaybackActive = active
+
+        if !active {
+            guard fadeFramesRemaining > 0 else {
+                leftOut.initialize(repeating: 0, count: frameCount)
+                rightOut.initialize(repeating: 0, count: frameCount)
+                return (0, false, false)
+            }
+            let r = readIndex.load(ordering: .relaxed)
+            let w = writeIndex.load(ordering: .acquiring)
+            let available = max(0, w - r)
+            let fadeBudget = min(frameCount, fadeFramesRemaining)
+            let toCopy = min(fadeBudget, available)
+            if toCopy > 0 {
+                let start = r & mask
+                let first = min(toCopy, capacity - start)
+                let second = toCopy - first
+                leftOut.update(from: left + start, count: first)
+                rightOut.update(from: right + start, count: first)
+                if second > 0 {
+                    (leftOut + first).update(from: left, count: second)
+                    (rightOut + first).update(from: right, count: second)
+                }
+                readIndex.store(r + toCopy, ordering: .releasing)
+                renderedFrames.add(UInt64(toCopy), ordering: .relaxed)
+                for i in 0..<toCopy {
+                    fadeGain = max(0, fadeGain - 1.0 / 64.0)
+                    leftOut[i] *= fadeGain
+                    rightOut[i] *= fadeGain
+                }
+            }
+            if toCopy < frameCount {
+                (leftOut + toCopy).initialize(repeating: 0, count: frameCount - toCopy)
+                (rightOut + toCopy).initialize(repeating: 0, count: frameCount - toCopy)
+            }
+            if toCopy < fadeBudget {
+                fadeGain = 0
+                fadeFramesRemaining = 0
+            } else {
+                fadeFramesRemaining -= toCopy
+            }
+            return (toCopy, false, false)
         }
 
-        let r = readIndex.load(ordering: .relaxed)
-        let eof = eofReached.load(ordering: .acquiring)
-        let w = writeIndex.load(ordering: .acquiring)
-        let available = max(0, w - r)
-        let toCopy = min(frameCount, available)
-
+        let r = readIndex.load(ordering: .relaxed), eof = eofReached.load(ordering: .acquiring), w = writeIndex.load(ordering: .acquiring)
+        let available = max(0, w - r), toCopy = min(frameCount, available)
         if toCopy > 0 {
-            let start = r & mask
-            let first = min(toCopy, capacity - start)
-            let second = toCopy - first
-
+            let start = r & mask, first = min(toCopy, capacity - start), second = toCopy - first
             leftOut.update(from: left + start, count: first)
             rightOut.update(from: right + start, count: first)
             if second > 0 {
                 (leftOut + first).update(from: left, count: second)
                 (rightOut + first).update(from: right, count: second)
             }
-
             readIndex.store(r + toCopy, ordering: .releasing)
             renderedFrames.add(UInt64(toCopy), ordering: .relaxed)
         }
-
         if toCopy < frameCount {
-            let remaining = frameCount - toCopy
-            (leftOut + toCopy).initialize(repeating: 0, count: remaining)
-            (rightOut + toCopy).initialize(repeating: 0, count: remaining)
-
-            if eof && available == toCopy {
-                let firstEnd = !endNotified.exchange(true, ordering: .acquiringAndReleasing)
-                if firstEnd {
-                    playbackActive.store(false, ordering: .releasing)
-                }
-                return (toCopy, firstEnd, false)
-            } else {
-                underrunEvents.add(1, ordering: .relaxed)
-                return (toCopy, false, true)
-            }
+            (leftOut + toCopy).initialize(repeating: 0, count: frameCount - toCopy)
+            (rightOut + toCopy).initialize(repeating: 0, count: frameCount - toCopy)
         }
-
+        for i in 0..<toCopy {
+            if fadeFramesRemaining > 0 {
+                fadeGain = min(1, fadeGain + 1.0 / 32.0)
+                fadeFramesRemaining -= 1
+            } else {
+                fadeGain = 1
+            }
+            leftOut[i] *= fadeGain
+            rightOut[i] *= fadeGain
+        }
+        if toCopy < frameCount && eof && available == toCopy {
+            let firstEnd = !endNotified.exchange(true, ordering: .acquiringAndReleasing)
+            if firstEnd { playbackActive.store(false, ordering: .releasing) }
+            return (toCopy, firstEnd, false)
+        }
+        if toCopy < frameCount {
+            underrunEvents.add(1, ordering: .relaxed)
+            return (toCopy, false, true)
+        }
         return (toCopy, false, false)
     }
 }

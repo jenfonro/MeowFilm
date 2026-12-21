@@ -10,7 +10,9 @@ final class MusicQueueRowView: UIView, PageThemeable {
     var onFavorite: (() -> Void)?
     var onRemove: (() -> Void)?
     let reorderHandle = UIImageView(image: PageIcon.image(.reorder, size: 18))
-    private let mark = UILabel(), playing = UIImageView(image: PageIcon.image(.playing, size: 20))
+    private let artwork = MusicArtworkView(size: 42)
+    fileprivate let playingBars = PlayingBarsView()
+    private let artworkScrim = UIView()
     private let title = UILabel(), artist = UILabel()
     private let favorite = UIButton(type: .system), remove = UIButton(type: .system)
     private static let heart = PageIcon.image(.heart, size: 22)
@@ -18,12 +20,12 @@ final class MusicQueueRowView: UIView, PageThemeable {
     private var restingBackground = UIColor.clear, interactionBackground = UIColor.clear
     private var isPressed = false, isReordering = false
     private var isRowActive = false, isRowFavorite = false
+    private(set) var isRowPlaying = false
+    var isActiveRow: Bool { isRowActive }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerRadius = 12
-        mark.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        mark.textAlignment = .center
         title.font = .systemFont(ofSize: 15)
         artist.font = .systemFont(ofSize: 12)
         title.lineBreakMode = .byTruncatingTail
@@ -32,21 +34,26 @@ final class MusicQueueRowView: UIView, PageThemeable {
         remove.setImage(PageIcon.image(.remove, size: 18), for: .normal)
         remove.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
         reorderHandle.contentMode = .center
-        for item in [mark, playing, title, artist, favorite, remove, reorderHandle] { addSubview(item) }
+        artwork.layer.cornerRadius = 6; artwork.clipsToBounds = true
+        artworkScrim.backgroundColor = UIColor.black.withAlphaComponent(0.38); artworkScrim.layer.cornerRadius = 6
+        playingBars.barColor = .white
+        for item in [artwork, artworkScrim, playingBars, title, artist, favorite, remove, reorderHandle] { addSubview(item) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(title: String, artist: String, index: Int, active: Bool,
-                   favorite: Bool?, removable: Bool, reorderable: Bool, theme: PageTheme) {
+    func configure(title: String, artist: String, artworkURL: URL?, images: MusicArtworkImages,
+                   active: Bool, playing: Bool, favorite: Bool?, removable: Bool, reorderable: Bool, theme: PageTheme) {
         self.title.text = title
         self.artist.text = artist
         isRowActive = active
+        isRowPlaying = active && playing
         isRowFavorite = favorite == true
-        mark.text = String(format: "%02d", index + 1)
-        mark.isHidden = active
-        playing.isHidden = !active
+        artwork.load(artworkURL, images: images)
+        artworkScrim.isHidden = !active
+        playingBars.isHidden = !active
+        playingBars.setAnimating(active && playing)
         self.favorite.isHidden = favorite == nil
         self.favorite.setImage(isRowFavorite ? Self.filledHeart : Self.heart, for: .normal)
         self.favorite.accessibilityLabel = (isRowFavorite ? "取消收藏 " : "收藏 ") + title
@@ -57,9 +64,17 @@ final class MusicQueueRowView: UIView, PageThemeable {
         setNeedsLayout()
     }
 
+    func prepareForReuse() {
+        onFavorite = nil
+        onRemove = nil
+        isRowPlaying = false
+        setPressed(false)
+        setReordering(false)
+        playingBars.setAnimating(false)
+    }
+
     func applyTheme(_ theme: PageTheme) {
-        mark.textColor = UIColor(theme.muted)
-        playing.tintColor = UIColor(theme.accent)
+        artwork.applyTheme(theme)
         title.textColor = UIColor(isRowActive ? theme.accent : theme.ink)
         artist.textColor = UIColor(theme.muted)
         restingBackground = isRowActive ? UIColor(theme.accent).withAlphaComponent(0.06) : .clear
@@ -99,9 +114,10 @@ final class MusicQueueRowView: UIView, PageThemeable {
             trailing -= width
             item.frame = CGRect(x: trailing, y: (height - 44) / 2, width: width, height: 44)
         }
-        mark.frame = CGRect(x: 4, y: 0, width: 24, height: height)
-        playing.frame = CGRect(x: 6, y: (height - 20) / 2, width: 20, height: 20)
-        let x = 28 + gap, width = max(0, trailing - x - 4)
+        artwork.frame = CGRect(x: 4, y: (height - 42) / 2, width: 42, height: 42)
+        artworkScrim.frame = artwork.frame
+        playingBars.frame = CGRect(x: artwork.frame.midX - 6, y: artwork.frame.midY - 6.5, width: 12, height: 13)
+        let x = 52 + gap, width = max(0, trailing - x - 4)
         title.frame = CGRect(x: x, y: (height - 41) / 2, width: width, height: 20)
         artist.frame = CGRect(x: x, y: title.frame.maxY + 5, width: width, height: 16)
     }
@@ -128,9 +144,8 @@ final class MusicQueueCell: UICollectionViewCell {
     }
     override func prepareForReuse() {
         super.prepareForReuse()
-        row.onFavorite = nil; row.onRemove = nil
-        row.setPressed(false); row.setReordering(false)
         accessibilityCustomActions = nil
+        row.prepareForReuse()
     }
 }
 
@@ -153,9 +168,8 @@ final class MusicQueueSongCell: UITableViewCell {
     }
     override func prepareForReuse() {
         super.prepareForReuse()
-        row.onFavorite = nil; row.onRemove = nil
-        row.setPressed(false); row.setReordering(false)
         accessibilityCustomActions = nil
+        row.prepareForReuse()
     }
 }
 #endif

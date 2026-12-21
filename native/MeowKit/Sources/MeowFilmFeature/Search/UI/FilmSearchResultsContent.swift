@@ -27,6 +27,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private var theme: PageTheme
     private var observation: AnyCancellable?
     private var errorObservation: AnyCancellable?
+    private let progressLabel = UILabel()
     private let rawSwitch: CompactSettingsSwitch
     private let rawLabel: UILabel
     private let emptyIndicator = UIActivityIndicatorView(style: .medium)
@@ -45,6 +46,11 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public init(service: FilmSearchService, images: ArtworkImages, theme: PageTheme) {
         self.service = service; self.images = images; self.theme = theme
+        progressLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        progressLabel.accessibilityIdentifier = "film.search.progress"
+        progressLabel.isHidden = true
+        progressLabel.setContentHuggingPriority(.required, for: .horizontal)
+        progressLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let rawLabel = UILabel()
         rawLabel.text = "原始列表"
         rawLabel.font = .systemFont(ofSize: 13, weight: .regular)
@@ -53,7 +59,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         rawSwitch.accessibilityIdentifier = "film.search.mode"
         rawSwitch.accessibilityLabel = "原始列表"
         rawSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let accessory = UIStackView(arrangedSubviews: [rawLabel, rawSwitch])
+        let accessory = UIStackView(arrangedSubviews: [progressLabel, rawLabel, rawSwitch])
         accessory.axis = .horizontal
         accessory.alignment = .center
         accessory.spacing = 6
@@ -170,6 +176,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     public func applyTheme(_ theme: PageTheme) {
         let changed = self.theme != theme
         self.theme = theme
+        progressLabel.textColor = UIColor(theme.muted)
         rawLabel.textColor = UIColor(theme.ink)
         rawSwitch.applyTheme(theme)
         guard isViewLoaded, dataSource != nil else { return }
@@ -198,6 +205,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         guard isViewLoaded, dataSource != nil, let session else { return }
         let state = session.snapshot
         let visible = raw ? state.rawCards : state.cards
+        if state.loading, let total = state.sitesTotal, total > 0, let completed = state.sitesCompleted {
+            progressLabel.text = "\(min(completed, total))/\(total)"
+            progressLabel.isHidden = false
+        } else {
+            progressLabel.text = nil
+            progressLabel.isHidden = true
+        }
         if lastInputCards != visible {
             lastInputCards = visible
             let entries = visible.map { card -> CardEntry in
@@ -231,6 +245,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private func renderStatus() {
         guard isViewLoaded, let state = session?.snapshot else { return }
         let visible = raw ? state.rawCards : state.cards
+        if state.loading, let total = state.sitesTotal, total > 0, let completed = state.sitesCompleted {
+            progressLabel.text = "\(min(completed, total))/\(total)"
+            progressLabel.isHidden = false
+        } else {
+            progressLabel.text = nil
+            progressLabel.isHidden = true
+        }
         let cancelled = state.siteState == .cancelled || state.metadataState == .cancelled
         empty.text = state.failed || session?.error != nil ? (session?.error?.localizedDescription ?? "搜索失败") : cancelled ? "已取消" : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
         let loadingMore = !visible.isEmpty && state.loading
@@ -266,8 +287,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         case .failed:
             ancestorPage?.syncErrorSource(
                 "film.search.metadata",
-                message: "TMDB 请求失败",
-                token: AnyHashable("\(state.sessionID.uuidString):failed")
+                message: state.metadataError.map { FilmPlaybackError(code: $0).localizedDescription } ?? "元数据请求失败",
+                token: AnyHashable("\(state.sessionID.uuidString):\(state.metadataError ?? "failed")")
             )
         default:
             ancestorPage?.clearErrorSource("film.search.metadata")

@@ -19,6 +19,8 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
         )
     }
 
+    public var decodeMaxPixelSize: Int?
+    public var crossfadesOnImageChange: Bool = false
     public var onImage: ((UIImage, Data?) -> Void)?
     public var onFailure: ((URL) -> Void)?
     public var portraitCropFocus: Bool = false {
@@ -80,7 +82,10 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
         if !retainImage { image = nil }
         guard let url else { completed = true; return }
         guard let images else { return }
-        if cachedData == nil, let cached = images.cached(url) {
+        let target = decodeMaxPixelSize ?? (bounds.width > 0 && bounds.height > 0
+            ? Int((max(bounds.width, bounds.height) * max(traitCollection.displayScale, 2)).rounded())
+            : ArtworkImages.DecodeBucket.card.rawValue)
+        if cachedData == nil, let cached = images.cached(url, maxPixelSize: target) {
             image = cached
             completed = true
             didLoadImage(cached, data: nil)
@@ -88,10 +93,12 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
         }
         task = Task { [weak self] in
             do {
-                let (value, data) = try await images.read(url, cachedData: cachedData)
+                let (value, data) = try await images.read(url, cachedData: cachedData, maxPixelSize: target)
                 try Task.checkCancellation()
                 guard let self, self.representedURL == url else { return }
-                self.image = value
+                if self.crossfadesOnImageChange && !UIAccessibility.isReduceMotionEnabled && self.image !== value {
+                    UIView.transition(with: self, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.image = value }
+                } else { self.image = value }
                 self.task = nil
                 self.completed = true
                 self.failure = nil

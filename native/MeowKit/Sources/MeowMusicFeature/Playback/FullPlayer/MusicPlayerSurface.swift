@@ -250,7 +250,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         if presentation.playback.isClosed || !titleTransition.accepts(presentation.fence) ||
             (titleTransition.phase == .dragging && !presentation.playback.canNavigate) ||
             (titleTransition.phase == .awaiting && titleNavigation != nil && titleNavigation != presentation.playback.navigationTask) ||
-            (titleSelectedRevision != nil && titleSelectedRevision != presentation.queue.queueState.revision) {
+            (titleTransition.selectedID != nil && titleTransition.selectedID != presentation.queue.current?.id) {
             cancelTitleSwipe()
         }
     }

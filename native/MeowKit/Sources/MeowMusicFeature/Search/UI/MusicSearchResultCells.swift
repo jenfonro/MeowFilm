@@ -204,7 +204,7 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func configure(song: MusicSearchSong, active: Bool, favorite: Bool, enabled: Bool, theme: PageTheme,
-                   playing: Bool = false, playbackAction: @escaping () -> Void = {}, onPlay: @escaping () -> Void,
+                   playing: Bool = false, onPlay: @escaping () -> Void,
                    onFavorite: @escaping () -> Void, onAppend: @escaping () -> Void, menu: PageMenu) {
         self.song = song; self.active = active; self.theme = theme; liked = favorite
         self.onPlay = onPlay; self.onFavorite = onFavorite; self.onAppend = onAppend
@@ -269,9 +269,10 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
 final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
     static let reuseIdentifier = "MusicSearchSectionHeaderCell"
     private let titleLabel = UILabel()
-    private let play = MusicSearchHitButton(type: .system)
+    private let play = CircularPlayButton(diameter: 30, iconSize: 13)
     private var action: (() -> Void)?
     private var title = ""
+    private var showsPlay = false
     private var isPlaying = false
     private var theme = PageTheme()
 
@@ -283,8 +284,6 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.accessibilityIdentifier = "music.search.results.section.title"
-        play.setImage(PageIcon.image(.play, size: 15), for: .normal)
-        play.layer.cornerRadius = 16
         play.accessibilityLabel = "播放全部"
         play.accessibilityIdentifier = "music.search.results.section.play"
         play.addAction(UIAction { [weak self] _ in self?.action?() }, for: .touchUpInside)
@@ -295,30 +294,31 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
 
     func configure(title: String, showsPlay: Bool, isPlaying: Bool = false, theme: PageTheme, action: @escaping () -> Void) {
         self.title = title
+        self.showsPlay = showsPlay
         setPlaying(isPlaying)
         self.action = action
-        play.isHidden = !showsPlay
         applyTheme(theme)
     }
     func setPlaying(_ playing: Bool) {
         isPlaying = playing
-        play.setImage(PageIcon.image(playing ? .pause : .play, size: 15), for: .normal)
-        play.accessibilityLabel = playing ? "暂停" : "播放"
+        play.setPlaying(playing, accessibilityLabel: playing ? "暂停" : "播放")
     }
     override func prepareForReuse() { super.prepareForReuse(); setPlaying(false); action = nil }
     func applyTheme(_ theme: PageTheme) {
         self.theme = theme
         titleLabel.text = title
         titleLabel.textColor = UIColor(theme.ink)
-        play.backgroundColor = UIColor(theme.chip)
-        play.tintColor = UIColor(theme.ink)
+        play.isHidden = !showsPlay
+        play.configure(playing: isPlaying, accessibilityLabel: isPlaying ? "暂停" : "播放", theme: theme)
+        setNeedsLayout()
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size: CGFloat = play.isHidden ? 0 : 32
-        let width = min(max(0, bounds.width - 32 - size - (play.isHidden ? 0 : 3)), ceil(titleLabel.intrinsicContentSize.width))
+        let size: CGFloat = play.isHidden ? 0 : 30
+        let gap: CGFloat = play.isHidden ? 0 : 10
+        let width = min(max(0, bounds.width - 32 - size - gap), ceil(titleLabel.intrinsicContentSize.width))
         titleLabel.frame = CGRect(x: 16, y: 0, width: width, height: bounds.height)
-        play.frame = play.isHidden ? .zero : CGRect(x: titleLabel.frame.maxX + 3, y: (bounds.height - 32) / 2, width: 32, height: 32)
+        play.frame = play.isHidden ? .zero : CGRect(x: titleLabel.frame.maxX + gap, y: (bounds.height - 30) / 2, width: 30, height: 30)
     }
 
 }

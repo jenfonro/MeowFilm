@@ -15,9 +15,9 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
         }
     }
 
+    private let artworkImages: MusicArtworkImages
     private let layout = MusicQueueListLayout()
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
-    let mode = UIButton(type: .system)
     let retry = UIButton(type: .system), returnToQueue = UIButton(type: .system)
     let recommendations = UITableView(frame: .zero, style: .plain)
     private var recommendationDataSource: UITableViewDiffableDataSource<Int, String>!
@@ -26,8 +26,17 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
     private var snapshotID: UUID?
     private var theme = PageTheme()
     var onCandidate: ((UUID, String) -> Void)?
+    var onLayout: (() -> Void)?
     private let controls = UIStackView()
     private let empty = UILabel()
+
+    init(artworkImages: MusicArtworkImages) {
+        self.artworkImages = artworkImages
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -41,7 +50,7 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
         collection.accessibilityIdentifier = "music.queue.current"
         controls.distribution = .fillEqually
         controls.spacing = 8
-        for (button, id) in [(mode, "mode"), (retry, "retry"), (returnToQueue, "return")] {
+        for (button, id) in [(retry, "retry"), (returnToQueue, "return")] {
             controls.addArrangedSubview(button)
             button.accessibilityIdentifier = "music.queue." + id
         }
@@ -74,17 +83,14 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
     }
 
     func configure(snapshot: MusicSimilarModeSnapshot?, recommendations: MusicQueueRecommendationSnapshot?,
-                   changing: Bool, returning: Bool, count: Int, modeTitle: String, theme: PageTheme, fm: MusicFMPlaybackSnapshot? = nil) {
+                   changing: Bool, count: Int, theme: PageTheme) {
         loadViewIfNeeded()
         let themeChanged = self.theme != theme
         self.theme = theme
-        let active = snapshot?.active == true
-        controls.isHidden = snapshot == nil && recommendations == nil && fm == nil && !returning
-        mode.isHidden = returning && !active
         retry.isHidden = snapshot?.canRetry != true && recommendations?.canRetry != true
         returnToQueue.isHidden = snapshot?.canRestoreQueue != true
-        mode.setTitle(modeTitle, for: .normal)
-        for button in [mode, retry, returnToQueue] {
+        controls.isHidden = retry.isHidden && returnToQueue.isHidden
+        for button in [retry, returnToQueue] {
             button.tintColor = UIColor(theme.ink)
             button.backgroundColor = UIColor(theme.chip)
             button.layer.cornerRadius = 12
@@ -127,12 +133,16 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
         recommendationStatus.frame = CGRect(x: 8, y: queueHeight, width: max(0, width - 16), height: heading)
         recommendations.frame = CGRect(x: 0, y: queueHeight + heading, width: width, height: candidateHeight)
         controls.frame = CGRect(x: 0, y: height - footer + 8, width: width, height: 44)
+        if collection.bounds.height > 0 {
+            onLayout?()
+        }
     }
 
     private func configure(_ cell: UITableViewCell, candidate: MusicSimilarModeCandidate, index: Int) {
         guard let cell = cell as? MusicQueueSongCell else { return }
-        cell.row.configure(title: candidate.song.title, artist: candidate.song.artistText, index: index,
-                           active: false, favorite: nil, removable: false, reorderable: false, theme: theme)
+        cell.row.configure(title: candidate.song.title, artist: candidate.song.artistText,
+                           artworkURL: candidate.song.coverURL, images: artworkImages,
+                           active: false, playing: false, favorite: nil, removable: false, reorderable: false, theme: theme)
         cell.accessibilityIdentifier = "music.queue.recommendation." + candidate.id
         cell.accessibilityLabel = [candidate.song.title, candidate.song.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = .button

@@ -153,6 +153,7 @@ public final class FilmPlaybackModel: ObservableObject {
         if let error = observationError, !FilmPlaybackError.isCancelled(error) {
             return error.localizedDescription
         }
+        if snapshot == nil, let error = actionError, !FilmPlaybackError.isCancelled(error), error.code != "NO_VIDEO_SOURCES" { return error.localizedDescription }
         return nil
     }
 
@@ -327,6 +328,7 @@ public final class FilmPlaybackModel: ObservableObject {
         acknowledgedErrorTokens.removeAll()
         if runtimeClosed { return recoverRuntime() }
         if closingTask != nil { return reopenAfterDrain() }
+        if closed && closingTask == nil { closed = false }
         if snapshot != nil && (liveResolution != nil || autoPrepareTriggered || opening), observationTask != nil { return openingTask }
         if let openingTask { return openingTask }
         guard !closed else { return nil }
@@ -655,18 +657,18 @@ public final class FilmPlaybackModel: ObservableObject {
         if let sessionID {
             try? await flushProgress()
             try? await media.stop(sessionID: sessionID)
-            if !released, !closed {
-                if let stopped = try? await callCommand("stop", fields: [:], sessionID: sessionID) {
-                    accept(stopped, reconcileMedia: false)
-                }
-            }
         }
         liveResolution = nil
         mediaState = FilmMediaState()
         nativeStatus = nil
         mediaStopped = true
-        userInitiatedPlayback = false
         actionError = nil
+        userInitiatedPlayback = false
+        if let sessionID, !released, !closed {
+            if let stopped = try? await callCommand("stop", fields: [:], sessionID: sessionID) {
+                accept(stopped, reconcileMedia: false)
+            }
+        }
     }
 
     private func closeSession(allowSystemOwner: Bool = false) async {
@@ -1053,12 +1055,48 @@ extension FilmPlaybackModel {
     @discardableResult
     public func selectItem(_ itemID: String) -> Task<Void, Never>? {
         userInitiatedPlayback = true; acknowledgedErrorTokens.removeAll()
+        let direct = (snapshot?.directory.items ?? []).first(where: { $0.id == itemID })?.direct
+            ?? (snapshot?.directory.rawItems ?? []).first(where: { $0.id == itemID })?.direct
+        if !runtimeClosed,
+           let resolution = liveResolution,
+           media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID),
+           direct == nil,
+           resolution.mode == "smart",
+           let resolvedCurrent = resolution.snapshot.current,
+           snapshot?.sourceMenu.selectedID == resolution.snapshot.sourceMenu.selectedID,
+           snapshot?.lineMenu.selectedID == resolution.snapshot.lineMenu.selectedID,
+           snapshot?.current?.occurrenceID == resolution.occurrenceID,
+           snapshot?.current?.candidateID == resolution.candidateID,
+           matchesCurrentEpisode(itemID: itemID, resolvedCurrent: resolvedCurrent) {
+            activatePlayback()
+            return nil
+        }
         var fields: RuntimeObject = ["itemId": .string(itemID)]
-        if let direct = (snapshot?.directory.items ?? []).first(where: { $0.id == itemID })?.direct
-            ?? (snapshot?.directory.rawItems ?? []).first(where: { $0.id == itemID })?.direct {
+        if let direct {
             fields["direct"] = .object(direct)
         }
         return send("select.item", parameters: fields)
+    }
+
+    private func matchesCurrentEpisode(itemID: String, resolvedCurrent: FilmPlayerCurrent) -> Bool {
+        if snapshot?.directory.items.contains(where: { $0.id == itemID && $0.active }) == true {
+            return true
+        }
+        if itemID.hasPrefix("ep:") {
+            let values = itemID.dropFirst(3).split(separator: ":").compactMap { Int($0) }
+            guard values.count >= 2 else { return false }
+            guard resolvedCurrent.season == values[0], resolvedCurrent.episode == values[1] else { return false }
+            if values.count > 2, let global = resolvedCurrent.globalEpisode {
+                return global == values[2]
+            }
+            return true
+        }
+        if itemID.hasPrefix("smart:") {
+            let values = itemID.dropFirst(6).split(separator: ":").compactMap { Int($0) }
+            guard values.count == 2 else { return false }
+            return resolvedCurrent.season == values[0] && resolvedCurrent.episode == values[1]
+        }
+        return false
     }
 
     @discardableResult
@@ -1314,7 +1352,7 @@ extension FilmPlaybackModel {
     public func activatePlayback() {
         guard !runtimeClosed else { return }
         if let resolution = liveResolution {
-            if mediaState.paused { media.resume(sessionID: resolution.sessionID, userInitiated: true) }
+            if mediaState.paused && !media.resume(sessionID: resolution.sessionID, userInitiated: true) { _ = send("play", parameters: ["paused": .bool(false)]) }
             return
         }
         if let sessionID = mediaState.sessionID, let occurrenceID = mediaState.occurrenceID, media.isCurrent(sessionID: sessionID, occurrenceID: occurrenceID) {
@@ -1325,14 +1363,18 @@ extension FilmPlaybackModel {
     }
 
     public func pauseOrResume() {
-        guard !runtimeClosed, let resolution = liveResolution else {
-            if canStartPlayback, let sessionID {
-                _ = send("play")
-            }
+        guard !runtimeClosed else { return }
+        guard let resolution = liveResolution else {
+            if snapshot?.noSources != true { _ = send("play", parameters: ["paused": .bool(false)]) }
             return
         }
-        if mediaState.paused { media.resume(sessionID: resolution.sessionID, userInitiated: true) }
-        else { _ = media.pause(sessionID: resolution.sessionID) }
+        if mediaState.paused {
+            if !media.resume(sessionID: resolution.sessionID, userInitiated: true) {
+                _ = send("play", parameters: ["paused": .bool(false)])
+            }
+        } else {
+            _ = media.pause(sessionID: resolution.sessionID)
+        }
     }
 
     var controlIdentity: FilmPlayerControlIdentity? {

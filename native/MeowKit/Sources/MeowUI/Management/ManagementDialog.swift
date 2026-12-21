@@ -9,9 +9,8 @@ open class ManagementDialog: FloatingCardDialogController {
     public var submit: (() async throws -> Bool)?
     public var accepted: (() -> Void)?
     public var cancelled: (() -> Void)?
-    public let acceptButton = UIButton(type: .system)
-    public let cancelButton = UIButton(type: .system)
-    private let submitIndicator = UIActivityIndicatorView(style: .medium)
+    public let acceptButton = SettingsActionButton(title: "确定", style: .primary, size: .dialog, theme: .light)
+    public let cancelButton = SettingsActionButton(title: "取消", style: .secondary, size: .dialog, theme: .light)
     private let actionTitle: String
     private let buttonSpacer = UIView()
     private var didResolve = false
@@ -26,6 +25,9 @@ open class ManagementDialog: FloatingCardDialogController {
     public init(title: String, action: String = "确定", themeProvider: any PageThemeProviding) {
         self.actionTitle = action
         super.init(title: title, themeProvider: themeProvider)
+        acceptButton.setButtonTitle(action)
+        acceptButton.addAction(UIAction { [weak self] _ in self?.commit() }, for: .touchUpInside)
+        cancelButton.addAction(UIAction { [weak self] _ in self?.requestDismiss() }, for: .touchUpInside)
     }
 
     open override func viewDidLoad() {
@@ -36,32 +38,9 @@ open class ManagementDialog: FloatingCardDialogController {
         bodyStack.spacing = 14
         bodyStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
 
-        cancelButton.setTitle("取消", for: .normal)
         cancelButton.accessibilityIdentifier = "management.dialog.cancel"
-        cancelButton.addAction(UIAction { [weak self] _ in self?.requestDismiss() }, for: .touchUpInside)
-
-        acceptButton.setTitle(actionTitle, for: .normal)
         acceptButton.accessibilityIdentifier = "management.dialog.confirm"
-        acceptButton.addAction(UIAction { [weak self] _ in self?.commit() }, for: .touchUpInside)
 
-        submitIndicator.hidesWhenStopped = true
-        submitIndicator.isUserInteractionEnabled = false
-        submitIndicator.translatesAutoresizingMaskIntoConstraints = false
-        acceptButton.addSubview(submitIndicator)
-        NSLayoutConstraint.activate([
-            submitIndicator.centerXAnchor.constraint(equalTo: acceptButton.centerXAnchor),
-            submitIndicator.centerYAnchor.constraint(equalTo: acceptButton.centerYAnchor),
-        ])
-
-        for button in [cancelButton, acceptButton] {
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.titleLabel?.numberOfLines = 0
-            button.titleLabel?.textAlignment = .center
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .vertical)
-            button.contentEdgeInsets = UIEdgeInsets(top: 9, left: 16, bottom: 9, right: 16)
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-        }
         footerStack.spacing = 10
         for child in [buttonSpacer, cancelButton, acceptButton] {
             footerStack.addArrangedSubview(child)
@@ -86,10 +65,6 @@ open class ManagementDialog: FloatingCardDialogController {
 
     open override func applyTypography() {
         super.applyTypography()
-        let buttonFont = UIFontMetrics(forTextStyle: .subheadline)
-            .scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
-        cancelButton.titleLabel?.font = buttonFont
-        acceptButton.titleLabel?.font = buttonFont
         errorLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
         updateFooterAxis()
         view.setNeedsLayout()
@@ -98,20 +73,8 @@ open class ManagementDialog: FloatingCardDialogController {
     open override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
-        let settings = theme.settings
-        cancelButton.setTitleColor(UIColor(settings.ink), for: .normal)
-        cancelButton.backgroundColor = UIColor(theme.chip)
-        cancelButton.layer.borderColor = UIColor(settings.border).cgColor
-        cancelButton.layer.borderWidth = 1
-        cancelButton.layer.cornerRadius = 10
-        cancelButton.layer.cornerCurve = .continuous
-        acceptButton.setTitleColor(UIColor(settings.onAccent), for: .normal)
-        acceptButton.setTitleColor(isSubmitting ? .clear : UIColor(settings.onAccent), for: .disabled)
-        acceptButton.backgroundColor = UIColor(settings.accent)
-        acceptButton.alpha = isSubmitting ? 0.85 : (acceptButton.isEnabled ? 1 : 0.45)
-        acceptButton.layer.cornerRadius = 10
-        acceptButton.layer.cornerCurve = .continuous
-        submitIndicator.color = UIColor(settings.onAccent)
+        acceptButton.applyTheme(theme)
+        cancelButton.applyTheme(theme)
     }
 
     open override func dialogWillClose() {
@@ -189,12 +152,9 @@ open class ManagementDialog: FloatingCardDialogController {
 
     private func setSubmitting(_ submitting: Bool) {
         isSubmitting = submitting
+        acceptButton.isBusy = submitting
         acceptButton.isEnabled = !submitting
         cancelButton.isEnabled = !submitting
-        acceptButton.alpha = submitting ? 0.85 : 1
-        acceptButton.setTitleColor(submitting ? .clear : UIColor(theme.settings.onAccent), for: .disabled)
-        submitIndicator.color = UIColor(theme.settings.onAccent)
-        if submitting { submitIndicator.startAnimating() } else { submitIndicator.stopAnimating() }
     }
 
     open override func requestDismiss() {

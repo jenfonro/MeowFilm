@@ -10,7 +10,7 @@
 
 ## 会话与恢复
 
-`FilmSearchSession` 持有 Node sessionId、FilmSearchSnapshot、订阅及消费者生命周期。只以 snapshot.sequence 排序，不解析未消费的 round；完整 `cards/rawCards` 直接来自 SSE。more 分页，切模式不请求；成功空、失败、不可用和取消分别呈现。
+`FilmSearchSession` 持有 Node sessionId、FilmSearchSnapshot、订阅及消费者生命周期。只以 snapshot.sequence 排序，不解析未消费的 round；完整 `cards/rawCards` 直接来自 SSE。more 分页，切模式不请求；加载中可按快照提供的站点完成度可选展示 `x/y` 进度；成功空、失败、不可用和取消分别呈现。
 
 `cancel()` 撤销旧 UI 发布、结束本地 loading 并串行发送 stop；停止回执只更新控制态，保留卡片。同词按精确 UTF-8 查询复用并 resume，新词停止旧会话。迟到 open 仍绑定真实 ID 以便 release。Service 弱跟踪导航持有的会话，消费者关闭排空已接纳调用，不关闭共享 runtime。
 
@@ -26,7 +26,7 @@ SSE 断流保留成功显示并报告错误，显式重试读取同 session snap
 
 ## 元数据与图片通道
 
-`FilmTMDBService` 经 FilmSettingsRepository 读写共享 SQLite 设置并通知运行器，搜索和详情内容均由 Node 获取；成功保存影响下次显式查询，当前详情保留展示。上游请求形状与凭据见[元数据契约](../runtime/metadata-data.md)。
+`FilmTMDBService` 经 FilmSettingsRepository 读写共享 SQLite 设置并通知运行器，搜索和详情内容均由 Node 获取，失败提示直接使用返回的具体错误信息而不拼接硬编码服务标签；成功保存影响下次显式查询，当前详情保留展示。上游请求形状与凭据见[元数据契约](../runtime/metadata-data.md)。
 
 `RuntimeHTTPClient.metadataImageURL` 保留 `/v1/tmdb/images/...` 或 `/v1/douban/images/...` 相对身份，`filmImages` 以其作为 ArtworkImages 缓存键；真正读取才绑定 endpoint 和独立请求 ID。完整输入经 ImageIO 生成最长边 1024 缩略图，超过 4 MiB 可显示但不进入共享缓存；部分可解码图不缓存为成功。owner 关闭等待 URLSession task 的 didComplete 和 session 排空。普通外部图片走 FilmHTTP.readArtwork，不携带元数据 API 凭据。
 

@@ -8,7 +8,11 @@ public struct PosterCatalogMetrics: Sendable {
     public static let spacing: CGFloat = 10
     public let width: CGFloat
     public var posterHeight: CGFloat { width * 1.5 }
-    public var height: CGFloat { posterHeight + 39 }
+    public var height: CGFloat { height(showsLabel: false) }
+    public func height(showsLabel: Bool) -> CGFloat { posterHeight + (showsLabel ? 59 : 39) }
+    public static func cardHeight(width: CGFloat, showsLabel: Bool = false) -> CGFloat {
+        width * 1.5 + (showsLabel ? 59 : 39)
+    }
 
     public init(viewportWidth: CGFloat) {
         width = max(1, (viewportWidth - Self.inset - Self.spacing * 3) / 3.2)
