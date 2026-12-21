@@ -61,6 +61,7 @@ public final class MusicFeature {
         await searchPreferences.reload()
         try await library.load()
         try await queue.load()
+        playback.restoreCurrentIfIdle()
         metadata.selectCurrent(restoreOnly: true)
     }
 

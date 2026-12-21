@@ -28,6 +28,14 @@ public struct MusicCachedAudio: Equatable, Sendable {
 }
 
 public struct MusicNativeAccountURLCache: Sendable {
+    public struct LatestMeasuredRecord: Sendable, Equatable {
+        public let requestedQuality: String
+        public let delivery: MusicAudioDelivery
+        public init(requestedQuality: String, delivery: MusicAudioDelivery) {
+            self.requestedQuality = requestedQuality
+            self.delivery = delivery
+        }
+    }
     public static let maximumBytes = 1_024 * 1_024
     public static let retention: TimeInterval = 30 * 86_400
     public struct Key: Hashable, Sendable {
@@ -42,6 +50,16 @@ public struct MusicNativeAccountURLCache: Sendable {
     private static let columns = ["scope","platform","native_id","quality","url","full","actual_quality","bitrate","sample_rate","duration","expires_at_ms","saved_at_ms"]
     private static let bytesSQL = "length(CAST(scope||platform||native_id||quality||url||coalesce(actual_quality,'') AS BLOB))+256"
     public init(database: SQLiteDatabase) { self.database = database }
+    public func latestMeasured(scope: String, platform: String, nativeID: String, at now: Date = Date()) throws -> LatestMeasuredRecord? {
+        try database.readSync { db in
+            try db.queryOne("SELECT quality, actual_quality, bitrate, sample_rate, duration FROM ios_music_audio_urls WHERE scope=? AND platform=? AND native_id=? AND actual_quality IS NOT NULL AND actual_quality<>'' AND saved_at_ms>? ORDER BY saved_at_ms DESC, rowid DESC LIMIT 1",
+                [.text(scope), .text(platform), .text(nativeID), .epochMillis(now.addingTimeInterval(-Self.retention))]) { row in
+                LatestMeasuredRecord(requestedQuality: try row.text(0), delivery: MusicAudioDelivery(
+                    quality: try row.text(1), evidence: .officialResponse, bitrate: try row.optionalDouble(2),
+                    sampleRate: try row.optionalDouble(3), duration: try row.optionalDouble(4)))
+            }
+        }
+    }
     public static func validateURL(_ url: URL) -> Bool {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.fragment == nil else { return false }

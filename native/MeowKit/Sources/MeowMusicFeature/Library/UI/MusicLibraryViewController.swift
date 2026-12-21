@@ -40,7 +40,7 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
                   let item = self.projection[id],
                   item.networkReference != nil else { return nil }
             return PageMenu(items: [
-                PageMenuItem(title: "取消收藏", icon: UIImage(systemName: "star.slash"), isDestructive: true) { [weak self] in
+                PageMenuItem(title: "取消收藏", icon: PageIcon.image(.heart, filled: true, size: 18), isDestructive: true) { [weak self] in
                     guard let self, self.isPageActive, self.projection[id] == item else { return }
                     self.presentPageConfirmation(title: "取消收藏歌单", confirmTitle: "取消收藏", destructive: true, onConfirm: { [weak self] in
                         guard let self, self.projection[id] == item else { return }

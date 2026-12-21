@@ -252,6 +252,7 @@ final class MusicCollectionTrackContentView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
+        artwork.decodeMaxPixelSize = ArtworkImages.DecodeBucket.thumbnail.rawValue
         artwork.layer.cornerRadius = 6
         artwork.clipsToBounds = true
         coverScrim.backgroundColor = UIColor.black.withAlphaComponent(0.38)

@@ -39,7 +39,8 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
             configuration: PosterHomeConfiguration(
                 pageAccessibilityID: "library.novel",
                 collectionAccessibilityID: "library.novel.sections",
-                moreIdentifierPrefix: "library.novel.more"
+                moreIdentifierPrefix: "library.novel.more",
+                showsCardLabels: true
             ),
             themeProvider: themeProvider
         )

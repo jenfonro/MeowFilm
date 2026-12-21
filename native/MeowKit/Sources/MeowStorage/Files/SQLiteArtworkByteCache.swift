@@ -59,6 +59,8 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
     private var limitBytes: Int64
     private var recovered = false
     private var closed = false
+    private var pendingTouches: [String: Int64] = [:]
+    private var touchFlushTask: Task<Void, Never>?
 
     public init(database: SQLiteDatabase, limitMegabytes: Int = 0) {
         self.database = database
@@ -69,6 +71,7 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
         let updated = mb <= 0 ? 0 : Int64(mb) * 1024 * 1024
         limitBytes = updated
         guard !closed, updated > 0 else { return }
+        flushPendingTouches()
         let expected = revision
         var evictedFiles: [String] = []
         do {
@@ -137,7 +140,12 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
             return nil
         }
         guard !Task.isCancelled, revisions.permits(expected) else { return nil }
-        touchLRU(resourceKey: resourceKey, expected: expected)
+        if limitBytes > 0 {
+            let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            if let recorded = pendingTouches[resourceKey], nowMs - recorded < 60_000 { return ArtworkBytes(data: data, expiresAt: nil) }
+            pendingTouches[resourceKey] = nowMs
+            scheduleTouchFlush()
+        }
         return ArtworkBytes(data: data, expiresAt: nil)
     }
 
@@ -173,6 +181,7 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
 
         let at = Date()
         var filesToDelete: [String] = []
+        flushPendingTouches()
         do {
             try database.writeSync { db in
                 guard revisions.permits(expected) else { throw CancellationError() }
@@ -241,12 +250,20 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
     }
 
     public nonisolated func clear() async throws {
+        await cancelPendingTouches()
         revisions.beginClear()
         defer { revisions.endClear() }
         try await removeCleared()
     }
 
+    private func cancelPendingTouches() {
+        touchFlushTask?.cancel()
+        touchFlushTask = nil
+        pendingTouches.removeAll()
+    }
+
     private func removeCleared() throws {
+        cancelPendingTouches()
         guard !closed else { return }
         try database.transactionSync { db in
             try db.execute("DELETE FROM cached_images")
@@ -304,6 +321,9 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
     }
 
     public func close() {
+        flushPendingTouches()
+        touchFlushTask?.cancel()
+        touchFlushTask = nil
         closed = true
         revisions.beginClear()
         revisions.endClear()
@@ -355,18 +375,32 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
         return evictedFiles
     }
 
-    private func touchLRU(resourceKey: String, expected: UUID) {
-        let nowMs = SQLiteValue.epochMillis(Date())
+    private func scheduleTouchFlush() {
+        guard touchFlushTask == nil else { return }
+        touchFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            await self?.flushPendingTouches()
+        }
+    }
+
+    private func flushPendingTouches() {
+        touchFlushTask?.cancel()
+        touchFlushTask = nil
+        guard !pendingTouches.isEmpty else { return }
+        let touches = pendingTouches
+        pendingTouches.removeAll(keepingCapacity: true)
+        let expected = revision
         do {
             try database.writeSync { db in
                 guard revisions.permits(expected) else { return }
                 try SQLiteDatabase.transaction(db, commit: { action in
                     try revisions.perform(expected, action)
                 }) { db in
-                    try db.execute(
-                        "UPDATE cached_images SET updated_at_ms=? WHERE resource_key=? AND updated_at_ms<?",
-                        [nowMs, .text(resourceKey), nowMs]
-                    )
+                    for (key, at) in touches {
+                        try db.execute("UPDATE cached_images SET updated_at_ms=? WHERE resource_key=? AND updated_at_ms<?",
+                                       [.integer(at), .text(key), .integer(at)])
+                    }
                 }
             }
         } catch {

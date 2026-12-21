@@ -155,6 +155,7 @@ public final class MusicQueueController: ObservableObject {
         command?.revoke()
         command = permission
         isChangingQueue = true
+        if startPlayback { playback?.cancelPendingSourceSelection() }
         defer {
             permission.revoke()
             if command === permission {
@@ -302,13 +303,13 @@ public final class MusicQueueController: ObservableObject {
     public func setMode(_ mode: MusicPlaybackMode) async throws {
         let latest = try await services.preferences.playbackPreferences()
         preferences = latest
-        if latest.mode != mode {
-            preferences = try await services.preferences.updatePlaybackPreferences(.init(ifRevision: latest.revision, mode: mode))
-        }
         let ids = [fmPlayback.flatMap { $0.continueEnabled ? $0.id : nil },
                        similarMode.flatMap { $0.active && $0.continueEnabled ? $0.id : nil },
                        queueRecommendations.flatMap { $0.active && $0.continueEnabled ? $0.id : nil }]
             for id in ids.compactMap({ $0 }) { try await services.recommendations.setContinue(false, sessionID: id) }
+        if latest.mode != mode {
+            preferences = try await services.preferences.updatePlaybackPreferences(.init(ifRevision: latest.revision, mode: mode))
+        }
         try await refreshRecommendations()
     }
 

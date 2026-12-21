@@ -169,7 +169,7 @@ private final class PanAccountTableCell: UITableViewCell {
     private let platformTitle = UILabel()
     private let platformStack: UIStackView
     private let statusBadge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
-    private var actionButtons: [PanAccountActionButton] = []
+    private var actionButtons: [SettingsActionButton] = []
     private var boundActions: [PanAccountAction] = []
     private var onAction: (@MainActor (PanAccountAction) -> Void)?
 
@@ -225,7 +225,7 @@ private final class PanAccountTableCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        for button in actionButtons { button.setBusy(false, color: .clear) }
+        for button in actionButtons { button.isBusy = false }
         onAction = nil
         boundActions.removeAll()
         accessibilityIdentifier = nil
@@ -239,7 +239,7 @@ private final class PanAccountTableCell: UITableViewCell {
     private func ensureActionButtons(count: Int) {
         while actionButtons.count < count {
             let index = actionButtons.count
-            let button = PanAccountActionButton(frame: .zero)
+            let button = SettingsActionButton(title: "", style: .primary, size: .compactCapsule)
             button.addAction(UIAction { [weak self] _ in
                 self?.invokeAction(at: index)
             }, for: .touchUpInside)
@@ -270,7 +270,7 @@ private final class PanAccountTableCell: UITableViewCell {
         for button in actionButtons {
             button.isHidden = true
             button.accessibilityIdentifier = nil
-            button.setBusy(false, color: .clear)
+            button.isBusy = false
         }
     }
 
@@ -321,94 +321,41 @@ private final class PanAccountTableCell: UITableViewCell {
             guard row.actions.indices.contains(index) else {
                 button.isHidden = true
                 button.accessibilityIdentifier = nil
-                button.setBusy(false, color: .clear)
+                button.isBusy = false
                 continue
             }
             let action = row.actions[index]
-            let labelText: String, suffix: String
+            let labelText: String, suffix: String, style: SettingsActionButton.Style
             switch action {
-            case .login: labelText = row.account?.status == .expired ? "重新登录" : "登录"; suffix = "login"
-            case .replaceCredentials: labelText = "编辑"; suffix = "replaceCredentials"
-            case .refresh: labelText = "刷新"; suffix = "refresh"
-            case .logout: labelText = "退出登录"; suffix = "logout"
+            case .login:
+                labelText = row.account?.status == .expired ? "重新登录" : "登录"
+                suffix = "login"
+                style = .primary
+            case .replaceCredentials:
+                labelText = "编辑"
+                suffix = "replaceCredentials"
+                style = .secondary
+            case .refresh:
+                labelText = "刷新"
+                suffix = "refresh"
+                style = .tintedPrimary
+            case .logout:
+                labelText = "退出登录"
+                suffix = "logout"
+                style = .tintedDestructive
             }
-            let colors = actionColors(action, theme: theme)
             let spinning = (action == .refresh && row.isRefreshing) || (action == .logout && row.isLoggingOut)
-            var configuration = button.configuration ?? UIButton.Configuration.filled()
-            configuration.cornerStyle = .capsule
-            configuration.title = labelText
-            configuration.baseBackgroundColor = colors.background
-            configuration.baseForegroundColor = spinning ? .clear : colors.foreground
-            configuration.background.strokeWidth = colors.border == nil ? 0 : SettingsVisualMetrics.cardBorderWidth
-            configuration.background.strokeColor = colors.border
-            configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-                var attributes = $0
-                attributes.font = font
-                return attributes
-            }
-            configuration.titleAlignment = .center
-            configuration.titleLineBreakMode = .byWordWrapping
-            configuration.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
-            button.configuration = configuration
+            button.buttonStyle = style
+            button.setButtonTitle(labelText)
+            button.applyTheme(theme)
             button.titleLabel?.numberOfLines = 0
             button.titleLabel?.textAlignment = .center
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.accessibilityLabel = labelText
             button.accessibilityIdentifier = "pan.accounts.\(row.id.rawValue).\(suffix)"
-            button.setBusy(spinning, color: colors.foreground)
+            button.isBusy = spinning
             button.isEnabled = !row.busy
             button.isHidden = false
-        }
-    }
-
-    private func actionColors(
-        _ action: PanAccountAction,
-        theme: PageTheme
-    ) -> (background: UIColor, foreground: UIColor, border: UIColor?) {
-        let settings = theme.settings
-        switch action {
-        case .login:
-            return (UIColor(settings.accent), UIColor(settings.onAccent), nil)
-        case .replaceCredentials:
-            return (UIColor(settings.surface), UIColor(settings.ink), UIColor(settings.border))
-        case .refresh:
-            return (UIColor(settings.surface.mixed(with: settings.accent, ratio: theme.dark ? 0.20 : 0.12)),
-                    UIColor(settings.accent), nil)
-        case .logout:
-            return (UIColor(settings.surface.mixed(with: settings.danger, ratio: theme.dark ? 0.16 : 0.10)),
-                    UIColor(settings.danger), nil)
-        }
-    }
-}
-
-/// Capsule action button whose inline spinner replaces only its own title while
-/// the capsule keeps its column width.
-@MainActor
-private final class PanAccountActionButton: UIButton {
-    private let spinner = UIActivityIndicatorView(style: .medium)
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        spinner.hidesWhenStopped = true
-        spinner.isUserInteractionEnabled = false
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(spinner)
-        NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func setBusy(_ busy: Bool, color: UIColor) {
-        spinner.color = color
-        if busy {
-            if !spinner.isAnimating { spinner.startAnimating() }
-        } else {
-            spinner.stopAnimating()
         }
     }
 }

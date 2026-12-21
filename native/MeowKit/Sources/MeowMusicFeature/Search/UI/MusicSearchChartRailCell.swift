@@ -363,8 +363,7 @@ private final class MusicSearchChartCardView: UIView, PageThemeable {
     private func updatePlayStyle() {
         var configuration = UIButton.Configuration.plain()
         configuration.title = data?.isPlaying == true ? "暂停" : "播放"
-        configuration.image = UIImage(systemName: data?.isPlaying == true ? "pause.fill" : "play.fill", withConfiguration:
-            UIImage.SymbolConfiguration(pointSize: 10))
+        configuration.image = PageIcon.image(data?.isPlaying == true ? .pause : .play, size: 10)
         configuration.imagePadding = 4
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
         configuration.titleLineBreakMode = .byClipping

@@ -9,11 +9,9 @@ public final class NovelDetailViewController: PageViewController {
     let feature: NovelFeature
     var book: NovelBook
     private let titleLabel = UILabel(), author = UILabel(), intro = UILabel(), latest = UILabel()
-    private let cover = UIImageView(), coverPlaceholder = UIImageView()
+    private let cover = NovelCoverView()
     private let shelf = UIButton(type: .system), read = UIButton(type: .system)
     private var metadataLoaded = false
-    private var coverURL: String?
-    private var coverTask: Task<Void, Never>?
     public init(book: NovelBook, feature: NovelFeature, themeProvider: any PageThemeProviding) {
         self.book = book; self.feature = feature; super.init(themeProvider: themeProvider)
     }
@@ -23,11 +21,8 @@ public final class NovelDetailViewController: PageViewController {
         author.font = .preferredFont(forTextStyle: .subheadline)
         intro.numberOfLines = 0; intro.font = .preferredFont(forTextStyle: .body)
         latest.font = .preferredFont(forTextStyle: .footnote); latest.numberOfLines = 0
-        cover.contentMode = .scaleAspectFill; cover.clipsToBounds = true; cover.layer.cornerRadius = 10
+        cover.layer.cornerRadius = 10
         cover.translatesAutoresizingMaskIntoConstraints = false
-        coverPlaceholder.image = UIImage(systemName: "book.closed")
-        coverPlaceholder.contentMode = .center; coverPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        cover.addSubview(coverPlaceholder)
         for label in [titleLabel, author, intro, latest] { label.adjustsFontForContentSizeCategory = true }
         read.accessibilityIdentifier = "novel.detail.read"
         read.addAction(UIAction { [weak self] _ in guard let self else { return }; onRead?(book) }, for: .touchUpInside)
@@ -55,9 +50,7 @@ public final class NovelDetailViewController: PageViewController {
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -24),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
             buttons.heightAnchor.constraint(equalToConstant: 48),
-            cover.widthAnchor.constraint(equalToConstant: 96), cover.heightAnchor.constraint(equalToConstant: 136),
-            coverPlaceholder.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
-            coverPlaceholder.centerYAnchor.constraint(equalTo: cover.centerYAnchor)])
+            cover.widthAnchor.constraint(equalToConstant: 96), cover.heightAnchor.constraint(equalToConstant: 136)])
         observeDistinct(feature.$local.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }; render()
     }
     public override func pageDidBecomeVisible() {
@@ -86,8 +79,7 @@ public final class NovelDetailViewController: PageViewController {
         guard isViewLoaded else { return }
         for label in [titleLabel, intro] { label.textColor = UIColor(theme.ink) }
         for label in [author, latest] { label.textColor = UIColor(theme.muted) }
-        cover.backgroundColor = UIColor(theme.surface)
-        coverPlaceholder.tintColor = UIColor(theme.muted)
+        cover.applyTheme(theme)
         shelf.tintColor = UIColor(theme.ink)
         read.tintColor = UIColor(theme.accent)
     }
@@ -99,22 +91,7 @@ public final class NovelDetailViewController: PageViewController {
         titleLabel.text = book.name; author.text = book.author; intro.text = book.intro; latest.text = book.latestChapterTitle
         shelf.setTitle(onShelf ? "移出书架" : "加入书架", for: .normal)
         read.setTitle(matchingEntry?.anchor != nil ? "继续阅读" : "开始阅读", for: .normal)
-        let nextCover = book.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedCover = nextCover.isEmpty ? nil : nextCover
-        if coverURL != normalizedCover {
-            coverTask = nil
-            coverURL = normalizedCover
-            cover.image = nil; coverPlaceholder.isHidden = false
-            if let url = normalizedCover, let source = try? feature.source(for: book) {
-                let currentBook = book
-                coverTask = Task { [weak self, images = feature.images] in
-                    let image = try? await images.read(source: source, book: currentBook, url: url, kind: "cover")
-                    guard let self, self.coverURL == url else { return }
-                    self.cover.image = image
-                    self.coverPlaceholder.isHidden = image != nil
-                }
-            }
-        }
+        cover.configure(book: book, source: try? feature.source(for: book), images: feature.images, load: true)
     }
 }
 

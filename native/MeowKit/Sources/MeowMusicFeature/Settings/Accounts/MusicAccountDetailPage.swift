@@ -27,7 +27,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     let actions: MusicAccountDetailActions
     var feedback: MusicPlaybackFeedbackSettings?
     private let moreButton = UIButton(type: .system)
-    private let avatar = UIImageView()
+    private lazy var avatar = MusicArtworkView(size: 60, images: artworkImages)
     private let nameLabel = UILabel()
     private let membershipLabel = UILabel()
     private let expiryLabel = UILabel()
@@ -40,7 +40,6 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var logoutButton: SettingsActionButton!
     private var syncConfirmButton: SettingsActionButton!
     private var syncResetButton: SettingsActionButton!
-    private var currentAvatarURL: URL?
     private var subscriptions: Set<AnyCancellable> = []
     private var displayedAccount: MusicAccountStatus?
     private var displayedSync: MusicLibrarySyncSelection?
@@ -72,21 +71,12 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.accounts.detail"
         setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34))
-        moreButton.setImage(
-            UIImage(systemName: "ellipsis.circle",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
-            for: .normal
-        )
+        moreButton.setImage(PageIcon.image(.more, size: 20), for: .normal)
         moreButton.accessibilityLabel = "更多"
         moreButton.accessibilityIdentifier = "music.accounts.detail.more"
         setHeaderTrailing(moreButton)
-        avatar.contentMode = .scaleAspectFill
         avatar.layer.cornerRadius = 30
         avatar.clipsToBounds = true
-        NSLayoutConstraint.activate([
-            avatar.widthAnchor.constraint(equalToConstant: 60),
-            avatar.heightAnchor.constraint(equalToConstant: 60)
-        ])
         let copy = UIStackView(arrangedSubviews: [nameLabel, validationLabel, membershipLabel])
         copy.axis = .vertical
         copy.spacing = 4
@@ -224,7 +214,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         membershipLabel.text = membership.title
         expiryLabel.text = "会员有效期  " + membership.expiry
         validationLabel.text = account.phase == .requiresValidation ? account.phase.title : nil
-        if view.window != nil, presentedViewController == nil { loadAvatar(account.profile?.avatarURL) }
+        if view.window != nil, presentedViewController == nil { avatar.load(account.profile?.avatarURL) }
         let signedIn = account.phase == .signedIn
         let ready = signedIn && !accounts.isBusy && !sync.busy && sync.automaticRevision != nil
         let selection = sync.selection(platform)
@@ -333,22 +323,6 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         return PageMenu(sections: sections)
     }
 
-    private func loadAvatar(_ url: URL?) {
-        guard url != currentAvatarURL else { return }
-        currentAvatarURL = url
-        avatar.image = nil
-        guard let url else { return }
-        let images = artworkImages
-        runDialogTask { [weak self] in
-            do {
-                let result = try await images.read(url)
-                guard let self, self.currentAvatarURL == url else { return }
-                self.avatar.image = result.0
-                self.localError = nil
-                self.render()
-            } catch { self?.localError = MusicServiceError.sanitized(error).localizedDescription; self?.render() }
-        }
-    }
     // MARK: - DebugDialogControllable
 
     override func debugDialogActions() -> [DebugDialogActionDescriptor] {

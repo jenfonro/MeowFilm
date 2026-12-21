@@ -30,6 +30,9 @@ struct MusicRecordTransition: Equatable, Sendable {
     private(set) var selectedID: String?
     var busy: Bool { phase != .idle && phase != .dragging }
     var hasCommand: Bool { phase == .awaiting || phase == .settling }
+    private func matchesDragging(_ lhs: MusicReferencePlayerFence, _ rhs: MusicReferencePlayerFence) -> Bool {
+        lhs.occurrence == rhs.occurrence && lhs.access == rhs.access && lhs.settingsRevision == rhs.settingsRevision
+    }
 
     func neighbor(_ direction: MusicDirection) -> Int {
         (center + (direction == .next ? 1 : 2)) % 3
@@ -47,7 +50,7 @@ struct MusicRecordTransition: Equatable, Sendable {
     }
     mutating func request(_ direction: MusicDirection, fence: MusicReferencePlayerFence) -> Command? {
         guard phase == .idle || phase == .dragging,
-              origin == nil || origin == fence, fence.occurrence != nil else { return nil }
+              origin == nil || matchesDragging(origin!, fence), fence.occurrence != nil else { return nil }
         let token = Command(fence: fence, direction: direction, returning: false)
         self.token = token; self.direction = direction; origin = fence
         phase = .awaiting; selectedID = nil
@@ -61,7 +64,7 @@ struct MusicRecordTransition: Equatable, Sendable {
             return origin.access == fence.access && origin.settingsRevision == fence.settingsRevision &&
                 (phase == .awaiting || selectedID == fence.occurrence)
         }
-        return origin == fence
+        return matchesDragging(origin, fence)
     }
     mutating func selected(_ entry: MusicQueueEntry, token: Command,
                            current: MusicReferencePlayerFence) -> Bool {

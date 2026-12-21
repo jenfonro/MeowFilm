@@ -21,6 +21,17 @@ public struct MusicPlaybackFact: Sendable {
 }
 
 public actor MusicPlaybackSessionService {
+    public struct RestoredPlaybackInfo: Sendable, Equatable {
+        public let occurrenceID: String
+        public let songID: String
+        public let selection: MusicPlaybackSelection
+        public let delivery: MusicAudioDelivery
+        public let position: Double
+        public init(occurrenceID: String, songID: String, selection: MusicPlaybackSelection, delivery: MusicAudioDelivery, position: Double) {
+            self.occurrenceID = occurrenceID; self.songID = songID; self.selection = selection
+            self.delivery = delivery; self.position = position
+        }
+    }
     public struct Attempt: Sendable {
         public let id: String
         public let occurrenceID: String
@@ -111,6 +122,49 @@ public actor MusicPlaybackSessionService {
         }
     }
     public func activeAttempt() -> Attempt? { attempt }
+    public func restoredPlaybackInfo(occurrenceID: String) async throws -> RestoredPlaybackInfo? {
+        guard !closed else { throw MusicServiceError.closed }
+        let state = try await queue.state()
+        guard state.currentID == occurrenceID, let entry = state.entries.first(where: { $0.id == occurrenceID }) else { return nil }
+        let song = try songs.readSongSync(entry.songID)
+        let settings = try preferences.playbackPreferencesSync()
+        let excludedRecordings = try exclusions.recordingExclusionsSync(for: song)
+        let durable = try preferences.durablePositionSync()
+        let position = durable.occurrenceID == occurrenceID ? durable.seconds : 0
+        var scopes = ["script-history"]
+        var accounts: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
+        for source in song.sources {
+            guard let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform), accounts[platform] == nil else { continue }
+            let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+            accounts[platform] = account
+            scopes.append(account.scope ?? "guest:" + platform.rawValue)
+        }
+        let accepts: @Sendable (MusicAudioFileCacheIdentity) -> Bool = { [exclusions, song, excludedRecordings, settings] id in
+            song.sources.contains { $0.sourceKey == id.sourceKey && $0.platform == id.platform } &&
+                !excludedRecordings.contains(id.sourceKey) &&
+                ((try? !exclusions.isSourceExcludedSync(songID: song.songID, provider: id.provider, platform: id.platform)) ?? false) &&
+                (!id.provider.hasPrefix("official:") || MusicAccountPlatform(rawValue: id.platform).map { settings.officialSources.contains($0) } == true)
+        }
+        if let cached = try await audioFileCache?.latestMetadata(songID: song.songID, scopes: scopes, accepts: accepts) {
+            let id = cached.identity
+            let selection: MusicPlaybackSelection
+            if id.provider.hasPrefix("official:"), let platform = MusicAccountPlatform(rawValue: id.platform), let account = accounts[platform] {
+                selection = .init(installationId: "official:" + (account.scope ?? platform.rawValue), generation: account.generation,
+                    siteId: id.platform, sourceKey: id.sourceKey, quality: id.requestedQuality)
+            } else {
+                selection = .init(installationId: id.provider, generation: 0, siteId: id.platform, sourceKey: id.sourceKey, quality: id.requestedQuality)
+            }
+            return RestoredPlaybackInfo(occurrenceID: occurrenceID, songID: song.songID, selection: selection, delivery: cached.delivery, position: position)
+        }
+        for source in song.sources {
+            guard let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform), !excludedRecordings.contains(source.sourceKey) else { continue }
+            if let measured = try await officialAudio.latestMeasured(for: source),
+               try !exclusions.isSourceExcludedSync(songID: song.songID, provider: measured.selection.installationId, platform: measured.selection.siteId) {
+                return RestoredPlaybackInfo(occurrenceID: occurrenceID, songID: song.songID, selection: measured.selection, delivery: measured.delivery, position: position)
+            }
+        }
+        return nil
+    }
     private func current(_ occurrenceID: String) async throws -> (MusicQueueState, MusicSong) {
         guard !closed else { throw MusicServiceError.closed }
         let state = try await queue.state()

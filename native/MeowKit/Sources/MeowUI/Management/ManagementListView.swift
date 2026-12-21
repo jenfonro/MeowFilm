@@ -287,7 +287,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         deleteButton.setTitle("删除", for: .normal); deleteButton.titleLabel?.font = .systemFont(ofSize: 13)
         deleteButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
         deleteButton.accessibilityIdentifier = "management.delete"
-        footerMore.setImage(UIImage(systemName: "ellipsis"), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
+        footerMore.setImage(PageIcon.image(.more, size: 18), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
         batchActions.axis = .horizontal; batchActions.alignment = .center; batchActions.spacing = 10
         for button in [inverse, deleteButton, footerMore] { batchActions.addArrangedSubview(button) }
         for child in [count, batchActions] { footer.addArrangedSubview(child) }
@@ -516,7 +516,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         let image: UIImage? = switch name {
         case "management.sort": UIImage(systemName: "arrow.up.arrow.down")
         case "management.group": UIImage(systemName: "folder")
-        case "management.more": UIImage(systemName: "ellipsis")
+        case "management.more": PageIcon.image(.more, size: 18)
         default: UIImage(systemName: name)
         }
         button.setImage(image, for: .normal); button.accessibilityLabel = label

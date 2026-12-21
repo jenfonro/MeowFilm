@@ -79,6 +79,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private var audioStats: (bufferedFrames: Int, bufferedSeconds: Double, underruns: UInt64) = (0, 0, 0)
     private var audioDeactivated = false
     private var isClosed = false
+    private var teardownTail: Task<Void, Never>?
 
     public init(ownership: PlaybackOwnershipCoordinator) {
         self.core = PlaybackCoordinatorCore(ownership: ownership, volumeOwner: .music)
@@ -172,6 +173,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         preparationTask = Task { [weak self, weak media] in
             guard let self, let media else { return }
             do {
+                await self.teardownTail?.value
+                guard self.core.activeToken == token else { return }
                 try await self.core.ownership.prepareAudioAdmission(for: owner)
                 guard !Task.isCancelled, self.activeMedia === media, self.core.activeToken == token else { return }
                 try await media.prepare()
@@ -200,7 +203,6 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             resource: resource, replacing: replacing, owner: owner, admission: replacementAdmission, autoplay: autoplay,
             media: media,
             retire: { retiringMedia in
-                retiringMedia.cancel()
                 return Task { try await retiringMedia.close() }
             }
         )
@@ -334,6 +336,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         Task { [weak self, weak media = prepared.media] in
             guard let self, let media, self.activeMedia === media, self.core.activeToken == token else { return }
             do {
+                await self.teardownTail?.value
+                guard self.core.activeToken == token else { return }
                 if needsAudioAdmission {
                     try await self.core.ownership.prepareAudioAdmission(for: prepared.owner)
                     guard !Task.isCancelled, self.activeMedia === media, self.core.activeToken == token else { return }
@@ -400,6 +404,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         activeAudioStreamInfo = nil
         if let stoppedAttempt {
             Task { [ownership = core.ownership] in
+                await self.teardownTail?.value
                 await ownership.releaseOwnership(attempt: stoppedAttempt, deactivateAudio: true)
             }
         }
@@ -489,9 +494,11 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         }
         preparedReplacements.removeAll()
         if let media = activeMedia {
+            media.silenceForTeardown()
             activeMedia = nil
             try? await media.close()
         }
+        await teardownTail?.value
         core.state.stop()
         if let attempt {
             await core.ownership.releaseOwnership(attempt: attempt, deactivateAudio: true)
@@ -676,11 +683,14 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         activeAudioStreamInfo = nil
         audioDeactivated = false
         activeDriverToken = nil
+        let media = activeMedia
+        activeMedia = nil
+        media?.silenceForTeardown()
         await driver.detach()
-        if let media = activeMedia {
-            activeMedia = nil
+        if let media {
             try? await media.close()
         }
+        await teardownTail?.value
         publish()
     }
 
@@ -695,16 +705,16 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             let oldToken = activeDriverToken
             activeMedia = nil
             activeDriverToken = nil
-            Task { [driver] in
+            oldMedia?.silenceForTeardown()
+            let previous = teardownTail
+            let deactivateAttempt = deactivateAudio ? core.state.attempt : nil
+            teardownTail = Task { [driver, core] in
+                await previous?.value
                 if let oldToken {
                     await driver.detach(expectedToken: oldToken)
                 }
                 try? await oldMedia?.close()
-            }
-        }
-        if deactivateAudio, let attempt = core.state.attempt {
-            Task { [ownership = core.ownership] in
-                await ownership.deactivateAudioIfOwned(attempt: attempt)
+                if let deactivateAttempt { await core.ownership.deactivateAudioIfOwned(attempt: deactivateAttempt) }
             }
         }
     }

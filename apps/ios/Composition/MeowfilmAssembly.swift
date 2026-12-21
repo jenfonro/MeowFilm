@@ -731,20 +731,20 @@ extension MeowfilmAssembly {
     func activateFilm(_ model: FilmPlaybackModel) async throws {
         await filmBackground?.value
         guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
-        if let current = filmPlayback, current !== model {
-            await current.close(allowSystemOwner: true)
-            guard current.canLeave || current.hasSystemOwner else {
-                throw current.actionError ?? FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
+        if let previous = filmPlayback, previous !== model {
+            await previous.close(allowSystemOwner: true)
+            guard previous.canLeave || previous.hasSystemOwner else {
+                throw previous.actionError ?? FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
             }
-            if filmPlayback === current { filmPlayback = nil }
+            if filmPlayback === previous { filmPlayback = nil }
         }
         try Task.checkCancellation()
         guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
         filmPlayback = model
     }
 
-    func leaveFilm(allowSystemOwner: Bool = true) async throws {
-        let models = allowSystemOwner ? [filmPlayback].compactMap { $0 } : filmModels
+    func leaveFilm(expected: FilmPlaybackModel? = nil, allowSystemOwner: Bool = true) async throws {
+        let models = allowSystemOwner ? [filmPlayback].compactMap { $0 }.filter { expected == nil || $0 === expected } : filmModels
         let hadModels = !models.isEmpty
         for model in models {
             await model.close(allowSystemOwner: allowSystemOwner)

@@ -5,6 +5,17 @@ import MeowStorage
 
 /// SQLite owns the index; only active transfers and read leases live in memory.
 public actor NativeMusicAudioFileCache {
+    public struct CachedAudioMetadata: Sendable, Equatable {
+        public let identity: MusicAudioFileCacheIdentity
+        public let quality: String
+        public let delivery: MusicAudioDelivery
+        public init(identity: MusicAudioFileCacheIdentity, quality: String, delivery: MusicAudioDelivery) {
+            self.identity = identity
+            self.quality = quality
+            self.delivery = delivery
+        }
+    }
+
     private let rootURL: URL
     private let database: SQLiteDatabase
     private let transport = URLSessionNativeMusicAudioCacheTransport()
@@ -31,6 +42,24 @@ public actor NativeMusicAudioFileCache {
     }
     public init(database: SQLiteDatabase, rootURL: URL, validator: any AudioFileValidating) {
         self.database = database; self.rootURL = rootURL; inspector = .init(validator: validator)
+    }
+    public func latestMetadata(songID: String, scopes: [String], accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> CachedAudioMetadata? {
+        guard !closed else { throw MusicServiceError.closed }
+        let fm = FileManager.default
+        for entry in try rows(" WHERE song_id=? AND expires_at_ms>? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(songID), .epochMillis(Date())])
+            where scopes.contains(entry.identity.scope) && accepts(entry.identity) && !entry.quality.isEmpty &&
+                entry.fileSize > 0 && entry.fileSize <= Self.capacity && NativeMusicAudioCacheDirectory.isMediaFilename(entry.file) {
+            let path = rootURL.appendingPathComponent(entry.file, isDirectory: false).path
+            guard let attrs = try? fm.attributesOfItem(atPath: path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  (attrs[.size] as? NSNumber)?.int64Value == entry.fileSize else {
+                continue
+            }
+            return CachedAudioMetadata(identity: entry.identity, quality: entry.quality,
+                delivery: MusicAudioDelivery(quality: entry.quality, evidence: .decodedFile,
+                    bitrate: entry.inspection.bitrate, sampleRate: entry.inspection.sampleRate, duration: entry.inspection.duration))
+        }
+        return nil
     }
     private func rows(_ clause: String = "", _ values: [SQLiteValue] = []) throws -> [MusicAudioFileIndexRow] {
         try database.readSync { try $0.query(MusicAudioFileIndexRow.selectSQL + clause, values) { try MusicAudioFileIndexRow($0) } }
@@ -1132,6 +1161,7 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
         }
     }
 
+    static func isMediaFilename(_ name: String) -> Bool { media(name) }
     private static func media(_ name: String) -> Bool { named(name, extensions: ["mp3", "flac", "m4a", "wav"]) }
     private static func temporary(_ name: String) -> Bool { named(name, extensions: ["part"]) }
     private static func named(_ name: String, extensions: Set<String>) -> Bool {

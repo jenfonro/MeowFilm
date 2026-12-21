@@ -30,7 +30,7 @@ final class NovelSourceEditor: SettingsFormViewController {
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.source.editor"
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside); saveButton.accessibilityIdentifier = "novel.source.save"
-        let more = PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", pageMenu: PageMenu(items: [
+        let more = PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [
             PageMenuItem(title: "复制书源") { [weak self] in self?.copy() }, PageMenuItem(title: "导出书源") { [weak self] in self?.export() }]))
         pageHeader.setTrailing([saveButton, more])
         controls.alignment = .center; controls.spacing = 10

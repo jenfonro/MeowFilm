@@ -46,9 +46,11 @@ public final class MusicQueueViewController: MusicPageViewController,
     }()
     private let clear = UIButton(type: .system), dots = UIPageControl()
     let pager = MusicQueuePagerViewController()
-    private let current = MusicQueueCurrentPage(), songs = MusicQueueTablePage()
+    private lazy var current = MusicQueueCurrentPage(artworkImages: artworkImages)
+    private let songs = MusicQueueTablePage()
     private let emptyHistory = MusicQueueTablePage()
     private var histories: [String: MusicHistoryCardViewController] = [:]
+    private var needsInitialScrollToCurrent = true
     public override var noticeHost: (any PageNoticeHost)? {
         didSet { for page in histories.values { page.noticeHost = noticeHost } }
     }
@@ -172,7 +174,6 @@ public final class MusicQueueViewController: MusicPageViewController,
             self.configure(cell, row: row)
             return cell
         }
-        current.mode.addAction(UIAction { [weak self] _ in self?.cycleMode() }, for: .touchUpInside)
         current.retry.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             if let snapshot = self.queue.similarMode, snapshot.canRetry {
@@ -190,6 +191,7 @@ public final class MusicQueueViewController: MusicPageViewController,
                 try await self.queue.exitSimilarMode()
             }
         }, for: .touchUpInside)
+        current.onLayout = { [weak self] in self?.scrollCurrentToCenterIfNeeded() }
         current.onCandidate = { [weak self] snapshotID, candidateID in
             guard let self, let snapshot = self.queue.queueRecommendations, snapshot.id == snapshotID else { return }
             self.runQueueRecommendation(snapshot) {
@@ -208,6 +210,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         observeDistinct(queue.$playedSongs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHistory() }
         observeDistinct(queue.$playedPlaylists.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHistory() }
         observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
+        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
         observeDistinct(library.$favoriteSongIDs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
         renderQueue(); renderHistory(); renderChrome()
     }
@@ -237,7 +240,8 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     public override func pageDidBecomeActive() { reconcileAccess() }
-    public override func pageDidBecomeHidden() { reorder?.cancel(); sheet.cancelInteraction(); dragIntent = nil }
+    public override func pageDidBecomeVisible() { updateVisiblePlayback() }
+    public override func pageDidBecomeHidden() { reorder?.cancel(); sheet.cancelInteraction(); dragIntent = nil; updateVisiblePlayback() }
     public override func pageDidBecomeInactive() {
         reorder?.cancel()
         dragIntent = nil
@@ -273,7 +277,9 @@ public final class MusicQueueViewController: MusicPageViewController,
 
     private func configure(_ cell: MusicQueueCell, row: IndexedQueueEntry) {
         let track = row.track, active = row.entry.id == queue.queueState.currentID
-        cell.row.configure(title: track.title, artist: track.artistText, index: row.index, active: active,
+        let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+        cell.row.configure(title: track.title, artist: track.artistText, artworkURL: track.coverURL,
+                           images: artworkImages, active: active, playing: playing,
                            favorite: library.isFavorite(track), removable: true, reorderable: true, theme: theme)
         cell.row.onFavorite = { [weak self] in
             guard let self, self.isPageActive, !self.playback.isClosed else { return }
@@ -298,7 +304,9 @@ public final class MusicQueueViewController: MusicPageViewController,
     private func configure(_ cell: MusicQueueSongCell, row: IndexedPlayedSong) {
         let track = row.song.track
         let active = row.song.displayIdentity?.matches(queue.currentDisplayIdentity) == true
-        cell.row.configure(title: track.title, artist: track.artistText, index: row.index, active: active,
+        let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+        cell.row.configure(title: track.title, artist: track.artistText, artworkURL: track.coverURL,
+                           images: artworkImages, active: active, playing: playing,
                            favorite: library.isFavorite(track), removable: false, reorderable: false, theme: theme)
         cell.row.onFavorite = { [weak self] in
             guard let self, self.isPageActive, !self.playback.isClosed else { return }
@@ -397,6 +405,26 @@ public final class MusicQueueViewController: MusicPageViewController,
         if update.hasChanges || currentDataSource.snapshot().itemIdentifiers != entryProjection.itemIDs {
             currentDataSource.apply(update.snapshot, animatingDifferences: false)
         }
+        scrollCurrentToCenterIfNeeded()
+    }
+
+    private func scrollCurrentToCenterIfNeeded() {
+        guard needsInitialScrollToCurrent, selected == "current", current.collection.bounds.height > 0 else { return }
+        guard !entries.isEmpty, let currentID = queue.queueState.currentID else {
+            needsInitialScrollToCurrent = false
+            return
+        }
+        guard let index = entries.firstIndex(where: { $0.id == currentID }) else {
+            needsInitialScrollToCurrent = false
+            return
+        }
+        let rowHeight: CGFloat = 64
+        let viewport = current.collection.bounds.height
+        let contentHeight = max(current.collection.contentSize.height, CGFloat(entries.count) * rowHeight)
+        let maxOffset = max(0, contentHeight - viewport)
+        let targetY = min(maxOffset, max(0, CGFloat(index) * rowHeight + rowHeight / 2 - viewport / 2))
+        current.collection.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+        needsInitialScrollToCurrent = false
     }
 
     private func renderHistory() {
@@ -454,10 +482,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         dots.isHidden = category != .playlists || queue.playedPlaylists.isEmpty
         current.configure(snapshot: queue.similarMode, recommendations: queue.queueRecommendations,
                           changing: queue.isChangingSimilarMode || queue.isChangingQueueRecommendations,
-                          returning: queue.isChangingSimilarMode, count: entries.count,
-                          modeTitle: MusicPlaybackModePresentation(mode: queue.preferences.mode, similar: queue.similarMode,
-                              recommendations: queue.queueRecommendations, fm: queue.fmPlayback).title,
-                          theme: theme, fm: queue.fmPlayback)
+                          count: entries.count, theme: theme)
         songs.setEmpty(playedProjection.items.isEmpty ? "还没有播放记录" : nil, theme: theme)
         emptyHistory.setEmpty("还没有已播歌单", theme: theme)
         positionIndicator(pager.categoryPosition)
@@ -465,14 +490,14 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func positionIndicator(_ position: CGFloat) {
-        guard let interval = MusicPagingTabTransition.interval(position: position, count: tabs.count) else { return }
+        guard let interval = PagePagingTabTransition.interval(position: position, count: tabs.count) else { return }
         let position = CGFloat(interval.lower) + interval.progress
         UIView.performWithoutAnimation {
             for (index, tab) in tabs.enumerated() {
-                tab.applySelection(MusicPagingTabTransition.selectionAmount(position: position, index: index))
+                tab.applySelection(PagePagingTabTransition.selectionAmount(position: position, index: index))
             }
             guard let first = tabs.first, first.bounds.width > 0 else { return }
-            let x = MusicPagingTabTransition.interpolate(
+            let x = PagePagingTabTransition.interpolate(
                 tabs[interval.lower].frame.minX,
                 tabs[interval.upper].frame.minX,
                 progress: interval.progress
@@ -591,26 +616,13 @@ public final class MusicQueueViewController: MusicPageViewController,
         }
     }
 
-    private func cycleMode() {
-        guard let index = MusicPlaybackMode.allCases.firstIndex(of: queue.preferences.mode) else { return }
-        let mode = MusicPlaybackMode.allCases[(index + 1) % MusicPlaybackMode.allCases.count]
-        let revision = queue.preferences.revision
-        let operation: @MainActor () async throws -> Void = { [weak self] in
-            guard let self, self.queue.preferences.revision == revision else { return }
-            try await self.queue.setMode(mode)
-        }
-        if let snapshot = queue.similarMode, snapshot.active { runSimilar(snapshot, operation: operation) }
-        else if let snapshot = queue.queueRecommendations { runQueueRecommendation(snapshot, operation: operation) }
-        else { runPageTask { try await operation() } }
-    }
-
     private func page(_ id: String) -> UIViewController? {
         if id == "current" { return current }
         if id == "songs" { return songs }
         if id == "playlists" { return emptyHistory }
         guard let summary = queue.playedPlaylists.first(where: { "history:" + $0.id == id }) else { return nil }
         if let existing = histories[summary.id] { return existing }
-        let card = MusicHistoryCardViewController(queue: queue, playback: playback, summary: summary, appearance: appearance, themeProvider: themeProvider)
+        let card = MusicHistoryCardViewController(queue: queue, playback: playback, artworkImages: artworkImages, summary: summary, appearance: appearance, themeProvider: themeProvider)
         card.noticeHost = noticeHost
         card.isSelectedPage = { [weak self] in self?.selected == id }
         card.lifetimeOwner = self

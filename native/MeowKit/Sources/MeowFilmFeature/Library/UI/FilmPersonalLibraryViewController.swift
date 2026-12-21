@@ -49,7 +49,8 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
             configuration: PosterHomeConfiguration(
                 pageAccessibilityID: "library.film",
                 collectionAccessibilityID: "library.film.sections",
-                moreIdentifierPrefix: "library.film.more"
+                moreIdentifierPrefix: "library.film.more",
+                showsCardLabels: true
             ),
             themeProvider: themeProvider
         )
@@ -198,7 +199,8 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
                 filterIdentifierPrefix: "library.film.\(kind.rawValue)",
                 moreButtonAccessibilityID: "library.film.\(kind.rawValue).more",
                 loadingAccessibilityID: "library.film.\(kind.rawValue).loading",
-                emptyText: kind.emptyText
+                emptyText: kind.emptyText,
+                showsCardLabels: true
             ),
             themeProvider: themeProvider
         )

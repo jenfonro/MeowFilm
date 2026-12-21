@@ -59,16 +59,16 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private var testWork: Task<Void, Never>?
     private var pendingTest: (request: FilmRuleRequest, rules: [FilmMatchRule])?
     private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
-    private lazy var addButton = PageHeaderTextButton(title: "＋ 添加规则") { [weak self] in
+    private lazy var addButton = SettingsActionButton(title: "添加规则", image: PageIcon.image(.plus, size: 14), style: .plain, size: .inlinePlain) { [weak self] in
         guard let self, !owner.busy, !writing else { return }
         cancelTest(); owner.add(group); render()
     }
-    private lazy var restoreButton = PageHeaderTextButton(title: "恢复默认") { [weak self] in
+    private lazy var restoreButton = SettingsActionButton(title: "恢复默认", style: .plain, size: .inlinePlain) { [weak self] in
         self?.presentPageConfirmation(title: "恢复默认规则？", confirmTitle: "确认", destructive: true) { [weak self] in
             self?.restore()
         }
     }
-    private lazy var testButton = PageHeaderTextButton(title: "测试") { [weak self] in
+    private lazy var testButton = SettingsActionButton(title: "测试", style: .plain, size: .inlinePlain) { [weak self] in
         guard let self else { return }
         if testing { cancelTest() } else { runTest() }
     }
@@ -99,6 +99,9 @@ final class FilmRulePageViewController: SettingsFormViewController {
         form.fields.addArrangedSubview(loading)
         registerThemeable(testFields)
         registerThemeable(actionLine)
+        registerThemeable(addButton)
+        registerThemeable(restoreButton)
+        registerThemeable(testButton)
         testFields.change = { [weak self] in self?.cancelTest() }
         actions.axis = .horizontal; actions.spacing = 12; actions.distribution = .fillEqually
         for button in [addButton, restoreButton, testButton] {
@@ -181,19 +184,14 @@ final class FilmRulePageViewController: SettingsFormViewController {
         restoreButton.isBusy = writing && writingButton == .restore
         addButton.isEnabled = enabled; restoreButton.isEnabled = enabled
         testButton.isEnabled = testing || enabled
-        testButton.setTitle(testing ? "取消" : "测试", for: .normal)
+        testButton.setButtonTitle(testing ? "取消" : "测试")
         testButton.accessibilityLabel = testing ? "取消测试" : "测试"
-        for button in [addButton, restoreButton, testButton] {
-            button.setTitleColor(UIColor(theme.settings.accent), for: .normal)
-            button.setTitleColor(UIColor(theme.settings.muted), for: .disabled)
-        }
     }
     private func updateActionLayout() {
         let largeType = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         actions.axis = largeType ? .vertical : .horizontal
         actions.distribution = largeType ? .fillEqually : .fillProportionally
         for (button, height) in zip([addButton, restoreButton, testButton], actionHeights) {
-            button.titleLabel?.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             height.constant = max(44, (button.titleLabel?.font.lineHeight ?? 20) + 16)
         }
@@ -387,7 +385,7 @@ final class FilmRuleEditorView: UIStackView, PageThemeable {
     private(set) var pattern: SettingsTextView!
     private(set) var replacement: SettingsTextField?
     private(set) var flags: SettingsTextField?
-    private(set) var deleteButton: PageHeaderTextButton!
+    private(set) var deleteButton: SettingsActionButton!
     let resultLabel = UILabel()
     private let title = UILabel()
     private let titleRow = UIStackView()
@@ -428,15 +426,15 @@ final class FilmRuleEditorView: UIStackView, PageThemeable {
         resultLabel.isHidden = true
         titleRow.axis = .horizontal; titleRow.alignment = .firstBaseline; titleRow.spacing = 12
         titleRow.addArrangedSubview(title); titleRow.addArrangedSubview(resultLabel)
-        let remove = PageHeaderTextButton(title: "删除") { }
+        let remove = SettingsActionButton(title: "删除", style: .plainDestructive, size: .inlinePlain, theme: theme) { [weak self] in
+            self?.delete?()
+        }
         deleteButton = remove
-        remove.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         remove.titleLabel?.adjustsFontForContentSizeCategory = true
         remove.accessibilityLabel = "删除规则 \(index + 1)"
         remove.accessibilityIdentifier = id + ".delete"
         deleteHeight = remove.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         deleteHeight?.isActive = true
-        remove.addAction(UIAction { [weak self] _ in self?.delete?() }, for: .touchUpInside)
         let heading = UIView()
         heading.addSubview(titleRow); titleRow.translatesAutoresizingMaskIntoConstraints = false
         heading.addSubview(remove); remove.translatesAutoresizingMaskIntoConstraints = false
@@ -526,9 +524,10 @@ final class FilmRuleEditorView: UIStackView, PageThemeable {
         titleRow.alignment = vertical ? .fill : .firstBaseline
         matchingFields.axis = vertical ? .vertical : .horizontal
         flagsWidth?.isActive = !vertical
-        for label in [title, resultLabel, deleteButton.titleLabel].compactMap({ $0 }) {
+        for label in [title, resultLabel] {
             label.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
         }
+        deleteButton.titleLabel?.adjustsFontForContentSizeCategory = true
         deleteHeight?.constant = max(44, (deleteButton.titleLabel?.font.lineHeight ?? 20) + 12)
         let captionFont = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 13), compatibleWith: traitCollection)
         for section in inputSections {
@@ -541,8 +540,7 @@ final class FilmRuleEditorView: UIStackView, PageThemeable {
     func applyTheme(_ theme: PageTheme) {
         background.applyTheme(theme)
         title.textColor = UIColor(theme.settings.ink)
-        deleteButton.setTitleColor(UIColor(theme.settings.danger), for: .normal)
-        deleteButton.setTitleColor(UIColor(theme.settings.muted), for: .disabled)
+        deleteButton.applyTheme(theme)
         for section in inputSections {
             section.applyTheme(theme)
         }

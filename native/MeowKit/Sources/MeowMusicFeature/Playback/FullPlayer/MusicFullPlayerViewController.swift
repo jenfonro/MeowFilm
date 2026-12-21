@@ -124,14 +124,17 @@ public final class MusicPlayerViewController: MusicPageViewController {
         guard isPageVisible, presentedViewController == nil else { return }
         let occurrence = presentation.queue.current?.id
         let displayed = presentation.fence, account = presentation.accounts.snapshots
-        var actions: [PageAlertAction] = [
-            PageAlertAction(title: "播放倍速") { [weak self] in
-                self?.showRates()
+        let theme = PageTheme(colors: appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
+        let rateItems = [0.5, 0.75, 1, 1.25, 1.5, 2].map { rate in
+            PageMenuItem(title: "\(rate)x", isSelected: presentation.playback.transport.preferredRate == rate) { [weak self] in
+                guard let self, let attempt = self.presentation.playback.transport.currentAttempt else { return }
+                _ = self.presentation.playback.transport.setPreferredRate(rate, attempt: attempt)
             }
-        ]
+        }
+        var items: [PageMenuItem] = [PageMenuItem(title: "播放倍速", submenu: PageMenu(title: "播放倍速", items: rateItems))]
         let sourceAttempt = presentation.playback.activeNativeAttemptID
         if presentation.sourceSession.canRejectCurrentSource {
-            actions.append(PageAlertAction(title: "音源不对", style: .destructive) { [weak self] in
+            items.append(PageMenuItem(title: "音源错误", isDestructive: true) { [weak self] in
                 self?.runPageTask(key: "rejectSource") { [weak self] in
                     guard let self, self.presentation.queue.current?.id == occurrence,
                           self.presentation.playback.activeNativeAttemptID == sourceAttempt,
@@ -141,25 +144,13 @@ public final class MusicPlayerViewController: MusicPageViewController {
             })
         }
         if presentation.queue.isFMActive {
-            actions.append(PageAlertAction(title: "私人漫游模式") { [weak self] in
+            items.append(PageMenuItem(title: "私人漫游模式") { [weak self] in
                 guard let self, self.presentation.fence == displayed,
                       self.presentation.accounts.snapshots == account else { return }
                 self.openFMSettings()
             })
         }
-        presentPageActionSheet(title: nil, sourceView: playerView.moreAnchor, actions: actions)
-    }
-
-    private func showRates() {
-        guard isPageVisible, presentedViewController == nil else { return }
-        let attempt = presentation.playback.transport.currentAttempt
-        let actions = [0.5, 0.75, 1, 1.25, 1.5, 2].map { rate in
-            PageAlertAction(title: "\(rate)x") { [weak self] in
-                guard let self, let attempt, self.presentation.playback.transport.currentAttempt == attempt else { return }
-                _ = self.presentation.playback.transport.setPreferredRate(rate, attempt: attempt)
-            }
-        }
-        presentPageActionSheet(title: "播放倍速", sourceView: playerView.moreAnchor, actions: actions)
+        PagePopupMenu.show(PageMenu(items: items), from: playerView.moreAnchor, theme: theme)
     }
 
     private func loadSources() {

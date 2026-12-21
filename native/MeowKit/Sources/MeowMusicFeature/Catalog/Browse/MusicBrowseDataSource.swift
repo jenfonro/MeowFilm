@@ -179,7 +179,7 @@ extension MusicBrowseViewController {
                 guard self?.page?.actionPageID == request else { return }
                 self?.showSources(track)
             },
-            PageMenuItem(title: "添加到播放队列", icon: UIImage(systemName: "text.badge.plus")) {
+            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: 18)) {
                 [weak self] in
                 guard self?.page?.actionPageID == request else { return }
                 self?.perform(operation: "添加到播放队列", kind: .queue) {
@@ -230,8 +230,9 @@ extension MusicBrowseViewController {
                     heightDimension: .absolute(card / 0.775)), subitems: [item])
                 scrolling = .continuous
             case .songColumns, .vipSongs:
+                let rows = max(1, min(3, section.items.count))
                 group = .vertical(layoutSize: .init(widthDimension: .absolute((width - 16) * 0.94),
-                    heightDimension: .absolute(180)), subitem: item, count: 3)
+                    heightDimension: .absolute(CGFloat(rows) * 60)), subitem: item, count: rows)
                 scrolling = .groupPaging
             case .banner:
                 let bannerWidth = max(1, width - Self.sectionHorizontalInset * 2)

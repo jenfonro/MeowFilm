@@ -36,6 +36,16 @@ public actor MusicOfficialAudioClient {
         guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return [] }
         return try await perform(platform: platform) { service in try await service.readOptions(source) }
     }
+    public func latestMeasured(for source: MusicSongSource) async throws -> (selection: MusicPlaybackSelection, delivery: MusicAudioDelivery)? {
+        guard !closed else { throw MusicServiceError.closed }
+        guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return nil }
+        let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+        let scope = account.scope ?? "guest:" + source.platform
+        guard let record = try urlCache.latestMeasured(scope: scope, platform: source.platform, nativeID: source.nativeID) else { return nil }
+        let selection = MusicPlaybackSelection(installationId: "official:" + (account.scope ?? platform.rawValue),
+            generation: account.generation, siteId: source.platform, sourceKey: source.sourceKey, quality: record.requestedQuality)
+        return (selection, record.delivery)
+    }
     private func readOptions(_ source: MusicSongSource) async throws -> [MusicPlaybackOption] {
         guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return [] }
         let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)

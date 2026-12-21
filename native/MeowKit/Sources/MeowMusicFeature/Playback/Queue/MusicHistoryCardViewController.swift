@@ -14,6 +14,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     var isSelectedPage: (() -> Bool)?
     private let queue: MusicQueueController
     private let playback: MusicPlaybackController
+    private let artworkImages: MusicArtworkImages
     private var summary: MusicPlayedPlaylist
     private let table = UITableView(frame: .zero, style: .plain)
     private let heading = UILabel(), source = UILabel(), count = UILabel(), emptyLabel = UILabel()
@@ -30,9 +31,11 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     private var rowProjection = IndexedDiffableProjection<Int, MusicReference, MusicSong>()
     private var missing = false
 
-    init(queue: MusicQueueController, playback: MusicPlaybackController, summary: MusicPlayedPlaylist, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+    init(queue: MusicQueueController, playback: MusicPlaybackController, artworkImages: MusicArtworkImages,
+         summary: MusicPlayedPlaylist, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.queue = queue
         self.playback = playback
+        self.artworkImages = artworkImages
         self.summary = summary
         super.init(appearance: appearance, themeProvider: themeProvider)
     }
@@ -72,6 +75,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         for item in [table, source, heading, count, resume, remove] { view.addSubview(item) }
         view.layer.addSublayer(fade)
         observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
         observeDistinct(queue.$playedPlaylists.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.reconcileSummary() }
         renderRows(); renderState()
     }
@@ -95,7 +99,13 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     }
 
     override func pageDidBecomeActive() { reconcileSummary() }
-    override func pageDidBecomeVisible() { renderState() }
+    override func pageDidBecomeVisible() {
+        renderState()
+        updateVisiblePlayback(force: true)
+    }
+    override func pageDidBecomeHidden() {
+        updateVisiblePlayback(force: true)
+    }
 
     func selectionDidChange() { if isPageActive { renderState() } }
 
@@ -136,8 +146,9 @@ final class MusicHistoryCardViewController: MusicPageViewController,
 
     private func configure(_ cell: MusicQueueSongCell, row: MusicSong) {
         let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
-        cell.row.configure(title: row.title, artist: row.artistText, index: detail?.entries.firstIndex(where: { $0.id == row.id }) ?? 0, active: active,
-                           favorite: nil, removable: false, reorderable: false, theme: theme)
+        let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+        cell.row.configure(title: row.title, artist: row.artistText, artworkURL: row.coverURL, images: artworkImages,
+                           active: active, playing: playing, favorite: nil, removable: false, reorderable: false, theme: theme)
         cell.accessibilityLabel = [row.title, row.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = active ? [.staticText, .selected] : .staticText
     }
@@ -222,7 +233,10 @@ final class MusicHistoryCardViewController: MusicPageViewController,
             guard let id = dataSource.itemIdentifier(for: path), let row = rowProjection[id],
                   let cell = table.cellForRow(at: path) as? MusicQueueSongCell else { continue }
             let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
-            if force || cell.accessibilityTraits.contains(.selected) != active { configure(cell, row: row) }
+            let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+            if force || cell.row.isActiveRow != active || cell.row.isRowPlaying != playing {
+                configure(cell, row: row)
+            }
         }
     }
 
@@ -253,7 +267,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         }
         var configuration = UIButton.Configuration.plain()
         configuration.title = "继续播放" + (selected.map { "：" + $0 } ?? "")
-        configuration.image = PageIcon.image(.miniResume, size: 18)
+        configuration.image = PageIcon.image(.play, size: 18)
         configuration.imagePadding = 8
         configuration.contentInsets = .init(top: 6, leading: 8, bottom: 6, trailing: 8)
         configuration.background.backgroundColor = UIColor(theme.surface)

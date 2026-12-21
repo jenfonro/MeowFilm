@@ -21,7 +21,7 @@ final class NovelRuleEditor: SettingsFormViewController {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.rule.editor"
         let save = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"
         saveButton = save
-        pageHeader.setTrailing([save, PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", pageMenu: PageMenu(items: [PageMenuItem(title: "复制规则") { [weak self] in self?.copy() }, PageMenuItem(title: "粘贴规则") { [weak self] in self?.paste() }]))])
+        pageHeader.setTrailing([save, PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [PageMenuItem(title: "复制规则") { [weak self] in self?.copy() }, PageMenuItem(title: "粘贴规则") { [weak self] in self?.paste() }]))])
         render()
     }
     override func applyTheme() { super.applyTheme(); if isViewLoaded { form.applyTheme(theme) } }

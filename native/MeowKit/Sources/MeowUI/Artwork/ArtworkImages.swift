@@ -25,13 +25,159 @@ public enum ArtworkLoadError: Error, Sendable, Equatable {
 /// Owns persistent byte-cache integration (`ArtworkByteCaching`) and HTTP data fetching.
 @MainActor
 public final class ArtworkImages {
+    public enum DecodeBucket: Int, Hashable, Sendable { case thumbnail = 240, card = 480, full = 720 }
+
+    public static func decodeBucket(forMaxPixelSize maxPixelSize: Int?) -> DecodeBucket {
+        guard let maxPixelSize else { return .full }
+        if maxPixelSize <= 240 { return .thumbnail }
+        if maxPixelSize <= 480 { return .card }
+        return .full
+    }
+
+    private actor ByteLoadCoalescer {
+        struct FlightKey: Hashable, Sendable {
+            let cacheKey: String
+            let storeRevision: UUID
+            let byteCacheRevision: UUID?
+        }
+
+        struct ByteResult: Sendable {
+            let data: Data
+            let expiresAt: Date?
+            let cacheInMemory: Bool
+        }
+
+        private var inFlight: [FlightKey: Task<ByteResult, Error>] = [:]
+
+        func fetchAndCacheBytes(
+            url: URL,
+            cacheKey: String,
+            storeRevision: UUID,
+            maximumBytes: Int,
+            byteCache: (any ArtworkByteCaching)?,
+            byteCacheRevision: UUID?,
+            loadData: @escaping @Sendable (URL) async throws -> Data,
+            validationMaxPixelSize: Int
+        ) async throws -> ByteResult {
+            let key = FlightKey(
+                cacheKey: cacheKey,
+                storeRevision: storeRevision,
+                byteCacheRevision: byteCacheRevision
+            )
+            let task: Task<ByteResult, Error>
+            if let existing = inFlight[key] {
+                task = existing
+            } else {
+                let created = Task<ByteResult, Error> {
+                    try await Self.performFetch(
+                        url: url,
+                        cacheKey: cacheKey,
+                        maximumBytes: maximumBytes,
+                        byteCache: byteCache,
+                        revision: byteCacheRevision,
+                        loadData: loadData,
+                        validationMaxPixelSize: validationMaxPixelSize
+                    )
+                }
+                inFlight[key] = created
+                task = created
+            }
+            defer {
+                if inFlight[key] == task {
+                    inFlight[key] = nil
+                }
+            }
+            return try await task.value
+        }
+
+        func cancelAll() async {
+            let tasks = Array(inFlight.values)
+            inFlight.removeAll()
+            for task in tasks { task.cancel() }
+            for task in tasks { _ = try? await task.value }
+        }
+
+        private static func performFetch(
+            url: URL,
+            cacheKey: String,
+            maximumBytes: Int,
+            byteCache: (any ArtworkByteCaching)?,
+            revision: UUID?,
+            loadData: @Sendable (URL) async throws -> Data,
+            validationMaxPixelSize: Int
+        ) async throws -> ByteResult {
+            try Task.checkCancellation()
+            if let byteCache {
+                let saved = await byteCache.read(resourceKey: cacheKey)
+                try Task.checkCancellation()
+                guard byteCache.revision == revision else { throw CancellationError() }
+                if let saved {
+                    let notExpired = saved.expiresAt.map { $0 > Date() } ?? true
+                    if notExpired, saved.data.count <= maximumBytes,
+                       ArtworkImageDecoder.decode(saved.data, maxPixelSize: validationMaxPixelSize) != nil {
+                        try Task.checkCancellation()
+                        return ByteResult(
+                            data: saved.data,
+                            expiresAt: saved.expiresAt,
+                            cacheInMemory: saved.data.count <= maximumBytes
+                        )
+                    }
+                    if let revision {
+                        await byteCache.remove(resourceKey: cacheKey, revision: revision)
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            let data: Data
+            do {
+                data = try await loadData(url)
+            } catch let error as ArtworkLoadError {
+                throw error
+            } catch let error as URLError {
+                switch error.code {
+                case .cancelled:
+                    throw CancellationError()
+                case .badURL, .unsupportedURL:
+                    throw ArtworkLoadError.invalidAddress
+                case .cannotDecodeRawData, .cannotDecodeContentData:
+                    throw ArtworkLoadError.decodeFailed
+                default:
+                    throw ArtworkLoadError.transport
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw ArtworkLoadError.transport
+            }
+            try Task.checkCancellation()
+            if let byteCache, byteCache.revision != revision { throw CancellationError() }
+            guard ArtworkImageDecoder.decode(data, maxPixelSize: validationMaxPixelSize) != nil else {
+                throw ArtworkLoadError.decodeFailed
+            }
+            try Task.checkCancellation()
+            let cacheable = data.count <= maximumBytes
+            if cacheable, let byteCache, let revision {
+                let saved = await byteCache.store(data, forResourceKey: cacheKey, revision: revision)
+                try Task.checkCancellation()
+                guard byteCache.revision == revision else { throw CancellationError() }
+                return ByteResult(
+                    data: data,
+                    expiresAt: saved?.expiresAt,
+                    cacheInMemory: true
+                )
+            }
+            return ByteResult(data: data, expiresAt: nil, cacheInMemory: cacheable)
+        }
+    }
+
     /// Encoded bytes admitted to caches; never a network or decoding input limit.
     private let maximumBytes: Int
     private let loadData: @Sendable (URL) async throws -> Data
     private let store = SingleFlightImageStore<String>(
-        countLimit: 128,
-        totalCostLimit: 24 * 1_024 * 1_024
+        countLimit: 512,
+        totalCostLimit: 48 * 1_024 * 1_024
     )
+    private let byteCoalescer = ByteLoadCoalescer()
     private var byteCache: (any ArtworkByteCaching)?
 
     public var revision: UUID { byteCache?.revision ?? store.revision }
@@ -61,14 +207,18 @@ public final class ArtworkImages {
     public func setByteCache(_ value: (any ArtworkByteCaching)?) {
         store.reopen()
         byteCache = value
+        Task { [byteCoalescer] in
+            await byteCoalescer.cancelAll()
+        }
     }
 
-    public func cached(_ url: URL) -> UIImage? {
-        store.cached(Self.normalizedCacheKey(for: url))
+    public func cached(_ url: URL, maxPixelSize: Int? = nil) -> UIImage? {
+        store.cached(Self.memoryKey(Self.normalizedCacheKey(for: url), bucket: Self.decodeBucket(forMaxPixelSize: maxPixelSize)))
     }
 
     public func close() async {
         await store.close()
+        await byteCoalescer.cancelAll()
     }
 
     public func debugCacheStats() -> DebugJSONValue {
@@ -79,41 +229,57 @@ public final class ArtworkImages {
         store.debugClearMemoryCache()
     }
 
-    public func read(_ url: URL, cachedData: Data? = nil) async throws -> (UIImage, Data?) {
+    public func read(_ url: URL, cachedData: Data? = nil, maxPixelSize: Int? = nil) async throws -> (UIImage, Data?) {
         let cacheKey = Self.normalizedCacheKey(for: url)
+        let bucket = Self.decodeBucket(forMaxPixelSize: maxPixelSize)
+        let memoryKey = Self.memoryKey(cacheKey, bucket: bucket)
+        let storeRevision = store.revision
         let byteCache = self.byteCache
-        let revision = byteCache?.revision
+        let byteCacheRevision = byteCache?.revision
         let maximumBytes = self.maximumBytes
         let loadData = self.loadData
+        let byteCoalescer = self.byteCoalescer
         let output = try await store.read(
-            cacheKey,
+            memoryKey,
             bypassMemoryCache: cachedData != nil
         ) {
             try await Self.readBytes(
                 url,
                 cacheKey: cacheKey,
                 cachedData: cachedData,
+                storeRevision: storeRevision,
                 maximumBytes: maximumBytes,
                 byteCache: byteCache,
-                revision: revision,
-                loadData: loadData
+                byteCacheRevision: byteCacheRevision,
+                loadData: loadData,
+                byteCoalescer: byteCoalescer,
+                maxPixelSize: bucket.rawValue
             )
         }
         return (output.image, output.data)
     }
+
+    public func load(_ url: URL, maxPixelSize: Int? = nil) async throws -> UIImage {
+        try await read(url, maxPixelSize: maxPixelSize).0
+    }
+
+    private static func memoryKey(_ key: String, bucket: DecodeBucket) -> String { "\(key)#\(bucket.rawValue)" }
 
     /// Decoding and disk I/O stay off the UI actor.
     nonisolated private static func readBytes(
         _ url: URL,
         cacheKey: String,
         cachedData: Data?,
+        storeRevision: UUID,
         maximumBytes: Int,
         byteCache: (any ArtworkByteCaching)?,
-        revision: UUID?,
-        loadData: @Sendable (URL) async throws -> Data
+        byteCacheRevision: UUID?,
+        loadData: @escaping @Sendable (URL) async throws -> Data,
+        byteCoalescer: ByteLoadCoalescer,
+        maxPixelSize: Int
     ) async throws -> SingleFlightImageStore<String>.LoadOutput {
         try Task.checkCancellation()
-        if let cachedData, let value = ArtworkImageDecoder.decode(cachedData) {
+        if let cachedData, let value = ArtworkImageDecoder.decode(cachedData, maxPixelSize: maxPixelSize) {
             try Task.checkCancellation()
             return .init(
                 image: value,
@@ -122,68 +288,27 @@ public final class ArtworkImages {
                 cacheInMemory: cachedData.count <= maximumBytes
             )
         }
-        if let byteCache {
-            let saved = await byteCache.read(resourceKey: cacheKey)
-            try Task.checkCancellation()
-            guard byteCache.revision == revision else { throw CancellationError() }
-            if let saved {
-                let notExpired = saved.expiresAt.map { $0 > Date() } ?? true
-                if notExpired, saved.data.count <= maximumBytes,
-                   let value = ArtworkImageDecoder.decode(saved.data) {
-                    try Task.checkCancellation()
-                    return .init(
-                        image: value,
-                        data: saved.data,
-                        expiresAt: saved.expiresAt,
-                        cacheInMemory: saved.data.count <= maximumBytes
-                    )
-                }
-                if let revision {
-                    await byteCache.remove(resourceKey: cacheKey, revision: revision)
-                }
-            }
-        }
+        let fetched = try await byteCoalescer.fetchAndCacheBytes(
+            url: url,
+            cacheKey: cacheKey,
+            storeRevision: storeRevision,
+            maximumBytes: maximumBytes,
+            byteCache: byteCache,
+            byteCacheRevision: byteCacheRevision,
+            loadData: loadData,
+            validationMaxPixelSize: maxPixelSize
+        )
         try Task.checkCancellation()
-        let data: Data
-        do {
-            data = try await loadData(url)
-        } catch let error as ArtworkLoadError {
-            throw error
-        } catch let error as URLError {
-            switch error.code {
-            case .cancelled:
-                throw CancellationError()
-            case .badURL, .unsupportedURL:
-                throw ArtworkLoadError.invalidAddress
-            case .cannotDecodeRawData, .cannotDecodeContentData:
-                throw ArtworkLoadError.decodeFailed
-            default:
-                throw ArtworkLoadError.transport
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw ArtworkLoadError.transport
-        }
-        try Task.checkCancellation()
-        if let byteCache, byteCache.revision != revision { throw CancellationError() }
-        guard let value = ArtworkImageDecoder.decode(data) else {
+        guard let value = ArtworkImageDecoder.decode(fetched.data, maxPixelSize: maxPixelSize) else {
             throw ArtworkLoadError.decodeFailed
         }
         try Task.checkCancellation()
-        let cacheable = data.count <= maximumBytes
-        if cacheable, let byteCache, let revision {
-            let saved = await byteCache.store(data, forResourceKey: cacheKey, revision: revision)
-            try Task.checkCancellation()
-            guard byteCache.revision == revision else { throw CancellationError() }
-            return .init(
-                image: value,
-                data: data,
-                expiresAt: saved?.expiresAt,
-                cacheInMemory: true
-            )
-        }
-        return .init(image: value, data: data, expiresAt: nil, cacheInMemory: cacheable)
+        return .init(
+            image: value,
+            data: fetched.data,
+            expiresAt: fetched.expiresAt,
+            cacheInMemory: fetched.cacheInMemory
+        )
     }
 }
 #endif

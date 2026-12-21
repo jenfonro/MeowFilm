@@ -29,7 +29,8 @@ public final class NovelPersonalCategoryViewController: PosterCategoryViewContro
                 filterIdentifierPrefix: "library.novel.\(kind.rawValue)",
                 moreButtonAccessibilityID: "library.novel.\(kind.rawValue).more",
                 loadingAccessibilityID: "library.novel.\(kind.rawValue).loading",
-                emptyText: kind.emptyText
+                emptyText: kind.emptyText,
+                showsCardLabels: true
             ),
             themeProvider: themeProvider
         )

@@ -20,7 +20,7 @@ public final class MusicSourceSessionController: ObservableObject {
     @Published public private(set) var hasMore = true
     @Published public private(set) var lastError: String?
     public func updateActiveAudioDelivery(_ delivery: MusicAudioDelivery?) { if activeAudioDelivery != delivery { activeAudioDelivery = delivery } }
-    public var activeSelection: MusicPlaybackSelection? { playback?.activePlaybackSelection }
+    public var activeSelection: MusicPlaybackSelection? { playback?.activePlaybackSelection ?? playback?.restoredSelection }
     public var activeAttemptPublisher: AnyPublisher<String?, Never> { playback?.$activeAttemptID.eraseToAnyPublisher() ?? Just(nil).eraseToAnyPublisher() }
     public private(set) var intent = Intent.automatic
     private let services: MusicNativeApplication
@@ -393,9 +393,14 @@ public final class MusicSourceSessionController: ObservableObject {
         selection?.revoke()
         selection = nil
         preparing?.cancel()
+        preparing = nil
+        matching?.cancel()
         matching = nil
+        recovery?.cancel()
+        recovery = nil
+        recoveryWantsPlayback = nil
         pendingFailure = nil
-        isResolving = recovery != nil
+        isResolving = false
     }
 
     func clearActiveSourceTitle() {
@@ -409,15 +414,18 @@ public final class MusicSourceSessionController: ObservableObject {
 
     func close() async {
         closed = true
+        let oldMatching = matching
+        let oldPreparing = preparing
+        let oldRecovery = recovery
         cancelSelection()
         clearActiveSourceTitle()
         titleObservation.removeAll()
         authorizationObservation?.cancel()
         updates?.cancel()
         await session?.close()
-        _ = await matching?.result
-        _ = await preparing?.result
-        await recovery?.value
+        _ = await oldMatching?.result
+        _ = await oldPreparing?.result
+        await oldRecovery?.value
     }
 }
 

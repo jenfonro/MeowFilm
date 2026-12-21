@@ -615,7 +615,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             })
         }
         if page.canSaveCollection {
-            items.append(PageMenuItem(title: "收藏歌单", icon: UIImage(systemName: "star")) {
+            items.append(PageMenuItem(title: "收藏歌单", icon: PageIcon.image(.heart, filled: false, size: 18)) {
                 [weak self] in
                 guard page.actionPageID == key.pageID else { return }
                 self?.saveCollection()
