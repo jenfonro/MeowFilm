@@ -11,7 +11,7 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
 
-public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopImmersiveSource, IDesktopSidebarSource, IDebugModuleAdapterSource
+public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupParticipant, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopImmersiveSource, IDesktopSidebarSource, IDebugModuleAdapterSource
 {
     public const string HomeRoute = "novel-home", DataRoute = "novel-data", BookRoute = "novel-book", ReaderRoute = "novel-reader";
     private readonly NovelDiscoveryController discovery;
@@ -78,10 +78,15 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     private void LibraryChanged(object? sender, EventArgs e)
     {
-        if (e is not NovelLibraryChangeEventArgs change || change.Rules)
-            settings.RefreshRulesIfVisible();
-        Publish();
-        RefreshReaderSettings();
+        void Apply()
+        {
+            if (e is not NovelLibraryChangeEventArgs change || change.Rules)
+                settings.RefreshRulesIfVisible();
+            Publish();
+            RefreshReaderSettings();
+        }
+        if (view.DispatcherQueue.HasThreadAccess) Apply();
+        else _ = view.DispatcherQueue.TryEnqueue(Apply);
     }
     internal void RefreshReaderSettings()
     {
@@ -135,6 +140,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         discovery.InvalidateDiscoverySource();
         settings.RefreshSourcesIfVisible(); Publish();
     }
+    public Task PrepareStartupAsync(CancellationToken token = default) => InitializeAsync(token);
+
     public async Task InitializeAsync(CancellationToken token)
     {
         await Library.InitializeAsync(token);

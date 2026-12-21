@@ -42,6 +42,7 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
 
     public Task SearchAsync()
     {
+        shell.SearchCoordinator.CloseHistory();
         if (!shell.IsClosing && shell.Modules.CurrentSession is { IsSettingsOpen: false } && shell.SearchCoordinator.SearchPage is { } searchPage &&
             shell.SearchBox.IsEnabled && !string.IsNullOrWhiteSpace(shell.SearchBox.Text) &&
             shell.SearchTargetPicker.SelectedValue is string target)
@@ -49,7 +50,6 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
             string query = shell.SearchBox.Text.Trim();
             var page = shell.Modules.Pages.Single(item => ReferenceEquals(item.Page, searchPage));
             page.SearchDraft = shell.SearchBox.Text;
-            shell.SearchCoordinator.CloseHistory();
             shell.SearchCoordinator.RecordHistory(query);
             return shell.Modules.ActivatePageAsync(page, token => searchPage.SubmitAsync(query, target, token));
         }
@@ -57,7 +57,6 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
             shell.SearchCoordinator.OwnerSession is not { } owner || !shell.SearchBox.IsEnabled ||
             string.IsNullOrWhiteSpace(shell.SearchBox.Text)) return Task.CompletedTask;
         string word = shell.SearchBox.Text.Trim();
-        shell.SearchCoordinator.CloseHistory();
         shell.SearchCoordinator.RecordHistory(word);
         owner.SearchDrafts[owner.ActiveSearchKey] = shell.SearchBox.Text;
         owner.IsSettingsOpen = false;

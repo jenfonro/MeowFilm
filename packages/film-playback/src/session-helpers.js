@@ -24,7 +24,8 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
       currentSource: null, stopped: false, released: false, current: null, lastFailed: null,
       constraint: { action: 'default' }, resumePosition: 0, resumeCandidateId: null, position: 0, duration: 0,
       paused: false, shortVideo: false, previewEpisodes: false, reportQueue: Promise.resolve(), runActivity: null,
-      refreshResolution: false, activeResolution: null, resolutionWork: null },
+      refreshResolution: false, activeResolution: null, resolutionWork: null, resolvingCandidate: null,
+      preserveCurrentOnFailure: false },
     sse: { attached: true, detachedAt: 0, sequence: 0, listeners: new Set() },
   };
 }
@@ -74,11 +75,11 @@ export function replaceLine(result, detail, index, line) {
 
 export function panDisplayLabel(provider) {
   switch (provider) {
-    case 'yidong': return '移动云盘';
-    case 'tianyi': return '天翼云盘';
-    case 'quark': return '夸克网盘';
-    case 'uc': return 'UC网盘';
-    case 'baidu': return '百度网盘';
+    case 'yidong': return '移动';
+    case 'tianyi': return '天翼';
+    case 'quark': return '夸克';
+    case 'uc': return 'UC';
+    case 'baidu': return '百度';
     default: return provider || '';
   }
 }

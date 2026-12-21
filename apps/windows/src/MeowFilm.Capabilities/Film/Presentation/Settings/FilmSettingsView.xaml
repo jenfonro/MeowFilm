@@ -128,26 +128,26 @@
        <Border Style="{StaticResource Settings.Section}">
         <StackPanel>
          <TextBlock Text="列表净化设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
-         <local:FilmSettingsRuleEditor x:Name="EpisodeCleanEditor" Title="剧集列表净化规则" Tag="episodeClean" />
-         <local:FilmSettingsRuleEditor x:Name="EpisodeEditor" Title="集数匹配规则" Tag="episode" Section="Episode" HasReplacement="True" />
+         <local:FilmSettingsRuleEditor RulesLoaded="{x:Bind RulesLoaded, Mode=OneWay}" x:Name="EpisodeCleanEditor" Title="剧集列表净化规则" Tag="episodeClean" />
+         <local:FilmSettingsRuleEditor RulesLoaded="{x:Bind RulesLoaded, Mode=OneWay}" x:Name="EpisodeEditor" Title="集数匹配规则" Tag="episode" Section="Episode" HasReplacement="True" />
         </StackPanel>
        </Border>
        <Border Style="{StaticResource Settings.Section}">
         <StackPanel>
          <TextBlock Text="电影匹配设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
-         <local:FilmSettingsRuleEditor x:Name="MovieEditor" Title="电影匹配规则" Tag="movie" Section="Movie" HasReplacement="True" />
+         <local:FilmSettingsRuleEditor RulesLoaded="{x:Bind RulesLoaded, Mode=OneWay}" x:Name="MovieEditor" Title="电影匹配规则" Tag="movie" Section="Movie" HasReplacement="True" />
         </StackPanel>
        </Border>
        <Border Style="{StaticResource Settings.Section}">
         <StackPanel>
          <TextBlock Text="搜索列表净化设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
-         <local:FilmSettingsRuleEditor x:Name="SearchEditor" Title="搜索列表净化规则" Tag="search" Section="Search" InputLabel="结果标题" QueryLabel="搜索词（可空）" />
+         <local:FilmSettingsRuleEditor RulesLoaded="{x:Bind RulesLoaded, Mode=OneWay}" x:Name="SearchEditor" Title="搜索列表净化规则" Tag="search" Section="Search" InputLabel="结果标题" QueryLabel="搜索词（可空）" />
         </StackPanel>
        </Border>
        <Border Style="{StaticResource Settings.Section}">
         <StackPanel>
          <TextBlock Text="原始标题季度提取设置" Style="{StaticResource Settings.SectionTitle}" Margin="0,0,0,12" />
-         <local:FilmSettingsRuleEditor x:Name="SeasonEditor" Title="原始标题季度提取规则" Tag="season" Section="Season" InputLabel="原始标题" QueryLabel="基础片名（可空）" HasReplacement="True" />
+         <local:FilmSettingsRuleEditor RulesLoaded="{x:Bind RulesLoaded, Mode=OneWay}" x:Name="SeasonEditor" Title="原始标题季度提取规则" Tag="season" Section="Season" InputLabel="原始标题" QueryLabel="基础片名（可空）" HasReplacement="True" />
         </StackPanel>
        </Border>
       </StackPanel>
@@ -218,8 +218,8 @@
        <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsInteractive="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="2" Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="3" Tag="home" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />
-       <CheckBox Grid.Column="4" Tag="search" IsChecked="{x:Bind SearchEnabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind SearchAccessibleName, Mode=OneWay}" />
-       <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
+       <CheckBox Grid.Column="4" Tag="search" IsEnabled="{x:Bind CanToggleSearch, Mode=OneWay}" IsChecked="{x:Bind SearchEnabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind SearchAccessibleName, Mode=OneWay}" />
+       <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" Visibility="{x:Bind CanManageCat, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
         <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click"
                 desktop:DesktopButton.IsBusy="{x:Bind Detecting, Mode=OneWay}" AutomationProperties.Name="{x:Bind DetectAccessibleName, Mode=OneWay}" />
         <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteVideo_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />

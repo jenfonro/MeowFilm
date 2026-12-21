@@ -95,6 +95,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   } = {}) {
     if (!runtime.isActive(session, 'playback', token)) { cleaned.release(); return false; }
     const { play } = cleaned;
+    session.playback.resolvingCandidate = null;
+    session.playback.preserveCurrentOnFailure = false;
     // Update session affinity so subsequent episodes prefer the same (source, line) seamlessly!
     session.playback.affinity = {
       sourceKey: candidate.source.key,
@@ -144,6 +146,15 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.stage = 'playing';
     session.playback.error = null;
     session.playback.feedbackFailure = null;
+    if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
+      const matched = session.candidates.results.find(r => !r.attachedDisplayOnly &&
+        r.source?.key === candidate.source.key && r.source?.detailId === (candidate.detailId ?? candidate.source.detailId));
+      if (matched) {
+        session.browsing.sourceId = matched.id;
+        session.browsing.lineId = candidate.lineId ?? null;
+        session.browsing.loading = false;
+      }
+    }
     debug?.emit({
       level: 'info', cat: 'film-playback', sub: 'film.playback', event: 'playback.resolved',
       data: {
@@ -165,7 +176,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     while (runtime.isActive(session, 'playback', token)) {
       let candidate = session.playback.explicitCandidateId ? session.candidates.items.get(session.playback.explicitCandidateId) : null;
       const explicit = Boolean(candidate);
-      if (candidate && !candidates.candidateAllowed(session, candidate, { explicit, intent: session.playback.playIntent })) {
+      const ignoreHistoryExcluded = session.playback.constraint.action === 'pan' || session.playback.constraint.action === 'quality';
+      if (candidate && !candidates.candidateAllowed(session, candidate, { explicit, intent: session.playback.playIntent, retry: ignoreHistoryExcluded })) {
         candidate = null;
       }
       if (session.playback.explicitCandidateId && !candidate) return false;
@@ -173,9 +185,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       if (!candidate) {
         const available = [...session.candidates.items.values()].filter(value =>
           !attempted.has(value.id) &&
-          !session.candidates.excluded.has(value.id) &&
-          !(value.fileIdentity && session.candidates.excluded.has(value.fileIdentity)) &&
-          candidates.candidateAllowed(session, value));
+          (ignoreHistoryExcluded || (!session.candidates.excluded.has(value.id) &&
+          !(value.fileIdentity && session.candidates.excluded.has(value.fileIdentity)))) &&
+          candidates.candidateAllowed(session, value, { retry: ignoreHistoryExcluded }));
 
         const filtered = affinityOnly && session.playback.affinity
           ? available.filter(value =>
@@ -216,12 +228,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         continue;
       }
 
+      session.playback.resolvingCandidate = candidate;
       session.playback.stage = 'resolving'; session.playback.error = null; runtime.publish(session);
       try {
         const resolved = await runtime.runIO(session, token, candidate.source, candidate, async () => {
           if (refresh) await data.invalidateResolvedAddress(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
           const descriptor = await data.resolve(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
-          if (!candidates.candidateAllowed(session, candidate, { explicit })) {
+          if (!candidates.candidateAllowed(session, candidate, { explicit, retry: ignoreHistoryExcluded })) {
             return false;
           }
           if (!runtime.isActive(session, 'playback', token)) return false;
@@ -235,13 +248,15 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         attempted.add(candidate.id);
       } catch (error) {
         if (!runtime.isActive(session, 'playback', token)) return false;
+        attempted.add(candidate.id);
+        session.playback.resolvingCandidate = null;
         session.playback.lastFailed = {
           candidate,
           intent: clone(session.playback.playIntent),
           position: session.playback.current?.candidate.id === candidate.id ? session.playback.position : session.playback.resumePosition,
           paused: session.playback.paused,
         };
-        runtime.excluded(session, candidate);
+        if (!ignoreHistoryExcluded) runtime.excluded(session, candidate);
         session.playback.selectionError = codeOf(error);
         runtime.publish(session);
       }
@@ -266,6 +281,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
 
   async function tryHistoryShareBootstrap(session, savedHistory, token) {
     if (!savedHistory?.share?.provider || !savedHistory.share.url) return false;
+    if (session.playback.constraint.action === 'pan' &&
+        providerFamily(savedHistory.share.provider) !== providerFamily(session.playback.constraint.provider)) return false;
     if (candidates.isLineBlocked(session, savedHistory.sourceKey, savedHistory.detailId, savedHistory.lineId)) {
       return false;
     }
@@ -615,6 +632,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       session.playback.stage = 'unavailable';
       session.playback.error = runtime.selectionError(session,
         [...session.candidates.search.values()].find(v => v.error)?.error ?? 'NO_MATCH');
+      if (session.playback.preserveCurrentOnFailure && session.playback.current) {
+        session.playback.selectionError = session.playback.error;
+        session.playback.playIntent = clone(session.playback.current.intent);
+        session.playback.stage = 'playing'; session.playback.error = null;
+        session.playback.constraint = { action: 'default' }; session.playback.resolvingCandidate = null;
+        session.playback.preserveCurrentOnFailure = false;
+      }
       if (session.playback.current && !samePlayIntent(session.playback.current.intent, session.playback.playIntent)) {
         session.playback.current.release?.();
         session.playback.current = null;
@@ -622,6 +646,15 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       runtime.publish(session);
     } catch (error) {
       if (runtime.isActive(session, 'playback', token)) {
+        if (session.playback.preserveCurrentOnFailure && session.playback.current) {
+          session.playback.selectionError = runtime.selectionError(session, codeOf(error));
+          session.playback.playIntent = clone(session.playback.current.intent);
+          session.playback.stage = 'playing'; session.playback.error = null;
+          session.playback.constraint = { action: 'default' }; session.playback.resolvingCandidate = null;
+          session.playback.preserveCurrentOnFailure = false;
+          runtime.publish(session);
+          return;
+        }
         session.playback.stage = 'error';
         session.playback.error = runtime.selectionError(session, codeOf(error));
         if (session.playback.current && !samePlayIntent(session.playback.current.intent, session.playback.playIntent)) {
@@ -639,6 +672,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     feedbackFailure = null,
     paused,
     refresh = false,
+    preserveCurrentOnFailure = false,
   } = {}) {
     const active = session.playback.current;
     if (paused === false && session.playback.paused === true && active &&
@@ -660,6 +694,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.requestedPaused = paused;
     session.playback.refreshResolution = refresh;
     session.playback.feedbackFailure = feedbackFailure;
+    session.playback.resolvingCandidate = null;
+    session.playback.preserveCurrentOnFailure = Boolean(preserveCurrentOnFailure);
     session.playback.stopped = false;
     session.playback.selectionError = null;
     session.playback.constraint = clone(constraint);
@@ -832,6 +868,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       previous.release?.();
       session.playback.current = null;
     }
+    session.playback.resolvingCandidate = null;
+    session.playback.preserveCurrentOnFailure = false;
     session.playback.activePlayIntent = null;
     session.playback.lastFailed = null;
     session.playback.actionCurrent = null;
@@ -847,6 +885,38 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     adjacent,
     selectItem,
     moveEpisode,
+    peekCachedCandidate(session) {
+      if (session.playback.stage !== 'cached' || session.playback.current !== null || session.playback.resolvingCandidate !== null) return null;
+      const explicit = session.playback.explicitCandidateId
+        ? session.candidates.items.get(session.playback.explicitCandidateId) : null;
+      if (explicit && candidates.candidateAllowed(session, explicit, {
+        explicit: true, intent: session.playback.playIntent,
+      }) && runtime.currentSource(session, explicit.source)) return explicit;
+      const filtered = [...session.candidates.items.values()].filter(candidate =>
+        !session.candidates.excluded.has(candidate.id) &&
+        !(candidate.fileIdentity && session.candidates.excluded.has(candidate.fileIdentity)) &&
+        runtime.currentSource(session, candidate.source) && candidates.candidateAllowed(session, candidate));
+      filtered.sort((a, b) => {
+        if (session.playback.resumeCandidateId) {
+          const diff = Number(b.id === session.playback.resumeCandidateId) - Number(a.id === session.playback.resumeCandidateId);
+          if (diff) return diff;
+        }
+        if (session.playback.affinity && session.playback.constraint.action === 'default') {
+          const sameLine = candidate => candidate.source.key === session.playback.affinity.sourceKey &&
+            (candidate.detailId ?? candidate.source.detailId) === session.playback.affinity.detailId &&
+            (session.playback.affinity.lineId === undefined || candidate.lineId === session.playback.affinity.lineId);
+          const diff = Number(sameLine(b)) - Number(sameLine(a));
+          if (diff) return diff;
+        }
+        return compareCandidates(a, b, {
+          preferences: runtime.preferences(), constraint: session.playback.constraint,
+          current: session.playback.current?.candidate ?? session.playback.actionCurrent,
+          multiSeason: browsing.isMultiSeasonSession(session),
+          preferSeason: session.playback.playIntent.season ?? 0,
+        });
+      });
+      return filtered[0] ?? null;
+    },
     async resolvePlay(input, { signal } = {}) {
       requireValue(object(input) && text(input.sessionId), 'INVALID_REQUEST');
       const session = runtime.get(input.sessionId);
@@ -859,6 +929,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         session.playback.activeResolution = null;
         if (TRANSIENT_STAGES.has(session.playback.stage)) {
           session.playback.stage = 'idle';
+          session.playback.resolvingCandidate = null;
+          session.playback.preserveCurrentOnFailure = false;
           runtime.publish(session);
         }
       };
@@ -1049,9 +1121,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           if (isTargetSwitch) await retireCurrentForSwitch(session);
           if (action === 'reset_skip') session.candidates.excluded.clear();
           if ((action === 'switch' || action === 'pan' || action === 'quality') && input.failedCandidateId === undefined) {
-            if (session.playback.current?.candidate) runtime.excluded(session, session.playback.current.candidate);
+            const current = session.playback.current?.candidate;
+            const sameFilter = action === 'pan' && providerFamily(input.pan) === providerFamily(current?.panProvider) ||
+              action === 'quality' && qualityKey(input.quality) === qualityKey(current?.quality);
+            if (current && (action === 'switch' || sameFilter)) runtime.excluded(session, current);
             session.playback.affinity = null;
             session.playback.currentSource = null;
+            delete session.playback.playIntent.sourceFilter;
           }
           if ((action === 'retry' || action === 'switch') &&
               !session.playback.lastFailed?.candidate && session.playback.current?.candidate) {
@@ -1138,9 +1214,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             : (action === 'retry' || action === 'play' || action === 'switch'
               ? session.playback.lastFailed?.paused : undefined));
           const failureCode = action === 'switch' ? text(input.failureCode) : '';
+          session.playback.preserveCurrentOnFailure = Boolean(session.playback.current && input.failedCandidateId === undefined &&
+            (action === 'pan' || action === 'quality' || action === 'switch'));
           await invokeStart({
             constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch',
             explicitCandidateId,
+            preserveCurrentOnFailure: Boolean(session.playback.current && input.failedCandidateId === undefined &&
+              (action === 'pan' || action === 'quality' || action === 'switch')),
             ...(action === 'switch' ? {
               feedbackFailure: failureCode ? { code: failureCode, stage: 'playback' } : session.playback.feedbackFailure,
             } : {}),

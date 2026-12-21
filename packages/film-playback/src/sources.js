@@ -91,6 +91,7 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
         String(a.siteKey ?? '').localeCompare(String(b.siteKey ?? '')));
       const seenKeys = new Set();
       for (const row of ordered) {
+        if (row.installationId === 'builtin') continue;
         if (!object(row) || !text(row.installationId) || !text(row.siteKey)) continue;
         if (catEnabled && catEnabled.get(row.installationId) !== true) continue;
         const inst = catByInstall.get(row.installationId);

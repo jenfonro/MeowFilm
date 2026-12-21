@@ -341,7 +341,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const runToken = {};
     session.activeRun = runToken;
     if (mode !== 'resume' || session.round === 0) session.round++;
-    if (mode !== 'resume') for (const cursor of session.cursors) if (!cursor.ended) cursor.recovery = true;
+    if (mode !== 'resume') for (const cursor of session.cursors) if (!cursor.ended && !cursor.failed) cursor.recovery = true;
     publish(session);
     session.work = track((async () => {
       try {

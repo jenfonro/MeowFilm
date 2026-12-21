@@ -118,6 +118,15 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         playbackSettings?.PrepareShutdownAsync() ?? Task.CompletedTask,
         panAccounts.PrepareShutdownAsync());
 
+    internal void HydratePreloaded()
+    {
+        if (rules.TryGetSavedSnapshot() is { } savedRules) { ReplaceRules(savedRules); rulesLoaded = true; RulesStateChanged(); }
+        if (metadata?.Settings is { } tmdb && metadata.DoubanSettings is { } douban) { ReplaceMetadata(tmdb); ReplaceDouban(douban); metadataLoaded = true; MetadataStateChanged(); }
+        if (sources.IsLoaded) { sourcesLoaded = true; SynchronizeSources(); }
+        if (sources.CachedPanInterception is { } panMap) ReplacePanInterception(panMap);
+        playbackSettings?.HydrateLocalPreferences(); siteCleanSettings?.HydrateLocalPreferences();
+    }
+
     private async Task ActivateCurrentAsync()
     {
         if (!Active) return;
@@ -132,7 +141,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         {
             if (!MetadataLoaded && !MetadataBusy && !MetadataFailed) await LoadMetadataAsync();
         }
-        else if (section is not ("cats" or "videos"))
+        else if (section is not ("cats" or "videos" or "pan"))
         {
             await PresentPlaybackSettingsAsync("preferences");
         }
@@ -758,9 +767,9 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     public bool SourcesFailed => sourcesFailed;
     public bool CanEditSources => sourcesLoaded && !sourcesBusy;
     public bool CanDeleteCats => CanEditSources && CatRows.Any(row => row.Selected);
-    public bool CanDeleteVideos => CanEditSources && VideoRows.Any(row => row.Selected);
-    public bool CanDetectVideos => sourcesLoaded && VideoRows.Any(row => row.Selected) &&
-        VideoRows.Where(row => row.Selected).All(row => row.CanDetect) && (!sourcesBusy || detectingSelectedVideos);
+    public bool CanDeleteVideos => CanEditSources && VideoRows.Any(row => row.Selected && !row.IsBuiltin);
+    public bool CanDetectVideos => sourcesLoaded && VideoRows.Any(row => row.Selected && !row.IsBuiltin) &&
+        VideoRows.Where(row => row.Selected && !row.IsBuiltin).All(row => row.CanDetect) && (!sourcesBusy || detectingSelectedVideos);
 
     private void SourceStateChanged()
     {
@@ -1137,7 +1146,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (detectingSelectedVideos || !CanDetectVideos) return;
         detectingSelectedVideos = true; SourceStateChanged();
-        try { await DetectVideosAsync(VideoRows.Where(row => row.Selected).ToArray()); }
+        try { await DetectVideosAsync(VideoRows.Where(row => row.Selected && !row.IsBuiltin).ToArray()); }
         finally { detectingSelectedVideos = false; SourceStateChanged(); }
     }
     private Task DetectVideosAsync(FilmSettingsVideoRow[] rows)
@@ -1167,7 +1176,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     }
     private void DeleteSelectedVideos_Click(object sender, RoutedEventArgs e)
     {
-        if (CanDeleteVideos && sender is Button anchor) ConfirmDeleteVideos(anchor, VideoRows.Where(row => row.Selected).ToArray());
+        if (CanDeleteVideos && sender is Button anchor) ConfirmDeleteVideos(anchor, VideoRows.Where(row => row.Selected && !row.IsBuiltin).ToArray());
     }
     private void ConfirmDeleteVideos(FrameworkElement anchor, FilmSettingsVideoRow[] rows)
     {

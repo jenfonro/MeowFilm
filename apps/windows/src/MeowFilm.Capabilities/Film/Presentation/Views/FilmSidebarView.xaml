@@ -1,0 +1,38 @@
+<UserControl x:Class="MeowFilm.Capabilities.FilmSidebarView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="using:MeowFilm.Capabilities"
+ xmlns:desktop="using:MeowFilm.Desktop">
+ <StackPanel Margin="15,6,15,14" AutomationProperties.Name="影视视频源">
+  <Grid Height="28">
+   <TextBlock Text="视频源" Style="{StaticResource Capability.Muted}" FontSize="12" Margin="0" VerticalAlignment="Center"/>
+   <Button Style="{StaticResource MeowFilm.QuietButton}" Width="26" Height="26" Padding="0" MinWidth="26" MinHeight="26"
+           HorizontalAlignment="Right" AutomationProperties.Name="影视设置" Click="Manage_Click">
+    <desktop:DesktopIcon Kind="Settings" Size="14" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/>
+   </Button>
+  </Grid>
+  <ListView x:Name="SourceRows" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Source_Click" AllowDrop="True"
+            CanDragItems="True" CanReorderItems="True" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+            ScrollViewer.HorizontalScrollBarVisibility="Disabled" DragItemsStarting="List_DragItemsStarting"
+            DragItemsCompleted="List_DragItemsCompleted" Background="Transparent" BorderThickness="0">
+   <ListView.ItemContainerStyle>
+    <Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ManagementListItem}">
+     <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
+    </Style>
+   </ListView.ItemContainerStyle>
+   <ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel>
+   <ListView.ItemTemplate>
+    <DataTemplate x:DataType="local:FilmSidebarItem">
+      <Grid Height="34" Margin="8,0" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/></Grid.ColumnDefinitions>
+       <Ellipse Width="4" Height="4" VerticalAlignment="Center" HorizontalAlignment="Left" Fill="{ThemeResource MeowFilm.Brush.AccentText}"/>
+       <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource Capability.Muted}" FontSize="12"
+                  Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+       <desktop:DesktopIcon Grid.Column="2" Kind="Check" Size="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}"
+                            VerticalAlignment="Center" Visibility="{x:Bind SelectedVisibility, Mode=OneWay}"/>
+      </Grid>
+    </DataTemplate>
+   </ListView.ItemTemplate>
+  </ListView>
+ </StackPanel>
+</UserControl>

@@ -221,7 +221,7 @@ public partial class MusicPlayerView : UserControl
         MoreMenu.Items.Clear();
         var rate = new MenuFlyoutItem { Text = "播放倍速 · " + Playback.PlaybackRateText };
         rate.Click += async (_, _) => await OpenRateAsync(); MoreMenu.Items.Add(rate);
-        var wrong = new MenuFlyoutItem { Text = "音源错误", IsEnabled = Playback.CanSwitchSource };
+        var wrong = new MenuFlyoutItem { Text = "错源", IsEnabled = Playback.CanSwitchSource };
         wrong.Click += async (_, _) => await RunAsync(Playback.ReportWrongSourceAsync); MoreMenu.Items.Add(wrong);
         var recording = new MenuFlyoutItem { Text = "排除当前音源", IsEnabled = Playback.CanExcludeCurrentRecording };
         recording.Click += async (_, _) => await RunAsync(Playback.ReportWrongRecordingAsync); MoreMenu.Items.Add(recording);

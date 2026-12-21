@@ -66,11 +66,22 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public bool CanEditFixedAppearance => CanEdit && AppearanceColorMode == "fixed";
     internal Brush PlayerPalette(Brush cover) => AppearanceColorMode == "fixed" ? MusicAppearancePalette.Brush(AppearanceColorPalette) : cover;
 
-    public async Task ActivateSettingsAsync()
+    internal async Task PreloadLocalAsync(CancellationToken token = default)
     {
         if (snapshot is null) await ReadPreferencesAsync();
-        await Sources.EnsureLoadedAsync();
+        token.ThrowIfCancellationRequested();
         if (exclusionsRevision is null) await ReloadExclusionsAsync();
+    }
+    public async Task ActivateSettingsAsync()
+    {
+        await PreloadLocalAsync();
+        _ = LoadSourcesInBackgroundAsync();
+    }
+    private async Task LoadSourcesInBackgroundAsync()
+    {
+        try { await Sources.EnsureLoadedAsync(); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "settings", "sources.background_load_failed", error: error); }
     }
     internal async Task RefreshExclusionOptionsAsync()
     {

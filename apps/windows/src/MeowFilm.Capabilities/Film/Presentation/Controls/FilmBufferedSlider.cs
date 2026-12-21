@@ -28,6 +28,7 @@ public sealed class FilmBufferedSlider : Slider
     public double ThumbSize { get => (double)GetValue(ThumbSizeProperty); set => SetValue(ThumbSizeProperty, value); }
     public FilmBufferedSlider()
     {
+        DesktopCursor.SetShape(this, DesktopCursorShape.Hand);
         AddHandler(PointerPressedEvent, new PointerEventHandler(Scrub_Pressed), true);
         AddHandler(PointerReleasedEvent, new PointerEventHandler(Scrub_Released), true);
         AddHandler(PointerCanceledEvent, new PointerEventHandler(Scrub_Cancelled), true);

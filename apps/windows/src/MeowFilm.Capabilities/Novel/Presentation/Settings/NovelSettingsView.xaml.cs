@@ -80,7 +80,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             if (!visible) { Cancel(); return; }
             Resume();
             RefreshActiveTab();
-            Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.EnsureReadyAsync(ct); }, waitPrevious: true);
+            Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.EnsureReadyAsync(ct); RefreshActiveTab(); }, waitPrevious: true);
         });
     }
 

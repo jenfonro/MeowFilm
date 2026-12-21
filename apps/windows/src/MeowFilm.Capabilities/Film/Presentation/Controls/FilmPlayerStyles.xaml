@@ -13,7 +13,7 @@
    <SolidColorBrush x:Key="Film.ShortVideo.Border" Color="{ThemeResource SystemColorWindowTextColor}" />
   </ResourceDictionary>
  </ResourceDictionary.ThemeDictionaries>
- <Style x:Key="Film.ChipToggle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+ <Style x:Key="Film.ChipToggle" TargetType="ToggleButton" BasedOn="{StaticResource MeowFilm.ToggleButton}">
   <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="28" /><Setter Property="Padding" Value="10,4" />
   <Setter Property="CornerRadius" Value="14" /><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}" /><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}" /><Setter Property="BorderThickness" Value="1" />
@@ -35,7 +35,6 @@
     <ContentPresenter x:Name="ChipContent" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" Padding="{TemplateBinding Padding}" HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" />
    </Grid>
   </ControlTemplate></Setter.Value></Setter>
-  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <Style x:Key="Film.PlaybackAction" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
   <Setter Property="MinHeight" Value="36" />
@@ -65,7 +64,7 @@
   <Setter Property="CornerRadius" Value="8" />
   <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
- <Style x:Key="Film.LayoutSegment" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+ <Style x:Key="Film.LayoutSegment" TargetType="ToggleButton" BasedOn="{StaticResource MeowFilm.ToggleButton}">
   <Setter Property="MinHeight" Value="30" />
   <Setter Property="Padding" Value="10,3" />
   <Setter Property="CornerRadius" Value="15" />
@@ -73,7 +72,6 @@
   <Setter Property="BorderThickness" Value="0" />
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
   <Setter Property="FontWeight" Value="Normal" />
-  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <Style x:Key="Film.Tile" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="Background" Value="Transparent" />
@@ -103,7 +101,7 @@
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
   <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
- <Style x:Key="Film.ShortVideo" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+ <Style x:Key="Film.ShortVideo" TargetType="ToggleButton" BasedOn="{StaticResource MeowFilm.ToggleButton}">
   <Setter Property="Height" Value="44" />
   <Setter Property="Padding" Value="16,0" />
   <Setter Property="CornerRadius" Value="22" />
@@ -111,7 +109,6 @@
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Hover}" />
   <Setter Property="BorderBrush" Value="{ThemeResource Film.ShortVideo.Border}" />
   <Setter Property="BorderThickness" Value="1" />
-  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
  <ControlTemplate x:Key="Film.PlayerButtonTemplate" TargetType="Button">
   <Grid x:Name="ButtonRoot" Background="Transparent">
@@ -210,6 +207,14 @@
   <Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Stretch" />
   <Setter Property="Height" Value="34" /><Setter Property="Padding" Value="10,0" /><Setter Property="Margin" Value="0,0,0,8" />
   <Setter Property="CornerRadius" Value="12" /><Setter Property="BorderBrush" Value="#1AFFFFFF" /><Setter Property="FontSize" Value="13" />
+ </Style>
+ <Style x:Key="Film.PlayerMenuItem" TargetType="MenuFlyoutItem" BasedOn="{StaticResource MeowFilm.MenuItem}">
+  <Setter Property="Foreground" Value="#F5FFFFFF" /><Setter Property="Background" Value="Transparent" />
+  <Setter Property="FontWeight" Value="Normal" /><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}" />
+  <Setter Property="Padding" Value="12,7" />
+ </Style>
+ <Style x:Key="Film.PlayerMenuSeparator" TargetType="MenuFlyoutSeparator">
+  <Setter Property="Height" Value="1" /><Setter Property="Background" Value="#2EFFFFFF" /><Setter Property="Margin" Value="8,3" />
  </Style>
  <Style x:Key="Film.PlayerContextMenu" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}">
   <Setter Property="RequestedTheme" Value="Dark" />

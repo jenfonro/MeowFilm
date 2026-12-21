@@ -21,11 +21,11 @@
         <ContentControl x:Name="CenterSlot"
                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" IsTabStop="False"/>
         <StackPanel x:Name="TrailingHeader" Orientation="Horizontal" Visibility="Collapsed"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0">
+                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0">
             <ContentControl x:Name="TrailingSlot" VerticalContentAlignment="Center" Margin="0,0,8,0" IsTabStop="False" />
             <ItemsControl x:Name="HeaderActions">
                 <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="4" /></ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="local:DesktopHeaderActionItem">
@@ -35,7 +35,7 @@
                                     Style="{StaticResource MeowFilm.HeaderAction}" Visibility="{x:Bind HasGlyph, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}" />
                             <Button Content="{x:Bind Glyph}" Tag="{x:Bind}" Click="OnActionClick"
                                     IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" AutomationProperties.Name="{x:Bind AutomationName}"
-                                    Style="{StaticResource MeowFilm.IconButton}" CornerRadius="18" FontSize="16" Margin="0,0,8,0"
+                                    Style="{StaticResource MeowFilm.CaptionButton}" FontSize="14" Margin="0"
                                     Visibility="{x:Bind HasGlyph, Converter={StaticResource MeowFilm.Visible}}" />
                         </Grid>
                     </DataTemplate>

@@ -83,6 +83,13 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         return ReloadAsync();
     }
 
+    internal async Task PreloadLocalAsync(CancellationToken token = default)
+    {
+        if (Rows.Count == 0) foreach (var provider in PanSettingsStore.Providers) Rows.Add(new PanAccountRow(provider));
+        var accounts = (await settings.ReadAsync(token)).ToDictionary(account => account.Provider);
+        foreach (var row in Rows) row.Publish(accounts[row.Provider]);
+    }
+
     public Task ReloadAsync()
     {
         if (!active || stopping) return load;
@@ -111,16 +118,10 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                     if (!active) return;
                     foreach (var row in rows) { row.Active = true; Rows.Add(row); }
                 }
-                if (RuntimeActive)
-                {
-                    try { await settings.SyncExpiredAsync(request.Token); }
-                    catch (Exception error) when (error is BridgeException { Code: "CLOSED" or "DISCONNECTED" } or
-                        PanAccountException { Code: "CLOSED" or "DISCONNECTED" }) { }
-                }
-                var accounts = (await settings.ReadAsync(request.Token))
-                    .ToDictionary(account => account.Provider);
+                var accounts = (await settings.ReadAsync(request.Token)).ToDictionary(account => account.Provider);
                 foreach (var row in Rows)
                     if (!row.IsBusy && !row.Editing) row.Publish(accounts[row.Provider]);
+                if (RuntimeActive) _ = Track(SyncExpiredInBackgroundAsync());
                 StartBackgroundVerification();
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
@@ -136,6 +137,21 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                 FlushPendingReload();
             }
         }
+    }
+
+    private async Task SyncExpiredInBackgroundAsync()
+    {
+        try
+        {
+            await settings.SyncExpiredAsync(CancellationToken.None);
+            if (!active || stopping) return;
+            var accounts = (await settings.ReadAsync(CancellationToken.None)).ToDictionary(account => account.Provider);
+            if (!active || stopping) return;
+            foreach (var row in Rows)
+                if (!row.IsBusy && !row.Editing && accounts.TryGetValue(row.Provider, out var account)) row.Publish(account);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is BridgeException { Code: "CLOSED" or "DISCONNECTED" } or PanAccountException { Code: "CLOSED" or "DISCONNECTED" }) { }
     }
 
     private void FlushPendingReload()

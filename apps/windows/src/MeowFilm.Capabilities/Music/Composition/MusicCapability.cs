@@ -167,7 +167,11 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     };
     public async Task RunAsync(Func<Task> action) { try { await action(); } catch (OperationCanceledException) { } catch (Exception error) { Report(error); } }
     public string OperationErrorText(Exception error) => MusicErrors.ErrorText(error);
-    public Task PrepareStartupAsync(CancellationToken token = default) => Task.CompletedTask;
+    public async Task PrepareStartupAsync(CancellationToken token = default)
+    {
+        await Settings.PreloadLocalAsync(token);
+        await Accounts.PreloadLocalAsync(token);
+    }
     public FrameworkElement GetGlobalSurface(DesktopGlobalSurface surface)
     {
         if (surface == DesktopGlobalSurface.PlayerDetail) { Presentation.PrepareDetail(); return Presentation.Detail; }

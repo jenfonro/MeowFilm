@@ -122,6 +122,12 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         catch (OperationCanceledException) { }
         catch (Exception error) { Notice?.Invoke(MusicErrors.ErrorText(error)); }
     }
+    internal async Task PreloadLocalAsync(CancellationToken token = default)
+    {
+        await ReadAccountsAsync();
+        token.ThrowIfCancellationRequested();
+        AcceptFeedback(await preferences.GetFeedbackSettingsAsync(token));
+    }
     public async Task ReadAccountsAsync()
     {
         var result = await accounts.ListAccountsAsync();

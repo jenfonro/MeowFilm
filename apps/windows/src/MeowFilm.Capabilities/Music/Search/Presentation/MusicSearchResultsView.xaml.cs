@@ -217,7 +217,9 @@ public partial class MusicSearchResultsView : UserControl
     }
     private async void End_Visible(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
-        if (loadingMore || !IsLoaded || !Search.CanSearchMore || args.EffectiveViewport.Width <= 0 || args.EffectiveViewport.Height <= 0) return;
+        Rect visible = args.EffectiveViewport;
+        visible.Intersect(new Rect(0, 0, sender.ActualWidth, sender.ActualHeight));
+        if (loadingMore || !IsLoaded || !Search.CanSearchMore || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
         int resultCount = Search.IsSearchSongs ? Search.SearchSongsSource.Count
             : Search.IsSearchPlaylists ? (Search.PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) : 0;
         if (resultCount == 0) return;

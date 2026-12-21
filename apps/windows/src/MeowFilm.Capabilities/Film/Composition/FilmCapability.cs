@@ -17,6 +17,7 @@ using MeowFilm.Platform.Storage;
 namespace MeowFilm.Capabilities;
 
 public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopGeneralSettingsSource,
+    IDesktopSidebarSource, IDesktopStartupParticipant,
     IDebugModuleAdapterSource, IRuntimeRecoveryScope
 {
     internal const string HomeRoute = "film-home";
@@ -35,6 +36,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     private readonly FilmPlaybackSession filmPlayback;
     private readonly FilmLibrary library;
     private readonly FilmPlaybackSettings business;
+    private readonly PanAccounts panAccounts;
     private readonly IStorageDatabase storage;
     private readonly OwnerDispatcher dispatcher;
     private Task? sourceStartup;
@@ -62,13 +64,23 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         this.rules = rules;
         this.sources = sources;
         this.metadata = metadata;
+        this.panAccounts = panAccounts;
         this.storage = storage;
         search = new FilmSearchService(capture, dispatcher);
         library = new FilmLibrary(storage, runtime);
         business = new FilmPlaybackSettings(runtime, storage);
         filmPlayback = new FilmPlaybackSession(playback, sources, capture, dispatcher, library, business);
-        Catalog = new FilmCatalogController(runtime, OpenPlaybackAsync, () => RequestNavigationAsync(DataRoute));
+        Catalog = new FilmCatalogController(sources, runtime, OpenPlaybackAsync, () => RequestNavigationAsync(DataRoute));
         Catalog.OperationFailed += CatalogFailed;
+        Catalog.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(FilmCatalogController.SelectedSourceKey) or null or "") Changed(nameof(Heading));
+        };
+        sources.Changed += (_, _) =>
+        {
+            if (dispatcher.HasThreadAccess) Changed(nameof(Heading));
+            else _ = dispatcher.EnqueueAsync(() => { if (!stopping && !disposed) Changed(nameof(Heading)); });
+        };
         CacheSettingsView = new FilmMetadataCacheSettingsView(metadata);
         metadata.Saved += MetadataSaved;
         filmPlayback.OperationFailed += PlaybackFailed;
@@ -95,6 +107,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     internal string DebugRoute => route;
     public ObservableCollection<NavigationItem> Navigation { get; }
     public FrameworkElement View => view;
+    public FrameworkElement SidebarView => view.SidebarView;
     public FrameworkElement SettingsView => settings;
     public FrameworkElement? CacheSettingsView { get; }
     public FrameworkElement? PlayerView => null;
@@ -109,7 +122,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public bool IsPlayback => route == PlaybackRoute;
     public string Heading => route switch
     {
-        HomeRoute => "影视",
+        HomeRoute => sources.Videos.FirstOrDefault(video => video.Key == Catalog.SelectedSourceKey)?.Name ?? "影视",
         DataRoute => "影片数据",
         PlaybackRoute => "播放页",
         _ => ""
@@ -117,6 +130,23 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
+    public event EventHandler? SettingsRequested;
+    internal void RequestSettings() => SettingsRequested?.Invoke(this, EventArgs.Empty);
+    internal void RequestHome() => _ = RequestNavigationAsync(HomeRoute);
+    public string Route => route;
+
+    public async Task PrepareStartupAsync(CancellationToken cancellationToken = default)
+    {
+        await rules.InitializeAsync(cancellationToken);
+        await metadata.PreloadAsync(cancellationToken);
+        await sources.InitializeAsync(cancellationToken);
+        await sources.PreloadPanInterceptionAsync(cancellationToken);
+        await business.PreloadPreferencesAsync(cancellationToken);
+        await panAccounts.PreloadLocalAsync(cancellationToken);
+        settings.HydratePreloaded();
+        Catalog.RefreshSources();
+        view.SidebarView.Present();
+    }
     public event EventHandler<string>? OperationFailed;
     internal event EventHandler? RuntimeRestored;
 

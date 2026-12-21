@@ -226,18 +226,21 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
 {
     public FilmVideoSource Source { get; private set; } = source;
     public string Name => Source.Name;
+    public bool IsBuiltin => Source.IsBuiltin;
+    public bool CanToggleSearch => !IsBuiltin;
+    public bool CanManageCat => !IsBuiltin;
     public bool Enabled => Source.Options.Enabled;
     public bool HomeVisible => Source.Options.HomeVisible;
     public bool SearchEnabled => Source.Options.SearchEnabled;
     public bool AggregateImages => Source.Options.AggregateImages;
-    public bool CanDetect { get; private set; } = canDetect;
+    public bool CanDetect { get; private set; } = !source.IsBuiltin && canDetect;
     public bool Detecting { get; private set; }
-    public string StateText => Detecting ? "检测中" : Source.Detection?.Result switch
+    public string StateText => IsBuiltin ? "内置" : Detecting ? "检测中" : Source.Detection?.Result switch
     {
         "valid" => "通过", "search_error" => "搜索异常", "category_error" => "分类异常",
         "invalid" => "失效", "skipped" => "跳过", null => "未检测", var state => state
     };
-    public ManagementStatusTone StateTone => Detecting ? ManagementStatusTone.Info : Source.Detection?.Result switch
+    public ManagementStatusTone StateTone => IsBuiltin ? ManagementStatusTone.Neutral : Detecting ? ManagementStatusTone.Info : Source.Detection?.Result switch
     {
         "valid" => ManagementStatusTone.Success,
         "invalid" or "search_error" or "category_error" => ManagementStatusTone.Failure,
@@ -259,6 +262,6 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     }
     public void Update(FilmVideoSource source, bool canDetect)
     {
-        Source = source; CanDetect = canDetect; Changed("");
+        Source = source; CanDetect = !source.IsBuiltin && canDetect; Changed("");
     }
 }

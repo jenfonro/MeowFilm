@@ -23,6 +23,7 @@ public sealed class ShellSearchScope : Button
 
     public ShellSearchScope()
     {
+        DesktopCursor.SetShape(this, DesktopCursorShape.Hand);
         menu.ShouldConstrainToRootBounds = true;
         menu.Opened += (_, _) =>
         {

@@ -54,7 +54,7 @@
      </ItemsControl.ItemsPanel>
      <ItemsControl.ItemTemplate>
       <DataTemplate x:DataType="local:CatalogHomeSection">
-       <local:CatalogSectionView Tag="{x:Bind}" Title="{x:Bind Title}" CanOpenTitle="True" ActionText="{x:Bind ActionText}" ShowAction="{x:Bind ShowAction, Mode=OneWay}" CanAction="{x:Bind CanAction, Mode=OneWay}" ShowRefresh="{x:Bind ShowRefresh, Mode=OneWay}" CanRefresh="{x:Bind CanRefresh, Mode=OneWay}" TitleClicked="More_Click" ActionClicked="HomeAction_Click" RefreshClicked="HomeRefresh_Click">
+       <local:CatalogSectionView Tag="{x:Bind}" Title="{x:Bind Title}" CanOpenTitle="{x:Bind CanOpenTitle, Mode=OneWay}" ActionText="{x:Bind ActionText}" ShowAction="{x:Bind ShowAction, Mode=OneWay}" CanAction="{x:Bind CanAction, Mode=OneWay}" ShowRefresh="{x:Bind ShowRefresh, Mode=OneWay}" CanRefresh="{x:Bind CanRefresh, Mode=OneWay}" TitleClicked="More_Click" ActionClicked="HomeAction_Click" RefreshClicked="HomeRefresh_Click">
         <local:CatalogSectionView.Body><local:CatalogShelf Loaded="CatalogShelf_Loaded" ItemActivated="Shelf_ItemActivated" RetryRequested="Shelf_RetryRequested"/></local:CatalogSectionView.Body>
        </local:CatalogSectionView>
       </DataTemplate>
