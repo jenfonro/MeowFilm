@@ -8,6 +8,7 @@
   <TextBlock Text="{x:Bind CurrentPath, Mode=OneWay}" TextWrapping="Wrap" Margin="0,8,0,12"/>
   <Border BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="1" CornerRadius="12">
    <ListView x:Name="FileList" ItemsSource="{x:Bind Rows, Mode=OneWay}" MinHeight="140" MaxHeight="400" SelectionChanged="FileList_SelectionChanged" DoubleTapped="FileList_DoubleTapped" KeyDown="FileList_KeyDown" AutomationProperties.Name="原始目录与文件">
+    <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="desktop:DesktopCursor.Shape" Value="Hand" /></Style></ListView.ItemContainerStyle>
     <ListView.ItemTemplate>
      <DataTemplate x:DataType="local:FilmDirectoryRow">
       <TextBlock Text="{x:Bind Label}"/>

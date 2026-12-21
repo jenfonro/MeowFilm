@@ -4,7 +4,7 @@ Windows 将影视浏览作为独立的 `FilmCapability` 装配在音乐能力之
 
 ## 首页数据
 
-首页固定四栏并保持以下顺序：
+内置「豆瓣首页」是 `film_video_sources` 中不可删除、不可检测的内置视频源，默认启用并显示在首页。影视左侧栏列出所有已启用且显示在首页的视频源，点击切换首页，拖拽排序会直接更新与「设置 → 影视 → 视频源管理」共用的顺序；首位源是默认首页源。内置豆瓣首页使用以下四栏并保持该顺序：
 
 | 栏目 | kind | category | type |
 | --- | --- | --- | --- |
@@ -13,7 +13,9 @@ Windows 将影视浏览作为独立的 `FilmCapability` 装配在音乐能力之
 | 新番放送 | `tv` | `tv` | `tv_animation` |
 | 热门综艺 | `tv` | `show` | `show` |
 
-首页每栏经公共运行器 `film.data.metadata.entry` 读取豆瓣 `recent_hot` 的 `start=0&limit=12`。进入栏目数据页时复用这 12 条种子，并以 `start=12&limit=12` 补齐首批 24 条；“加载更多”之后按 `limit=24` 继续推进偏移。适配器只传递 `kind` 对应路径及 `start/limit/category/type`，普通读取由运行器检查缓存，显式刷新传递 `refresh:true`；不以本地菜单、栏目 key 或展示标题建立业务许可表，不增加偏移上限或截断返回结果。网络、代理和凭据由[公共元数据 owner](../runtime/metadata-data.md)管理，原生不另建 HTTPS 客户端。
+豆瓣首页每栏经公共运行器 `film.data.metadata.entry` 读取豆瓣 `recent_hot` 的 `start=0&limit=12`。进入栏目数据页时复用这 12 条种子，并以 `start=12&limit=12` 补齐首批 24 条；“加载更多”之后按 `limit=24` 继续推进偏移。适配器只传递 `kind` 对应路径及 `start/limit/category/type`，普通读取由运行器检查缓存，显式刷新传递 `refresh:true`；不以本地菜单、栏目 key 或展示标题建立业务许可表，不增加偏移上限或截断返回结果。网络、代理和凭据由[公共元数据 owner](../runtime/metadata-data.md)管理，原生不另建 HTTPS 客户端。
+
+可用猫源视频站点通过 `cat.script.invoke` 读取首页：先调用 `home`，当列表为空且站点声明 `homeVod` 时调用 `homeVod`，并发预取最多六个分类的第一页作为首页预览，每栏最多展示十二项。分类筛选行来自 `filters[type_id]`；进入分类后使用 `category` 操作并按页码及选中筛选值继续分页。猫源条目保留完整 `FilmSiteEntryRef`，推荐栏标题不打开分类数据页，分类标题可进入对应分页与筛选页面。
 
 响应消费影片 `id`、非空 `title`、评分 `rating.value`、海报候选及 Node 投影的轻量 `entry`（`targetId = "work:<sessionKey>"`、`keyword`、`douban: {kind, id}` 等）。`FilmCatalogController` 据此建立 `FilmCardItem` 并保留 `Entry`，不按栏目／影片字符串拼底层目标；共同语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。海报优先级为 `pic.normal`、`pic.large`、`cover.url`、`cover_url`、`poster`、`image`；零分不显示。图片保留运行器返回的 `/v1/douban/images/...` 相对引用，通过既有 `ArtworkService` 和受信图片通道获取、解码、缓存与释放，不在通用图片 HTTP 层加入豆瓣分派。辅助 cache/components 或未消费字段的形状不阻断有效影片列表，未知缓存状态原样投影而不当作 fresh，真实刷新错误仍由通知报告。运行器未能投影有效 `entry` 的原始条目只隔离该条，不补造展示或播放身份；缺少有效列表、非空列表全部不可消费等真实格式错误不伪装成成功空列表。
 

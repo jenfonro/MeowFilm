@@ -523,8 +523,9 @@ export function createNodeRealm(session, node) {
         const discoveredActions=Object.keys(methods);
         const declared=Array.isArray(site.actions)&&site.actions.length>0&&site.actions.every(actionName);
         const exactFrameworkRoutes=Boolean(application)&&discoveredActions.length>0;
-        const actions=declared?[...new Set(site.actions)]:exactFrameworkRoutes?discoveredActions:
+        let actions=declared?[...new Set(site.actions)]:exactFrameworkRoutes?discoveredActions:
           [...new Set([...discoveredActions,...standardCatActions(site)])];
+        if (!declared && (site?.searchable === 0 || site?.searchable === false)) actions = actions.filter(action => action !== 'search');
         const discovery=declared?'declared':exactFrameworkRoutes?'registered-routes':
           discoveredActions.length?'source-routes':'opaque-http';
         return [key,{actions,methods:Object.fromEntries(actions.filter(action=>Boolean(methods[action]))

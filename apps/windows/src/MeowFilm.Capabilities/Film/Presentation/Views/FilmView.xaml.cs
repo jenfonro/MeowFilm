@@ -8,6 +8,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
 {
     private readonly FilmCapability module;
     private readonly CatalogBrowseView browseView;
+    internal FilmSidebarView SidebarView { get; }
     internal CatalogBrowseView BrowseViewControl => browseView;
     private bool hostVisible;
     public FilmCapability Module => module;
@@ -16,6 +17,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
     public FilmView(FilmCapability module)
     {
         this.module = module ?? throw new ArgumentNullException(nameof(module));
+        SidebarView = new FilmSidebarView(module);
         browseView = new CatalogBrowseView(module.Catalog);
         InitializeComponent();
         BrowseHost.Content = browseView;
@@ -30,6 +32,11 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
             module.PropertyChanged += OnModulePropertyChanged;
             module.OperationFailed -= OnModuleOperationFailed;
             module.OperationFailed += OnModuleOperationFailed;
+            module.Sources.Changed -= OnSourcesChanged;
+            module.Sources.Changed += OnSourcesChanged;
+            module.Catalog.PropertyChanged -= OnCatalogPropertyChanged;
+            module.Catalog.PropertyChanged += OnCatalogPropertyChanged;
+            SidebarView.Present();
             SyncHostVisible();
         };
         Unloaded += (_, _) =>
@@ -37,6 +44,8 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
             if (IsLoaded) return;
             module.PropertyChanged -= OnModulePropertyChanged;
             module.OperationFailed -= OnModuleOperationFailed;
+            module.Sources.Changed -= OnSourcesChanged;
+            module.Catalog.PropertyChanged -= OnCatalogPropertyChanged;
             hostVisible = false;
             module.SuspendPresentation(hiddenToTray: DesktopPresentation.GetIsHiddenToTray(this));
         };
@@ -51,6 +60,16 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
     }
 
     private void OnModuleOperationFailed(object? sender, string message) => NoticeOutlet.Post(this, message, module);
+    private void OnSourcesChanged(object? sender, EventArgs e) => PresentSidebar();
+    private void OnCatalogPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(FilmCatalogController.SelectedSourceKey)) PresentSidebar();
+    }
+    private void PresentSidebar()
+    {
+        if (DispatcherQueue.HasThreadAccess) SidebarView.Present();
+        else DispatcherQueue.TryEnqueue(SidebarView.Present);
+    }
     public DesktopHeaderContribution Header =>
         new(module.Heading) { SearchTargetId = "film" };
 

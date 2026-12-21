@@ -193,7 +193,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         {
             "loading" => "加载片源…",
             "searching" or "history" or "manual" or "cached" => "匹配片源…",
-            "resolving" => "解析地址…",
+            "resolving" => "正在获取播放地址…",
             "prepared" => "已准备",
             "pending" => "准备播放…",
             "playing" => PlayerBuffering ? "缓冲中…" :
@@ -630,10 +630,29 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         ? PlayerPanName(PlayerPanValue)
         : "未知";
 
-    public string PlayerQualityLabel => PlayerQualityName(PlayerQualityValue);
+    public string PlayerQualityLabel
+    {
+        get
+        {
+            if (Session.HasOutput && Session.VideoWidth > 0 && Session.VideoHeight > 0)
+            {
+                int maxEdge = Math.Max(Session.VideoWidth, Session.VideoHeight);
+                int shortEdge = Math.Min(Session.VideoWidth, Session.VideoHeight);
+                bool hdr = Session.Output is { } output && (output.NativeHdr || output.ToneMapped || output.DolbyVision);
+                double fps = Session.VideoFps;
+                if (maxEdge >= 7000) return "8K";
+                if (maxEdge >= 3000) return hdr ? "4K·HDR" : fps >= 59 ? "4K·60帧" : "4K";
+                if (maxEdge >= 2400) return "2K";
+                if (maxEdge >= 1800) return "1080P";
+                if (maxEdge >= 1200) return "720P";
+                if (shortEdge > 0) return $"{shortEdge}P";
+            }
+            return PlayerQualityName(PlayerQualityValue);
+        }
+    }
 
     private bool PlayerSwitchAllowed => !ConnectionFailed && (!ExecutionFailed || Session.HasOutput);
-    public bool PlayerPanVisible => PlayerSwitchAllowed && (PlayerHasSmartMode || PlayerPanValue.Length > 0);
+    public bool PlayerPanVisible => PlayerSwitchAllowed && PlayerPanValue.Length > 0;
     public bool PlayerQualityVisible => PlayerSwitchAllowed && (PlayerHasSmartMode || PlayerQualityValue.Length > 0);
 
     public IReadOnlyList<FilmPlayerOption> PlayerPanOptions
@@ -676,7 +695,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool PlayerBuffering => Session.HasOutput && Session.IsBuffering == true;
 
-    public bool PlayerStatusVisible => PlayerStatusText.Length > 0 &&
+    public bool PlayerStatusVisible => !Session.HasOutput && PlayerStatusText.Length > 0 &&
         (NoSources || PlayerBusy || !Session.HasOutput || ConnectionFailed || ExecutionFailed || PlayerStage is "error" or "unavailable");
 
     public string PlayerStatusText =>
@@ -687,7 +706,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         {
             "loading" => "加载片源…",
             "searching" or "history" or "manual" or "cached" => "匹配片源…",
-            "resolving" => "解析地址…",
+            "resolving" => "正在获取播放地址…",
             "pending" => "准备播放…",
             "unavailable" => CurrentSnapshotError == "NO_MATCH" ? "未找到匹配片源"
                 : FilmPlaybackError.Message(CurrentSnapshotError, "未找到匹配片源"),
@@ -711,14 +730,20 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     private static string PlayerPanName(string provider) => provider switch
     {
-        "yidong" => "移动云盘",
-        "tianyi" => "天翼云盘",
+        "yidong" => "移动",
+        "tianyi" => "天翼",
         "quark" => "夸克",
         "uc" => "UC",
-        "baidu" => "百度网盘",
+        "baidu" => "百度",
         "" => "未知",
         _ => provider
     };
+
+    internal void NotifySessionState()
+    {
+        foreach (var name in new[] { nameof(CanTogglePlayback), nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText), nameof(StatusText), nameof(PlayerPanVisible), nameof(PlayerQualityVisible), nameof(PlayerQualityLabel), nameof(ShowListLoading), nameof(ShowListMessage), nameof(ListStatus), nameof(ListMessage) })
+            Changed(name);
+    }
 
     private static string PlayerQualityName(string quality) => quality switch
     {

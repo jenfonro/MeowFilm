@@ -59,11 +59,13 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
 {
     private readonly FilmPlaybackSession.Transport client = new(runtime);
     private readonly IRuntimeSettingsNotifications? notifications = runtime as IRuntimeSettingsNotifications;
+    internal FilmPreferences? CachedPreferences { get; private set; }
     internal event EventHandler? LibraryChanged;
     internal void NotifyLibraryChanged() => LibraryChanged?.Invoke(this, EventArgs.Empty);
 
-    internal Task<FilmPreferences> ReadPreferencesAsync(CancellationToken token) =>
-        FilmPreferencesStore.ReadAsync(database, token);
+    internal async Task<FilmPreferences> ReadPreferencesAsync(CancellationToken token)
+    { var value = await FilmPreferencesStore.ReadAsync(database, token); CachedPreferences = value; return value; }
+    internal Task PreloadPreferencesAsync(CancellationToken token = default) => ReadPreferencesAsync(token);
 
     internal async Task<FilmPreferences> SavePreferencesAsync(FilmPreferences preferences, string? field = null)
     {
@@ -89,6 +91,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
                 _ => throw new FilmPlaybackException("INVALID_PREFERENCES")
             };
         }, CancellationToken.None).ConfigureAwait(false);
+        CachedPreferences = saved;
         if (changed)
         {
             var fields = new List<string>();

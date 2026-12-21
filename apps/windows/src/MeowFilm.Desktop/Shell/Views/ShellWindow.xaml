@@ -98,16 +98,16 @@
       <ContentControl x:Name="SidebarContributionHost" x:FieldModifier="internal" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" IsTabStop="False"/>
      </StackPanel>
     </ScrollViewer>
-    <Grid x:Name="HeaderChrome" x:FieldModifier="internal" Grid.Column="1" Margin="34,0,136,0" VerticalAlignment="Top" Height="64">
+    <Grid x:Name="HeaderChrome" x:FieldModifier="internal" Grid.Column="1" Margin="34,0,122,0" VerticalAlignment="Top" Height="64">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <local:DesktopPageHeader x:Name="PageHeaderHost" x:FieldModifier="internal" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}">
       <local:DesktopPageHeader.Navigation>
-       <Grid x:Name="SearchChrome" VerticalAlignment="Center" HorizontalAlignment="Left" ColumnSpacing="12">
+       <Grid x:Name="SearchChrome" VerticalAlignment="Center" HorizontalAlignment="Left" ColumnSpacing="6">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Button x:Name="BackButton" Width="24" Height="32" Style="{StaticResource MeowFilm.IconButton}" Click="OnBackClick" IsEnabled="{x:Bind State.CanGoBack,Mode=OneWay}" AutomationProperties.Name="返回" AutomationProperties.AcceleratorKey="Alt+Left">
+        <Button x:Name="BackButton" Width="32" Height="32" MinWidth="32" MinHeight="32" CornerRadius="16" Style="{StaticResource MeowFilm.IconButton}" Click="OnBackClick" IsEnabled="{x:Bind State.CanGoBack,Mode=OneWay}" AutomationProperties.Name="返回" AutomationProperties.AcceleratorKey="Alt+Left">
          <local:DesktopIcon Kind="ChevronLeft" Size="12" Foreground="{Binding Foreground, ElementName=BackButton}"/>
         </Button>
-        <Button x:Name="ForwardButton" Grid.Column="1" Width="24" Height="32" Style="{StaticResource MeowFilm.IconButton}" Click="OnForwardClick" IsEnabled="{x:Bind State.CanGoForward,Mode=OneWay}" AutomationProperties.Name="前进" AutomationProperties.AcceleratorKey="Alt+Right">
+        <Button x:Name="ForwardButton" Grid.Column="1" Width="32" Height="32" MinWidth="32" MinHeight="32" CornerRadius="16" Style="{StaticResource MeowFilm.IconButton}" Click="OnForwardClick" IsEnabled="{x:Bind State.CanGoForward,Mode=OneWay}" AutomationProperties.Name="前进" AutomationProperties.AcceleratorKey="Alt+Right">
          <local:DesktopIcon Kind="ChevronRight" Size="12" Foreground="{Binding Foreground, ElementName=ForwardButton}"/>
         </Button>
        </Grid>
@@ -136,7 +136,7 @@
       </local:DesktopPageHeader.Center>
      </local:DesktopPageHeader>
      <StackPanel x:Name="CaptionBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" FontSize="17" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"><local:DesktopIcon Kind="Settings" Size="17"/></Button>
+      <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"><local:DesktopIcon Kind="Settings" Size="14"/></Button>
      </StackPanel>
     </Grid>
     <Grid x:Name="ContentRegion" Grid.Row="1" Grid.Column="1"><ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}"><Grid x:Name="ContentDeck" x:FieldModifier="internal"/></ContentControl></Grid>

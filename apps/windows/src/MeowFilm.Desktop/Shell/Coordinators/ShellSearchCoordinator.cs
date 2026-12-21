@@ -111,8 +111,9 @@ internal sealed class ShellSearchCoordinator : IDisposable
 
     public void SetBoxText(string text)
     {
+        if (string.Equals(searchBox.Text, text, StringComparison.Ordinal)) return;
         _suppressSearch = true;
-        try { searchBox.Text = text; }
+        try { searchBox.Text = text; searchBox.SelectionStart = text.Length; searchBox.SelectionLength = 0; }
         finally { _suppressSearch = false; }
     }
 

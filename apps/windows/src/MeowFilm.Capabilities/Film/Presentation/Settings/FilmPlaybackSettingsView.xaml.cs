@@ -65,6 +65,17 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         if (section != value) { Deactivate(); section = value; }
         PresentSection();
     }
+    internal void HydrateLocalPreferences()
+    {
+        if (service.CachedPreferences is { } cached)
+        {
+            preferences = cached;
+            PopulatePreferences(cached);
+            readBusy = false;
+            Changed(nameof(Idle));
+        }
+    }
+
     internal async Task ShowAsync(string value)
     {
         SelectSection(value);
@@ -106,6 +117,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     private async void View_Loaded(object sender, RoutedEventArgs e)
     {
         active = true;
+        HydrateLocalPreferences();
         if (preferences is null)
             try { await LoadAsync(); }
             catch (OperationCanceledException) { }
@@ -144,6 +156,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         string? selectedManual = (ManualTargets.SelectedItem as FilmSettingGroup)?.Id;
         string? selectedBlock = (BlockTargets.SelectedItem as FilmSettingGroup)?.Id;
         dispatcher.VerifyAccess();
+        HydrateLocalPreferences();
         readBusy = preferences is null; ReadFailed = LibraryFailed = false; Changed();
         try
         {

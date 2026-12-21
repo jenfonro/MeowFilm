@@ -134,6 +134,9 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     public double BufferedUntil => HasOutput ? media.BufferedUntilSeconds : 0;
     internal int VideoWidth => HasOutput ? media.VideoWidth : 0;
     internal int VideoHeight => HasOutput ? media.VideoHeight : 0;
+    internal double VideoFps => HasOutput ? media.VideoFps : 0;
+    internal string CurrentUrl => HasOutput ? media.CurrentAddress?.AbsoluteUri ?? "" : "";
+    internal string EngineVersion => media.EngineVersion;
     public bool CanSeek => HasOutput && media.CanSeek;
     public bool IsMuted => media.IsMuted;
     internal FilmOutputObservation? Output => HasOutput ? media.Output : null;
@@ -162,6 +165,8 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             Changed(nameof(IsMuted)); Changed(nameof(Volume));
             Changed(nameof(PlaybackRate)); Changed(nameof(PlaybackAspect));
             Changed(nameof(MediaIdentity)); Changed(nameof(MediaTitle));
+            Changed(nameof(VideoWidth)); Changed(nameof(VideoHeight)); Changed(nameof(VideoFps)); Changed(nameof(Output)); Changed(nameof(CurrentUrl)); Changed(nameof(EngineVersion));
+            page?.NotifySessionState();
         }
         Changed(nameof(PlaybackMedia));
     }
@@ -894,6 +899,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                     await priorNative;
                     if (!IsActive()) return;
                     pending = input;
+                    page?.NotifySessionState();
                     await media.PlayAsync(input.OccurrenceId, resolution.Candidates,
                         resolution.ResumePosition, resolution.Paused, publication.Token);
                     if (!media.HasOutput || media.Identity != input.OccurrenceId)
@@ -903,6 +909,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                     if (!IsActive()) return;
                     current = input;
                     pending = null;
+                    page?.NotifySessionState();
                     input.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
                     input.Started = true;
                     outputReady = true;
@@ -921,6 +928,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                         {
                             if (media.Identity == input.OccurrenceId) await media.StopAsync(input.OccurrenceId);
                             pending = null;
+                            page?.NotifySessionState();
                         }
                     }
                     finally { completion.TrySetResult(); }
@@ -953,6 +961,11 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             if (FilmPlaybackError.IsCancelled(code)) return;
             if (code is not ("NO_MATCH" or "NO_VIDEO_SOURCES") && (!HasOutput || code is "STALE_SESSION" or "CLOSED"))
                 SetExecutionError(code);
+            if (code == "NO_MATCH" && HasOutput)
+                code = request.TryGetValue("action", out var action) && action is string value ? value switch
+                {
+                    "pan" => "NO_MATCH_PAN", "quality" => "NO_MATCH_QUALITY", "switch" => "NO_MATCH_SWITCH", _ => code
+                } : code;
             if (!IsOverlayPresentingPlaybackError(targetPage) && code != notifiedResolveError)
             {
                 notifiedResolveError = code;
@@ -1003,8 +1016,8 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         });
     }
 
-    private static bool IsOverlayPresentingPlaybackError(FilmPlaybackPage targetPage) =>
-        targetPage.ConnectionFailed || targetPage.ExecutionFailed ||
+    private bool IsOverlayPresentingPlaybackError(FilmPlaybackPage targetPage) =>
+        HasOutput ? false : targetPage.ConnectionFailed || targetPage.ExecutionFailed ||
         targetPage.CurrentSnapshotError is "NO_MATCH" or "NO_VIDEO_SOURCES" or "UPSTREAM_FORMAT";
 
     private static void RequireResolution(FilmPlayResolution resolution, Guid sessionId)

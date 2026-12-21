@@ -44,7 +44,7 @@
      <SolidColorBrush x:Key="Fm.Brush.SceneSurface" Color="{ThemeResource SystemColorWindowColor}"/>
     </ResourceDictionary>
    </ResourceDictionary.ThemeDictionaries>
-   <Style x:Key="Player.FmChoiceBase" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+   <Style x:Key="Player.FmChoiceBase" TargetType="ToggleButton" BasedOn="{StaticResource MeowFilm.ToggleButton}">
     <Setter Property="HorizontalAlignment" Value="Stretch"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>

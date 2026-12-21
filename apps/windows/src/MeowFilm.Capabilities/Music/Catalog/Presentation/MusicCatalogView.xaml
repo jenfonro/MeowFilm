@@ -21,6 +21,7 @@
    <ResourceDictionary x:Key="HighContrast"/>
   </ResourceDictionary.ThemeDictionaries>
   <Style x:Key="Catalog.ChannelTab" TargetType="ToggleButton">
+   <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
    <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="18"/>
    <Setter Property="Height" Value="36"/><Setter Property="MinHeight" Value="0"/><Setter Property="MinWidth" Value="0"/><Setter Property="Padding" Value="0"/>
    <Setter Property="Margin" Value="0,0,24,0"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
@@ -42,14 +43,14 @@
     </Grid>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
-  <Style x:Key="Catalog.ChannelTag" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+  <Style x:Key="Catalog.ChannelTag" TargetType="ToggleButton" BasedOn="{StaticResource MeowFilm.ToggleButton}">
    <Setter Property="FontWeight" Value="Normal"/><Setter Property="MinWidth" Value="68"/><Setter Property="Height" Value="31"/><Setter Property="MinHeight" Value="0"/>
    <Setter Property="Margin" Value="0,0,12,14"/><Setter Property="Padding" Value="8,2"/>
    <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/>
    <Setter Property="CornerRadius" Value="16"/><Setter Property="BorderThickness" Value="1"/>
    <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.InputSurface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
   </Style>
-  <Style x:Key="Catalog.ChannelFilter" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+  <Style x:Key="Catalog.ChannelFilter" TargetType="ToggleButton" BasedOn="{StaticResource MeowFilm.ToggleButton}">
    <Setter Property="FontWeight" Value="Normal"/><Setter Property="MinWidth" Value="62"/><Setter Property="MinHeight" Value="0"/><Setter Property="Height" Value="32"/><Setter Property="Margin" Value="0,0,8,8"/><Setter Property="Padding" Value="14,2"/><Setter Property="CornerRadius" Value="16"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.InputSurface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
   </Style>
   <DataTemplate x:Key="Section"><local:MusicCatalogSectionView/></DataTemplate>

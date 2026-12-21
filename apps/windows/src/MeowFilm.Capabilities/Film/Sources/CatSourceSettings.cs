@@ -137,7 +137,13 @@ internal sealed class CatSourceSettings(IStorageDatabase database)
     }
 }
 
-public sealed record FilmSourceKey(string InstallationId, string SiteKey);
+public sealed record FilmSourceKey(string InstallationId, string SiteKey)
+{
+    public const string BuiltinInstallationId = "builtin";
+    public const string BuiltinDoubanSiteKey = "douban";
+    public static FilmSourceKey BuiltinDouban { get; } = new(BuiltinInstallationId, BuiltinDoubanSiteKey);
+    public bool IsBuiltin => this == BuiltinDouban;
+}
 
 public sealed record FilmSourceSite(
     string Key, string Name, string Api,
@@ -171,7 +177,10 @@ public sealed record FilmSourceDetection(
 public sealed record FilmVideoSource(
     FilmSourceKey Key, string Name, string Api,
     IReadOnlyList<string> Actions, IReadOnlyDictionary<string, string> Methods,
-    FilmVideoOptions Options, int Order, FilmSourceDetection? Detection = null);
+    FilmVideoOptions Options, int Order, FilmSourceDetection? Detection = null)
+{
+    public bool IsBuiltin => Key.IsBuiltin;
+}
 
 public sealed class FilmSourceException(string code, string? message = null) : Exception(message ?? code)
 {

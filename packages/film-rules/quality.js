@@ -34,7 +34,7 @@ export function formatQualityBadge(rawQuality) {
 }
 
 export function qualityBadgeFromDimensions(width, height) {
-  const short = Math.min(width, height);
-  return short >= 4320 ? '8K' : short >= 2160 ? '4K' : short >= 1440 ? '2K'
-    : short >= 1080 ? '1080P' : short >= 720 ? '720P' : '';
+  const maxEdge = Math.max(width, height);
+  return maxEdge >= 7000 ? '8K' : maxEdge >= 3000 ? '4K' : maxEdge >= 2400 ? '2K'
+    : maxEdge >= 1800 ? '1080P' : maxEdge >= 1200 ? '720P' : '';
 }

@@ -17,6 +17,7 @@ public sealed class FilmPlayMark : Grid
     [ThreadStatic] private static SolidColorBrush? activeFillBrush;
     [ThreadStatic] private static SolidColorBrush? restingFillBrush;
     [ThreadStatic] private static SolidColorBrush? restingStrokeBrush;
+    [ThreadStatic] private static SolidColorBrush? activeStrokeBrush;
     private readonly Ellipse ring;
     private readonly DesktopIcon glyph;
     private bool hovered;
@@ -32,15 +33,17 @@ public sealed class FilmPlayMark : Grid
         Children.Add(ring); Children.Add(glyph);
         PointerEntered += (_, _) => { hovered = true; Refresh(); };
         PointerExited += (_, _) => { hovered = false; Refresh(); };
+        Unloaded += (_, _) => { hovered = false; Refresh(); };
+        SizeChanged += (_, _) => glyph.Size = ActualWidth <= 40 ? 15 : 20;
         Refresh();
     }
     private void Refresh()
     {
         bool highlighted = IsActive || hovered;
-        ring.Stroke = highlighted ? DesktopVisual.TransparentBrush : restingStrokeBrush ??= new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
-        ring.StrokeThickness = highlighted ? 0 : 1;
+        ring.Stroke = highlighted ? activeStrokeBrush ??= new SolidColorBrush(Color.FromArgb(0xA6, 255, 255, 255)) : restingStrokeBrush ??= new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255));
+        ring.StrokeThickness = 1;
         ring.Fill = highlighted
-            ? activeFillBrush ??= new SolidColorBrush(Color.FromArgb(255, 34, 197, 94))
+            ? activeFillBrush ??= new SolidColorBrush(Color.FromArgb(0x52, 255, 255, 255))
             : restingFillBrush ??= new SolidColorBrush(Color.FromArgb(128, 0, 0, 0));
         glyph.Kind = IsActive && IsPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
     }

@@ -59,11 +59,12 @@ public sealed class CardMotion : DependencyObject
     private sealed class Motion
     {
         internal bool Pointer, Focus;
+        internal object? BoundDataContext;
         internal Storyboard? Storyboard;
         internal IDisposable? Visibility;
         internal readonly CardMotion AnimationTarget;
         internal readonly List<FrameworkElement> Targets = [];
-        internal Motion(FrameworkElement target) => AnimationTarget = new(target);
+        internal Motion(FrameworkElement target) { AnimationTarget = new(target); BoundDataContext = target.DataContext; }
     }
 
     private sealed class TargetRegistration
@@ -188,7 +189,12 @@ public sealed class CardMotion : DependencyObject
         };
         void Loaded() => Refresh(element, state);
         element.Loaded += (_, _) => Loaded();
-        element.DataContextChanged += (_, _) => Reset(element, state);
+        element.DataContextChanged += (_, _) =>
+        {
+            if (ReferenceEquals(state.BoundDataContext, element.DataContext)) return;
+            state.BoundDataContext = element.DataContext;
+            Reset(element, state);
+        };
         if (element is Microsoft.UI.Xaml.Controls.Control control)
             control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.IsEnabledProperty, (_, _) => Refresh(element, state));
         element.Unloaded += (_, _) =>
@@ -230,8 +236,8 @@ public sealed class CardMotion : DependencyObject
                 TimeSpan.FromMilliseconds(to > 0 ? 220 : 160), () =>
                 {
                     if (!ReferenceEquals(motion.Storyboard, animation)) return;
-                    motion.Storyboard?.Stop(); motion.Storyboard = null;
                     motion.AnimationTarget.AnimationProgress = to;
+                    motion.Storyboard?.Stop(); motion.Storyboard = null;
                     if (Math.Abs(GetProgress(element) - to) > .001) SetProgress(element, to);
                 });
             motion.Storyboard = animation;

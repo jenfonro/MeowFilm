@@ -26,6 +26,7 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
     private Task? preparation, disposal;
     private bool stopping, closed;
     public FilmMetadataSettings? Settings { get; private set; }
+    public FilmDoubanSettings? DoubanSettings { get; private set; }
     public event EventHandler? Saved;
 
     public async Task<JsonObject> ExportTmdbTransferJsonAsync(CancellationToken token = default) { var s = await GetSettingsAsync(token); return new JsonObject { ["apiBase"] = s.ApiBase, ["imageBase"] = s.ImageBase, ["apiKey"] = s.ApiKey, ["accessToken"] = s.AccessToken, ["language"] = s.Language, ["region"] = s.Region, ["includeAdult"] = s.IncludeAdult }; }
@@ -52,6 +53,12 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
             if (el.TryGetProperty(key, out var raw) && TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value;
         }
         if (patch.Count > 0) await SaveDoubanSettingsAsync(patch, token);
+    }
+
+    internal async Task PreloadAsync(CancellationToken token = default)
+    {
+        await GetSettingsAsync(token);
+        await GetDoubanSettingsAsync(token);
     }
 
     public Task<FilmMetadataSettings> GetSettingsAsync(CancellationToken token = default)
@@ -92,7 +99,7 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
     }
 
     public Task<FilmDoubanSettings> GetDoubanSettingsAsync(CancellationToken token = default) =>
-        TrackAsync(ct => FilmMetadataSettingsStore.ReadDoubanAsync(database, ct), token, writing: false);
+        TrackAsync(async ct => { var value = await FilmMetadataSettingsStore.ReadDoubanAsync(database, ct); DoubanSettings = value; return value; }, token, writing: false);
 
     public Task<FilmDoubanSettings> SaveDoubanSettingsAsync(IReadOnlyDictionary<string, object?> patch,
         CancellationToken token = default) =>
@@ -102,6 +109,7 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
             FilmDoubanSettings? previous = null;
             var (snapshot, changed) = await FilmMetadataSettingsStore.UpdateDoubanAsync(database,
                 current => { previous = current; return ApplyDoubanPatch(current, patch); }, ct);
+            DoubanSettings = snapshot;
             if (changed)
             {
                 var fields = new List<string>();

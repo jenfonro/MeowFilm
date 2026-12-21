@@ -146,6 +146,17 @@ public sealed record FilmCardItem(string Id, string Title, string Poster, string
 
 public sealed class FilmHomeSection : CatalogHomeSection
 {
+    private readonly CatFilmCategoryDescriptor? catCategory;
+    private readonly bool canOpenTitle = true;
+    private FilmHomeSection(string key, string title, IReadOnlyList<FilmCardItem> items,
+        CatFilmCategoryDescriptor? category, bool canOpenTitle)
+        : base(key, title, defaultFailedText: "栏目加载失败", emptyText: "暂无数据")
+    {
+        this.catCategory = category;
+        this.canOpenTitle = canOpenTitle;
+        Complete(items);
+    }
+
     internal FilmHomeSection(FilmSectionDefinition definition)
         : base(
             (definition ?? throw new ArgumentNullException(nameof(definition))).Key,
@@ -156,7 +167,13 @@ public sealed class FilmHomeSection : CatalogHomeSection
         Definition = definition;
     }
 
-    internal FilmSectionDefinition Definition { get; }
+    internal FilmSectionDefinition Definition { get; } = null!;
+    internal CatFilmCategoryDescriptor? CatCategory => catCategory;
+    internal bool IsCat => catCategory is not null || Definition is null;
+    public override bool CanOpenTitle => canOpenTitle;
+    internal static FilmHomeSection ForCat(string key, string title, IReadOnlyList<FilmCardItem> items,
+        CatFilmCategoryDescriptor? category = null, bool canOpenTitle = true) =>
+        new(key, title, items, category, canOpenTitle);
     internal FilmMetadataCache? Cache { get; private set; }
 
     internal void Complete(IReadOnlyList<FilmCardItem> items)
@@ -172,30 +189,37 @@ public sealed class FilmDataSection : CatalogDataSection
     private readonly FilmSectionDefinition homeDefinition;
     private FilmSectionDefinition definition;
     private int nextStart;
+    private int nextPage = 1;
 
-    internal FilmDataSection(FilmSectionDefinition definition)
+    internal FilmDataSection(FilmSectionDefinition definition, CatFilmCategoryDescriptor? catCategory = null)
         : base(
             (definition ?? throw new ArgumentNullException(nameof(definition))).Key,
             definition.Title,
-            FilmDataFilters.RowsFor(definition.Key).Select(row => new CatalogFilterRow(row)).ToArray(),
+            (catCategory?.FilterRows ?? (definition.Kind == "cat" ? [] : FilmDataFilters.RowsFor(definition.Key)))
+                .Select(row => new CatalogFilterRow(row)).ToArray(),
             defaultFailedText: "影片数据加载失败",
             emptyText: "暂无数据")
     {
         homeDefinition = definition;
-        this.definition = FilmDataFilters.BuildRequest(homeDefinition, FilterRows);
+        CatCategory = catCategory;
+        this.definition = catCategory is null && definition.Kind != "cat"
+            ? FilmDataFilters.BuildRequest(homeDefinition, FilterRows) : definition;
     }
 
     internal FilmSectionDefinition Definition => definition;
+    internal CatFilmCategoryDescriptor? CatCategory { get; }
     internal int NextStart => nextStart;
-    internal bool CanSeedFromHome => definition == homeDefinition;
+    internal int NextPage => nextPage;
+    internal bool CanSeedFromHome => definition.Kind != "cat" && definition == homeDefinition;
     internal FilmMetadataCache? Cache { get; private set; }
 
     internal bool SelectFilter(CatalogFilterOption option)
     {
         if (!SelectFilterOption(option)) return false;
-        definition = FilmDataFilters.BuildRequest(homeDefinition, FilterRows);
+        if (CatCategory is null) definition = FilmDataFilters.BuildRequest(homeDefinition, FilterRows);
         Cache = null;
         nextStart = 0;
+        nextPage = 1;
         return true;
     }
 
@@ -205,6 +229,7 @@ public sealed class FilmDataSection : CatalogDataSection
         if (!CanSeedFromHome || Items.Count != 0 || nextStart != 0) return;
         SeedUniqueItems(items, markReady: false, more: true);
         nextStart = Items.Count;
+        if (CatCategory is not null) nextPage = 2;
     }
 
     internal void Complete(IReadOnlyList<FilmCardItem> items, int start, int requestedLimit)
@@ -215,6 +240,13 @@ public sealed class FilmDataSection : CatalogDataSection
         nextStart = checked(start + items.Count);
         Cache = (items as FilmHomePage)?.Cache;
         AppendUniqueItems(items, _ => items.Count >= requestedLimit);
+    }
+
+    internal void CompleteCategory(IReadOnlyList<FilmCardItem> items, int page, int? next)
+    {
+        nextPage = next ?? 0;
+        if (page == 1) ReplaceAllItems(items, next is not null);
+        else AppendUniqueItems(items, _ => next is not null);
     }
 
     internal void Replace(IReadOnlyList<FilmCardItem> items, int next, bool more, FilmMetadataCache? cache)

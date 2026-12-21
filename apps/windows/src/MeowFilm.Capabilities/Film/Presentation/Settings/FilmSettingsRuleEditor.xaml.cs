@@ -52,14 +52,17 @@ public sealed class FilmSettingsRuleRow(string title, int number, string pattern
     }
 }
 
-public partial class FilmSettingsRuleEditor : UserControl
+public partial class FilmSettingsRuleEditor : UserControl, INotifyPropertyChanged
 {
     public static readonly DependencyProperty TitleProperty = DependencyProperty.Register(
         nameof(Title), typeof(string), typeof(FilmSettingsRuleEditor), new PropertyMetadata(""));
+    public static readonly DependencyProperty RulesLoadedProperty = DependencyProperty.Register(nameof(RulesLoaded), typeof(bool), typeof(FilmSettingsRuleEditor), new PropertyMetadata(false, static (d, _) => ((FilmSettingsRuleEditor)d).Changed(nameof(ShowEmpty))));
     public static readonly DependencyProperty HasReplacementProperty = DependencyProperty.Register(
         nameof(HasReplacement), typeof(bool), typeof(FilmSettingsRuleEditor),
         new PropertyMetadata(false));
     public string Title { get => (string)GetValue(TitleProperty); set => SetValue(TitleProperty, value); }
+    public bool RulesLoaded { get => (bool)GetValue(RulesLoadedProperty); set => SetValue(RulesLoadedProperty, value); }
+    public bool ShowEmpty => RulesLoaded && Rows.Count == 0;
     public bool HasReplacement { get => (bool)GetValue(HasReplacementProperty); set => SetValue(HasReplacementProperty, value); }
     public string Section { get; set; } = "";
     public string InputLabel { get; set; } = "文件名";
@@ -72,6 +75,8 @@ public partial class FilmSettingsRuleEditor : UserControl
     public string NewPatternText => NewPattern.Text;
     public string NewReplaceText => NewReplace.Text;
     public string NewFlagsText => NewFlags.Text;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Changed(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     public event EventHandler<FilmSettingsRuleActionEventArgs>? ActionRequested;
     public event EventHandler? DraftChanged;
 
@@ -89,6 +94,7 @@ public partial class FilmSettingsRuleEditor : UserControl
                 foreach (FilmSettingsRuleRow row in e.OldItems) row.PropertyChanged -= Row_Changed;
             if (e.NewItems is not null)
                 foreach (FilmSettingsRuleRow row in e.NewItems) row.PropertyChanged += Row_Changed;
+            Changed(nameof(ShowEmpty));
             DraftChanged?.Invoke(this, EventArgs.Empty);
         };
     }

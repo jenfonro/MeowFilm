@@ -165,6 +165,7 @@ public class CatalogHomeSection : INotifyPropertyChanged
 
     public string Key { get; }
     public string Title { get; }
+    public virtual bool CanOpenTitle => true;
     public ObservableCollection<ICatalogCardDisplay> Items { get; } = [];
     public bool HasItems => Items.Count > 0;
     public bool ShowLoading => !HasItems && state is CatalogSectionState.Pending or CatalogSectionState.Loading;

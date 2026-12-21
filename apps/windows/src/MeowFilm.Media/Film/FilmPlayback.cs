@@ -45,12 +45,15 @@ public sealed class FilmPlayback : IAsyncDisposable
     private volatile string? identity;
     private volatile bool hasOutput, buffering, paused, canSeek, muted;
     private int volume = 100, videoWidth, videoHeight;
+    private double videoFps;
     private double position, lastConfirmedPosition, duration, bufferedUntil, rate = 1;
     private volatile string? aspect, lastError;
     private volatile FilmMediaTracks? tracks;
     private volatile IReadOnlyList<FilmMediaChapter> chapters = [];
     private volatile MpvDiagnostics? lastDiagnostics;
     private volatile FilmOutputObservation? output;
+    private volatile string engineVersion = "";
+    private volatile Uri? currentAddress;
     private Task? disposal;
     private IDisposable? leaseRegistration;
 
@@ -76,6 +79,9 @@ public sealed class FilmPlayback : IAsyncDisposable
     public string? Aspect => aspect;
     public int VideoWidth => Volatile.Read(ref videoWidth);
     public int VideoHeight => Volatile.Read(ref videoHeight);
+    public double VideoFps => Volatile.Read(ref videoFps);
+    public string EngineVersion => engineVersion;
+    public Uri? CurrentAddress => currentAddress;
     public string? LastErrorCode => lastError;
     public FilmOutputObservation? Output => output;
     public FilmMediaTracks? Tracks => tracks;
@@ -253,6 +259,7 @@ public sealed class FilmPlayback : IAsyncDisposable
 
                     Configure(session.Handle, candidate, startPosition, initialHdr, Volatile.Read(ref rate), aspect);
                     MpvNative.Check(MpvNative.mpv_initialize(session.Handle));
+                    engineVersion = NormalizeEngineVersion(ReadString(session.Handle, "mpv-version"));
                     session.Renderer = new MpvD3D11Renderer(session.Handle, activeTarget,
                         hdr => OnDisplayHdrChanged(session, hdr));
                     if (session.Renderer.DisplayHdr != session.DisplayHdr)
@@ -266,6 +273,7 @@ public sealed class FilmPlayback : IAsyncDisposable
                     Observe(session.Handle, "seekable", MpvNative.FormatFlag);
                     Observe(session.Handle, "video-params/w", MpvNative.FormatInt64);
                     Observe(session.Handle, "video-params/h", MpvNative.FormatInt64);
+                    Observe(session.Handle, "container-fps", MpvNative.FormatDouble);
                     Observe(session.Handle, "hwdec-current", MpvNative.FormatString);
                     Observe(session.Handle, "video-params/gamma", MpvNative.FormatString);
                     Observe(session.Handle, "track-list", MpvNative.FormatNone);
@@ -308,6 +316,7 @@ public sealed class FilmPlayback : IAsyncDisposable
                         session.Lifetime.Token.ThrowIfCancellationRequested();
 
                         current = session;
+                        currentAddress = session.SelectedCandidate?.Address;
                         pending = null;
                         identity = occurrenceId;
                         lastError = null;
@@ -585,6 +594,12 @@ public sealed class FilmPlayback : IAsyncDisposable
                 if (name == "video-params/w") Volatile.Write(ref videoWidth, size);
                 else Volatile.Write(ref videoHeight, size);
                 break;
+            case "container-fps":
+                if (property.Format != MpvNative.FormatDouble || property.Data == 0) return;
+                double fps = Marshal.PtrToStructure<double>(property.Data);
+                if (!double.IsFinite(fps) || fps < 0) fps = 0;
+                Volatile.Write(ref videoFps, fps);
+                break;
             case "hwdec-current" or "video-params/gamma":
                 output = CaptureOutput(session);
                 break;
@@ -629,6 +644,13 @@ public sealed class FilmPlayback : IAsyncDisposable
         if (result == MpvNative.ErrorPropertyUnavailable) return "";
         MpvNative.Check(result);
         return MpvNative.TakeString(value);
+    }
+
+    private static string NormalizeEngineVersion(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        value = value.Trim();
+        return value.StartsWith("libmpv", StringComparison.OrdinalIgnoreCase) ? value : $"libmpv {value}";
     }
 
     private static void Command(nint handle, params string[] values)
@@ -933,6 +955,8 @@ public sealed class FilmPlayback : IAsyncDisposable
         Volatile.Write(ref bufferedUntil, 0);
         Volatile.Write(ref videoWidth, 0);
         Volatile.Write(ref videoHeight, 0);
+        Volatile.Write(ref videoFps, 0);
+        currentAddress = null;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

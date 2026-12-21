@@ -3,7 +3,7 @@ import { providerFamily, qualityKey } from './rules.js';
 import { clone, text } from './identity.js';
 import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
 
-const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '2k', '1080p', '720p'];
+const SERVER_QUALITY_ORDER = ['4k_hdr', '4k_fps', '4k', '1080p', '720p'];
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
 const CIRCLED_DIGITS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩',
   '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
@@ -149,7 +149,9 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
 
   function buildPlayerState(session, work) {
     const active = session.playback.current ?? null;
-    const activeCand = active?.candidate ?? null;
+    const displayCand = active?.candidate ?? session.playback.resolvingCandidate ??
+      (session.playback.stage === 'cached' ? selection.peekCachedCandidate(session) : null);
+    const activeCand = displayCand;
     const activeQuality = qualityKey(activeCand?.quality);
     const activePan = providerFamily(activeCand?.panProvider) ?? '';
 
@@ -170,8 +172,9 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       if (pf) panSet.add(pf);
     }
 
-    const availableQualities = QUALITY_ORDER
-      .filter(key => qualitySet.has(key))
+    const smart = session.playback.playIntent.mode === 'smart' && !session.candidates.noSources;
+    const availableQualities = SERVER_QUALITY_ORDER
+      .filter(key => smart || qualitySet.has(key))
       .map(key => ({
         key,
         label: formatQualityBadge(key),
@@ -180,8 +183,10 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
           : activeQuality === key,
       }));
 
-    const availablePans = PAN_ORDER
-      .filter(provider => panSet.has(provider))
+    const preferences = runtime.preferences();
+    const orderedPans = [...new Set([...(preferences.panOrder ?? []), ...PAN_ORDER])].filter(provider => PAN_ORDER.includes(provider));
+    const availablePans = orderedPans
+      .filter(provider => smart || panSet.has(provider))
       .map(provider => ({
         provider,
         label: panDisplayLabel(provider),

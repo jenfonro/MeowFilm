@@ -499,7 +499,9 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void NextPage_Click(object sender, RoutedEventArgs args) => RunUiAction(() => Library.PageAsync(1));
     private async void End_Visible(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
-        if (loadingMore || !IsLoaded || args.EffectiveViewport.Width <= 0 || args.EffectiveViewport.Height <= 0) return;
+        Rect visible = args.EffectiveViewport;
+        visible.Intersect(new Rect(0, 0, sender.ActualWidth, sender.ActualHeight));
+        if (loadingMore || !IsLoaded || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
         if (!(detailPage ? Detail.CanLoadMore : Library.CanLoadMoreCollection)) return;
         loadingMore = true;
         try { if (detailPage) await Detail.LoadMoreAsync(); else await Library.LoadMoreCollectionAsync(); }

@@ -19,7 +19,7 @@
       <Button Grid.Column="2" Content="打开歌单" Tag="{x:Bind}" Click="Chart_Click"/>
      </Grid>
      <ItemsControl ItemsSource="{x:Bind Songs}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicDiscoverySong">
-      <Grid x:Name="DiscoverySongRow" Margin="0,4" CornerRadius="6" Padding="6,4" Loaded="SongRow_Loaded" Unloaded="SongRow_Unloaded" DoubleTapped="Song_DoubleTapped">
+      <Grid desktop:DesktopCursor.Shape="Hand" x:Name="DiscoverySongRow" Margin="0,4" CornerRadius="6" Padding="6,4" Loaded="SongRow_Loaded" Unloaded="SongRow_Unloaded" DoubleTapped="Song_DoubleTapped">
        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <local:MusicEqualizerBars x:Name="DiscoverySongBars" Visibility="Collapsed" Margin="0,0,6,0" VerticalAlignment="Center"/>
        <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock x:Name="DiscoverySongTitle" Text="{x:Bind Song.Title,Mode=OneWay}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{x:Bind Song.Artist,Mode=OneWay}" Style="{StaticResource Capability.Muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/></StackPanel>

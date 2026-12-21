@@ -7,6 +7,7 @@ public sealed class EqualWidthComboBox : ComboBox
 {
     public EqualWidthComboBox()
     {
+        DesktopCursor.SetShape(this, DesktopCursorShape.Hand);
         DropdownPlacement.SetEnabled(this, true);
     }
 }

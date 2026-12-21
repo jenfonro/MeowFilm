@@ -43,6 +43,7 @@
     <ListView.ItemContainerStyle>
      <Style TargetType="ListViewItem">
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
      </Style>
     </ListView.ItemContainerStyle>
     <ListView.ItemTemplate>

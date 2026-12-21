@@ -46,6 +46,8 @@ public sealed class FilmSourceService : IAsyncDisposable
     }
 
     internal IRuntimeClient Runtime { get; }
+    internal bool IsLoaded => initialized;
+    internal IReadOnlyDictionary<string, bool>? CachedPanInterception { get; private set; }
     public IReadOnlyList<FilmCatSource> Cats => Volatile.Read(ref snapshot).Cats;
     public IReadOnlyList<FilmVideoSource> Videos => Volatile.Read(ref snapshot).Videos;
     internal (IReadOnlyList<FilmCatSource> Cats, IReadOnlyList<FilmVideoSource> Videos) ReadSnapshot()
@@ -60,7 +62,30 @@ public sealed class FilmSourceService : IAsyncDisposable
         RunAsync(token => InStateAsync(LoadAsync, token), cancellationToken);
 
     public Task<IReadOnlyDictionary<string, bool>> ReadPanInterceptionAsync(CancellationToken cancellationToken = default) =>
-        RunAsync(token => settings.ReadPanInterceptionAsync(token), cancellationToken);
+        RunAsync(async token => CachedPanInterception = await settings.ReadPanInterceptionAsync(token).ConfigureAwait(false), cancellationToken);
+
+    internal async Task PreloadPanInterceptionAsync(CancellationToken ct) =>
+        CachedPanInterception = await settings.ReadPanInterceptionAsync(ct).ConfigureAwait(false);
+
+    private IReadOnlyList<FilmVideoSource> EnsureBuiltinDouban(IEnumerable<FilmVideoSource> videos)
+    {
+        var list = videos.ToList();
+        int index = list.FindIndex(video => video.IsBuiltin);
+        if (index < 0)
+        {
+            var current = snapshot.Videos.FirstOrDefault(video => video.IsBuiltin);
+            if (current is null)
+                current = new(FilmSourceKey.BuiltinDouban, "豆瓣首页", "builtin:douban", ["home", "category"],
+                    new ReadOnlyDictionary<string, string>(new Dictionary<string, string>()),
+                    new FilmVideoOptions(Enabled: true, HomeVisible: true, SearchEnabled: false, AggregateImages: false), 0);
+            list.Insert(Math.Clamp(current.Order, 0, list.Count), current);
+            return list.Select((video, order) => video with { Order = order }).ToArray();
+        }
+        var source = list[index];
+        list[index] = source with { Name = "豆瓣首页", Api = "builtin:douban", Actions = ["home", "category"],
+            Options = source.Options with { SearchEnabled = false, AggregateImages = false }, Detection = null };
+        return list;
+    }
 
     public Task<IReadOnlyDictionary<string, bool>> SavePanInterceptionAsync(string provider, bool enabled,
         CancellationToken cancellationToken = default) => RunAsync(async token =>
@@ -75,6 +100,7 @@ public sealed class FilmSourceService : IAsyncDisposable
                 change = RuntimeSettingsChange.CatSources(sections: ["providers"], providers: [provider]);
             foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
         }, token).ConfigureAwait(false);
+        CachedPanInterception = saved;
         if (change is not null) await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
         return saved;
     }, cancellationToken);
@@ -97,7 +123,8 @@ public sealed class FilmSourceService : IAsyncDisposable
                 bool enabled = onlySiteKeys?.Contains(video.Key.SiteKey) ?? video.Options.Enabled;
                 if (enableSiteKeys?.Contains(video.Key.SiteKey) == true) enabled = true;
                 if (disableSiteKeys?.Contains(video.Key.SiteKey) == true) enabled = false;
-                return FreezeVideo(video with { Options = video.Options with { Enabled = enabled, SearchEnabled = enabled } });
+                return FreezeVideo(video with { Options = video.Options with
+                    { Enabled = enabled, SearchEnabled = video.IsBuiltin ? false : enabled } });
             }).ToArray();
             result = videos.Where(video => installationId is null || video.Key.InstallationId == installationId).ToArray();
             return new(videos, document.Deleted, "upsert", Videos.Where((video, index) => video.Options != videos[index].Options).Select(video => video.Key).ToArray());
@@ -243,6 +270,7 @@ public sealed class FilmSourceService : IAsyncDisposable
     public Task DeleteVideoAsync(FilmSourceKey key, CancellationToken cancellationToken = default) =>
         MutateSourcesAsync(() =>
         {
+            if (key.IsBuiltin) throw new FilmSourceException("INVALID_ARGUMENT");
             FindVideo(key); InvalidateProbe(key);
             return new(Sorted(Videos.Where(video => video.Key != key)), document.Deleted.Append(key).Distinct(), "remove", [key]);
         }, cancellationToken);
@@ -252,6 +280,7 @@ public sealed class FilmSourceService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         FindVideo(key);
+        if (key.IsBuiltin) options = options with { SearchEnabled = false, AggregateImages = false };
         var videos = Videos.Select(video => video.Key == key ? video with { Options = options, Order = order ?? video.Order } :
             options.AggregateImages && video.Options.AggregateImages
                 ? video with { Options = video.Options with { AggregateImages = false } } : video)
@@ -273,6 +302,26 @@ public sealed class FilmSourceService : IAsyncDisposable
         }, cancellationToken);
     }
 
+    public Task ReorderHomeVideosAsync(IReadOnlyList<FilmSourceKey> homeOrder, CancellationToken ct = default)
+    {
+        var keys = homeOrder.ToArray();
+        return MutateSourcesAsync(() =>
+        {
+            var active = Videos.Where(video => video.Options.Enabled && video.Options.HomeVisible).OrderBy(video => video.Order).ToArray();
+            if (keys.Length != active.Length || keys.Distinct().Count() != keys.Length ||
+                !keys.ToHashSet().SetEquals(active.Select(video => video.Key)))
+                throw new FilmSourceException("STORAGE_CONFLICT");
+            var reordered = keys.Select(key => Videos.Single(video => video.Key == key)).ToArray();
+            var slots = Videos.Select((video, index) => (video, index))
+                .Where(item => item.video.Options.Enabled && item.video.Options.HomeVisible).Select(item => item.index).ToArray();
+            var next = Videos.ToArray();
+            for (int i = 0; i < slots.Length; i++) next[slots[i]] = reordered[i];
+            var normalized = next.Select((video, index) => video with { Order = index }).ToArray();
+            if (Videos.SequenceEqual(normalized)) return null;
+            return new(normalized, document.Deleted, "reorder", ChangedVideoKeys(Videos, normalized));
+        }, ct);
+    }
+
     public Task<FilmSourceDetection> DetectAsync(FilmSourceKey key, CancellationToken cancellationToken = default) =>
         RunAsync(async token =>
         {
@@ -282,6 +331,7 @@ public sealed class FilmSourceService : IAsyncDisposable
             await InStateAsync(async ct =>
             {
                 await LoadAsync(ct).ConfigureAwait(false);
+                if (key.IsBuiltin) throw new FilmSourceException("INVALID_ARGUMENT");
                 video = FindVideo(key);
                 cat = FindCat(key.InstallationId);
                 if (!cat.Enabled) throw new FilmSourceException("DISABLED");
@@ -613,7 +663,8 @@ public sealed class FilmSourceService : IAsyncDisposable
                 : document.Deleted.Where(k => validIds.Contains(k.InstallationId)).ToHashSet();
 
             IEnumerable<FilmCatSource> nextCats = Cats;
-            IEnumerable<FilmVideoSource> nextVideos = Videos.Where(v => validIds.Contains(v.Key.InstallationId) && !deletedSet.Contains(v.Key));
+            IEnumerable<FilmVideoSource> nextVideos = Videos.Where(v => v.IsBuiltin ||
+                validIds.Contains(v.Key.InstallationId) && !deletedSet.Contains(v.Key));
             if (importedVideos is not null)
             {
                 var seenKeys = new HashSet<FilmSourceKey>();
@@ -806,7 +857,7 @@ public sealed class FilmSourceService : IAsyncDisposable
             if (cats.FirstOrDefault(cat => cat.InstallationId == previous.InstallationId) is not { } next ||
                 next.InputRevision != previous.InputRevision || next.Enabled != previous.Enabled)
                 InvalidateCat(previous.InstallationId);
-        Volatile.Write(ref snapshot, new Snapshot(Freeze(cats), Freeze(Videos.Where(video => ids.Contains(video.Key.InstallationId)))));
+        Volatile.Write(ref snapshot, new Snapshot(Freeze(cats), Freeze(EnsureBuiltinDouban(Videos.Where(video => video.IsBuiltin || ids.Contains(video.Key.InstallationId))))));
     }
 
     private async Task NotifyAndConvergeCatConfigurationAsync(RuntimeSettingsChange change, CancellationToken token)
@@ -904,7 +955,7 @@ public sealed class FilmSourceService : IAsyncDisposable
             incoming = ConfiguredCats(configured, incoming);
             var ids = incoming.Select(cat => cat.InstallationId).ToHashSet(StringComparer.Ordinal);
             var deleted = document.Deleted.Where(key => ids.Contains(key.InstallationId)).ToHashSet();
-            var videos = Videos.Where(video => ids.Contains(video.Key.InstallationId)).ToList();
+            var videos = Videos.Where(video => video.IsBuiltin || ids.Contains(video.Key.InstallationId)).ToList();
             var cats = new List<FilmCatSource>();
             foreach (var previous in Cats)
                 if (!ids.Contains(previous.InstallationId)) InvalidateCat(previous.InstallationId);
@@ -973,7 +1024,7 @@ public sealed class FilmSourceService : IAsyncDisposable
         try
         {
             var (loaded, rev) = await FilmSourceStore.ReadAsync(database, token).ConfigureAwait(false);
-            var deletedSet = loaded.Deleted.ToHashSet();
+            var deletedSet = loaded.Deleted.Where(key => !key.IsBuiltin).ToHashSet();
             var configured = await settings.ReadAsync(token).ConfigureAwait(false);
             var cats = ConfiguredCats(configured, []).Select(cat => cat with
             {
@@ -981,11 +1032,10 @@ public sealed class FilmSourceService : IAsyncDisposable
                     .Select(video => new FilmSourceSite(video.Key.SiteKey, video.Name, video.Api, video.Actions, video.Methods)))
             }).ToArray();
             var ids = cats.Select(cat => cat.InstallationId).ToHashSet(StringComparer.Ordinal);
-            var videos = loaded.Videos
-                .Where(video => ids.Contains(video.Key.InstallationId) && !deletedSet.Contains(video.Key))
+            var videos = EnsureBuiltinDouban(loaded.Videos
+                .Where(video => (video.IsBuiltin || ids.Contains(video.Key.InstallationId)) && !deletedSet.Contains(video.Key))
                 .OrderBy(video => video.Order)
-                .Select(FreezeVideo)
-                .ToArray();
+                .Select(FreezeVideo));
             token.ThrowIfCancellationRequested();
             foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
             document = loaded;
@@ -1018,8 +1068,11 @@ public sealed class FilmSourceService : IAsyncDisposable
         IReadOnlyList<FilmSourceKey>? videoKeys = null)
     {
         var next = new Snapshot(Freeze(cats), Freeze(videos));
-        var candidate = new StoredFilmSourceState(next.Videos,
-            deleted.OrderBy(key => key.InstallationId, StringComparer.Ordinal).ThenBy(key => key.SiteKey, StringComparer.Ordinal).ToArray());
+        var preservedVideos = EnsureBuiltinDouban(next.Videos);
+        var preservedDeleted = deleted.Where(key => !key.IsBuiltin).OrderBy(key => key.InstallationId, StringComparer.Ordinal)
+            .ThenBy(key => key.SiteKey, StringComparer.Ordinal).ToArray();
+        next = new Snapshot(next.Cats, Freeze(preservedVideos));
+        var candidate = new StoredFilmSourceState(next.Videos, preservedDeleted);
         var beforeVideos = document.Videos;
         var after = storageRevision;
         token.ThrowIfCancellationRequested();

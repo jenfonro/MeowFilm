@@ -65,7 +65,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     public ObservableCollection<NovelSearchCardItem> NovelCardItems { get; } = [];
     private int filmColumns = 1;
     private bool novelBooksDirty = true, novelStatesDirty = true;
-    private bool filmLoadingMore, novelLoadingMore;
+    private bool filmLoadingMore, novelLoadingMore, suppressFilmSentinel;
     private readonly HashSet<GridViewItem> animatedFilmContainers = [];
     private Dictionary<string, int> lastFilmIndexById = new(StringComparer.Ordinal);
     private ObservableCollection<FilmSearchCardItem>? observedFilmCards;
@@ -128,6 +128,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     internal void RestoreFilmScroll(double offset)
     {
         if (FilmScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
+        SuppressFilmSentinelUntilLayout();
         scroll.ChangeView(null, offset, null, true);
     }
 
@@ -165,7 +166,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         }
     }
 
-    public DesktopHeaderContribution Header => new("") { SearchTargetId = page.SelectedTarget, SearchContextId = page.SelectedTab };
+    public DesktopHeaderContribution Header => new("") { SearchTargetId = page.SelectedTab == "overview" ? null : page.SelectedTarget, SearchContextId = page.SelectedTab };
     public event EventHandler? HeaderChanged;
 
     private void AttachFilmCards()
@@ -186,6 +187,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             filmReorderPending = false;
             ResetAllAnimatedFilmContainers();
         }
+        SnapshotFilmIndices();
     }
 
     private void SnapshotFilmIndices()
@@ -360,10 +362,28 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         catch (Exception) { page.ReportNavigationError(); }
     }
 
-    private void RawList_Click(object sender, RoutedEventArgs e) => page.RawListMode = RawListToggle.IsChecked == true;
+    private void RawList_Click(object sender, RoutedEventArgs e)
+    {
+        SuppressFilmSentinelUntilLayout();
+        page.RawListMode = RawListToggle.IsChecked == true;
+    }
+    private void SuppressFilmSentinelUntilLayout()
+    {
+        suppressFilmSentinel = true;
+        FilmItems.LayoutUpdated -= ReleaseFilmSentinelSuppression;
+        FilmItems.LayoutUpdated += ReleaseFilmSentinelSuppression;
+    }
+    private void ReleaseFilmSentinelSuppression(object? sender, object e)
+    {
+        FilmItems.LayoutUpdated -= ReleaseFilmSentinelSuppression;
+        suppressFilmSentinel = false;
+    }
     private async void FilmSentinel_EffectiveViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
-        if (filmLoadingMore || !IsLoaded || args.EffectiveViewport.Width <= 0 || args.EffectiveViewport.Height <= 0) return;
+        var visible = args.EffectiveViewport;
+        visible.Intersect(new Windows.Foundation.Rect(0, 0, sender.ActualWidth, sender.ActualHeight));
+        if (filmLoadingMore || suppressFilmSentinel || !IsLoaded || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
+        if (FilmScroll is not { ScrollableHeight: > 0 } scroll || scroll.VerticalOffset < scroll.ScrollableHeight - 240) return;
         if (page.Cards.Count == 0 || !page.CanLoadMore) return;
         filmLoadingMore = true;
         try { await page.LoadMoreAsync(); }
@@ -371,7 +391,9 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     }
     private async void NovelSentinel_EffectiveViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
-        if (novelLoadingMore || !IsLoaded || args.EffectiveViewport.Width <= 0 || args.EffectiveViewport.Height <= 0) return;
+        var visible = args.EffectiveViewport;
+        visible.Intersect(new Windows.Foundation.Rect(0, 0, sender.ActualWidth, sender.ActualHeight));
+        if (novelLoadingMore || !IsLoaded || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
         if (NovelCardItems.Count == 0 || page.Novel?.Search.CanLoadMore != true) return;
         novelLoadingMore = true;
         try { await page.LoadMoreNovelAsync(); }

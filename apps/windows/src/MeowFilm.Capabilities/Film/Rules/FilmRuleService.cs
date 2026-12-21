@@ -46,6 +46,9 @@ public sealed class FilmRuleService : IAsyncDisposable
             return true;
         }, cancellationToken);
 
+    public bool HasSnapshot => Volatile.Read(ref saved) is not null;
+    public FilmRuleSet? TryGetSavedSnapshot() => Volatile.Read(ref saved) is { } value ? Copy(value) : null;
+
     public FilmRuleSet GetSavedSnapshot()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);

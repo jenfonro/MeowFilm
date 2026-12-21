@@ -544,6 +544,7 @@ internal sealed class ShellModuleCoordinator
     {
         var session = Pages.Single(item => item.Page is IDesktopSearchPage);
         session.SearchDraft = query;
+        _shell.SearchTargetPicker.SelectedValue = target;
         if (!string.IsNullOrWhiteSpace(query))
         {
             _shell.SearchCoordinator.RecordHistory(query.Trim());
@@ -582,6 +583,15 @@ internal sealed class ShellModuleCoordinator
         {
             if (recordNavigation) History.Commit(navigation ?? new(owner, destination), value!);
         }, () => ActivatePageAsync(session, operation, navigation, recordNavigation));
+        if (DesktopVisual.ContainsFocus(_shell.SearchBox))
+        {
+            DesktopVisual.FocusFirst(session.Host);
+            if (DesktopVisual.ContainsFocus(_shell.SearchBox))
+                _shell.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (DesktopVisual.ContainsFocus(_shell.SearchBox)) DesktopVisual.FocusFirst(session.Host);
+                });
+        }
     }
     internal void CancelPageActivation() { CancelPageNavigation(); CancelActive(); retry = null; }
     internal void LeavePublicPage()

@@ -60,6 +60,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
         entries = loadedRecords.Select(FromRecord).ToArray();
         appearance = loadedAppearance; readingAppearance = null; rules = loadedRules; rulesRevision++;
         initialized = true;
+        Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true, rules: true));
     }
 
     internal async Task<NovelEntry> ReadEntryAsync(NovelEntry entry, CancellationToken token)

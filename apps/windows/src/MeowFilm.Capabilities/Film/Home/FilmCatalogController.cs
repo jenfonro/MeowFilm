@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
+using System.Collections.ObjectModel;
+using Microsoft.UI.Dispatching;
 
 namespace MeowFilm.Capabilities;
 
@@ -24,6 +26,9 @@ public sealed class FilmCatalogController : ICatalogBrowseController
 {
     private const int DataPageSize = 24;
     private readonly FilmPlaybackSession.Transport client;
+    private readonly FilmSourceService sources;
+    private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
+    private readonly CatFilmHomeSource catHome;
     private readonly Func<FilmCardItem, Task> openPlayback;
     private readonly Func<Task> openData;
     private readonly Dictionary<FilmHomeSection, TaskCompletionSource> requests = [];
@@ -33,18 +38,128 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     private FilmSectionDefinition? dataRequestDefinition;
     private bool stopping;
     private bool disposed;
-    public IReadOnlyList<FilmHomeSection> Sections { get; } = FilmSectionDefinition.Home.Select(d => new FilmHomeSection(d)).ToArray();
-    public IReadOnlyList<FilmDataSection> DataSections { get; } = FilmSectionDefinition.Home.Select(d => new FilmDataSection(d)).ToArray();
+    private readonly Dictionary<FilmSourceKey, CatFilmHomeSnapshot> catSnapshots = [];
+    private readonly FilmHomeSection[] doubanSections;
+    private readonly FilmDataSection[] doubanDataSections;
+    private readonly Dictionary<FilmSourceKey, (long Generation, string Api, string State)> catStamps = [];
+    private string homeStatusText = "";
+    private bool showHomeStatus;
+    private bool homeLoading;
+    public ObservableCollection<FilmHomeSection> Sections { get; } = new(FilmSectionDefinition.Home.Select(d => new FilmHomeSection(d)));
+    public ObservableCollection<FilmDataSection> DataSections { get; } = new(FilmSectionDefinition.Home.Select(d => new FilmDataSection(d)));
     public FilmDataSection ActiveData { get; private set; }
     public bool IsHome { get; private set; } = true;
     public bool IsData { get; private set; }
     public CatalogCardMetrics CardMetrics => CatalogCardMetrics.Film;
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler<string>? OperationFailed;
-    internal FilmCatalogController(IRuntimeClient runtime, Func<FilmCardItem, Task> openPlayback, Func<Task> openData)
+    internal FilmCatalogController(FilmSourceService sources, IRuntimeClient runtime, Func<FilmCardItem, Task> openPlayback, Func<Task> openData)
     {
-        client = new(runtime); this.openPlayback = openPlayback; this.openData = openData;
+        this.sources = sources; client = new(runtime); catHome = new(runtime); this.openPlayback = openPlayback; this.openData = openData;
         ActiveData = DataSections[0];
+        doubanSections = Sections.ToArray();
+        doubanDataSections = DataSections.ToArray();
+        sources.Changed += SourcesChanged;
+        if (sources.IsLoaded) RefreshSources();
+    }
+    public FilmSourceKey? SelectedSourceKey { get; private set; }
+    public bool HasSections => Sections.Count > 0;
+    public bool ShowHomeLoading => homeLoading;
+    public bool ShowHomeStatus => showHomeStatus;
+    public string HomeStatusText => homeStatusText;
+    public bool CanRetryHome => showHomeStatus && SelectedSourceKey is not null;
+    public bool CanImportHome => false;
+    private void SourcesChanged(object? sender, EventArgs e)
+    {
+        if (dispatcher?.HasThreadAccess == true) RefreshSources();
+        else dispatcher?.TryEnqueue(RefreshSources);
+    }
+    internal void RefreshSources()
+    {
+        var available = sources.Videos.Where(video => video.Options.Enabled && video.Options.HomeVisible).OrderBy(video => video.Order).ToArray();
+        foreach (var stale in catStamps.Keys.Where(key => !sources.Cats.Any(cat => cat.InstallationId == key.InstallationId)).ToArray())
+        { catStamps.Remove(stale); catSnapshots.Remove(stale); }
+        foreach (var video in available.Where(video => !video.IsBuiltin))
+        {
+            var cat = sources.Cats.FirstOrDefault(item => item.InstallationId == video.Key.InstallationId);
+            if (cat is null) continue;
+            var stamp = (cat.Generation, video.Api, cat.State);
+            if (catStamps.TryGetValue(video.Key, out var previous) && previous != stamp) catSnapshots.Remove(video.Key);
+            catStamps[video.Key] = stamp;
+        }
+        var selected = available.FirstOrDefault(video => video.Key == SelectedSourceKey);
+        if (selected is null) selected = available.FirstOrDefault();
+        if (selected is null)
+        {
+            SelectedSourceKey = null;
+            Sections.Clear(); DataSections.Clear();
+            showHomeStatus = true; homeStatusText = "暂无已启用的首页视频源";
+            homeLoading = false;
+            Changed(nameof(SelectedSourceKey)); Changed("BrowseSections"); Changed(nameof(HasSections));
+            Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(ShowHomeLoading)); Changed(nameof(CanRetryHome));
+            return;
+        }
+        if (SelectedSourceKey != selected.Key || !selected.IsBuiltin && !catSnapshots.ContainsKey(selected.Key))
+            _ = SelectSourceAsync(selected.Key);
+        Changed(nameof(HasSections));
+    }
+    internal async Task SelectSourceAsync(FilmSourceKey key)
+    {
+        var video = sources.Videos.FirstOrDefault(item => item.Key == key && item.Options.Enabled && item.Options.HomeVisible);
+        if (video is null) return;
+        SelectedSourceKey = key; Changed(nameof(SelectedSourceKey));
+        RetireRequests();
+        if (video.IsBuiltin)
+        {
+            Sections.Clear(); DataSections.Clear();
+            foreach (var section in doubanSections) Sections.Add(section);
+            foreach (var section in doubanDataSections) DataSections.Add(section);
+            ActiveData = DataSections[0];
+            showHomeStatus = false; homeLoading = false; homeStatusText = "";
+            Changed(nameof(ShowHomeStatus)); Changed(nameof(ShowHomeLoading)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
+            Changed(nameof(HasSections)); Changed("BrowseSections"); Changed(nameof(BrowseActiveData));
+            if (IsHome) foreach (var section in Sections) _ = StartSectionLoad(section);
+            return;
+        }
+        Sections.Clear(); DataSections.Clear();
+        ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+        Changed("BrowseSections"); Changed(nameof(HasSections)); Changed(nameof(BrowseActiveData));
+        var cat = sources.Cats.FirstOrDefault(item => item.InstallationId == key.InstallationId);
+        if (cat is null || !cat.CanDetect)
+        {
+            if (SelectedSourceKey != key) return;
+            showHomeStatus = true; homeLoading = false; homeStatusText = "视频源暂不可用";
+            Changed(nameof(ShowHomeLoading)); Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome)); return;
+        }
+        if (!catSnapshots.TryGetValue(key, out var snap))
+        {
+            homeLoading = true; showHomeStatus = false; homeStatusText = "";
+            Changed(nameof(ShowHomeStatus)); Changed(nameof(ShowHomeLoading)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
+            try
+            {
+                var loaded = await catHome.LoadHomeAsync(cat, video, () => !stopping && !disposed, CancellationToken.None);
+                if (SelectedSourceKey != key || sources.Cats.FirstOrDefault(item => item.InstallationId == key.InstallationId) is not { } current ||
+                    current.Generation != cat.Generation || current.State != cat.State)
+                    return;
+                snap = loaded; catSnapshots[key] = snap;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                if (SelectedSourceKey != key) return;
+                homeLoading = false; showHomeStatus = true; homeStatusText = "首页加载失败";
+                Changed(nameof(ShowHomeLoading)); Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
+                return;
+            }
+        }
+        Sections.Clear(); DataSections.Clear();
+        foreach (var section in snap.Sections) Sections.Add(section);
+        foreach (var category in snap.Categories)
+            DataSections.Add(new FilmDataSection(new FilmSectionDefinition(category.Id, category.Title, "cat", "", ""), category));
+        ActiveData = DataSections.Count > 0 ? DataSections[0] :
+            new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+        showHomeStatus = Sections.Count == 0; homeLoading = false; if (!showHomeStatus) homeStatusText = "";
+        Changed("BrowseSections"); Changed(nameof(HasSections)); Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(BrowseActiveData));
+        Changed(nameof(ShowHomeLoading)); Changed(nameof(CanRetryHome));
     }
     public string OperationErrorText(Exception error) => error is ArgumentException ? "无法打开影片页面" : "影片内容加载失败";
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
@@ -73,24 +188,22 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     }
     internal Task OpenDataAsync(FilmHomeSection? section = null)
     {
-        section ??= Sections[0];
-        SelectData(DataSections.Single(data => data.Key == section.Key));
+        section ??= Sections.FirstOrDefault();
+        if (section is null) return Task.CompletedTask;
+        var data = DataSections.FirstOrDefault(candidate => candidate.Key == section.Key);
+        if (data is null) return Task.CompletedTask;
+        SelectData(data);
         return openData();
     }
     internal void Suspend() { IsHome = IsData = false; RetireRequests(); }
     internal async Task DrainAsync()
     {
         stopping = true; Suspend();
+        sources.Changed -= SourcesChanged;
         while (operations.Count > 0) await Task.WhenAll(operations.ToArray());
         disposed = true;
     }
     System.Collections.IEnumerable ICatalogBrowseController.BrowseSections => Sections;
-    bool ICatalogBrowseController.HasSections => true;
-    bool ICatalogBrowseController.ShowHomeLoading => false;
-    bool ICatalogBrowseController.ShowHomeStatus => false;
-    string ICatalogBrowseController.HomeStatusText => "";
-    bool ICatalogBrowseController.CanRetryHome => false;
-    bool ICatalogBrowseController.CanImportHome => false;
     public CatalogDataSection BrowseActiveData => ActiveData;
     string ICatalogBrowseController.DataRefreshAutomationName => "刷新影片数据";
     string ICatalogBrowseController.DataListAutomationName => "影片列表";
@@ -153,7 +266,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         section is FilmHomeSection s ? RefreshSectionAsync(s) : Task.CompletedTask;
     Task ICatalogBrowseController.RetrySectionAsync(CatalogHomeSection section) =>
         section is FilmHomeSection s ? RetrySectionAsync(s) : Task.CompletedTask;
-    Task ICatalogBrowseController.RetryHomeAsync() => Task.CompletedTask;
+    Task ICatalogBrowseController.RetryHomeAsync() => SelectedSourceKey is { } key ? SelectSourceAsync(key) : Task.CompletedTask;
     Task ICatalogBrowseController.ImportHomeAsync(Microsoft.UI.Xaml.FrameworkElement owner) => Task.CompletedTask;
     Task ICatalogBrowseController.ActivateCardAsync(ICatalogCardDisplay card) =>
         card is IFilmCardDisplay film ? openPlayback(film.ToCard()) : Task.CompletedTask;
@@ -165,6 +278,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
 
     private Task StartSectionLoad(FilmHomeSection section, bool refresh = false)
     {
+        if (section.IsCat) return Task.CompletedTask;
         var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         requests.Add(section, request);
         section.Begin();
@@ -181,16 +295,29 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         int start = replace ? 0 : section.NextStart;
         var definition = section.Definition;
         var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int? categoryNext = null;
         dataRequest = request;
         dataRequestSection = section;
         dataRequestDefinition = definition;
         section.Begin(replace);
         return RunLoadAsync(request,
-            () => LoadAsync(definition with { Refresh = refresh }, start, limit, CancellationToken.None),
+            async () =>
+            {
+                if (section.CatCategory is not { } category)
+                {
+                    if (definition.Kind == "cat") return Array.Empty<FilmCardItem>();
+                    return await LoadAsync(definition with { Refresh = refresh }, start, limit, CancellationToken.None);
+                }
+                var filters = section.FilterRows.ToDictionary(row => row.Key, row => row.SelectedValue, StringComparer.Ordinal);
+                var page = await catHome.LoadCategoryAsync(category, filters, replace ? 1 : section.NextPage, CancellationToken.None);
+                categoryNext = page.NextPage;
+                return page.Items;
+            },
             () => ReferenceEquals(dataRequest, request) && ReferenceEquals(ActiveData, section) && section.Definition == dataRequestDefinition,
             items =>
             {
-                if (replace) section.Replace(items, items.Count, items.Count >= limit, (items as FilmHomePage)?.Cache);
+                if (section.CatCategory is not null) section.CompleteCategory(items, replace ? 1 : section.NextPage, categoryNext);
+                else if (replace) section.Replace(items, items.Count, items.Count >= limit, (items as FilmHomePage)?.Cache);
                 else section.Complete(items, start, limit);
                 NotifyCacheError(section.Cache);
             }, section.Cancel, () => section.Fail(), "影片数据加载失败",
