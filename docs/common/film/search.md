@@ -78,7 +78,7 @@ TMDB 卡去重键为 `${tmdbType}::${groupKey}`，即同类型同规范作品键
 
 ## 搜索到播放／详情的交接
 
-客户端 `film.search.open({query})` 后订阅 `/v1/film/events/{sessionId}` 完整 snapshot；`cards/rawCards` 中每卡有稳定 `id`、准确 `selectionId` 与 `entry`。切视图只选数组；`more/stop/resume/release` 管理会话，断开观察本身不停止搜索。单一 `sequence` 单调递增，重连取得最新完整快照。
+客户端 `film.search.open({query})` 后订阅 `/v1/film/events/{sessionId}` 完整 snapshot；`cards/rawCards` 中每卡有稳定 `id`、准确 `selectionId` 与 `entry`。切视图只选数组；`more/stop/resume/release` 管理会话，断开观察本身不停止搜索。单一 `sequence` 单调递增，重连取得最新完整快照。快照含 `sitesCompleted`（本轮已结算站源数）、`sitesTotal`（参与站源数）与 `metadataError`（TMDB 搜索失败错误码或 null）。
 
 点击提交 `film.session.open({entrySurface:'search',entry,searchReference:{sessionId,selectionId}})`；有效引用承接搜索规则快照、已取详情、同词游标和真实组成员。引用已释放时按 `entry` 打开。运行器固定 `entry.keyword`，两种元数据作为会话槽位挂载。
 

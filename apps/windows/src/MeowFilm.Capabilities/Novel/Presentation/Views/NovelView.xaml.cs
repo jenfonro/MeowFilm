@@ -39,7 +39,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         auto = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         auto.Tick += AutoTick;
         surface.PositionChanged += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; module.RunUi(_ => SavePositionAsync()); };
-        surface.LayoutCompleted += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; module.RunUi(_ => SavePositionAsync()); };
+        surface.LayoutCompleted += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; if (!surface.LastLayoutWasResize) module.RunUi(_ => SavePositionAsync()); };
         surface.ControlsRequested += (_, _) => { PauseReading(); ReaderControls.Visibility = ReaderControls.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; };
         surface.UserInteracted += (_, _) => PauseReading();
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic);

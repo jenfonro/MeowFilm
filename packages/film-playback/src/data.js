@@ -362,7 +362,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     source = checkSource(source);
     requireValue(text(query) && Number.isSafeInteger(page) && page > 0);
     const entry = cache.read(cacheKey(sourceRequest('search', source, { query, page })));
-    return entry === undefined ? null : clone(searchPage(entry, page));
+    return entry === undefined ? null : clone(searchPage(entry.value, page));
   }
 
   /** Synchronous latest pan-interception revision for zero-await recognition cache checks. */

@@ -25,3 +25,5 @@ AppHost 创建唯一共享 `SQLiteArtworkDiskStore`（管理 `meowfilm-cache.sql
 视口由 `DesktopViewport` 消费 WinUI 原生 `EffectiveViewportChanged`（结合显式 `SetHostVisible` 或可见性桥接），首次进入可视区域完成准入后即退订视口事件，不遍历祖先 `ScrollViewer`。页面暂时隐藏时保留已加载租约与图像；同卡 `DisplayIdentity` 不变而切换 `Address` 且未同步命中缓存时保留旧图直至新图完成。加载失败保留简短错误状态，临时失败可显式重试。
 
 在线歌词归 `MusicLyricsCache`（30 天 TTL、单条 1 MiB 上限），音频归音乐音频缓存，两者均不拥有图片索引或全局图片容量。音乐清空播放缓存保留全局图片字节、索引和解码内存；全局图片清理仅由通用设置的清空图片缓存动作管理。
+
+列表项稳定身份可在容器回收期间保留图片租约，重新绑定时同步复用已缓存资源；控件及直接父级最大有效尺寸乘以 rasterization scale 不超过 128px 时自动使用 `Compact`（128px），否则使用 `Regular`（512px）。完整 Mipmap 在后台预生成；`SmoothTransition` 默认为关闭，启用后以 240ms Composition crossfade 呈现图片变化。SQLite LRU 访问时间每五分钟最多触碰一次，并将待触碰资源约 1.5 秒合并为单次写事务。

@@ -60,7 +60,7 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         e.Handled = true;
         contextMenu?.Hide();
         var flyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-        var excludeItem = new MenuFlyoutItem { Text = "不是这首歌（排除此录音）" };
+        var excludeItem = new MenuFlyoutItem { Text = "不是这首歌（排除当前音源）" };
         excludeItem.Click += async (_, _) => await RunAsync(() => Playback.ExcludeSourceChoiceRecordingAsync(choice));
         flyout.Items.Add(excludeItem);
         MusicContentMenus.ApplyStyles(anchor, flyout);

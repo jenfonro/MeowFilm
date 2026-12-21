@@ -46,6 +46,8 @@ internal sealed class MpvD3D11Renderer : IDisposable
     private FilmSurfaceDescription pendingTarget;
     private bool hasPendingTarget;
     private bool displayHdr;
+    private nint lastHdrWindow;
+    private (int Left, int Top) lastHdrOrigin;
     private int renderRequested;
     private int width, height;
     private int lastResizeWidth, lastResizeHeight;
@@ -72,6 +74,8 @@ internal sealed class MpvD3D11Renderer : IDisposable
             pendingTarget = initial;
             hasPendingTarget = true;
             displayHdr = QueryDisplayHdr(factory, initial.Window);
+            lastHdrWindow = initial.Window;
+            lastHdrOrigin = WindowOrigin(initial.Window);
             CreateSwapChain(initial, displayHdr);
             var init = new MpvNative.D3D11InitParams { Device = device };
             var api = Marshal.StringToCoTaskMemUTF8("d3d11");
@@ -320,7 +324,9 @@ internal sealed class MpvD3D11Renderer : IDisposable
             hasPendingTarget = false;
         }
         if (!next.Visible || next.Width <= 0 || next.Height <= 0) return;
-        bool nextHdr = QueryDisplayHdr(factory, next.Window);
+        bool hdrTargetChanged = next.Window != lastHdrWindow || WindowOrigin(next.Window) != lastHdrOrigin;
+        bool nextHdr = hdrTargetChanged ? QueryDisplayHdr(factory, next.Window) : displayHdr;
+        if (hdrTargetChanged) { lastHdrWindow = next.Window; lastHdrOrigin = WindowOrigin(next.Window); }
         if (nextHdr != displayHdr)
         {
             RebuildSwapChain(next, nextHdr);
@@ -568,6 +574,9 @@ internal sealed class MpvD3D11Renderer : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int EnumAdapters1Delegate(nint factory, uint index, out nint adapter);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int EnumOutputsDelegate(nint adapter, uint index, out nint output);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int GetOutputDesc1Delegate(nint output, out DxgiOutputDesc1 desc);
+    private static (int Left, int Top) WindowOrigin(nint hwnd) { GetWindowRect(hwnd, out var rect); return (rect.Left, rect.Top); }
+    [StructLayout(LayoutKind.Sequential)] private struct WindowRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(nint hwnd, out WindowRect rect);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint dwFlags);
     [DllImport("d3d11.dll")] private static extern int D3D11CreateDevice(nint adapter, uint driverType, nint software, uint flags,
         [In] uint[] featureLevels, uint featureLevelsCount, uint sdkVersion, out nint device, out uint featureLevel, out nint immediateContext);

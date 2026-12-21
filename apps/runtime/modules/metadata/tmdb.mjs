@@ -22,7 +22,7 @@ const record = value => object(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 
 class Failure extends Error {
-  constructor(code) { super(code); this.code = code; }
+  constructor(code, options) { super(code, options); this.code = code; }
 }
 
 function requireValue(condition, code = 'INVALID_REQUEST') {
@@ -157,7 +157,7 @@ export async function requestTMDB(input, { settings, request, signal }) {
   const { apiKey, accessToken } = settings;
   requireValue(typeof apiKey === 'string' && !control.test(apiKey) &&
     typeof accessToken === 'string' && !control.test(accessToken));
-  const headers = { Accept: 'application/json' };
+  const headers = { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' };
   const credential = (accessToken || apiKey).trim();
   const token = credential.replace(/^Bearer\s+/i, '').trim();
   if (token && (accessToken || /^Bearer\s+/i.test(credential) || token.includes('.'))) headers.Authorization = `Bearer ${token}`;
@@ -170,7 +170,8 @@ export async function requestTMDB(input, { settings, request, signal }) {
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError' ||
         ['CANCELLED', 'ABORT_ERR'].includes(error?.code)) throw new Failure('CANCELLED');
-    throw new Failure('NETWORK_ERROR');
+    if (['TIMEOUT', 'CLOSED', 'UPSTREAM_HTTP', 'UPSTREAM_FORMAT', 'NOT_CONFIGURED'].includes(error?.code)) throw new Failure(error.code, { cause: error });
+    throw new Failure('NETWORK_ERROR', { cause: error });
   }
   requireValue(!signal?.aborted, 'CANCELLED');
   return responseData(response, path, size);
@@ -183,6 +184,6 @@ export function tmdbImageTarget(path, settings) {
   const base = baseURL(settings.imageBase);
   return {
     url: `${base}${base.endsWith('/t/p') ? '' : '/t/p'}/${match[1]}/${match[2]}`,
-    headers: { Accept: 'image/*' },
+    headers: { Accept: 'image/*', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
   };
 }

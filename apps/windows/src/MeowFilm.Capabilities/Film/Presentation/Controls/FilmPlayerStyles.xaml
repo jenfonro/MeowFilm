@@ -13,6 +13,30 @@
    <SolidColorBrush x:Key="Film.ShortVideo.Border" Color="{ThemeResource SystemColorWindowTextColor}" />
   </ResourceDictionary>
  </ResourceDictionary.ThemeDictionaries>
+ <Style x:Key="Film.ChipToggle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+  <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="28" /><Setter Property="Padding" Value="10,4" />
+  <Setter Property="CornerRadius" Value="14" /><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
+  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}" /><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}" /><Setter Property="BorderThickness" Value="1" />
+  <Setter Property="FontWeight" Value="Normal" /><Setter Property="FontSize" Value="12" />
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+   <Grid x:Name="ChipRoot" Background="Transparent">
+    <VisualStateManager.VisualStateGroups>
+     <VisualStateGroup x:Name="CommonStates">
+      <VisualState x:Name="Normal" /><VisualState x:Name="PointerOver" /><VisualState x:Name="Pressed" /><VisualState x:Name="Disabled" />
+      <VisualState x:Name="CheckedPointerOver"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
+      <VisualState x:Name="CheckedPressed"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
+     </VisualStateGroup>
+     <VisualStateGroup x:Name="CheckStates">
+      <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
+      <VisualState x:Name="Unchecked" /><VisualState x:Name="Indeterminate" />
+     </VisualStateGroup>
+    </VisualStateManager.VisualStateGroups>
+    <Border x:Name="ChipBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
+    <ContentPresenter x:Name="ChipContent" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" Padding="{TemplateBinding Padding}" HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" />
+   </Grid>
+  </ControlTemplate></Setter.Value></Setter>
+  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
+ </Style>
  <Style x:Key="Film.PlaybackAction" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
   <Setter Property="MinHeight" Value="36" />
   <Setter Property="Padding" Value="12,6" />
@@ -153,8 +177,8 @@
     <Grid x:Name="HorizontalTemplate" Height="{TemplateBinding Height}" Background="Transparent">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
      <Rectangle x:Name="HorizontalTrackRect" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Background}" VerticalAlignment="Center" />
-     <Rectangle x:Name="BufferTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="#99FFFFFF" Width="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" />
-     <Rectangle x:Name="PlayedTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" Width="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" />
+     <Rectangle x:Name="BufferTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="#99FFFFFF" HorizontalAlignment="Stretch" VerticalAlignment="Center" IsHitTestVisible="False" RenderTransformOrigin="0,0.5" />
+     <Rectangle x:Name="PlayedTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" HorizontalAlignment="Stretch" VerticalAlignment="Center" IsHitTestVisible="False" RenderTransformOrigin="0,0.5" />
      <Rectangle x:Name="HorizontalDecreaseRect" Grid.Column="0" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="Transparent" VerticalAlignment="Center" />
      <Thumb x:Name="HorizontalThumb" Grid.Column="1" Width="{TemplateBinding ThumbSize}" Height="{TemplateBinding ThumbSize}" Background="{TemplateBinding Foreground}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
       <Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="{TemplateBinding Background}" /></ControlTemplate></Thumb.Template>
@@ -162,6 +186,9 @@
     </Grid>
    </Grid>
   </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="Film.PlayerPillButton" TargetType="Button" BasedOn="{StaticResource Film.PlayerButton}">
+  <Setter Property="Height" Value="30" /><Setter Property="MinWidth" Value="0" /><Setter Property="Padding" Value="8,0" />
  </Style>
  <Style x:Key="Film.PlayerVolume" TargetType="local:FilmBufferedSlider" BasedOn="{StaticResource Film.PlayerSeek}">
   <Setter Property="TrackHeight" Value="4" /><Setter Property="ThumbSize" Value="10" />

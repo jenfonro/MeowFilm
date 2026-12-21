@@ -26,17 +26,17 @@
 
 ## 页面布局与目录
 
-`FilmPlaybackView` 左侧为 16:9 画面，右侧只有一套顶对齐 `MetadataContent`。内容区域至少 840 DIP 时左右排列并等高，较窄时上下排列；信息区超出由自身 ScrollViewer 滚动。页面和信息区透明透出 Shell 共享画布，像素区与浮窗保留黑底。右侧自上而下为满宽 `ArtworkImage` 头图（`BottomFade` 底部渐变融入背景）→ 官方 `Logo` 回退居中标题 → 单行 `SingleLineMetadata`（年份 · 地区 · 时长/季集 · ★ 评分 · 类型，带 ToolTip）→ 居中行（透明纯心形 `FavoriteButton` `44×44` 与同排紧凑「短视频」开关）→ 直接展示的 3 行简介与行尾「更多／收起」→ 导演、演员（空则折叠）。入口 FilmEntry 先提供标题，完整资料来自 work。
+`FilmPlaybackView` 由 `FilmHeroPanel` 编排左侧 16:9 画面与右侧 `MetadataPanel`：内容区域达到 840 DIP 时两栏等高并排，右栏随容器宽度在布局上下限内自适应；较窄时上下堆叠，信息卡片不整体包入内层滚动容器，简介展开内容在限定高度内滚动。`MetadataPanel` 是圆角整块信息卡片，满宽 `ArtworkImage` 以 `SmartCrop` 铺满背景并以 `SmoothTransition` 平滑切换（`ShowRetry=False`，无图时不展示重试按钮）；有图时叠放整块纵向渐变遮罩 `MetadataScrim`，`MetadataContent` 贴底显示于遮罩之上，无图时信息区透明透出 Shell 共享画布、使用主题文字色并贴顶对齐。内容自上而下为自适应字号的单行标题、收藏图标与短视频开关、单行年份等信息，以及最多三行截断并支持内联「更多／收起」的简介；简介展开时向上推高上方内容与遮罩。信息区不呈现 Logo、导演或演员。包含官方资料且仍在解析时，先等待最新官方剧照解析完成再平滑淡入；解析完成后依次选择官方背景图、官方海报与入口海报。由搜索聚合或站卡直接进入且已有海报时立即展示入口海报，之后匹配到官方资料再通过淡入淡出平滑切换。页面及无图信息区透明透出 Shell 共享画布，像素区与浮窗保留黑底。
 
 来源、线路、季度、分集区间、点映、原始目录入口与卡片／列表切换使用原生控件。来源菜单用 `FilmSourcePicker`：收起态只显示站源与序号（`TriggerLabel`），展开 WinUI 原生 `Flyout`（`BottomEdgeAlignedLeft`，自带 light-dismiss/Esc）显示完整 `Label` 列表，底部固定「加载更多」按钮（`DesktopButton.IsBusy` 内嵌转圈，点击触发 `search.more` 且不关闭浮层，新源实时写入）。`LinePicker` 仅在 `lineMenu.visible` 且线路多于一条时显示；「查看原始列表」为 36×36 文件夹图标按钮，打开 `FilmDirectoryDialogView`（经 `DesktopModalHost`），按结构对比 `(id, path, fileName, title)` 忽略动态 `active` 字段以在切集期间保持打开并刷新当前项。站点栏下方单行横向滚动带承载季度切换与 50 集分集区间（缺集跳过空区间，缺首集指向区间内首条实际集数），点击区间跳转对应选集页。来源、线路、季度与目录命令仅转发运行器语义，菜单打开只读取快照。
 
-简介默认展示 3 行截断文本，「更多／收起」切换完整正文；演员、推荐和剧照使用各自内容列表。标题、主简介、总量、演职员及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。相关推荐使用 `Shelf`（最小 190 / 最大 236 DIP、间距 20、封面比例 0.6667），翻页按钮沿用统一圆形样式。
+简介默认展示 3 行截断文本，「更多／收起」切换完整正文；推荐和剧照使用各自内容列表。标题、主简介、总量及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。相关推荐使用 `Shelf`（最小 190 / 最大 236 DIP、间距 20、封面比例 0.6667），翻页按钮沿用统一圆形样式。
 
 分集区外边距为 `0,20,0,10`；横向选集卡片最小卡片宽 204 DIP，封面 16:9（`ImageAspectRatio="1.7778"`）使用输入底色占位，缩略图启用 `SmartCrop` 与 `DisplayIdentity`；无简介折叠不占位。当前集数常驻绿底与白色播放／暂停图标（`FilmPlayMark` 绑定 `IsActive`/`IsPlaying`），点击已选中的当前集数切换暂停/继续。列表视图缩略图为 148×83 DIP，`EpisodeList` 关闭容器过渡并用负外边距为悬停放大留出空间。选集触底（横向 `Shelf.NearEndReached` 与纵向滚动剩余不足）自动触发 `episodes.more`，不再提供独立「加载更多」按钮；当前集数身份变更时自动滚动定位到对应页与列表项，切源时按槽位原地 `Rebind` 复用条目避免容器重建。电影候选为紧凑 `{画质} - {站源}` 胶囊列表，当前项高亮，无片源时显示「暂无片源」。
 
 ## 播放器交互
 
-`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；影视进度与音量使用专属 `FilmBufferedSlider`。进度条以圆角轨显示已播放段与缓冲范围，已播放轨宽按滑块圆心计算并随 `Value`/`Minimum`/`Maximum`/`TrackHeight`/`ThumbSize` 更新，短剧模式使用较细轨和较小滑块；音量条使用细轨和小滑块。拖动时按预览位置更新时间标签，拖动完成或轨道左键释放时提交当前 occurrence 的 seek，拖动取消、失焦、丢失指针捕获或卸载时取消预览。海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令；`FilmPlaybackSession` 只发布具名媒体属性通知，`SelectPage()` 单独通知 `Playback`/`HasPlayback`。
+`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；影视进度与音量使用专属 `FilmBufferedSlider`。进度条以圆角轨显示已播放段与缓冲范围，已播放轨宽按滑块圆心计算并随 `Value`/`Minimum`/`Maximum`/`TrackHeight`/`ThumbSize` 更新，短剧模式使用较细轨和较小滑块；音量条使用细轨和小滑块。拖动时按预览位置更新时间标签，拖动完成或轨道左键释放时提交当前 occurrence 的 seek，拖动取消、失焦、窗口失活或卸载时取消预览。海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令；`FilmPlaybackSession` 只发布具名媒体属性通知，`SelectPage()` 单独通知 `Playback`/`HasPlayback`。
 
 画内控制层采用双胶囊底栏；内嵌画面圆角 12 DIP，全屏／浮窗为零。播放空闲 2200ms 后隐藏，暂停、缓冲、菜单、拖动或控件持有键盘焦点期间保持；鼠标离开、窗口失活或点击画面后重置悬停状态。画面单击播放／暂停、双击全屏；空格控制播放，左右键跳转 5 秒，控件自己的键盘输入优先。主窗和独立全屏／PiP 窗均接入键盘快捷键，独立窗按 Escape 退出；输入框获焦时不接管播放快捷键，模态打开时 Escape 先交给模态处理，空格及左右键不穿透到播放器。没有实际媒体输出时画面单击或空格只唤醒控制栏，不发送暂停命令。
 
@@ -51,3 +51,5 @@ PiP 在切集、换源与新媒体发布期间保留窗口；只有不再拥有�
 ## 收藏与数据
 
 原生 `FilmLibrary/FilmFavoritesStore` 在 `film.library` revision 事务内写共享 `film_favorites` typed 行，稳定主键为 `target_id = work:<sessionKey>`，保存 keyword、展示字段和可选上游引用。心形 `FavoriteButton` 的状态与无障碍名称同步，失败经统一通知呈现。收藏身份不随浏览资料或播放文件变化，持久边界见[共享 SQLite 契约](../common/settings-storage.md)。
+
+播放器会话错误已显示在播放器画布时不再重复派发操作失败通知；非致命的用户 seek 失败仍由统一通知呈现。播放按钮在原生输出存在或当前页面可播放且播放器不忙时可用。

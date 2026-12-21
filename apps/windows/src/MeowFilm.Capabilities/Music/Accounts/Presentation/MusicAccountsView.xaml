@@ -48,7 +48,7 @@
    <ScrollViewer x:Name="AccountTableScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" SizeChanged="AccountTableScroll_SizeChanged"
                  IsTabStop="False"
                  AutomationProperties.Name="平台账号表">
-    <Grid x:Name="AccountTable" MinWidth="640">
+    <local:AccountTableMeasurePanel x:Name="AccountTable" MinWidth="640"><Grid>
      <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid x:Name="AccountTableHeader" Margin="7,0">
       <Grid.ColumnDefinitions>
@@ -132,7 +132,7 @@
        </DataTemplate></ItemsControl.ItemTemplate>
       </ItemsControl>
      </Border>
-    </Grid>
+    </Grid></local:AccountTableMeasurePanel>
    </ScrollViewer>
    <Button Content="确认同步变更" Click="ConfirmSync_Click" HorizontalAlignment="Left"
            Style="{StaticResource Settings.Button}" Margin="0,16,0,0"

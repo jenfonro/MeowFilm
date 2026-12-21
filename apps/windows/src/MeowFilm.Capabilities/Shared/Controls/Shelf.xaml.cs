@@ -61,7 +61,7 @@ public partial class Shelf : UserControl
             if (value == 3)
             {
                 ItemsHost.ItemsPanel = (ItemsPanelTemplate)Resources["ThreeRowPanel"];
-                ItemsHost.Height = 252;
+                UpdateThreeRowHeight();
             }
             else
             {
@@ -85,6 +85,9 @@ public partial class Shelf : UserControl
     private bool dragging;
     private bool shelfHovered, arrowHovered, arrowFocused;
     private int? pendingScrollItemIndex;
+    private bool pendingScrollAnimate = true;
+    private bool hasMeasuredWidth;
+    private bool pendingScrollRetryAttached;
     private double nearEndOffset = double.NegativeInfinity;
     private const double ArrowButtonSize = 40;
     internal ScrollViewer? ScrollHost => rail;
@@ -152,8 +155,8 @@ public partial class Shelf : UserControl
         rail = DesktopVisual.IsVisible(this) ? host : null;
         if (rail is not null) rail.ViewChanged += Scrolled;
         UpdateLayoutMetrics();
-        Restore();
-        ApplyPendingScroll();
+        if (pendingScrollItemIndex is not null) ApplyPendingScroll();
+        else Restore();
     }
 
     private void OnVisibilityChanged(bool visible)
@@ -200,7 +203,8 @@ public partial class Shelf : UserControl
             targetOffset = null;
             SetSettled(false);
         }
-        rail.ChangeView(Math.Clamp(dragOffset - delta, 0, MaximumOffset), null, null, true);
+        double next = Math.Clamp(dragOffset - delta, 0, MaximumOffset);
+        if (Math.Abs(next - PresentedOffset) >= 0.5) rail.ChangeView(next, null, null, true);
         e.Handled = true;
     }
 
@@ -240,8 +244,11 @@ public partial class Shelf : UserControl
         {
             if (shelf.IsLoaded) shelf.ObserveItemsSource();
             else shelf.UnsubscribeItemsSource();
+            shelf.UpdateThreeRowHeight();
         }
-        shelf.UpdateLayoutMetrics(); shelf.Restore();
+        shelf.UpdateLayoutMetrics();
+        if (shelf.pendingScrollItemIndex is not null) shelf.ApplyPendingScroll();
+        else shelf.Restore();
     }
 
     private void ObserveItemsSource()
@@ -257,21 +264,39 @@ public partial class Shelf : UserControl
         observedItems = null;
     }
 
-    private void ItemsChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateLayoutMetrics();
+    private void ItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        UpdateThreeRowHeight();
+        UpdateLayoutMetrics();
+    }
+
+    private void UpdateThreeRowHeight()
+    {
+        if (ItemsHost is null || RowsPerColumn != 3) return;
+        int count = ItemsSource is ICollection collection ? collection.Count : ItemsSource?.Cast<object?>().Count() ?? 0;
+        int rows = Math.Min(3, count);
+        ItemsHost.Height = rows == 0 ? 0 : rows * 70 + 16;
+    }
 
     internal (double Target, double Gap) LayoutMetrics() => IsBanner ? (260, 20) : (MinimumCardWidth, Math.Max(0, CardGap));
 
     internal static (int Count, double Width) MeasureCards(double width, double target, double gap, bool banner = false)
     { int count = banner ? 2 : Math.Max(1, (int)Math.Floor((width + gap) / (target + gap))); return (count, Math.Max(1, (width + gap) / count)); }
 
+    internal static (int Count, double Width) MeasureCards(double width, double minWidth, double maxWidth, double gap, bool banner = false)
+    {
+        var (count, pitch) = MeasureCards(width, minWidth, gap, banner);
+        if (!banner && double.IsFinite(maxWidth)) pitch = Math.Min(pitch, maxWidth + gap);
+        return (count, pitch);
+    }
+
     private bool ApplyCardMetrics(double hostWidth)
     {
         if (!IsLoaded || !DesktopVisual.IsVisible(this) || hostWidth <= 0) return false;
         var (target, gap) = LayoutMetrics();
-        var (count, pitch) = MeasureCards(hostWidth, target, gap, IsBanner);
-        if (!IsBanner && MaximumCardWidth > 0 && double.IsFinite(MaximumCardWidth))
-            pitch = Math.Min(pitch, MaximumCardWidth + gap);
+        var (count, pitch) = MeasureCards(hostWidth, target, MaximumCardWidth, gap, IsBanner);
         if (ItemsHost.ItemsPanelRoot is ItemsWrapGrid grid) grid.ItemWidth = pitch;
+        hasMeasuredWidth = true;
         if (count == visibleCards && Math.Abs(pitch - CardWidth) <= 0.01) return false;
         visibleCards = count; CardWidth = pitch;
         for (int i = 0; i < ItemsHost.Items.Count; i++) if (ItemsHost.ContainerFromIndex(i) is ListViewItem item) SizeCard(item);
@@ -290,7 +315,8 @@ public partial class Shelf : UserControl
             double next = oldMaximum > .5 && oldMaximum - old < .5 ? MaximumOffset
                 : Math.Round(old / Math.Max(1, previousPitch)) * CardWidth;
             targetOffset = null;
-            rail?.ChangeView(Math.Clamp(next, 0, MaximumOffset), null, null, true);
+            next = Math.Clamp(next, 0, MaximumOffset);
+            if (Math.Abs(next - PresentedOffset) >= 0.5) rail?.ChangeView(next, null, null, true);
         }
         PositionArrows();
         UpdateButtons();
@@ -306,7 +332,8 @@ public partial class Shelf : UserControl
             double next = oldMaximum > .5 && oldMaximum - old < .5 ? MaximumOffset
                 : Math.Round(old / Math.Max(1, previous)) * CardWidth;
             targetOffset = null;
-            rail?.ChangeView(Math.Clamp(next, 0, MaximumOffset), null, null, true);
+            next = Math.Clamp(next, 0, MaximumOffset);
+            if (Math.Abs(next - PresentedOffset) >= 0.5) rail?.ChangeView(next, null, null, true);
         }
         ApplyPendingScroll();
         UpdateButtons();
@@ -317,7 +344,7 @@ public partial class Shelf : UserControl
         item.Width = Math.Max(1, CardWidth); item.Padding = new Thickness(0, 0, LayoutMetrics().Gap, 0);
         if (RowsPerColumn == 3)
         {
-            item.Height = 84;
+            item.Height = 70;
             if (ItemsHost.ItemsPanelRoot is ItemsWrapGrid grid) grid.ItemWidth = CardWidth;
         }
     }
@@ -325,7 +352,9 @@ public partial class Shelf : UserControl
     private void Restore()
     {
         if (rail is null || !DesktopVisual.IsVisible(this)) return;
-        restoring = true; rail.ChangeView(Math.Clamp(HorizontalOffset, 0, MaximumOffset), null, null, true);
+        double next = Math.Clamp(HorizontalOffset, 0, MaximumOffset);
+        if (Math.Abs(next - PresentedOffset) < 0.5) { UpdateButtons(); return; }
+        restoring = true; rail.ChangeView(next, null, null, true);
         restoring = false; UpdateButtons();
     }
 
@@ -485,6 +514,7 @@ public partial class Shelf : UserControl
 
     private void PositionArrows()
     {
+        if (Previous.Visibility != Visibility.Visible && Next.Visibility != Visibility.Visible) return;
         if (ShelfCanvas.ActualHeight <= 0 || CardWidth <= 0) return;
         double top = Math.Max(0, (ShelfCanvas.ActualHeight - ArrowButtonSize) / 2);
         if (ImageAspectRatio > 0)
@@ -492,40 +522,70 @@ public partial class Shelf : UserControl
             double imageHeight = Math.Max(1, CardWidth - LayoutMetrics().Gap) / ImageAspectRatio;
             top = Math.Max(0, imageHeight / 2 - ArrowButtonSize / 2);
         }
-        Previous.Margin = new Thickness(8, top, 0, 0);
-        Next.Margin = new Thickness(0, top, 8, 0);
+        var previous = new Thickness(8, top, 0, 0);
+        var next = new Thickness(0, top, 8, 0);
+        if (!Previous.Margin.Equals(previous)) Previous.Margin = previous;
+        if (!Next.Margin.Equals(next)) Next.Margin = next;
     }
 
     public void ScrollToItemPage(int index, bool animate = true)
     {
         if (index < 0) return;
-        if (rail is null || !IsLoaded || CardWidth <= 0)
-        {
-            pendingScrollItemIndex = index;
-            return;
-        }
-        pendingScrollItemIndex = null;
-        int page = index / Math.Max(1, visibleCards);
-        double target = Math.Clamp(page * visibleCards * CardWidth, 0, MaximumOffset);
-        if (Math.Abs(PresentedOffset - target) < .5) { SetSettled(true); CommitOffset(); return; }
-        targetOffset = target;
-        SetSettled(false);
-        if (!rail.ChangeView(target, null, null, !animate || !DesktopVisual.CanAnimate(this)))
-        {
-            targetOffset = null;
-            SetSettled(true);
-        }
-        UpdateButtons();
+        pendingScrollItemIndex = index;
+        pendingScrollAnimate = animate;
+        ApplyPendingScroll();
     }
 
     private void ApplyPendingScroll()
     {
-        if (pendingScrollItemIndex is not { } index || rail is null || CardWidth <= 0) return;
-        pendingScrollItemIndex = null;
+        if (pendingScrollItemIndex is not { } index || rail is null || !hasMeasuredWidth || CardWidth <= 0) return;
         int page = index / Math.Max(1, visibleCards);
         double target = Math.Clamp(page * visibleCards * CardWidth, 0, MaximumOffset);
+        if (ItemsHost.ActualWidth <= 0 || rail.ScrollableWidth < target - 1)
+        {
+            AttachPendingScrollRetry();
+            return;
+        }
+        bool animate = pendingScrollAnimate;
+        pendingScrollItemIndex = null;
+        DetachPendingScrollRetry();
         targetOffset = target;
-        rail.ChangeView(target, null, null, true);
+        committing = true;
+        HorizontalOffset = target;
+        committing = false;
+        if (Math.Abs(target - PresentedOffset) >= 0.5)
+        {
+            SetSettled(false);
+            if (!rail.ChangeView(target, null, null, !animate || !DesktopVisual.CanAnimate(this)))
+            {
+                targetOffset = null;
+                SetSettled(true);
+            }
+        }
+        else { targetOffset = null; SetSettled(true); }
+        UpdateButtons();
+    }
+
+    private void AttachPendingScrollRetry()
+    {
+        if (pendingScrollRetryAttached) return;
+        pendingScrollRetryAttached = true;
+        LayoutUpdated += RetryPendingScroll;
+    }
+
+    private void RetryPendingScroll(object? sender, object e)
+    {
+        if (pendingScrollItemIndex is null) { DetachPendingScrollRetry(); return; }
+        if (ItemsHost.ActualWidth <= 0) return;
+        ApplyCardMetrics(ItemsHost.ActualWidth);
+        ApplyPendingScroll();
+    }
+
+    private void DetachPendingScrollRetry()
+    {
+        if (!pendingScrollRetryAttached) return;
+        pendingScrollRetryAttached = false;
+        LayoutUpdated -= RetryPendingScroll;
     }
 
     private void CheckNearEnd(double offset)

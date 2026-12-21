@@ -19,6 +19,7 @@ public sealed partial class MusicLibraryController : MusicContentController
     private int total;
     private Task? collectionPage;
     private Task? playlistRead;
+    private HashSet<string> favoriteIndex = new(StringComparer.Ordinal);
     public ObservableCollection<PlaylistRow> Playlists { get; } = [];
     public ObservableCollection<PlaylistRow> NetworkPlaylists { get; } = [];
     public ObservableCollection<SongRow> LibrarySongsSource { get; } = [];
@@ -58,7 +59,7 @@ public sealed partial class MusicLibraryController : MusicContentController
         songs.SongMetadataChanged += MetadataChanged;
     }
     private void CollectionsChanged() => _ = Dispatcher.EnqueueAsync(async () =>
-    { await RefreshPlaylists(); SongFavoritesChanged?.Invoke(); if (IsActive) await LoadAsync(location); });
+    { favoriteIndex = await collections.ReadFavoriteIndexAsync(); await RefreshPlaylists(); SongFavoritesChanged?.Invoke(); if (IsActive) await LoadAsync(location); });
     private void HistoryChanged() => _ = Dispatcher.EnqueueAsync(async () =>
     { if (IsActive && (IsHistory || IsArchives)) await LoadAsync(location); });
     private void MetadataChanged(IReadOnlySet<string> ids) => _ = Dispatcher.EnqueueAsync(async () =>
@@ -68,7 +69,7 @@ public sealed partial class MusicLibraryController : MusicContentController
         Changed(nameof(CollectionArtwork));
     });
     internal async Task ActivateAsync(MusicLocation target)
-    { Activate(); await RefreshPlaylists(); await LoadAsync(target); }
+    { Activate(); favoriteIndex = await collections.ReadFavoriteIndexAsync(); await RefreshPlaylists(); await LoadAsync(target); }
     public Task RefreshAsync() => TrackAsync(async () => { await RefreshPlaylists(); await LoadAsync(location); });
     public Task PageAsync(int direction) => direction is -1 or 1 && !IsCollectionPage
         ? LoadAsync(location with { Offset = Math.Max(0, location.Offset + direction * 100), Selected = null, Scroll = 0 }) : Task.CompletedTask;
@@ -97,6 +98,7 @@ public sealed partial class MusicLibraryController : MusicContentController
     internal Task FavoriteSongAsync(SongRow? song) => AddSongToPlaylistAsync(song, "favorites");
     public async Task<bool> IsSongFavoritedAsync(SongRow? song, CancellationToken token = default) => song is not null &&
         (await collections.GetCollectionMembershipAsync("favorites", song.Record, token)).Present;
+    public bool IsSongFavorited(SongRow song) => favoriteIndex.Contains(song.Id) || song.Record.Sources.Any(source => favoriteIndex.Contains(source.SourceKey));
     public Task ToggleSongFavoriteAsync(SongRow? song) => TrackAsync(async () =>
     {
         if (song is null) return;

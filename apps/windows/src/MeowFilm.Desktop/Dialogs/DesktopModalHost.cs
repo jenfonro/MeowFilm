@@ -240,9 +240,9 @@ public sealed class DesktopModalHost : Grid
                 maxWidth = Math.Min(maxWidth, origW);
             else if (current.EffectiveMaxWidth is { } styleMaxWidth)
                 maxWidth = Math.Min(maxWidth, styleMaxWidth);
-            if (minWidth is { } clampedMinWidth) current.Content.MinWidth = clampedMinWidth;
-            current.Content.MaxHeight = maxHeight;
-            current.Content.MaxWidth = maxWidth;
+            if (minWidth is { } clampedMinWidth && Math.Abs(current.Content.MinWidth - clampedMinWidth) >= 0.5) current.Content.MinWidth = clampedMinWidth;
+            if (Math.Abs(current.Content.MaxHeight - maxHeight) >= 0.5) current.Content.MaxHeight = maxHeight;
+            if (Math.Abs(current.Content.MaxWidth - maxWidth) >= 0.5) current.Content.MaxWidth = maxWidth;
         }
     }
 

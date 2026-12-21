@@ -105,10 +105,10 @@
        <Grid x:Name="SearchChrome" VerticalAlignment="Center" HorizontalAlignment="Left" ColumnSpacing="12">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Button x:Name="BackButton" Width="24" Height="32" Style="{StaticResource MeowFilm.IconButton}" Click="OnBackClick" IsEnabled="{x:Bind State.CanGoBack,Mode=OneWay}" AutomationProperties.Name="返回" AutomationProperties.AcceleratorKey="Alt+Left">
-         <Path Data="M14,6 L8,12 14,18" Width="7" Height="12" Stretch="Uniform" StrokeThickness="1.5" Stroke="{Binding Foreground, ElementName=BackButton}"/>
+         <local:DesktopIcon Kind="ChevronLeft" Size="12" Foreground="{Binding Foreground, ElementName=BackButton}"/>
         </Button>
         <Button x:Name="ForwardButton" Grid.Column="1" Width="24" Height="32" Style="{StaticResource MeowFilm.IconButton}" Click="OnForwardClick" IsEnabled="{x:Bind State.CanGoForward,Mode=OneWay}" AutomationProperties.Name="前进" AutomationProperties.AcceleratorKey="Alt+Right">
-         <Path Data="M10,6 L16,12 10,18" Width="7" Height="12" Stretch="Uniform" StrokeThickness="1.5" Stroke="{Binding Foreground, ElementName=ForwardButton}"/>
+         <local:DesktopIcon Kind="ChevronRight" Size="12" Foreground="{Binding Foreground, ElementName=ForwardButton}"/>
         </Button>
        </Grid>
       </local:DesktopPageHeader.Navigation>
@@ -136,7 +136,7 @@
       </local:DesktopPageHeader.Center>
      </local:DesktopPageHeader>
      <StackPanel x:Name="CaptionBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" FontSize="17" Content="&#xE713;" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"/>
+      <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" FontSize="17" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"><local:DesktopIcon Kind="Settings" Size="17"/></Button>
      </StackPanel>
     </Grid>
     <Grid x:Name="ContentRegion" Grid.Row="1" Grid.Column="1"><ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}"><Grid x:Name="ContentDeck" x:FieldModifier="internal"/></ContentControl></Grid>
@@ -182,7 +182,7 @@
          <Grid Background="{x:Bind RowBackground, Mode=OneWay}" CornerRadius="6" Margin="4,1" ColumnSpacing="4">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <Button Tag="{x:Bind Query}" Click="OnSearchHistoryItemClick" Style="{StaticResource MeowFilm.QuietButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="32" MinHeight="0" Padding="8,0" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" FontWeight="Normal" AllowFocusOnInteraction="False" IsTabStop="False" AutomationProperties.Name="{x:Bind Query}">
-           <TextBlock Text="{x:Bind Query}" TextTrimming="CharacterEllipsis" FontWeight="Normal" AllowFocusOnInteraction="False"/>
+           <TextBlock Text="{x:Bind Query}" TextTrimming="CharacterEllipsis" FontSize="13" FontWeight="Normal" AllowFocusOnInteraction="False"/>
           </Button>
           <Button Grid.Column="1" Tag="{x:Bind Query}" Click="OnSearchHistoryRemoveClick" Style="{StaticResource MeowFilm.QuietButton}" Content="&#xE711;" FontFamily="{StaticResource MeowFilm.Font.Icons}" FontSize="10" Width="26" Height="26" MinWidth="26" MinHeight="26" Padding="0" FontWeight="Normal" AllowFocusOnInteraction="False" IsTabStop="False" AutomationProperties.Name="{x:Bind RemoveAccessibleName}"/>
          </Grid>

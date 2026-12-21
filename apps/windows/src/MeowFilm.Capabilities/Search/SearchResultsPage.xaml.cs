@@ -89,8 +89,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             page.PropertyChanged -= PageChanged;
             page.PropertyChanged += PageChanged;
             AttachFilmCards();
-            ApplyFilmCardMetrics();
-            ApplyNovelPadding();
+            FilmItems.BeforeMeasureWidth = ApplyFilmCardMetrics;
             if (page.Novel is { } module)
             {
                 module.Search.Books.CollectionChanged -= NovelBooksChanged;
@@ -132,34 +131,20 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         scroll.ChangeView(null, offset, null, true);
     }
 
-    private void Film_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyFilmCardMetrics();
-    private void FilmPanel_Loaded(object sender, RoutedEventArgs e) => ApplyFilmCardMetrics();
-    private void Novel_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyNovelPadding();
-
-    private void ApplyNovelPadding()
+    private void ApplyFilmCardMetrics(double availableWidth)
     {
-        if (NovelBooks.ActualWidth <= 0) return;
-        double sidePad = Math.Max(40, (NovelBooks.ActualWidth - 1490) / 2);
-        var padding = new Thickness(sidePad, 0, Math.Max(0, sidePad - 24), 24);
-        if (NovelBooks.Padding != padding) NovelBooks.Padding = padding;
-    }
-
-    private void ApplyFilmCardMetrics()
-    {
-        if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel || FilmItems.ActualWidth <= 0) return;
+        if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel) return;
         double scale = XamlRoot?.RasterizationScale ?? 1d;
         var metrics = CatalogCardMetrics.Film;
         double gap = metrics.CardGap;
-        double sidePad = Math.Max(40, (FilmItems.ActualWidth - 1490) / 2);
-        var filmPadding = new Thickness(sidePad, 0, Math.Max(0, sidePad - gap), 24);
-        if (FilmItems.Padding != filmPadding) FilmItems.Padding = filmPadding;
-        double availableWidth = Math.Max(0, FilmItems.ActualWidth - sidePad * 2);
-        var (columns, rawPitch) = Shelf.MeasureCards(availableWidth, metrics.MinimumCardWidth, gap);
+        double contentWidth = Math.Min(1490d, Math.Max(0d, availableWidth - 80d));
+        var (columns, rawPitch) = Shelf.MeasureCards(contentWidth, metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
         rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
         double pitch = Math.Floor(rawPitch * scale) / scale;
         double width = Math.Max(0, pitch - gap);
         double height = FilmCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
         if (panel.ItemWidth == pitch && panel.ItemHeight == height && filmColumns == columns) return;
+        bool columnsChanged = filmColumns != columns;
 
         bool hadMetrics = double.IsFinite(panel.ItemHeight) && panel.ItemHeight > 0 && filmColumns > 0;
         var scroll = FilmScroll;
@@ -173,7 +158,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         filmColumns = columns;
         ResetFilmOrderTracking();
 
-        if (hadMetrics && scroll is { VerticalOffset: > 0 })
+        if (columnsChanged && hadMetrics && scroll is { VerticalOffset: > 0 })
         {
             double offset = atEnd ? scroll.ScrollableHeight : (anchor / columns + row - Math.Floor(row)) * height;
             scroll.ChangeView(null, offset, null, true);
@@ -195,10 +180,12 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     private void ResetFilmOrderTracking()
     {
-        FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
-        filmReorderPending = false;
-        ResetAllAnimatedFilmContainers();
-        SnapshotFilmIndices();
+        if (filmReorderPending || animatedFilmContainers.Count > 0)
+        {
+            FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
+            filmReorderPending = false;
+            ResetAllAnimatedFilmContainers();
+        }
     }
 
     private void SnapshotFilmIndices()

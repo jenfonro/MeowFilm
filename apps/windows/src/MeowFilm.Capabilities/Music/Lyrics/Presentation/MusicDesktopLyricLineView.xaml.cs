@@ -69,6 +69,8 @@ public partial class MusicDesktopLyricLineView : UserControl
     private long sampledAt;
     private double? sampledRate;
     private (MusicLyricRow? Row, double MaxWidth, double Scale, FlowDirection Direction, Windows.UI.Color Normal, Windows.UI.Color Highlight, Windows.UI.Color Stroke)? lastRenderKey;
+    private double lastNaturalWidthDip;
+    private bool lastWasShrunk;
 
     public MusicDesktopLyricLineView()
     {
@@ -180,6 +182,13 @@ public partial class MusicDesktopLyricLineView : UserControl
 
         var key = (row, maxWidth, Math.Round(scale, 3), FlowDirection, normalColor, highlightColor, strokeColor);
         if (lastRenderKey == key) return;
+        if (lastRenderKey is { } previous && previous.Row == row && previous.Scale == key.Item3 && previous.Direction == FlowDirection &&
+            previous.Normal == normalColor && previous.Highlight == highlightColor && previous.Stroke == strokeColor &&
+            !lastWasShrunk && maxWidth >= lastNaturalWidthDip)
+        {
+            lastRenderKey = key;
+            return;
+        }
         lastRenderKey = key;
 
         bool timed = row.Words is { Count: > 0 };
@@ -193,6 +202,8 @@ public partial class MusicDesktopLyricLineView : UserControl
                 return;
             }
             activeSpans = rendered.Spans;
+            lastNaturalWidthDip = rendered.NaturalWidthDip;
+            lastWasShrunk = rendered.WasShrunk;
             renderedWidth = rendered.WidthDip;
             renderedRtl = rendered.IsRtl;
             MainLineSurface.Width = rendered.WidthDip;
@@ -219,6 +230,8 @@ public partial class MusicDesktopLyricLineView : UserControl
                 ClearVisuals();
                 return;
             }
+            lastNaturalWidthDip = rendered.NaturalWidthDip;
+            lastWasShrunk = rendered.WasShrunk;
             MainLineSurface.Width = rendered.WidthDip;
             MainLineSurface.Height = rendered.HeightDip;
             StrokeImage.Width = rendered.WidthDip;

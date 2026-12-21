@@ -123,6 +123,10 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public bool CanLoadMore => canLoadMore;
     public bool HasMore => hasMore;
     public string MetadataStatus => metadataStatus;
+    internal int FilmSitesCompleted => session?.SitesCompleted ?? 0;
+    internal int FilmSitesTotal => session?.SitesTotal ?? 0;
+    internal string FilmMetadataError => session?.MetadataError ?? "";
+    public string SiteProgressText => session is { SitesTotal: > 0 } current ? $"站源 {current.SitesCompleted}/{current.SitesTotal}" : "";
     public string Status => status;
     public bool ShowFilmState => Cards.Count == 0 && Status.Length > 0 && !IsLoading;
     public bool ShowFilmEmptyLoading => Cards.Count == 0 && IsLoading;
@@ -330,6 +334,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private void PublishFilm()
     {
         Changed(nameof(IsLoading));
+        Changed(nameof(SiteProgressText));
         string nextError = session?.Error is { Length: > 0 } failure ? FilmPlaybackError.Message(failure, "搜索不可用") : "";
         if (error != nextError) { error = nextError; Changed(nameof(Error)); }
         var cards = (raw ? session?.RawCardItems : session?.CardItems) ?? emptyCards;
@@ -344,7 +349,17 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (hasMore != nextHasMore) { hasMore = nextHasMore; Changed(nameof(HasMore)); }
         string nextMetadataStatus = session?.MetadataState switch
         {
-            FilmSearchChannelState.Error => "TMDB 请求失败",
+            FilmSearchChannelState.Error => session?.MetadataError switch
+            {
+                "NETWORK_ERROR" => "TMDB 网络异常",
+                "TIMEOUT" => "TMDB 请求超时",
+                "AUTH_FAILED" or "PERMISSION_DENIED" or "UNAUTHORIZED" => "TMDB 认证失败",
+                "UPSTREAM_FORMAT" => "TMDB 数据格式错误",
+                "UPSTREAM_HTTP" => "TMDB 服务异常",
+                "NOT_CONFIGURED" => "TMDB 未配置",
+                "CLOSED" or "CANCELLED" => "",
+                _ => "TMDB 请求失败"
+            },
             FilmSearchChannelState.Loading => "TMDB 加载中…",
             _ => ""
         };

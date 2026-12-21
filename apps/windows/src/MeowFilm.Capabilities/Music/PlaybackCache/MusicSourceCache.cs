@@ -15,6 +15,9 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
+    internal Task<PlaybackSourceEntry?> ReadLatestConfirmedPointerAsync(string songId, CancellationToken token = default) =>
+        database.ReadSnapshotAsync(db => PlaybackSourceCacheStore.ReadLatestConfirmedPointer(db, songId, Now - HistoryTtl, Now), token);
+
     internal async Task<PlaybackSourceEntry?> ReadAsync(string scope, string song, string signature, CancellationToken token)
     {
         if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(signature)) return null;

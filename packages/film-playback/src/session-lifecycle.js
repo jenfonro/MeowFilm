@@ -424,6 +424,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         slotChanged(existing.metadata.tmdbSlot, rawEntry.tmdb ?? searchEntry?.tmdb) ||
         slotChanged(existing.metadata.doubanSlot, rawEntry.douban);
       if (existing.entry.resolution === 'matched' && !hasOverride) {
+        existing.sse.attachmentId = randomUUID();
         existing.sse.attached = true;
         existing.sse.detachedAt = 0;
         existing.playback.stopped = false;
@@ -440,8 +441,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           existing.playback.error = null;
         }
         runtime.publish(existing);
-        return snapshot.build(existing);
+        return { ...snapshot.build(existing), attachmentId: existing.sse.attachmentId };
       }
+      existing.sse.attachmentId = randomUUID();
       existing.sse.attached = true;
       existing.sse.detachedAt = 0;
       existing.playback.stopped = false;
@@ -477,7 +479,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.entry.initializationError = null;
       runtime.publish(existing);
       existing.entry.initialization = runtime.tracked(initialize(existing, entryIntent));
-      return snapshot.build(existing);
+      return { ...snapshot.build(existing), attachmentId: existing.sse.attachmentId };
     }
 
     // Build a brand-new keyword-anchored session
@@ -503,6 +505,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         ...(requestedEpisode ? { episode: requestedEpisode } : {}),
       },
     });
+    session.sse.attachmentId = randomUUID();
     session.playback.previewEpisodes = (library.read().previewTargets ?? []).includes(targetId);
     for (const source of liveSources) {
       session.candidates.search.set(source.key, {
@@ -525,7 +528,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
 
     runtime.publish(session);
     session.entry.initialization = runtime.tracked(initialize(session, entryIntent));
-    return snapshot.build(session);
+    return { ...snapshot.build(session), attachmentId: session.sse.attachmentId };
   }
 
   async function saveHistory(session, selected = session.playback.current, ended = false) {
@@ -619,6 +622,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function releaseSession(session, input = {}) {
+    if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 && session.sse.attachmentId && input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
     if (session.playback.released) return { released: true };
     if (input.forceDestroy || runtime.isClosed()) {
       return destroySession(session);

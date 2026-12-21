@@ -72,7 +72,7 @@
     </Grid>
    <Grid x:Name="LyricPreviewFrame" VerticalAlignment="Center" MinHeight="47" Visibility="{x:Bind Lyrics.HasLyricPreview,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><Border CornerRadius="12" Background="#12FFFFFF" BorderBrush="#48FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
     <Button x:Name="ConfirmLyric" Padding="8,3" MinHeight="0" Height="26" MinWidth="0" CornerRadius="13" Background="#2AFFFFFF" Click="PlayLyric_Click" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsEnabled="{x:Bind Lyrics.CanConfirmLyricPreview,Mode=OneWay}" AutomationProperties.Name="播放此处">
-     <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE768;" FontSize="12"/><TextBlock Text="{x:Bind Lyrics.LyricPreviewTime,Mode=OneWay}" FontSize="12" Typography.NumeralAlignment="Tabular"/></StackPanel>
+     <StackPanel Orientation="Horizontal" Spacing="4"><desktop:DesktopIcon Kind="Play" Size="14"/><TextBlock Text="{x:Bind Lyrics.LyricPreviewTime,Mode=OneWay}" FontSize="12" Typography.NumeralAlignment="Tabular"/></StackPanel>
      </Button>
     </Grid>
    <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="76,0,16,0" HorizontalAlignment="Left" VerticalAlignment="Center" TextWrapping="Wrap"/>

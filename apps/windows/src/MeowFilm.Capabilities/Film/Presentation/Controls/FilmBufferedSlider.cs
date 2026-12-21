@@ -4,6 +4,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
+using Microsoft.UI.Xaml.Hosting;
+using System.Numerics;
+using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
 
@@ -19,7 +22,7 @@ public sealed class FilmBufferedSlider : Slider
     private Thumb? thumb;
     private bool scrubbing, draggingThumb;
     private Rectangle? trackRect, buffer, played;
-    private Grid? track;
+    private DesktopWindow? scrubWindow;
     public double BufferedFraction { get => (double)GetValue(BufferedFractionProperty); set => SetValue(BufferedFractionProperty, value); }
     public double TrackHeight { get => (double)GetValue(TrackHeightProperty); set => SetValue(TrackHeightProperty, value); }
     public double ThumbSize { get => (double)GetValue(ThumbSizeProperty); set => SetValue(ThumbSizeProperty, value); }
@@ -28,12 +31,12 @@ public sealed class FilmBufferedSlider : Slider
         AddHandler(PointerPressedEvent, new PointerEventHandler(Scrub_Pressed), true);
         AddHandler(PointerReleasedEvent, new PointerEventHandler(Scrub_Released), true);
         AddHandler(PointerCanceledEvent, new PointerEventHandler(Scrub_Cancelled), true);
-        AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Scrub_CaptureLost), true);
-        Unloaded += (_, _) => FinishScrub(true);
+        LostFocus += (_, _) => CancelScrub();
+
+        Unloaded += (_, _) => { FinishScrub(true); DetachScrubWindow(); };
     }
     protected override void OnApplyTemplate()
     {
-        if (track is not null) track.SizeChanged -= Track_SizeChanged;
         if (thumb is not null) { thumb.DragStarted -= Thumb_DragStarted; thumb.DragCompleted -= Thumb_DragCompleted; }
         base.OnApplyTemplate();
         thumb = GetTemplateChild("HorizontalThumb") as Thumb;
@@ -41,8 +44,6 @@ public sealed class FilmBufferedSlider : Slider
         trackRect = GetTemplateChild("HorizontalTrackRect") as Rectangle;
         buffer = GetTemplateChild("BufferTrack") as Rectangle;
         played = GetTemplateChild("PlayedTrack") as Rectangle;
-        track = GetTemplateChild("HorizontalTemplate") as Grid;
-        if (track is not null) track.SizeChanged += Track_SizeChanged;
         UpdateTrack();
     }
     protected override void OnValueChanged(double oldValue, double newValue)
@@ -64,15 +65,25 @@ public sealed class FilmBufferedSlider : Slider
     {
         if (scrubbing) return;
         scrubbing = true;
+        scrubWindow = DesktopWindow.GetWindow(this);
+        if (scrubWindow is not null) scrubWindow.Deactivated += OnWindowDeactivated;
         ScrubStarted?.Invoke(this, EventArgs.Empty);
     }
     private void FinishScrub(bool cancelled)
     {
+        DetachScrubWindow();
         if (!scrubbing) return;
         scrubbing = false;
         draggingThumb = false;
         if (cancelled) ScrubCancelled?.Invoke(this, EventArgs.Empty);
         else ScrubCommitted?.Invoke(this, EventArgs.Empty);
+    }
+    private void OnWindowDeactivated(object? sender, EventArgs args) => FinishScrub(true);
+    private void DetachScrubWindow()
+    {
+        if (scrubWindow is null) return;
+        scrubWindow.Deactivated -= OnWindowDeactivated;
+        scrubWindow = null;
     }
     private void Thumb_DragStarted(object sender, DragStartedEventArgs e) { draggingThumb = true; StartScrub(); }
     private void Thumb_DragCompleted(object sender, DragCompletedEventArgs e) { draggingThumb = false; FinishScrub(e.Canceled); }
@@ -86,8 +97,13 @@ public sealed class FilmBufferedSlider : Slider
             FinishScrub(false);
     }
     private void Scrub_Cancelled(object sender, PointerRoutedEventArgs e) => FinishScrub(true);
-    private void Scrub_CaptureLost(object sender, PointerRoutedEventArgs e) => FinishScrub(true);
-    private void Track_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTrack();
+    internal void CancelScrub() => FinishScrub(true);
+    private static void SetScaleX(FrameworkElement element, double value)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        visual.CenterPoint = new Vector3(0, (float)(element.ActualHeight / 2), 0);
+        visual.Scale = new Vector3((float)value, 1, 1);
+    }
     private void UpdateTrack()
     {
         double height = Math.Max(0, TrackHeight);
@@ -95,15 +111,12 @@ public sealed class FilmBufferedSlider : Slider
         if (trackRect is not null) trackRect.RadiusX = trackRect.RadiusY = radius;
         if (buffer is not null) buffer.RadiusX = buffer.RadiusY = radius;
         if (played is not null) played.RadiusX = played.RadiusY = radius;
-        double trackWidth = track?.ActualWidth ?? 0;
-        if (buffer is not null) buffer.Width = trackWidth * Math.Clamp(BufferedFraction, 0, 1);
+        if (buffer is not null) SetScaleX(buffer, Math.Clamp(BufferedFraction, 0, 1));
         if (played is not null)
         {
             double range = Maximum - Minimum;
             double fraction = range > 0 ? Math.Clamp((Value - Minimum) / range, 0, 1) : 0;
-            played.Width = fraction <= 0 ? 0
-                : fraction >= 1 ? trackWidth
-                : fraction * Math.Max(0, trackWidth - ThumbSize) + ThumbSize / 2;
+            SetScaleX(played, fraction);
         }
     }
 }

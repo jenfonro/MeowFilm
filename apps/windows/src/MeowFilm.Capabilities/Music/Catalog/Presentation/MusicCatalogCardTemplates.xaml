@@ -9,7 +9,7 @@
  </Style>
  <Style x:Key="Card.ActionButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="28"/>
-  <Setter Property="Padding" Value="8,4"/><Setter Property="Margin" Value="2,0"/><Setter Property="CornerRadius" Value="14"/>
+  <Setter Property="Padding" Value="8,4"/><Setter Property="FontSize" Value="12"/><Setter Property="Margin" Value="2,0"/><Setter Property="CornerRadius" Value="14"/>
  </Style>
  <ItemsPanelTemplate x:Key="DefaultStackPanel"><StackPanel/></ItemsPanelTemplate>
  <ItemsPanelTemplate x:Key="GridCardsPanel"><local:AdaptiveCardPanel MinimumCardWidth="124" MaximumCardWidth="168" RowGap="16"/></ItemsPanelTemplate>
@@ -18,7 +18,7 @@
 
  <DataTemplate x:Key="EntryTemplate"><local:EntryCard OpenRequested="Open_Click" PlayRequested="Play_Click"/></DataTemplate>
  <DataTemplate x:Key="SongTemplate" x:DataType="local:MusicCatalogCard">
-  <Border x:Name="MotionRoot" Height="84" CornerRadius="12" Background="Transparent" local:CardMotion.Enabled="True"><Grid>
+  <Border x:Name="MotionRoot" Height="66" CornerRadius="12" Background="Transparent" local:CardMotion.Enabled="True"><Grid>
    <Border CornerRadius="12" Background="{ThemeResource MeowFilm.Brush.Surface}" IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=MotionRoot}" local:CardMotion.HoverOpacity="True"/>
    <Button Style="{StaticResource Card.OpenButton}" Padding="8" IsEnabled="{x:Bind CanOpen,Mode=OneWay}" AutomationProperties.Name="{x:Bind Title,Mode=OneWay}" Click="Open_Click">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="60"/><ColumnDefinition Width="*"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>

@@ -20,7 +20,6 @@
      <DataTemplate x:DataType="local:HistoryTab">
       <Grid Margin="0,0,28,0">
        <RadioButton GroupName="HistoryDomainTabs" Content="{x:Bind Label}" Tag="{x:Bind Id}" IsChecked="{x:Bind Selected, Mode=OneWay}" Style="{StaticResource Capability.UnderlineTab}" FontSize="16" AutomationProperties.Name="{x:Bind AccessibleName}" Click="Tab_Click"/>
-       <Border Width="20" Height="3" CornerRadius="1.5" HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False" Background="{ThemeResource MeowFilm.Brush.Accent}" Visibility="{x:Bind Selected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
       </Grid>
      </DataTemplate>
     </ItemsControl.ItemTemplate>

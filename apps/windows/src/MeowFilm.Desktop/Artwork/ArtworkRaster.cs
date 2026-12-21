@@ -3,15 +3,17 @@ using SkiaSharp;
 
 namespace MeowFilm.Desktop.Artwork;
 
+public enum ArtworkPixelTier { Compact = 128, Regular = 512 }
+
 internal static unsafe class ArtworkRaster
 {
-    internal static ArtworkPixels Decode(ReadOnlySpan<byte> bytes)
+    internal static ArtworkPixels Decode(ReadOnlySpan<byte> bytes, ArtworkPixelTier tier = ArtworkPixelTier.Regular)
     {
         try
         {
             if (bytes.Length >= 12 && bytes[..4].SequenceEqual("RIFF"u8) &&
                 bytes.Slice(8, 4).SequenceEqual("WEBP"u8))
-                return ArtworkWebP.Decode(bytes);
+                return ArtworkWebP.Decode(bytes, tier);
             var (width, height) = Dimensions(bytes);
             CheckDimensions(width, height);
             fixed (byte* pinned = bytes)
@@ -21,18 +23,18 @@ internal static unsafe class ArtworkRaster
                 if (codec is null || codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Gif) ||
                     codec.Info.Width != width || codec.Info.Height != height)
                     throw new ArtworkException("ARTWORK_FORMAT");
-                return Decode(codec);
+                return Decode(codec, tier);
             }
         }
         catch (ArtworkException) { throw; }
         catch { throw new ArtworkException("ARTWORK_FORMAT"); }
     }
 
-    internal static ArtworkPixels Decode(SKCodec codec)
+    internal static ArtworkPixels Decode(SKCodec codec, ArtworkPixelTier tier = ArtworkPixelTier.Regular)
     {
         var original = codec.Info;
         CheckDimensions(original.Width, original.Height);
-        double scale = Math.Min(1d, 512d / Math.Max(original.Width, original.Height));
+        double scale = Math.Min(1d, (int)tier / (double)Math.Max(original.Width, original.Height));
         int width = Math.Max(1, (int)Math.Round(original.Width * scale));
         int height = Math.Max(1, (int)Math.Round(original.Height * scale));
         var size = codec.EncodedFormat == SKEncodedImageFormat.Webp

@@ -4,6 +4,22 @@ namespace MeowFilm.Capabilities.Library;
 
 public sealed partial class MusicCollectionService
 {
+    public Task<HashSet<string>> ReadFavoriteIndexAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(db =>
+        {
+            var index = db.Query("""
+                SELECT song_id FROM music_collection_songs
+                WHERE scope=$scope AND collection_id='favorites'
+                """, row => row.GetString(0), ("$scope", scope)).ToHashSet(StringComparer.Ordinal);
+            foreach (string sourceKey in db.Query("""
+                SELECT DISTINCT s.source_key FROM music_song_sources s
+                INNER JOIN music_collection_songs c ON c.song_id=s.song_id
+                WHERE c.scope=$scope AND c.collection_id='favorites'
+                """, row => row.GetString(0), ("$scope", scope)))
+                index.Add(sourceKey);
+            return index;
+        }, cancellationToken);
+
     private static TOut[] SlicePage<TIn, TOut>(IReadOnlyList<TIn> values, long offset, int limit, Func<TIn, TOut> project)
     {
         MusicRules.Require(offset is >= 0 and <= MusicRules.MaxInteger && limit is >= 1 and <= 100);

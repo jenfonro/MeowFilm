@@ -40,6 +40,8 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
             return ArtworkItemResource.Cover(image, image);
         });
         Directory.PropertyChanged += Directory_PropertyChanged;
+        EpisodeList.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => SyncActiveEpisode(force: true));
+        EpisodeShelf.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => SyncActiveEpisode(force: true));
         SyncActiveEpisode();
     }
 
@@ -66,7 +68,10 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (ReferenceEquals(episodeScrollHost, scroll))
+                {
                     scroll.ChangeView(null, Directory.VerticalOffset, null, true);
+                    SyncActiveEpisode(force: true);
+                }
             });
         }
         else
@@ -76,7 +81,10 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
             {
                 scroll.Loaded -= onLoaded;
                 if (ReferenceEquals(episodeScrollHost, scroll))
+                {
                     scroll.ChangeView(null, Directory.VerticalOffset, null, true);
+                    SyncActiveEpisode(force: true);
+                }
             };
             scroll.Loaded += onLoaded;
         }
@@ -104,21 +112,21 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         SyncActiveEpisode();
     }
 
-    internal void SyncActiveEpisode()
+    internal void SyncActiveEpisode(bool force = false)
     {
         string scope = Page.NavigationIdentity;
         var selected = Directory.Episodes.FirstOrDefault(item => item.IsSelected);
         string identity = selected?.Identity ?? "";
         string slot = selected is null ? "" : selected.SlotId.ToString("N");
-        if (scope == activeScope && identity == activeEpisodeIdentity && slot == activeEpisodeSlot) return;
+        if (!force && scope == activeScope && identity == activeEpisodeIdentity && slot == activeEpisodeSlot) return;
         activeScope = scope;
         activeEpisodeIdentity = identity;
         activeEpisodeSlot = slot;
         if (selected is null) return;
         int index = Directory.Episodes.ToList().IndexOf(selected);
         if (index < 0) return;
-        EpisodeShelf.ScrollToItemPage(index);
-        EpisodeList.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
+        if (EpisodeShelf.Visibility == Visibility.Visible) EpisodeShelf.ScrollToItemPage(index);
+        if (EpisodeList.Visibility == Visibility.Visible) EpisodeList.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
     }
 
     internal void ScrollToEpisodeIndex(int index)

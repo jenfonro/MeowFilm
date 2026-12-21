@@ -34,8 +34,6 @@ public partial class MusicPlayerView : UserControl
     private string? lastPresentationKey;
     private string rateKey = "", fmKey = "";
     internal MusicFmPanelView FmPanel { get; }
-    private readonly Geometry playGeometry = DesktopVisual.Geometry("M15.5,11 L29,20 L15.5,29 Z");
-    private readonly Geometry pauseGeometry = DesktopVisual.Geometry("M13,11 L17,11 17,29 13,29 Z M23,11 L27,11 27,29 23,29 Z");
 
     public MusicPlayerView(MusicPlaybackCoordinator playback, MusicQueueProjection queue, MusicLyricCoordinator lyrics,
         MusicCollectionService collections)
@@ -64,11 +62,6 @@ public partial class MusicPlayerView : UserControl
             };
         Loaded += (_, _) => Activate();
         Unloaded += (_, _) => { if (!IsLoaded) Deactivate(); };
-        SizeChanged += (_, _) =>
-        {
-            Progress.Width = ActualWidth;
-            MetadataText.MaxWidth = Math.Min(200, Math.Max(30, ActualWidth / 2 - 262));
-        };
     }
     public void SetDetailMode(bool inFullscreen)
     {
@@ -96,7 +89,6 @@ public partial class MusicPlayerView : UserControl
         if (DesktopWindow.GetWindow(this) is { } window)
             surfaceInput = new(window, this, () => activeFlyout?.IsOpen == true || sourceHost?.IsOpen == true || fmHost?.IsOpen == true);
         themeObserver?.Dispose(); themeObserver = DesktopTheme.Observe(this, RefreshFooterPalette);
-        if (ActualWidth > 0) Progress.Width = ActualWidth;
         Refresh();
     }
     internal void Deactivate()
@@ -124,7 +116,7 @@ public partial class MusicPlayerView : UserControl
     private async Task OpenQualityAsync()
     {
         string song = Playback.CurrentSongId;
-        await Task.CompletedTask;
+        await Playback.EnsureSourceSessionForMenuAsync();
         if (!IsLoaded || !Playback.CanOpenQualityMenu || menuInput?.IsCurrent(QualityButton) != true || song != Playback.CurrentSongId) return;
         QualityMenu.Items.Clear();
         var sources = new MenuFlyoutItem { Text = "查看更多", IsEnabled = Playback.CanSwitchSource };
@@ -229,9 +221,9 @@ public partial class MusicPlayerView : UserControl
         MoreMenu.Items.Clear();
         var rate = new MenuFlyoutItem { Text = "播放倍速 · " + Playback.PlaybackRateText };
         rate.Click += async (_, _) => await OpenRateAsync(); MoreMenu.Items.Add(rate);
-        var wrong = new MenuFlyoutItem { Text = "音源不对", IsEnabled = Playback.CanSwitchSource };
+        var wrong = new MenuFlyoutItem { Text = "音源错误", IsEnabled = Playback.CanSwitchSource };
         wrong.Click += async (_, _) => await RunAsync(Playback.ReportWrongSourceAsync); MoreMenu.Items.Add(wrong);
-        var recording = new MenuFlyoutItem { Text = "排除此录音", IsEnabled = Playback.CanExcludeCurrentRecording };
+        var recording = new MenuFlyoutItem { Text = "排除当前音源", IsEnabled = Playback.CanExcludeCurrentRecording };
         recording.Click += async (_, _) => await RunAsync(Playback.ReportWrongRecordingAsync); MoreMenu.Items.Add(recording);
         Show(MoreMenu, MoreButton);
     }
@@ -290,7 +282,7 @@ public partial class MusicPlayerView : UserControl
     private static bool IsRangeKey(VirtualKey key) => key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown;
     private double ToVolumeDouble(int volume) => volume;
     private int FromVolumeDouble(double value) => (int)Math.Round(value);
-    private double ChorusRatio(double seconds, double duration) => duration > 0 ? seconds / duration : double.NaN;
+    private double ChorusRatio(double seconds, double duration) => Playback.DurationSeconds > 0 && double.IsFinite(seconds) && double.IsFinite(duration) && duration > 0 && seconds > 0 && seconds < duration ? seconds / duration : double.NaN;
     private void RestoreProgress() { scrubKey = null; Progress.Value = Clock.PositionSeconds; }
     private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (scrubKey is null && args.PropertyName is null or "" or nameof(MusicPlaybackClock.PositionSeconds)) Progress.Value = Clock.PositionSeconds; }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
@@ -302,7 +294,7 @@ public partial class MusicPlayerView : UserControl
             fmHost?.RequestClose();
             QualityMenu.Hide(); ModeMenu.Hide(); RatePopup.Hide();
         }
-        if (!Playback.CanSwitchSource) { sourceHost?.RequestClose(); QualityMenu.Hide(); }
+        if (!Playback.CanOpenQualityMenu) { sourceHost?.RequestClose(); QualityMenu.Hide(); }
         if (!Queue.HasPlaybackFm) fmHost?.RequestClose();
         if (args.PropertyName is nameof(MusicPlaybackCoordinator.PlayerBackground) or "" || DesktopTheme.GetIsHighContrast(this)) FmPanel.RefreshPalette();
         Refresh();
@@ -310,7 +302,7 @@ public partial class MusicPlayerView : UserControl
     private void Refresh()
     {
         RecordView.Playing = Playback.IsPlaying && ArtworkButton.Visibility == Visibility.Visible; Progress.IsPlaying = Playback.IsClockAdvancing; Progress.IsPageVisible = IsLoaded;
-        PlayGlyph.Data = Playback.IsPlaying ? pauseGeometry : playGeometry;
+        PlayGlyph.Kind = Playback.IsPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
         if (scrubKey is not null && scrubKey != Playback.PlaybackPresentationKey) { Progress.CancelScrub(); RestoreProgress(); }
     }
     private void RefreshFooterPalette()

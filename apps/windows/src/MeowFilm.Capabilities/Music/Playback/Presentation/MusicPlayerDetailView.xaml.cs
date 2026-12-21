@@ -67,7 +67,7 @@ public partial class MusicPlayerDetailView : UserControl
             if (row is not null) Lyrics.PreviewLyric(row);
             UpdatePreviewFrame();
         };
-        LyricList.SizeChanged += (_, _) => QueueLyricAlignment();
+        LyricList.SizeChanged += (_, _) => QueueLyricAlignment(animate: false);
         KeyDown += Detail_KeyDown; KeyUp += Detail_KeyUp;
         LostFocus += (_, _) => playbackSpacePressed = false;
         Loaded += (_, _) =>
@@ -377,7 +377,7 @@ public partial class MusicPlayerDetailView : UserControl
         LyricPreviewFrame.Height = LyricList.RowHeight(Lyrics.LyricDisplayIndex);
     }
 
-    private void QueueLyricAlignment()
+    private void QueueLyricAlignment(bool animate = true)
     {
         if (alignQueued) return;
         alignQueued = DispatcherQueue.TryEnqueue(() =>
@@ -391,7 +391,7 @@ public partial class MusicPlayerDetailView : UserControl
                     LyricList.AlignIndex(Lyrics.LyricDisplayIndex, animate: true, preview: true);
             }
             else if (!LyricList.IsBrowsing && lyricResume is null)
-                AlignActiveLyric();
+                AlignActiveLyric(animate);
         });
     }
 

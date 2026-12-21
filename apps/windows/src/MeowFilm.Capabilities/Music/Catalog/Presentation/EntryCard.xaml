@@ -5,7 +5,7 @@
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="48"/></Grid.RowDefinitions>
   <local:AspectRatioDecorator AspectRatio="1,1"><Grid x:Name="ArtworkFrame">
    <art:ArtworkImage x:Name="Cover" Address="{x:Bind Card.Cover,Mode=OneWay,FallbackValue='',TargetNullValue=''}" DisplayIdentity="{x:Bind Card.ArtworkIdentity,Mode=OneWay,FallbackValue='',TargetNullValue=''}"/>
-   <Grid Height="64" VerticalAlignment="Top" IsHitTestVisible="False">
+   <Grid x:Name="DecorationContainer" Height="64" VerticalAlignment="Top" IsHitTestVisible="False">
     <Grid><art:ArtworkImage x:Name="DecorationLayer" ResourceSlot="decoration" Address="{x:Bind Card.Decoration,Mode=OneWay,FallbackValue='',TargetNullValue=''}" ShowRetry="False" VerticalAlignment="Top"/></Grid>
     <local:MusicArtworkFade Source="{x:Bind DecorationLayer}" Decoration="True"/>
    </Grid>
@@ -31,7 +31,7 @@
    <TextBlock x:Name="FMLabel" Grid.Column="1" Text="{x:Bind Card.CoverLabel,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="12"
      Visibility="{x:Bind Card.HasCoverLabel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" TextTrimming="CharacterEllipsis"/>
   </Grid>
-  <Canvas x:Name="CaptionHost" Grid.Row="1" Margin="10,6" IsHitTestVisible="False">
+  <Grid x:Name="CaptionHost" Grid.Row="1" Margin="10,6" IsHitTestVisible="False">
    <StackPanel x:Name="ContentBlock">
     <StackPanel.RenderTransform><TranslateTransform x:Name="ContentTranslation"/></StackPanel.RenderTransform>
     <Grid x:Name="CaptionSlot" Height="36"><TextBlock x:Name="Caption" Text="{x:Bind Card.Caption,Mode=OneWay,TargetNullValue=''}" Foreground="{x:Bind Foreground,Mode=OneWay}" FontSize="12" LineHeight="18" LineStackingStrategy="BlockLineHeight" VerticalAlignment="Bottom" MaxHeight="36" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/></Grid>
@@ -43,7 +43,7 @@
      </ItemsControl>
     </Border>
    </StackPanel>
-  </Canvas>
+  </Grid>
   <Button x:Name="OpenButton" Grid.RowSpan="2" Click="Open_Click" IsEnabled="{x:Bind Card.CanOpen,Mode=OneWay,FallbackValue=False}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0" MinWidth="0" MinHeight="0" UseSystemFocusVisuals="True" Template="{StaticResource MeowFilm.ContentButtonTemplate}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.Name="{x:Bind Card.Title,Mode=OneWay,TargetNullValue=''}"/>
   <Button x:Name="PlayButton" Style="{StaticResource Card.PlayButton}" Width="36" Height="36" MinWidth="36" MinHeight="36" Margin="0,0,10,10" HorizontalAlignment="Right" VerticalAlignment="Bottom" Click="Play_Click" IsEnabled="{x:Bind Card.CanPlay,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Card.PlaybackActionLabel,Mode=OneWay,TargetNullValue=''}" Opacity="0">
    <local:CardPlayGlyph IsBusy="{x:Bind Card.IsPlaybackBusy,Mode=OneWay,FallbackValue=False}" IsPlaying="{x:Bind Card.IsPlaying,Mode=OneWay,FallbackValue=False}" Foreground="{x:Bind Foreground,Mode=OneWay}"/>

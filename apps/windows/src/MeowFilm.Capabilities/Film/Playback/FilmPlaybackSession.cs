@@ -40,6 +40,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     private RuntimeConnection? connection;
     private Transport? rpc;
     private FilmPlaybackSnapshot? snapshot;
+    private string? activeAttachmentId;
     private FilmPlaybackPage? page;
     private sealed record SessionRequest(FilmPlaybackPage Page, JsonElement Parameters);
     private SessionRequest? openRequest;
@@ -239,11 +240,13 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             var opened = new FilmPlaybackSnapshot(await client.CallAsync("session.open", openParameters, captured.Revoked));
             if (!ReferenceEquals(owner, sessionOwner) || token.IsCancellationRequested || closed)
             {
-                if (!captured.Revoked.IsCancellationRequested)
-                    await client.ReleaseAsync(opened.SessionId, token: captured.Revoked);
+                if (!captured.Revoked.IsCancellationRequested &&
+                    !(snapshot?.SessionId == opened.SessionId && activeAttachmentId == opened.AttachmentId))
+                    await client.ReleaseAsync(opened.SessionId, attachmentId: opened.AttachmentId, token: captured.Revoked);
                 token.ThrowIfCancellationRequested();
                 return;
             }
+            activeAttachmentId = opened.AttachmentId;
             connection = captured;
             rpc = client;
             runtimeRevoke = captured.Revoked.Register(() =>
@@ -332,7 +335,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             sessionOwner = request;
             var reopeningOwner = sessionOwner;
             await Track(PrepareAsync(request.Page, request.Parameters, CancellationToken.None, retirement, reopeningOwner,
-                reconnect: true));
+                reconnect: true), notifyError: false);
             return;
         }
         var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
@@ -387,7 +390,8 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         DebugLog.Debug(DebugCategories.FilmPlayback, "session", "session.snapshot",
             new { sessionId = next.SessionId, sequence = next.Sequence, stage = next.Stage,
                 occurrenceId = next.Player.Current?.OccurrenceId, candidateId = next.Player.Current?.CandidateId });
-        if (error.Length > 0 && error != previousError && error != notifiedResolveError)
+        if (error.Length > 0 && error != previousError && error != notifiedResolveError &&
+            (page is null || !IsOverlayPresentingPlaybackError(page)))
         {
             notifiedResolveError = error;
             OperationFailed?.Invoke(this, error);
@@ -475,7 +479,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             var activeConnection = connection;
             if (state is not null && client is not null && activeConnection is not null &&
                 !activeConnection.Revoked.IsCancellationRequested)
-                await client.ReleaseAsync(state.SessionId, keepMedia: true, activeConnection.Revoked);
+                await client.ReleaseAsync(state.SessionId, keepMedia: true, token: activeConnection.Revoked, attachmentId: activeAttachmentId);
             return;
         }
         await CloseSessionAsync();
@@ -487,6 +491,8 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         pendingPublication?.Cancel();
         observation?.Cancel();
         if (closing is not null) return closing;
+        string? closingAttachmentId = activeAttachmentId;
+        activeAttachmentId = null;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         closing = completion.Task;
         NotifyMedia();
@@ -497,7 +503,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         {
             try
             {
-                await CloseCoreAsync();
+                await CloseCoreAsync(closingAttachmentId);
                 closing = null;
                 completion.TrySetResult();
             }
@@ -509,7 +515,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         }
     }
 
-    private async Task CloseCoreAsync()
+    private async Task CloseCoreAsync(string? closingAttachmentId)
     {
         Exception? failure = null;
         async Task Drain(Task work)
@@ -536,7 +542,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             await ReleaseRuntime(FlushProgressLockedAsync);
             if (current is { } active && media.Identity == active.OccurrenceId) await Drain(media.StopAsync(active.OccurrenceId));
             if (snapshot is { } state && rpc is { } client && connection is { } activeConnection)
-                await ReleaseRuntime(() => client.ReleaseAsync(state.SessionId, token: activeConnection.Revoked));
+                await ReleaseRuntime(() => client.ReleaseAsync(state.SessionId, token: activeConnection.Revoked, attachmentId: closingAttachmentId));
             pending = null; current = null; processingId = "";
             snapshot = null; rpc = null; connection = null; retainedWindow = null; presenting = false;
             page?.ExecutionEnded();
@@ -947,7 +953,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             if (FilmPlaybackError.IsCancelled(code)) return;
             if (code is not ("NO_MATCH" or "NO_VIDEO_SOURCES") && (!HasOutput || code is "STALE_SESSION" or "CLOSED"))
                 SetExecutionError(code);
-            if (code != notifiedResolveError)
+            if (!IsOverlayPresentingPlaybackError(targetPage) && code != notifiedResolveError)
             {
                 notifiedResolveError = code;
                 OperationFailed?.Invoke(this, code);
@@ -996,6 +1002,10 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             ["mode"] = "smart", ["action"] = "switch", ["failedCandidateId"] = active.CandidateId
         });
     }
+
+    private static bool IsOverlayPresentingPlaybackError(FilmPlaybackPage targetPage) =>
+        targetPage.ConnectionFailed || targetPage.ExecutionFailed ||
+        targetPage.CurrentSnapshotError is "NO_MATCH" or "NO_VIDEO_SOURCES" or "UPSTREAM_FORMAT";
 
     private static void RequireResolution(FilmPlayResolution resolution, Guid sessionId)
     {
@@ -1091,11 +1101,11 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         input.TerminalReported = true;
         SessionRequest? owner = sessionOwner;
         IReadOnlyDictionary<string, object?>? requestIdentity = playbackRequest;
+        var targetPage = page;
         try
         {
             await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
                 position, duration, paused, activeConnection.Revoked);
-            var targetPage = page;
             if (targetPage is null || !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
                 !IsCurrentPage(targetPage) || !ReferenceEquals(current, input)) return;
             if (failed && duringUserSeek)
@@ -1132,7 +1142,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                 current = null;
             }
             SetExecutionError(failure);
-            OperationFailed?.Invoke(this, failure);
+            if (targetPage is null || !IsOverlayPresentingPlaybackError(targetPage)) OperationFailed?.Invoke(this, failure);
         }
         finally
         {
@@ -1263,7 +1273,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         if (!ReferenceEquals(Playback, page) || closed) return;
         await this.OpenAsync(page, new
         {
-            restoreOnly = restoreOnly || page.HasPlaybackSnapshot,
+            restoreOnly = restoreOnly,
             entry = page.Entry.Wire(),
             searchReference = page.SearchContext?.Reference
         }, token);
@@ -1670,10 +1680,10 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             return await CallAsync("play.resolve", parameters, token).ConfigureAwait(false);
         }
 
-        internal async Task ReleaseAsync(Guid sessionId, bool keepMedia = false, CancellationToken token = default)
+        internal async Task ReleaseAsync(Guid sessionId, bool keepMedia = false, CancellationToken token = default, string? attachmentId = null)
         {
-            var result = await CallAsync("session.release", new { sessionId = sessionId.ToString(), keepMedia }, token).ConfigureAwait(false);
-            if (!FilmJson.Bool(result, "released") && !FilmJson.Bool(result, "retained"))
+            var result = await CallAsync("session.release", new { sessionId = sessionId.ToString(), keepMedia, attachmentId }, token).ConfigureAwait(false);
+            if (!FilmJson.Bool(result, "released") && !FilmJson.Bool(result, "retained") && !(FilmJson.Bool(result, "superseded") && FilmJson.Member(result, "released").ValueKind == JsonValueKind.False))
                 throw new FilmPlaybackException("INVALID_RESPONSE");
         }
     }

@@ -4,6 +4,24 @@ namespace MeowFilm.Capabilities;
 
 internal static class MusicCatalogActions
 {
+    internal static async Task PlaySongFromSectionsAsync(MusicNativeCatalogOwner catalog, IMusicContentActions actions,
+        IReadOnlyList<MusicCatalogSection> sections, MusicCatalogCard card, bool openOnly)
+    {
+        var section = sections.FirstOrDefault(item => (item.IsSongSection || item.IsSongShelfSection) &&
+            item.Items.Any(candidate => candidate.Key == card.Key));
+        if (section is null || card.Song is null)
+        {
+            if (openOnly) await OpenAsync(actions, card);
+            else await PlayAsync(catalog, actions, card);
+            return;
+        }
+        var songs = section.Items.Where(item => item.Song is not null).Select(item => item.Song!.Record).ToArray();
+        int index = section.Items.Where(item => item.Song is not null).TakeWhile(item => item.Key != card.Key).Count();
+        var context = MusicPlayContextRecord.Empty with { SourceType = section.Type, SourceId = section.Id,
+            SourcePlatform = card.Platform, SourceTitle = section.Title };
+        await actions.PlayAsync(songs, index, context, new(section.Id, section.Title, section.Type, card.Platform));
+    }
+
     internal static CatalogTarget Target(MusicCatalogCard card) => MusicCatalogDispatcher.Target(
         card.Kind, card.Platform, card.Title, new(Id: card.ActionId, Personal: card.Locator,
             PageCode: card.PageCode, Branch: MusicCatalogDispatcher.CardDailyBranch(card),

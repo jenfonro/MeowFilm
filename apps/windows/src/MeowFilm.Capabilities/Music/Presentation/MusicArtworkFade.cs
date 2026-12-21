@@ -69,9 +69,10 @@ public sealed class MusicArtworkFade : FrameworkElement
 
     private void UpdateWrapperVisibility()
     {
-        RestoreWrapperVisibility();
-        if (!Decoration || attachedSource?.Parent is not UIElement wrapper || ReferenceEquals(wrapper, Parent)) return;
+        if (!Decoration || attachedSource?.Parent is not UIElement wrapper || ReferenceEquals(wrapper, Parent)) { RestoreWrapperVisibility(); return; }
         var wrapperVisual = ElementCompositionPreview.GetElementVisual(wrapper);
+        if (ReferenceEquals(hiddenWrapperVisual, wrapperVisual)) return;
+        RestoreWrapperVisibility();
         wrapperVisual.Opacity = 0f;
         hiddenWrapperVisual = wrapperVisual;
     }

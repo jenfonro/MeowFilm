@@ -58,8 +58,13 @@ internal static class MusicDesktopLyricRenderer
         internal float OriginY { get; }
         internal float Width { get; }
         internal float Height { get; }
+        internal double NaturalWidthDip { get; }
+        internal bool WasShrunk { get; }
         internal TextGeometry(CanvasDevice device, string text, double size, double width, FlowDirection direction)
         {
+            using (var naturalLayout = BuildLayout(device, text, Math.Max(MinFittedFontSize, (float)size), direction))
+                NaturalWidthDip = MeasureWidth(naturalLayout) + ComputeStrokeRadius(Math.Max(MinFittedFontSize, (float)size)) * 2f + 4f;
+            WasShrunk = double.IsFinite(width) && width > 20 && NaturalWidthDip > width;
             Layout = CreateFittedLayout(device, text, (float)size, width, direction, out float fitted);
             StrokeRadius = ComputeStrokeRadius(fitted);
             ComputeMetrics(Layout, StrokeRadius, out float x, out float y, out float w, out float h);
@@ -74,7 +79,9 @@ internal static class MusicDesktopLyricRenderer
     internal sealed record SingleLineRender(
         CanvasImageSource Image,
         double WidthDip,
-        double HeightDip);
+        double HeightDip,
+        double NaturalWidthDip,
+        bool WasShrunk);
 
     internal sealed record TimedLineRender(
         CanvasImageSource StrokeImage,
@@ -83,7 +90,9 @@ internal static class MusicDesktopLyricRenderer
         double WidthDip,
         double HeightDip,
         WordSpan[] Spans,
-        bool IsRtl);
+        bool IsRtl,
+        double NaturalWidthDip,
+        bool WasShrunk);
 
     internal static Color ResolveColor(Brush? brush, Color fallback) =>
         brush is SolidColorBrush solid
@@ -123,7 +132,7 @@ internal static class MusicDesktopLyricRenderer
                 ds.FillGeometry(geometry, originX, originY, strokeColor);
                 ds.DrawTextLayout(layout, new Vector2(originX, originY), fillColor);
             }
-            return new SingleLineRender(image, widthDip, heightDip);
+            return new SingleLineRender(image, widthDip, heightDip, glyphs.NaturalWidthDip, glyphs.WasShrunk);
         });
     }
 
@@ -207,7 +216,7 @@ internal static class MusicDesktopLyricRenderer
 
             var normalImage = RenderFillLayer(device, layout, originX, originY, widthDip, heightDip, dpi, normalColor);
             var highlightImage = RenderFillLayer(device, layout, originX, originY, widthDip, heightDip, dpi, highlightColor);
-            return new TimedLineRender(strokeImage, normalImage, highlightImage, widthDip, heightDip, spans, rtl);
+            return new TimedLineRender(strokeImage, normalImage, highlightImage, widthDip, heightDip, spans, rtl, glyphs.NaturalWidthDip, glyphs.WasShrunk);
         });
     }
 

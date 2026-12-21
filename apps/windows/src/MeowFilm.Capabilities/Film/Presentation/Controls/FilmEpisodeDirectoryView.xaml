@@ -21,7 +21,7 @@
       </local:AspectRatioDecorator>
       <StackPanel Margin="2,10,2,0">
        <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" Style="{StaticResource Film.EpisodeLabel}" TextTrimming="CharacterEllipsis" />
-       <TextBlock Text="{x:Bind Overview, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="18" Margin="0,7,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Visibility="{x:Bind HasOverview, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Style="{StaticResource Capability.Muted}" />
+       <TextBlock Text="{x:Bind Overview, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="18" MaxLines="3" LineStackingStrategy="BlockLineHeight" Margin="0,7,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Visibility="{x:Bind HasOverview, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Style="{StaticResource Capability.Muted}" />
       </StackPanel>
      </StackPanel>
     </Button>
@@ -72,7 +72,7 @@
        <StackPanel Grid.Column="2" VerticalAlignment="Center">
         <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextWrapping="Wrap" Style="{StaticResource Film.EpisodeLabel}" />
         <TextBlock Style="{StaticResource Capability.Muted}" Text="{x:Bind Duration, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0,5,0,0" Visibility="{x:Bind HasDuration, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
-        <TextBlock Style="{StaticResource Capability.Muted}" Text="{x:Bind Overview, Mode=OneWay}" TextWrapping="Wrap" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="21" MaxHeight="63" Margin="0,7,0,0" TextTrimming="CharacterEllipsis" Visibility="{x:Bind HasOverview, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+        <TextBlock Style="{StaticResource Capability.Muted}" Text="{x:Bind Overview, Mode=OneWay}" TextWrapping="Wrap" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" LineHeight="21" Margin="0,7,0,0" Visibility="{x:Bind HasOverview, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
        </StackPanel>
       </Grid>
      </Button>

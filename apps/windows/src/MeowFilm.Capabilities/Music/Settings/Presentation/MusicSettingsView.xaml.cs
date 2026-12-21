@@ -104,9 +104,8 @@ public sealed partial class MusicSettingsView : UserControl
             NoticeOutlet.Post(this, MusicErrors.ErrorText(error), "music.sources");
         }
     }
-    private void UpdateLayoutMetrics() { double width = Math.Min(1248, Math.Max(0, SettingsScroller.ViewportWidth)); if (width > 0 && (double.IsNaN(SectionsStack.Width) || Math.Abs(SectionsStack.Width - width) > 0.5)) SectionsStack.Width = width; EndSpace.Height = Math.Max(0, SettingsScroller.ViewportHeight - MetadataSection.ActualHeight); }
+    private void UpdateLayoutMetrics() { double next = Math.Max(0, SettingsScroller.ViewportHeight - MetadataSection.ActualHeight); if (Math.Abs(EndSpace.Height - next) >= 0.5) EndSpace.Height = next; }
     private void View_Loaded(object sender, RoutedEventArgs e) => UpdateLayoutMetrics();
-    private void View_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateLayoutMetrics();
     private void Settings_ViewportChanged(object sender, SizeChangedEventArgs e) => UpdateLayoutMetrics();
     public async Task SetActiveAsync(bool value)
     {

@@ -53,21 +53,22 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     {
         rejected.TryAdd((media.Candidate.Key, media.Candidate.Cached), 0);
     }
-    internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false)
+    internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false, CancellationToken cancellationToken = default)
     {
         for (int tierIndex = 0; tierIndex < activeTiers.Length; tierIndex++)
         {
-            if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Cached, skipAttempted: false), selectedKey, collect) is { } cached) return cached;
-            if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: false), selectedKey, collect) is { } live) return live;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Cached, skipAttempted: false), selectedKey, collect, cancellationToken) is { } cached) return cached;
+            if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: false), selectedKey, collect, cancellationToken) is { } live) return live;
             if (discoverMissing is not null)
             {
                 lock (discoveryGate)
                 {
                     discoveryFlight ??= discoverMissing();
                 }
-                var discovered = await discoveryFlight;
+                var discovered = await discoveryFlight.WaitAsync(cancellationToken);
                 Song = discovered.Song; activeTiers = discovered.Tiers;
-                if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: true), selectedKey, collect) is { } added) return added;
+                if (await ProbeTierCandidatesAsync(FilterEligible(activeTiers[tierIndex].Live, skipAttempted: true), selectedKey, collect, cancellationToken) is { } added) return added;
             }
         }
         if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey((item.Candidate.Key, item.Candidate.Cached)) &&
@@ -91,7 +92,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 ? !skipAttempted || !flights.ContainsKey((item.Key, true))
                 : !Resolved.ContainsKey(item.Key) && skipKeys?.Contains(item.Key) != true &&
                   (!skipAttempted || !flights.ContainsKey((item.Key, false))))).ToArray();
-    private async Task<ResolvedMusic?> ProbeTierCandidatesAsync(MusicAudioCandidate[] candidates, string? selectedKey, bool collect)
+    private async Task<ResolvedMusic?> ProbeTierCandidatesAsync(MusicAudioCandidate[] candidates, string? selectedKey, bool collect, CancellationToken cancellationToken = default)
     {
         if (selectedKey is not null) candidates = candidates.Where(item => selectedKey == item.Key).ToArray();
         var first = new TaskCompletionSource<ResolvedMusic>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -131,7 +132,10 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         }
         var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
         probes.TryAdd(completed, 0);
-        if (!collect && await Task.WhenAny(first.Task, completed) == first.Task)
+        var canceled = Task.Delay(Timeout.Infinite, cancellationToken);
+        var winner = await Task.WhenAny(first.Task, completed, canceled);
+        if (winner == canceled) cancellationToken.ThrowIfCancellationRequested();
+        if (!collect && winner == first.Task)
         {
             _ = ObserveRemainingAsync(completed);
             return await first.Task;

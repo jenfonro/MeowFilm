@@ -136,6 +136,7 @@ public sealed class SettingsTabHost : Grid
 
         double targetX = selected.TransformToVisual(this).TransformPoint(new Point(0, 0)).X;
         double targetWidth = selected.ActualWidth;
+        if (positioned && Math.Abs(targetX - currentX) < 0.5 && Math.Abs(targetWidth - currentWidth) < 0.5) return;
         indicator.Visibility = Visibility.Visible;
         indicator.Width = targetWidth;
         if (!animate || !positioned || !wasVisible || !DesktopVisual.CanAnimate(this) ||

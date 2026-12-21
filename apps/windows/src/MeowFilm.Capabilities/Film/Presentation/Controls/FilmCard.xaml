@@ -3,7 +3,8 @@
   <StackPanel>
    <local:AspectRatioDecorator AspectRatio="176,264">
     <Grid>
-     <Grid x:Name="PosterFrame" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="14" RenderTransformOrigin=".5,0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.03">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
+     <Grid x:Name="PosterFrame" Grid.ColumnSpan="2" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="14" RenderTransformOrigin=".5,0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.03">
       <artwork:ArtworkImage ShowRetry="False" x:Name="Poster" DisplayIdentity="{x:Bind CardId}" Address="{x:Bind PosterAddress}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.05" />
       <local:FilmHoverShade x:Name="HoverShade" Opacity="0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
       <local:FilmPlayMark x:Name="PlayMark" Opacity="0" Visibility="{x:Bind PlayMarkVisibility}" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
@@ -11,7 +12,7 @@
        <TextBlock x:Name="ScoreText" Text="{x:Bind CardScore}" Foreground="{ThemeResource Film.Brush.BadgeForeground}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
       </Border>
      </Grid>
-     <Border x:Name="TextBadge" Background="{ThemeResource Film.Brush.TextBadge}" CornerRadius="8" Padding="8,2" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{x:Bind TextBadgeVisibility}">
+     <Border x:Name="TextBadge" Grid.Column="1" Background="{ThemeResource Film.Brush.TextBadge}" CornerRadius="8" Padding="8,2" Margin="0,8,8,8" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{x:Bind TextBadgeVisibility}">
       <TextBlock x:Name="TextBadgeText" Text="{x:Bind CardTextBadge}" Foreground="{ThemeResource Film.Brush.BadgeForeground}" FontSize="12" LineHeight="18" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" />
      </Border>
     </Grid>

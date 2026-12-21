@@ -24,6 +24,8 @@ public sealed class MusicDesktopLyricTextView : UserControl
     private XamlRoot? xamlRoot;
     private IDisposable? themeObserver;
     private (string Text, double FontSize, double MaxWidth, double Scale, FlowDirection Direction, Windows.UI.Color Fill, Windows.UI.Color Stroke)? lastKey;
+    private double lastNaturalWidthDip;
+    private bool lastWasShrunk;
 
     public MusicDesktopLyricTextView()
     {
@@ -80,6 +82,13 @@ public sealed class MusicDesktopLyricTextView : UserControl
         var stroke = MusicDesktopLyricRenderer.ResolveStrokeColor(highContrast);
         var key = (text, FontSize, maxWidth, Math.Round(scale, 3), FlowDirection, fill, stroke);
         if (lastKey == key) return;
+        if (lastKey is { } previous && previous.Text == text && previous.FontSize == FontSize && previous.Scale == Math.Round(scale, 3) &&
+            previous.Direction == FlowDirection && previous.Fill == fill && previous.Stroke == stroke &&
+            !lastWasShrunk && maxWidth >= lastNaturalWidthDip)
+        {
+            lastKey = key;
+            return;
+        }
         lastKey = key;
 
         var rendered = MusicDesktopLyricRenderer.RenderSingle(text, FontSize, maxWidth, scale, FlowDirection, fill, stroke, geometryCache);
@@ -90,6 +99,8 @@ public sealed class MusicDesktopLyricTextView : UserControl
             image.Height = 0;
             return;
         }
+        lastNaturalWidthDip = rendered.NaturalWidthDip;
+        lastWasShrunk = rendered.WasShrunk;
         image.Width = rendered.WidthDip;
         image.Height = rendered.HeightDip;
         image.Source = rendered.Image;

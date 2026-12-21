@@ -466,7 +466,7 @@ public sealed class MusicLyricList : ListView
             viewportHeight = scroll.ViewportHeight;
             centeredIndex = -1;
         }
-        MusicLyricScroll.RefreshTarget(scroll);
+        if (MusicLyricScroll.IsMoving(scroll)) MusicLyricScroll.RefreshTarget(scroll);
     }
 
     private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)

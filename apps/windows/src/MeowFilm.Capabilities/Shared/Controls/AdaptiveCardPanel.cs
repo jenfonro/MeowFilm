@@ -34,7 +34,7 @@ public class AdaptiveCardPanel : Panel
     internal static (int Columns, double Pitch, double CardWidth) ComputeGrid(
         double availableWidth, double minCardWidth, double maxCardWidth, double cardGap, int maxColumns)
     {
-        var (columns, pitch) = Shelf.MeasureCards(availableWidth, minCardWidth, cardGap);
+        var (columns, pitch) = Shelf.MeasureCards(availableWidth, minCardWidth, maxCardWidth, cardGap);
         if (columns > maxColumns)
         {
             columns = maxColumns;

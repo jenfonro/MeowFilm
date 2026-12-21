@@ -104,6 +104,9 @@ internal sealed class FilmSearchPreparedSnapshot
         SitesState = State(FilmJson.Text(snapshot, "siteState"));
         MetadataState = State(FilmJson.Text(snapshot, "metadataState"));
         Round = FilmJson.Integer(snapshot, "round") ?? 0;
+        SitesCompleted = FilmJson.Integer(snapshot, "sitesCompleted") ?? 0;
+        SitesTotal = FilmJson.Integer(snapshot, "sitesTotal") ?? 0;
+        MetadataError = FilmJson.Text(snapshot, "metadataError");
         Loading = snapshot.GetProperty("loading").GetBoolean();
         HasMore = snapshot.GetProperty("hasMore").GetBoolean();
         NoSources = FilmJson.Bool(snapshot, "noSources");
@@ -116,6 +119,9 @@ internal sealed class FilmSearchPreparedSnapshot
     internal long Sequence { get; }
     internal bool Invalidated { get; }
     internal int Round { get; }
+    internal int SitesCompleted { get; }
+    internal int SitesTotal { get; }
+    internal string MetadataError { get; } = "";
     internal bool Loading { get; }
     internal bool HasMore { get; }
     internal bool NoSources { get; }

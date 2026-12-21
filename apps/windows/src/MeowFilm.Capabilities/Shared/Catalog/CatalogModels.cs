@@ -102,7 +102,7 @@ public interface ICatalogCardDisplay
 public readonly record struct CatalogCardMetrics(double MinimumCardWidth, double MaximumCardWidth, double CardGap, double RowGap)
 {
     public static CatalogCardMetrics Default => new(144d, 176d, 16d, 24d);
-    public static CatalogCardMetrics Film => new(190d, 236d, 20d, 24d);
+    public static CatalogCardMetrics Film => new(156d, 188d, 16d, 24d);
 }
 
 internal static class CatalogCardCollection

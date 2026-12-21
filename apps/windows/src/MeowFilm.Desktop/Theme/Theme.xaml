@@ -6,6 +6,21 @@
  </ResourceDictionary.MergedDictionaries>
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
+   <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStrokePointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStrokeDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackground" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundPressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForeground" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundPressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundDisabled" Color="Transparent"/>
+
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemHoverForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelectedForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#58565D"/>
@@ -136,6 +151,21 @@
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Light">
+   <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStrokePointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStrokeDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackground" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundPressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForeground" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundPressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundDisabled" Color="Transparent"/>
+
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemHoverForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelectedForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#58565D"/>
@@ -266,6 +296,21 @@
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Dark">
+   <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStrokePointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarTrackStrokeDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackground" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundPressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonBackgroundDisabled" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForeground" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundPointerOver" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundPressed" Color="Transparent"/>
+   <SolidColorBrush x:Key="ScrollBarButtonArrowForegroundDisabled" Color="Transparent"/>
+
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemHoverForeground" Color="#F4F4F5"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelectedForeground" Color="#F4F4F5"/>
    <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#E1DFE5"/>
@@ -485,7 +530,6 @@
  <FontWeight x:Key="ControlContentThemeFontWeight">Normal</FontWeight>
  <FontWeight x:Key="TextControlThemeFontWeight">Normal</FontWeight>
  <FontWeight x:Key="ComboBoxItemSelectedFontWeight">Normal</FontWeight>
- <FontFamily x:Key="MeowFilm.Font.Icons">Segoe Fluent Icons</FontFamily>
  <FontWeight x:Key="ListViewHeaderItemThemeFontWeight">Normal</FontWeight>
  <local:VisibilityConverter x:Key="MeowFilm.Visible"/>
  <Style x:Key="MeowFilm.OverlayScrollViewer" TargetType="ScrollViewer" BasedOn="{StaticResource DefaultScrollViewerStyle}"><Setter Property="VerticalScrollBarVisibility" Value="Auto"/><Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="IsTabStop" Value="False"/></Style>
@@ -646,7 +690,7 @@
  <Style x:Key="MeowFilm.ManagementDeleteSelected" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Height" Value="32"/><Setter Property="MinHeight" Value="32"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/><Setter Property="Padding" Value="12,5"/><Setter Property="Margin" Value="4,0,0,0"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Error}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Error}"/><Setter Property="BorderThickness" Value="1"/></Style>
  <Style x:Key="MeowFilm.HeaderAction" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}"><Setter Property="Padding" Value="12,6"/><Setter Property="Margin" Value="0,0,8,0"/></Style>
  <Style x:Key="MeowFilm.IconButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}"><Setter Property="local:DesktopCursor.Shape" Value="Hand"/><Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="Padding" Value="0"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.SectionTitle}"/><Setter Property="FontFamily" Value="{StaticResource MeowFilm.Font.Icons}"/></Style>
- <Style x:Key="MeowFilm.ModalCloseButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.IconButton}"><Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/><Setter Property="MinWidth" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="0"/><Setter Property="CornerRadius" Value="8"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/><Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="local:DesktopCursor.Shape" Value="Hand"/></Style>
+ <Style x:Key="MeowFilm.ModalCloseButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.IconButton}"><Setter Property="Content" Value="&#xE711;"/><Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/><Setter Property="MinWidth" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="0"/><Setter Property="CornerRadius" Value="8"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/><Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="local:DesktopCursor.Shape" Value="Hand"/></Style>
  <Style x:Key="MeowFilm.CaptionButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.IconButton}"><Setter Property="Width" Value="42"/><Setter Property="Height" Value="36"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/></Style>
  <Style x:Key="MeowFilm.TextBox" TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
   <Setter Property="local:DesktopCursor.Shape" Value="IBeam"/>
@@ -1039,7 +1083,7 @@
  <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}"/>
  <Style TargetType="ListView" BasedOn="{StaticResource MeowFilm.ListView}"/>
  <Style TargetType="GridView" BasedOn="{StaticResource MeowFilm.GridView}"/>
- <Style TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
+ <Style TargetType="TextBlock"><Setter Property="FontFamily" Value="XamlAutoFontFamily"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
  <Style TargetType="RichTextBlock">
   <Setter Property="FontFamily" Value="XamlAutoFontFamily"/>
   <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/>
@@ -1062,7 +1106,7 @@
   <Setter Property="Template">
    <Setter.Value>
     <ControlTemplate TargetType="local:SeekBar">
-     <Canvas x:Name="RailCanvas" Background="Transparent"/>
+     <Grid x:Name="RailCanvas" Background="Transparent"/>
     </ControlTemplate>
    </Setter.Value>
   </Setter>
@@ -1078,9 +1122,9 @@
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Player.ButtonBackground}"/>
   <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Player.ButtonBorder}"/>
   <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="4"/>
-  <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/>
-  <Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="26"/>
-  <Setter Property="Padding" Value="7,3"/><Setter Property="Margin" Value="4,0"/>
+  <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="11"/>
+  <Setter Property="Height" Value="22"/><Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="22"/>
+  <Setter Property="Padding" Value="7,0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Margin" Value="4,0"/>
   <Setter Property="Template" Value="{StaticResource MeowFilm.PlayerQualityButtonTemplate}"/>
  </Style>
 </ResourceDictionary>

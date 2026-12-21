@@ -76,7 +76,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 `MusicLyricsCache`／`LyricsCacheStore` 使用缓存库 `cached_music_lyrics`、`cached_music_lyric_lines`、`cached_music_lyric_words` 与 `windows_cached_music_lyric_word_extras`，保留 30 天 TTL、单条 1 MiB。全局图片仍由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`；音乐清缓存保留全局图片。
 
-底栏音质按钮仅在无当前歌曲时隐藏：匹配音源中显示「匹配中」并禁用打开菜单，已得实测音质显示实测档位，冷启动未匹配显示「未匹配」，打开失败显示「不可用」，本地曲目显示「本地」；播放按钮在匹配／缓冲期间显示单弧加载转圈并禁用，`CanTogglePlayback` 随之关闭而切歌保持可用。完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `RectangleClip`：活跃行裁剪上下保留 4 DIP 字形余量，底部绑定实时行高并保留 RTL 镜像；非活跃行移除裁剪并隐藏高亮层，全部非活跃行使用统一文字颜色。只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理；滚行动画由 `CompositionTarget.Rendering` 驱动 240ms 三次缓出，逐帧以 `disableAnimation` 写入 `ChangeView`，大跨度跳转直接定位，用户手滚或卸载立即停止；目标行最多提前 0.16 秒切换，且不早于上一句末字结束。手动滚动五秒后恢复跟随，预览框不阻断滚轮输入；校正每次 0.5 秒，漂移阈值 0.06 秒，不永久保存每首偏移。播放位置高频采样在完整播放器或桌面歌词消费时开启，关闭后复位。歌词加载期间完整播放器以当前句样式显示「加载中」，不叠加独立旋转进度。视口遮罩以中心对称：上缘 0→0.16→0.33 渐隐，0.33–0.67 核心三行无衰减，下缘 0.67→0.84→1 镜像渐隐。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
+底栏音质按钮仅在无当前歌曲时隐藏：匹配音源中显示「匹配中」；在线曲目的音质按钮可按需打开音质／音源菜单，已得实测音质显示实测档位，冷启动优先恢复已持久化的确认音质指针，无记录时显示「匹配中」并异步匹配；无可用音源显示「暂无音源」，本地曲目显示「本地」；播放按钮在匹配／缓冲期间显示单弧加载转圈并禁用，`CanTogglePlayback` 随之关闭而切歌保持可用。完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `RectangleClip`：活跃行裁剪上下保留 4 DIP 字形余量，底部绑定实时行高并保留 RTL 镜像；非活跃行移除裁剪并隐藏高亮层，全部非活跃行使用统一文字颜色。只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理；滚行动画由 `CompositionTarget.Rendering` 驱动 240ms 三次缓出，逐帧以 `disableAnimation` 写入 `ChangeView`，大跨度跳转直接定位，用户手滚或卸载立即停止；目标行最多提前 0.16 秒切换，且不早于上一句末字结束。手动滚动五秒后恢复跟随，预览框不阻断滚轮输入；校正每次 0.5 秒，漂移阈值 0.06 秒，不永久保存每首偏移。播放位置高频采样在完整播放器或桌面歌词消费时开启，关闭后复位。歌词加载期间完整播放器以当前句样式显示「加载中」，不叠加独立旋转进度。视口遮罩以中心对称：上缘 0→0.16→0.33 渐隐，0.33–0.67 核心三行无衰减，下缘 0.67→0.84→1 镜像渐隐。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
 
 `DesktopLyricsController` 持有至多一个置顶、无任务栏、不激活的无边框窗口。桌面歌词窗口通过 `EnableTransparentClientGlass` 与 `DwmExtendFrameIntoClientArea` 实现客户区透明，并由 `InputNonClientPointerSource` 提供四边缩放、标题拖动及工具栏穿透；关闭流程调用 `CloseForShutdown()`；锁定以 `WS_EX_TRANSPARENT` 穿透，独立解锁按钮水平居中并保持可操作，锁定期间不显示悬停工具栏。主窗口最小化不隐藏歌词，唤醒通过 Shell 原有恢复入口。歌词与完整播放器共用同一集合、实际媒体位置及译文开关，桌面不跟随完整播放器手动预览。桌面歌词无「前奏」文案：未在播放、歌词已关闭、加载中（显示「加载中」）与暂无歌词分别给出对应状态，有歌词即直接显示首句（含首句时间戳前与纯音乐）。
 
@@ -105,3 +105,6 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 ## 播放与推荐
 
 音乐输出仅由用户播放／队列替换、视频抢占或应用退出／数据重置停止；账号变更、音源管理、缓存清理与设置导入均不打断当前在播音频（详见[音源与播放](music-sources-playback.md#播放中断隔离边界)）。`MusicPlaylistDetailController` 显式持有歌单多选状态与选中集合；`MusicView` 单曲列表固定 `SelectionMode=None`，正常模式单击或键盘聚焦同步当前歌曲供 Enter 播放与右键菜单读取，多选模式在独立前置选择列显示表头全选与行圆形复选框。页面离开或切换歌单时退出多选并清空选择。顶部操作与批量按钮统一胶囊圆角，批量「添加到播放列表」「添加到歌单」位于「歌曲 <数量>」行并追加到当前队列末尾（`next=false`），空选不提交。播放模式菜单与底栏复用 `MusicPlaybackIcon` 的圆角弧线与描边箭头图标，单曲循环数字 1 居中。云端歌单播放上下文保存 `HeartbeatPlaylistId`；播放模式切换与心动模式沿用推荐会话生命周期。桌面歌词锁定后，解锁按钮只在歌词文字区域唤出，指针离开整个歌词窗口后隐藏。
+
+
+歌曲列表与播放队列的封面均使用统一暗色遮罩，并在当前播放项封面中央显示 `MusicEqualizerBars`。

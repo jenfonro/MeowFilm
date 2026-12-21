@@ -47,9 +47,6 @@
                       IsChecked="{x:Bind IsSelected, Mode=TwoWay}" Style="{StaticResource Capability.UnderlineTab}"
                       MinHeight="36" MinWidth="64" Padding="12,0" HorizontalContentAlignment="Center"
                       VerticalContentAlignment="Center" AutomationProperties.Name="{x:Bind Title}" Checked="Tab_Checked"/>
-         <Border Height="3" CornerRadius="1.5" Margin="14,0" VerticalAlignment="Bottom" IsHitTestVisible="False"
-                 Background="{ThemeResource MeowFilm.Brush.Accent}"
-                 Visibility="{Binding IsChecked, ElementName=Tab, Converter={StaticResource MeowFilm.Visible}}"/>
         </Grid>
        </DataTemplate>
       </ItemsControl.ItemTemplate>

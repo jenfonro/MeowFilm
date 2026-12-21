@@ -55,9 +55,9 @@
      <Button x:Name="RemoveButton" Content="删除" Style="{StaticResource MeowFilm.QuietButton}"
              Background="{ThemeResource MeowFilm.Brush.InputSurface}" Height="32" MinHeight="32"
              Padding="16,0" Margin="4,0,0,0" AutomationProperties.Name="删除" Click="Remove_Click"/>
-     <Button x:Name="MoreButton" Content="···" Style="{StaticResource MeowFilm.QuietButton}"
+     <Button x:Name="MoreButton" Style="{StaticResource MeowFilm.QuietButton}"
              Background="{ThemeResource MeowFilm.Brush.InputSurface}" Height="32" MinHeight="32"
-             Padding="16,0" Margin="4,0,0,0" AutomationProperties.Name="批量更多操作" Click="More_Click"/>
+             Padding="16,0" Margin="4,0,0,0" AutomationProperties.Name="批量更多操作" Click="More_Click"><local:DesktopIcon Kind="More" Size="14"/></Button>
     </StackPanel>
     <CheckBox x:Name="SelectAllCheck" Style="{StaticResource MeowFilm.ManagementCheck.Round}"
               VerticalAlignment="Center" AutomationProperties.AutomationId="management.selectAll"

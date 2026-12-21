@@ -1,7 +1,8 @@
 <UserControl x:Class="MeowFilm.Capabilities.NovelSidebarView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- xmlns:local="using:MeowFilm.Capabilities">
+ xmlns:local="using:MeowFilm.Capabilities"
+ xmlns:desktop="using:MeowFilm.Desktop">
  <StackPanel Margin="15,6,15,14" AutomationProperties.Name="小说书源">
   <Grid Height="28">
    <TextBlock Text="已启用书源" Style="{StaticResource Capability.Muted}" FontSize="12" Margin="0"
@@ -9,13 +10,7 @@
    <Button x:Name="ManageButton" Style="{StaticResource MeowFilm.QuietButton}" Width="26" Height="26" Padding="0" MinWidth="26" MinHeight="26"
            HorizontalAlignment="Right" AutomationProperties.Name="书源管理"
            Click="Manage_Click">
-    <Viewbox Width="14" Height="14" VerticalAlignment="Center">
-     <Canvas Width="24" Height="24">
-      <Path Stroke="{ThemeResource MeowFilm.Brush.Muted}" StrokeThickness="1.4"
-            StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-            Data="M9,3 L8,6 5,7 3,11 5,13 6,17 9,18 10,21 14,21 15,18 18,17 19,13 21,11 19,7 16,6 15,3 Z M15,12 A3,3 0 1 1 9,12 A3,3 0 1 1 15,12"/>
-     </Canvas>
-    </Viewbox>
+    <desktop:DesktopIcon Kind="Settings" Size="14" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/>
    </Button>
   </Grid>
   <ItemsControl x:Name="SourceRows">
@@ -37,21 +32,15 @@
        <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource Capability.Muted}"
                   FontSize="12" Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                   VerticalAlignment="Center"/>
-       <Viewbox Grid.Column="2" Width="12" Height="12" VerticalAlignment="Center"
-                Visibility="{x:Bind SelectedVisibility, Mode=OneWay}">
-        <Canvas Width="24" Height="24">
-         <Path Stroke="{ThemeResource MeowFilm.Brush.Muted}" StrokeThickness="1.4"
-               StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-               Data="M5,12 L9,16 19,6"/>
-        </Canvas>
-       </Viewbox>
+       <desktop:DesktopIcon Grid.Column="2" Kind="Check" Size="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}"
+                            VerticalAlignment="Center" Visibility="{x:Bind SelectedVisibility, Mode=OneWay}"/>
       </Grid>
      </Button>
     </DataTemplate>
    </ItemsControl.ItemTemplate>
   </ItemsControl>
-  <Button x:Name="ImportButton" Content="＋  导入书源" Style="{StaticResource MeowFilm.QuietButton}"
+  <Button x:Name="ImportButton" Style="{StaticResource MeowFilm.QuietButton}"
           HorizontalAlignment="Stretch" MinHeight="32" Height="32" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Padding="12,0" Margin="0,12,0,0" BorderThickness="1" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
-          AutomationProperties.Name="导入书源" Click="Import_Click"/>
+          AutomationProperties.Name="导入书源" Click="Import_Click"><StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center"><desktop:DesktopIcon Kind="Add" Size="14"/><TextBlock Text="导入书源" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"/></StackPanel></Button>
  </StackPanel>
 </UserControl>

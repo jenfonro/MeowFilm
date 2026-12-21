@@ -107,7 +107,11 @@ public sealed class DesktopViewport : IDisposable
         TryAdmit(notify: true);
     }
 
-    private void OnSizeChanged(object sender, SizeChangedEventArgs args) => TryAdmit(notify: true);
+    private void OnSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.PreviousSize.Width > 0 && args.PreviousSize.Height > 0) return;
+        TryAdmit(notify: true);
+    }
 
     private void TryAdmit(bool notify)
     {

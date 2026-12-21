@@ -37,10 +37,13 @@ public sealed class ArtworkItemsScope
 
     private readonly ListViewBase list;
     private readonly Dictionary<ItemIdentity, Observation> observed = [];
+    private readonly Dictionary<ItemIdentity, Dictionary<string, RetainedSlot>> retained = [];
     private readonly Dictionary<DependencyObject, Dictionary<ArtworkImage, Binding>> bindings = [];
     private INotifyCollectionChanged? sourceNotifications;
     private readonly long sourceCallback;
     private bool retired;
+
+    private sealed record RetainedSlot(string Address, string DisplayIdentity, ArtworkPixelTier Tier, IArtworkLease Lease);
 
     private sealed class Observation(INotifyPropertyChanged item, ArtworkItemResource[] resources)
     {
@@ -137,6 +140,17 @@ public sealed class ArtworkItemsScope
     private void ObserveItem(object item)
     {
         var key = Key(item);
+        var resources = ResolveResources(item);
+        if (retained.TryGetValue(key, out var slots))
+        {
+            foreach (var slot in slots.Keys.ToArray())
+                if (!resources.Any(resource => resource.Slot == slot && resource.Address == slots[slot].Address && resource.DisplayIdentity == slots[slot].DisplayIdentity))
+                {
+                    slots[slot].Lease.Dispose();
+                    slots.Remove(slot);
+                }
+            if (slots.Count == 0) retained.Remove(key);
+        }
         if (observed.TryGetValue(key, out var prior) && ReferenceEquals(prior.Item, item)) return;
         StopObserving(key);
         if (item is not INotifyPropertyChanged notification) return;
@@ -144,9 +158,16 @@ public sealed class ArtworkItemsScope
         observation.Handler = (sender, _) =>
         {
             if (!observed.TryGetValue(key, out var current) || !ReferenceEquals(current.Item, sender)) return;
-            var resources = ResolveResources(item);
-            if (current.Resources.SequenceEqual(resources)) return;
-            current.Resources = resources;
+            var changedResources = ResolveResources(item);
+            if (current.Resources.SequenceEqual(changedResources)) return;
+            current.Resources = changedResources;
+            if (retained.TryGetValue(key, out var currentSlots))
+            {
+                foreach (var slot in currentSlots.Keys.ToArray())
+                    if (!changedResources.Any(resource => resource.Slot == slot && resource.Address == currentSlots[slot].Address && resource.DisplayIdentity == currentSlots[slot].DisplayIdentity))
+                    { currentSlots[slot].Lease.Dispose(); currentSlots.Remove(slot); }
+                if (currentSlots.Count == 0) retained.Remove(key);
+            }
             foreach (var images in bindings.Values)
             {
                 foreach (var (image, binding) in images)
@@ -167,12 +188,15 @@ public sealed class ArtworkItemsScope
     {
         if (observed.Remove(key, out var prior))
             prior.Item.PropertyChanged -= prior.Handler;
+        if (retained.Remove(key, out var slots))
+            foreach (var retainedSlot in slots.Values) retainedSlot.Lease.Dispose();
     }
 
     private void ClearObserved()
     {
         foreach (var key in observed.Keys.ToArray())
             StopObserving(key);
+        foreach (var key in retained.Keys.ToArray()) StopObserving(key);
     }
 
     private void Unloaded(object sender, RoutedEventArgs args)
@@ -224,13 +248,35 @@ public sealed class ArtworkItemsScope
             }
         }
 
-        internal Task<IArtworkLease> AcquireAsync(ArtworkService loader, string address, string displayIdentity, string slot, CancellationToken token)
+        internal IArtworkLease? TryAcquireRetained(ArtworkService loader, string address, string displayIdentity, string slot, ArtworkPixelTier tier)
+        {
+            if (!Current || !MatchesResource(address, displayIdentity, slot) || !owner.retained.TryGetValue(identity, out var slots) || !slots.TryGetValue(slot, out var retainedSlot)) return null;
+            if (retainedSlot.Address != address || retainedSlot.DisplayIdentity != displayIdentity || retainedSlot.Tier < tier)
+            {
+                retainedSlot.Lease.Dispose(); slots.Remove(slot); if (slots.Count == 0) owner.retained.Remove(identity); return null;
+            }
+            var clone = loader.TryCloneLease(retainedSlot.Lease);
+            if (clone is null) { retainedSlot.Lease.Dispose(); slots.Remove(slot); if (slots.Count == 0) owner.retained.Remove(identity); }
+            return clone;
+        }
+
+        internal void Retain(ArtworkService loader, IArtworkLease lease, string address, string displayIdentity, string slot, ArtworkPixelTier tier)
+        {
+            if (!Current || !MatchesResource(address, displayIdentity, slot)) return;
+            var clone = loader.TryCloneLease(lease);
+            if (clone is null) return;
+            if (!owner.retained.TryGetValue(identity, out var slots)) owner.retained.Add(identity, slots = []);
+            if (slots.Remove(slot, out var previous)) previous.Lease.Dispose();
+            slots.Add(slot, new(address, displayIdentity, tier, clone));
+        }
+
+        internal Task<IArtworkLease> AcquireAsync(ArtworkService loader, string address, string displayIdentity, string slot, CancellationToken token, ArtworkPixelTier tier = ArtworkPixelTier.Regular)
         {
             token.ThrowIfCancellationRequested();
             if (!MatchesResource(address, displayIdentity, slot))
                 throw new OperationCanceledException(token);
             owner.ObserveItem(item!);
-            return loader.AcquireAsync(address, token);
+            return loader.AcquireAsync(address, token, tier);
         }
     }
 }

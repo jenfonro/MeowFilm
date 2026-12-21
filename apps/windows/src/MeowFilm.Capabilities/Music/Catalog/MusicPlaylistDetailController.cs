@@ -40,6 +40,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     public bool IsDailyStyle => Current?.Target is { Operation: "daily", Params.Branch: "style" };
     public ObservableCollection<SongRow> CatalogSongsSource { get; } = [];
     public ObservableCollection<SongRow> SelectedSongs { get; } = [];
+    private readonly HashSet<string> selectedSongKeys = new(StringComparer.Ordinal);
     public SongRow? CatalogSelectedSong { get; set; }
     public string CatalogHeading => Current?.Name ?? "";
     public string CatalogDetailArtwork => Current?.Cover ?? "";
@@ -89,7 +90,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         active = nextIdentity;
         if (switching) isBatchMode = false;
         if (!details.TryGetValue(active, out var detail)) details[active] = detail = new(target);
-        SelectedSongs.Clear(); Publish(detail);
+        SelectedSongs.Clear(); selectedSongKeys.Clear(); Publish(detail);
         if (!detail.Loaded || refresh) await LoadAsync(active, detail, refresh, false);
     }
     public Task RefreshAsync() => Current is { } detail ? LoadAsync(active, detail, true, false) : Task.CompletedTask;
@@ -132,6 +133,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         {
             var keys = SelectedSongs.Select(row => row.SelectionKey).ToHashSet(StringComparer.Ordinal);
             Reconcile(SelectedSongs, CatalogSongsSource.Where(row => keys.Contains(row.SelectionKey)).ToArray(), row => row.SelectionKey);
+            selectedSongKeys.RemoveWhere(key => !CatalogSongsSource.Any(row => row.SelectionKey == key));
         }
         ReconcileSections(CatalogSections, detail.Sections); NotifyAll();
     }
@@ -139,9 +141,11 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     {
         var wanted = rows.Select(row => row.SelectionKey).ToHashSet(StringComparer.Ordinal);
         Reconcile(SelectedSongs, CatalogSongsSource.Where(row => wanted.Contains(row.SelectionKey)).ToArray(), row => row.SelectionKey);
+        selectedSongKeys.Clear();
+        foreach (var row in SelectedSongs) selectedSongKeys.Add(row.SelectionKey);
         NotifySelectionChanged();
     }
-    public bool IsSongSelected(SongRow song) => SelectedSongs.Any(row => row.SelectionKey == song.SelectionKey);
+    public bool IsSongSelected(SongRow song) => selectedSongKeys.Contains(song.SelectionKey);
     public void ToggleBatchMode()
     {
         isBatchMode = !isBatchMode;
@@ -159,18 +163,22 @@ public sealed class MusicPlaylistDetailController : MusicContentController
             if (SelectedSongs[i].SelectionKey == candidate.SelectionKey) { index = i; break; }
         if (index >= 0) SelectedSongs.RemoveAt(index);
         else SelectedSongs.Add(candidate);
+        if (index >= 0) selectedSongKeys.Remove(candidate.SelectionKey); else selectedSongKeys.Add(candidate.SelectionKey);
         NotifySelectionChanged();
     }
     public void SetAllSelected(bool selected)
     {
         if (!isBatchMode) return;
         Reconcile(SelectedSongs, selected ? CatalogSongsSource.ToArray() : Array.Empty<SongRow>(), row => row.SelectionKey);
+        selectedSongKeys.Clear();
+        if (selected) foreach (var row in SelectedSongs) selectedSongKeys.Add(row.SelectionKey);
         NotifySelectionChanged();
     }
     public void ClearSelection()
     {
         if (SelectedSongs.Count == 0) return;
         SelectedSongs.Clear();
+        selectedSongKeys.Clear();
         NotifySelectionChanged();
     }
     private void NotifySelectionChanged()
@@ -207,8 +215,8 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         : TrackAsync(() => actions.AppendAsync(SelectedSongs.Select(row => row.Record).ToArray(), Context, next: false));
     public Task AddSelectedToPlaylistAsync(string id, long revision) => SelectedSongs.Count == 0 ? Task.CompletedTask
         : TrackAsync(() => collections.AddSongsToCollectionAsync(id, revision, SelectedSongs.Select(row => row.Record).ToArray()));
-    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.OpenAsync(actions, card)));
-    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlayAsync(catalog, actions, card)));
+    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.OpenCardAsync(card, () => MusicCatalogActions.PlaySongFromSectionsAsync(catalog, actions, CatalogSections, card, true)));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => CatalogPlayback.PlayCardAsync(card, () => MusicCatalogActions.PlaySongFromSectionsAsync(catalog, actions, CatalogSections, card, false)));
     public Task AppendCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card, append: true));
     public void SelectSectionTab(MusicCatalogTab tab)
     { foreach (var section in CatalogSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }

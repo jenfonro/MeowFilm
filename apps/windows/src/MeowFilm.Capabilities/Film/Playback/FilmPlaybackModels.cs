@@ -344,8 +344,35 @@ internal static class FilmJson
     }
 }
 
-public sealed record FilmSelection(string Id, string Label, string Kind = "", int? Season = null, string? Provider = null,
-    string TriggerLabel = "");
+public sealed class FilmSelection(string Id, string Label, string Kind = "", int? Season = null,
+    string? Provider = null, string TriggerLabel = "") : INotifyPropertyChanged, IEquatable<FilmSelection>
+{
+    private bool isSelected;
+    public string Id { get; } = Id;
+    public string Label { get; } = Label;
+    public string Kind { get; } = Kind;
+    public int? Season { get; } = Season;
+    public string? Provider { get; } = Provider;
+    public string TriggerLabel { get; } = TriggerLabel;
+    public bool IsSelected
+    {
+        get => isSelected;
+        set
+        {
+            if (isSelected == value) return;
+            isSelected = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+    }
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public bool Equals(FilmSelection? other) => other is not null && Id == other.Id && Label == other.Label &&
+        Kind == other.Kind && Season == other.Season && Provider == other.Provider && TriggerLabel == other.TriggerLabel;
+    public override bool Equals(object? obj) => obj is FilmSelection other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Id, Label, Kind, Season, Provider, TriggerLabel);
+    public static bool operator ==(FilmSelection? left, FilmSelection? right) =>
+        ReferenceEquals(left, right) || left is not null && left.Equals(right);
+    public static bool operator !=(FilmSelection? left, FilmSelection? right) => !(left == right);
+}
 
 internal sealed record FilmWorkSnapshot(
     string TargetId,
@@ -574,6 +601,8 @@ internal sealed class FilmPlaybackSnapshot
         SessionId = id;
         Sequence = sequence;
         TargetId = FilmJson.RequiredText(value, "targetId");
+        EntryResolution = FilmJson.Text(value, "entryResolution");
+        AttachmentId = FilmJson.Text(value, "attachmentId");
         Keyword = FilmJson.Text(value, "keyword");
         Stage = FilmJson.Text(value, "stage");
         Error = FilmJson.Text(value, "error");
@@ -591,6 +620,8 @@ internal sealed class FilmPlaybackSnapshot
     internal Guid SessionId { get; }
     internal long Sequence { get; }
     internal string TargetId { get; }
+    internal string EntryResolution { get; }
+    internal string? AttachmentId { get; }
     internal string Keyword { get; }
     internal string Stage { get; }
     internal string Error { get; }

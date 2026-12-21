@@ -19,10 +19,11 @@ namespace MeowFilm.Desktop.Artwork;
 public sealed unsafe class ArtworkPixels
 {
     private static readonly SKSamplingOptions LinearMipmapSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
-    private static readonly SKSamplingOptions LinearDownsampleSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
 
     private IntPtr stagingPtr;
     private readonly int byteCount;
+    private readonly (int Offset, int Width, int Height)[] stagingLevels;
+    internal volatile bool Invalidated;
     private CompositionMipmapSurface? mipmap;
     private CompositionDrawingSurface[]? mipLevels;
     private (Brush Raw, Brush Palette, Brush Top)? paletteBrushes;
@@ -42,9 +43,37 @@ public sealed unsafe class ArtworkPixels
         PixelWidth = width;
         PixelHeight = height;
         this.byteCount = byteCount;
-        stagingPtr = ownedNativePixels;
-        Palettes = Sample(new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount));
-        FocalY = ComputeFocalY(new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount), width, height);
+        var source = new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount);
+        Palettes = Sample(source);
+        FocalY = ComputeFocalY(source, width, height);
+        var dimensions = new List<(int Width, int Height)> { (width, height) };
+        while (dimensions[^1].Width > 1 || dimensions[^1].Height > 1)
+            dimensions.Add((Math.Max(1, dimensions[^1].Width / 2), Math.Max(1, dimensions[^1].Height / 2)));
+        stagingLevels = new (int, int, int)[dimensions.Count];
+        int total = byteCount;
+        for (int i = 1; i < dimensions.Count; i++)
+        {
+            var level = dimensions[i];
+            stagingLevels[i] = (total, level.Width, level.Height);
+            total = checked(total + level.Width * level.Height * 4);
+        }
+        stagingLevels[0] = (0, width, height);
+        IntPtr complete = (IntPtr)NativeMemory.Alloc((nuint)total);
+        Buffer.MemoryCopy((void*)ownedNativePixels, (void*)complete, total, byteCount);
+        try
+        {
+            for (int i = 1; i < dimensions.Count; i++)
+            {
+                var previous = stagingLevels[i - 1];
+                var next = stagingLevels[i];
+                using var src = new SKPixmap(new SKImageInfo(previous.Width, previous.Height, SKColorType.Bgra8888, SKAlphaType.Premul), (IntPtr)((byte*)complete + previous.Offset), previous.Width * 4);
+                using var dst = new SKPixmap(new SKImageInfo(next.Width, next.Height, SKColorType.Bgra8888, SKAlphaType.Premul), (IntPtr)((byte*)complete + next.Offset), next.Width * 4);
+                if (!src.ScalePixels(dst, LinearMipmapSampling)) throw new InvalidDataException("MIPMAP_SCALE_FAILED");
+            }
+        }
+        catch { NativeMemory.Free((void*)complete); throw; }
+        NativeMemory.Free((void*)ownedNativePixels);
+        stagingPtr = complete;
     }
 
     private static float ComputeFocalY(ReadOnlySpan<byte> data, int width, int height)
@@ -135,7 +164,7 @@ public sealed unsafe class ArtworkPixels
             new SizeInt32(PixelWidth, PixelHeight),
             DirectXPixelFormat.B8G8R8A8UIntNormalized,
             DirectXAlphaMode.Premultiplied);
-        var levels = UploadMipmapChain(device, surface, (byte*)ptr, PixelWidth, PixelHeight);
+        var levels = UploadMipmapChain(device, surface, (byte*)ptr);
         mipLevels = levels;
         Volatile.Write(ref mipmap, surface);
         ReleaseStaging();
@@ -167,43 +196,19 @@ public sealed unsafe class ArtworkPixels
         return levels[level];
     }
 
-    private static CompositionDrawingSurface[] UploadMipmapChain(
+    private CompositionDrawingSurface[] UploadMipmapChain(
         CompositionGraphicsHost host,
         CompositionMipmapSurface mipSurface,
-        byte* basePixels,
-        int width,
-        int height)
+        byte* basePixels)
     {
         uint levelCount = mipSurface.LevelCount;
         var levels = new CompositionDrawingSurface[levelCount];
         levels[0] = mipSurface.GetDrawingSurfaceForLevel(0);
-        host.UploadSurface(levels[0], basePixels, width, height);
-
-        if (levelCount <= 1) return levels;
-
-        int maxW = Math.Max(1, width >> 1);
-        int maxH = Math.Max(1, height >> 1);
-        byte* scratch = (byte*)NativeMemory.Alloc((nuint)checked(maxW * maxH * 4));
-        try
+        for (int i = 0; i < levelCount; i++)
         {
-            var baseInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var basePixmap = new SKPixmap(baseInfo, (IntPtr)basePixels, width * 4);
-            for (uint level = 1; level < levelCount; level++)
-            {
-                int lw = Math.Max(1, width >> (int)level);
-                int lh = Math.Max(1, height >> (int)level);
-                var levelInfo = new SKImageInfo(lw, lh, SKColorType.Bgra8888, SKAlphaType.Premul);
-                using var levelPixmap = new SKPixmap(levelInfo, (IntPtr)scratch, lw * 4);
-                if (!basePixmap.ScalePixels(levelPixmap, LinearDownsampleSampling))
-                    throw new InvalidDataException("MIPMAP_SCALE_FAILED");
-                var drawingSurface = mipSurface.GetDrawingSurfaceForLevel(level);
-                levels[level] = drawingSurface;
-                host.UploadSurface(drawingSurface, scratch, lw, lh);
-            }
-        }
-        finally
-        {
-            NativeMemory.Free(scratch);
+            var info = stagingLevels[i];
+            if (i > 0) levels[i] = mipSurface.GetDrawingSurfaceForLevel((uint)i);
+            host.UploadSurface(levels[i], basePixels + info.Offset, info.Width, info.Height);
         }
         return levels;
     }

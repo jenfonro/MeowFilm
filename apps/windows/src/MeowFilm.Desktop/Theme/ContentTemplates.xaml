@@ -3,7 +3,7 @@
   <Border Background="Transparent" Padding="{TemplateBinding Padding}">
    <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
     HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-    Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}"/>
+    Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal"/>
   </Border>
  </ControlTemplate>
  <ControlTemplate x:Key="MeowFilm.StateButtonTemplate" TargetType="Button">
@@ -119,7 +119,7 @@
     </VisualStateGroup>
    </VisualStateManager.VisualStateGroups>
    <Grid.ColumnDefinitions><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-   <FontIcon x:Name="CheckGlyph" FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE73E;" FontSize="12" Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+   <FontIcon x:Name="CheckGlyph" FontFamily="{StaticResource MeowFilm.Font.Icons}" Glyph="&#xE73E;" FontSize="12" Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center"/>
    <TextBlock x:Name="TextBlock" Grid.Column="1" Margin="6,0,0,0" Text="{TemplateBinding Text}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
   </Grid>
  </ControlTemplate>

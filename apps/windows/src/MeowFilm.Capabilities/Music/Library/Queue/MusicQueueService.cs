@@ -17,8 +17,11 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
     private void Load(DatabaseSession db)
     {
         if (queue is not null) return;
-        queue = MusicQueueStore.ReadRecord(db, scope) ?? Empty;
-        Validate(queue);
+        var loaded = MusicQueueStore.ReadRecord(db, scope) ?? Empty;
+        if (loaded.Entries.Length > 0 && (loaded.CurrentId is null || !loaded.Entries.Any(entry => entry.EntryId == loaded.CurrentId)))
+            loaded = loaded with { CurrentId = loaded.Entries[0].EntryId };
+        Validate(loaded);
+        queue = loaded;
         recommendationSession = MusicRecommendationStore.ReadSession(db, scope);
         checkpoints = MusicRecommendationStore.ReadCheckpoints(db, scope).ToDictionary(row => row.CheckpointId, StringComparer.Ordinal);
     }
@@ -33,7 +36,7 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         var persisted = MusicSongStore.FilterPersistedSongIds(db, value.Entries.Select(entry => entry.SongId).ToArray());
         MusicQueueEntryRecord[] entries = value.Source?.Kind == "fm" ? [] : value.Entries.Where(entry => persisted.Contains(entry.SongId)).ToArray();
         var ids = entries.Select(entry => entry.EntryId).ToHashSet(StringComparer.Ordinal);
-        var result = value with { Entries = entries, CurrentId = value.CurrentId is { } id && ids.Contains(id) ? id : null,
+        var result = value with { Entries = entries, CurrentId = value.CurrentId is { } id && ids.Contains(id) ? id : entries.FirstOrDefault()?.EntryId,
             Priority = value.Priority.Where(ids.Contains).ToArray() };
         Validate(result);
         return result;

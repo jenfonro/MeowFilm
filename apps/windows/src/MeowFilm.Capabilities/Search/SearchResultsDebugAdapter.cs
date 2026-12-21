@@ -62,7 +62,7 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 Tabs: tabs,
                 Filters: filters,
                 Rows: rows,
-                HasMore: page.HasMore).WithExtra(new { query = page.Query, searchTarget = "film", selectedTab = page.SelectedTab, rawListMode = page.RawListMode, metadataStatus = page.MetadataStatus }));
+                HasMore: page.HasMore).WithExtra(new { query = page.Query, searchTarget = "film", selectedTab = page.SelectedTab, rawListMode = page.RawListMode, metadataStatus = page.MetadataStatus, sitesCompleted = page.FilmSitesCompleted, sitesTotal = page.FilmSitesTotal, siteProgressText = page.SiteProgressText, metadataError = page.FilmMetadataError }));
         }
 
         if (page.SelectedTab == "novel" && page.Novel is { } novel)
