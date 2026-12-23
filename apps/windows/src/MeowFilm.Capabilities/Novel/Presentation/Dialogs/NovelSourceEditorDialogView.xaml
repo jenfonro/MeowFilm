@@ -16,7 +16,7 @@
      <TextBlock Text="编辑书源" Style="{StaticResource Capability.Text}" FontSize="18"
                 Margin="0" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
      <StackPanel x:Name="ToolsPanel" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <ComboBox x:Name="ProtocolBox" Width="118" Height="32" MinHeight="32" Margin="0,0,4,0"
+      <ComboBox x:Name="ProtocolBox" Width="118" Height="34" MinHeight="34" Margin="0,0,4,0"
                 Style="{StaticResource MeowFilm.ComboBox}"
                 desktop:DropdownPlacement.Enabled="True"
                 DisplayMemberPath="Title" SelectedValuePath="Key"
@@ -64,7 +64,7 @@
              AutomationProperties.Name="保存" Click="Save_Click"/>
     </StackPanel>
    </Border>
-   <local:NovelSourceEditor x:Name="Editor" Margin="12,0,12,12"/>
+   <local:NovelSourceEditor x:Name="Editor" x:FieldModifier="internal" Margin="12,0,12,12"/>
   </desktop:DockPanel>
  </Border>
 </UserControl>

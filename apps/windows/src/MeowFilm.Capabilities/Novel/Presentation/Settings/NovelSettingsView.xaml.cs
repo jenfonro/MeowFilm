@@ -109,14 +109,16 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     }
     internal object DebugScrollSourceEditor(double ratio)
     {
-        if (activeSourceEditor is null) throw DebugApiException.InvalidState("No novel source editor is open.");
-        return new { scrolled = activeSourceEditor.ScrollFieldsToRatio(ratio), ratio };
+        var editor = (DesktopModalHost.Find(this)?.ActiveContent as NovelSourceEditorDialogView)?.Editor ?? activeSourceEditor;
+        if (editor is null) throw DebugApiException.InvalidState("No novel source editor is open.");
+        return new { scrolled = editor.ScrollFieldsToRatio(ratio), ratio };
     }
     internal object DebugCloseDialog()
     {
-        DesktopModalHost.CloseFor(this, activeDialogSurface);
+        var surface = DesktopModalHost.Find(this)?.ActiveContent ?? activeDialogSurface;
+        if (surface is not null) DesktopModalHost.CloseFor(this, surface);
         activeDialogSurface = null; activeSourceEditor = null;
-        return new { closed = true };
+        return new { closed = surface is not null };
     }
 
     internal void PostNotice(string text) => NoticeOutlet.Post(this, text);
