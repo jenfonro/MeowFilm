@@ -12,7 +12,8 @@ final class NovelSearchPurifyViewController: NovelManagementPage {
         pageTitle = "搜索净化"
         view.accessibilityIdentifier = "novel.clean"
         label.text = "首次打开失败自动换源"
-        label.font = .systemFont(ofSize: 15)
+        label.font = .systemFont(ofSize: 14)
+        label.setContentHuggingPriority(.init(1), for: .horizontal)
         automatic.accessibilityLabel = label.text
         automatic.accessibilityIdentifier = "novel.clean.autoSwitchSource"
         automatic.changed = { [weak self] value in

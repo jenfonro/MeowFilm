@@ -31,6 +31,8 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
             dot.widthAnchor.constraint(equalToConstant: 6),
             dot.heightAnchor.constraint(equalToConstant: 6),
         ])
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .horizontal)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.defaultHigh, for: .vertical)

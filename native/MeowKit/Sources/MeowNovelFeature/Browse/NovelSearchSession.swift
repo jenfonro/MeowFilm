@@ -24,6 +24,8 @@ public final class NovelSearchSession: ObservableObject {
     @Published public private(set) var loading = false
     @Published public var error: String?
     public private(set) var query = ""
+    private var seenKeys: Set<String> = []
+    private var stateIndexByID: [String: Int] = [:]
     private var raw: [NovelBook] = []
     private var activeWaveID: UUID?
     private var waveKeyword = ""
@@ -75,6 +77,8 @@ public final class NovelSearchSession: ObservableObject {
     }
     private func configure(_ keyword: String, sources: [NovelSource], start: Bool) {
         cancel(); query = keyword; cards = []; lockedPosters = [:]; raw = []; mergeDirty = false; error = nil
+        seenKeys = []
+        stateIndexByID = Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($0.element.id, $0.offset) })
         states = sources.map { .init(source: $0) }
         active = start
         if start { startWave(onlyPending: true) }
@@ -133,7 +137,8 @@ public final class NovelSearchSession: ObservableObject {
     private func dispatchNextSources(for waveID: UUID) {
         while !closed, activeWaveID == waveID, nextIndex < pendingSources.count, inFlight < Self.maxConcurrency {
             let candidate = pendingSources[nextIndex]; nextIndex += 1
-            guard let stateIndex = states.firstIndex(where: { $0.source.id == candidate.id }) else { continue }
+            guard let stateIndex = stateIndexByID[candidate.id], states.indices.contains(stateIndex),
+                  states[stateIndex].source.id == candidate.id else { continue }
             guard feature.accepts(states[stateIndex].source) else { states[stateIndex].status = .cancelled; continue }
             states[stateIndex].status = .loading
             let source = states[stateIndex].source, page = states[stateIndex].page + 1
@@ -147,13 +152,13 @@ public final class NovelSearchSession: ObservableObject {
                 running[requestID] = nil
                 guard !closed, activeWaveID == waveID else { return }
                 inFlight -= 1
-                guard let index = states.firstIndex(where: { $0.source.id == source.id }) else { dispatchNextSources(for: waveID); return }
+                guard let index = stateIndexByID[source.id], states.indices.contains(index),
+                      states[index].source.id == source.id else { dispatchNextSources(for: waveID); return }
                 if !feature.accepts(states[index].source) { states[index].status = .cancelled }
                 else {
                     switch result {
                     case .success(let incoming):
-                        var existing = Set(raw.map { $0.installationId + "\n" + $0.bookUrl })
-                        let added = incoming.filter { existing.insert($0.installationId + "\n" + $0.bookUrl).inserted }
+                        let added = incoming.filter { seenKeys.insert($0.installationId + "\n" + $0.bookUrl).inserted }
                         raw.append(contentsOf: added); states[index].page = page; states[index].status = added.isEmpty ? .exhausted : .loaded
                         if !added.isEmpty { mergeDirty = true; mergePendingSources += 1; scheduleMerge(immediate: mergePendingSources >= Self.mergeBatchThreshold) }
                     case .failure(let failure): states[index].status = .failed(failure.localizedDescription)

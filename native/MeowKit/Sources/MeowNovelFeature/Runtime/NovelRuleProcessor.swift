@@ -125,8 +125,9 @@ public actor NovelRuleProcessor {
             "rawMode": .bool(rawMode), "previousPosters": try .encoding(previousPosters)
         ])
         guard let values = output["cards"].array else { throw NovelError.invalidResponse }
+        let sourceByID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func book(_ item: RuntimeValue) throws -> NovelBook {
-            guard let source = sources.first(where: { $0.id == item["installationId"].string }) else { throw NovelError.invalidResponse }
+            guard let id = item["installationId"].string, let source = sourceByID[id] else { throw NovelError.invalidResponse }
             return try NovelBook.parse(item, source: source)
         }
         let cards = try values.map { value -> NovelSearchCard in
@@ -145,9 +146,10 @@ public actor NovelRuleProcessor {
     public func merge(_ books: [NovelBook], sources: [NovelSource]) async throws -> [NovelSearchBook] {
         let output = try await invoke(["operation": .string("merge"), "books": .array(books.map(\.wire))])
         guard let values = output["books"].array else { throw NovelError.invalidResponse }
+        let sourceByID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return try values.map { value in
             func book(_ item: RuntimeValue) throws -> NovelBook {
-                guard let source = sources.first(where: { $0.id == item["installationId"].string }) else { throw NovelError.invalidResponse }
+                guard let id = item["installationId"].string, let source = sourceByID[id] else { throw NovelError.invalidResponse }
                 return try NovelBook.parse(item, source: source)
             }
             guard let key = value["groupKey"].string, let candidates = value["candidates"].array else { throw NovelError.invalidResponse }

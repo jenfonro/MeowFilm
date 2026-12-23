@@ -33,7 +33,7 @@ final class NovelSourceEditor: SettingsFormViewController {
         let more = PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [
             PageMenuItem(title: "复制书源") { [weak self] in self?.copy() }, PageMenuItem(title: "导出书源") { [weak self] in self?.export() }]))
         pageHeader.setTrailing([saveButton, more])
-        controls.alignment = .center; controls.spacing = 5; controls.distribution = .equalSpacing
+        controls.alignment = .center; controls.spacing = 8; controls.distribution = .fill
         typeLabel.text = "类型"; typeLabel.adjustsFontForContentSizeCategory = true; controls.addArrangedSubview(typeLabel)
         let names = ["文本", "音频", "图片", "文件"]
         let current: Int
@@ -66,9 +66,15 @@ final class NovelSourceEditor: SettingsFormViewController {
             let check = ManagementFormView.check(label, value: checked) { [weak self] value in
                 do { try self?.draft.setBool(key, value) } catch { self?.enqueueError(error.localizedDescription) }
             }
+            check.setContentHuggingPriority(.required, for: .horizontal)
+            check.setContentCompressionResistancePriority(.required, for: .horizontal)
             optionChecks.append(check)
             controls.addArrangedSubview(check)
         }
+        let controlsSpacer = UIView()
+        controlsSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        controlsSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        controls.addArrangedSubview(controlsSpacer)
         panel.layer.cornerRadius = 12; panel.layer.borderWidth = 0.5
         tabs.usesSettingsPalette = true
         let titles: [String]

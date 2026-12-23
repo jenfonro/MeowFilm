@@ -80,7 +80,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     private var committingImport = false
     private var transferRow: TransferRow?
     private let appearance: MusicAppearancePreferencesStore
-    private weak var filePicker: UIDocumentPickerViewController?
+    private var filePicker: UIDocumentPickerViewController?
     private var exportingFile = false
     private weak var router: (any MusicUIRouting)?
     weak var detail: MusicAccountDetailViewController?
@@ -132,7 +132,13 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        reconcileDismissedPicker()
         showFailure()
+    }
+
+    override func pageDidFinishAppearing() {
+        super.pageDidFinishAppearing()
+        reconcileDismissedPicker()
     }
 
     override func pageDidBecomeInactive() {
@@ -242,9 +248,9 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        dismissPageModal(controller)
-        guard controller === filePicker else { return }
+        guard controller === filePicker else { dismissPageModal(controller); return }
         filePicker = nil
+        dismissPageModal(controller)
         if exportingFile {
             selectionCancelled()
             enqueueNotice(title: "已导出平台账号")
@@ -258,8 +264,14 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        guard controller === filePicker else { dismissPageModal(controller); return }
+        filePicker = nil
         dismissPageModal(controller)
-        guard controller === filePicker else { return }
+        selectionCancelled()
+    }
+
+    private func reconcileDismissedPicker() {
+        guard let picker = filePicker, canPresentPageAlert, picker.presentingViewController == nil else { return }
         filePicker = nil
         selectionCancelled()
     }

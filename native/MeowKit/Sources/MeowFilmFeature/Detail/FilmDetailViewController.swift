@@ -85,6 +85,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private var castHeadingContainer: UIView?
     private var similarHeadingContainer: UIView?
     private var heroSpaceHeight: NSLayoutConstraint!
+    private var heroPosterHeight: CGFloat = 240
     var episodeDirectory: EpisodeDirectoryKey?
     var episodeOffsets: [EpisodeDirectoryKey: CGPoint] = [:]
     private var sectionTitles: [UILabel] = []
@@ -150,7 +151,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         more.setPageMenu { [weak self] in self?.buildMoreMenu() }
         pageHeader.setTrailing([more])
         heroMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-        heroMask.locations = [0, 0.5, 1]
+        heroMask.locations = [0, 0.55, 1]
         heroClip.clipsToBounds = true
         heroClip.layer.mask = heroMask
         poster.layer.cornerRadius = 0
@@ -274,9 +275,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         logo.accessibilityIdentifier = "film.detail.logo"
         logo.backgroundColor = .clear
         logo.layer.cornerRadius = 0
+        logo.clipsToBounds = false
+        logo.layer.shadowColor = UIColor.black.cgColor
+        logo.layer.shadowRadius = 6
+        logo.layer.shadowOffset = CGSize(width: 0, height: 2)
         logoHeight = logo.heightAnchor.constraint(equalToConstant: 72)
         logoHeight.isActive = true
         logoContainer = inset(logo, horizontal: 56)
+        logoContainer.clipsToBounds = false
         logoContainer.isHidden = true
         content.insertArrangedSubview(logoContainer, at: 1)
         content.setCustomSpacing(14, after: logoContainer)
@@ -662,7 +668,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             if poster.image == nil {
                 heroUnavailable = true
                 if isViewLoaded, heroSpaceHeight != nil {
-                    heroSpaceHeight.constant = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+                    heroPosterHeight = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+                    heroSpaceHeight.constant = heroPosterHeight
                     view.setNeedsLayout()
                 }
                 updateHero()
@@ -688,6 +695,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         super.applyTheme()
         guard isViewLoaded else { return }
         DebugUIMetrics.shared.increment("film.detail.applyTheme")
+        logo.layer.shadowOpacity = theme.dark ? 0.28 : 0.52
         titleLabel.textColor = UIColor(theme.ink)
         metadata.textColor = UIColor(theme.ink)
         dateLabel.textColor = UIColor(theme.muted)
@@ -719,10 +727,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.safeAreaLayoutGuide.layoutFrame.width
-        let height = heroUnavailable
+        let posterHeight = heroUnavailable
             ? view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
             : min(340, width * 0.59) + view.safeAreaInsets.top + 150
-        if heroSpaceHeight.constant != height { heroSpaceHeight.constant = height }
+        heroPosterHeight = posterHeight
+        let spaceHeight = heroUnavailable
+            ? posterHeight
+            : max(view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16, posterHeight - 76)
+        if heroSpaceHeight.constant != spaceHeight { heroSpaceHeight.constant = spaceHeight }
         updateScrollInsets()
         heroScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
                                  height: view.safeAreaInsets.top + PageLayoutMetrics.navigation + 24)
@@ -755,7 +767,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
 
     private func updateHero() {
         guard isViewLoaded, heroSpaceHeight != nil else { return }
-        let height = heroSpaceHeight.constant
+        let height = max(heroSpaceHeight.constant, heroPosterHeight)
         let geometry = FilmHeroGeometry(offset: scroll.contentOffset.y, height: height,
                                         headerHeight: view.safeAreaInsets.top + PageLayoutMetrics.navigation,
                                         reduceMotion: UIAccessibility.isReduceMotionEnabled)

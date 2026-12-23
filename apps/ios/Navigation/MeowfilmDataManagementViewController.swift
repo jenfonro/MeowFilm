@@ -20,7 +20,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     private let transferProvider: @MainActor () -> MeowfilmSettingsTransfer?
     private let tempDirectory: AppTempDirectory?
     private let resetUserData: (@MainActor () async throws -> Void)?
-    private weak var filePicker: UIDocumentPickerViewController?
+    private var filePicker: UIDocumentPickerViewController?
     private var activePicker: ActivePicker?
     private var activity: TransferActivity?
     private var requestingReset = false
@@ -63,10 +63,24 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         observe(transfer.$isBusy.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderSections() }
     }
 
+    @discardableResult
+    private func reconcileDismissedPicker() -> Bool {
+        guard let picker = filePicker, canPresentPageAlert, picker.presentingViewController == nil else { return false }
+        filePicker = nil
+        clearActivePicker()
+        renderSections()
+        return true
+    }
+
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
         ensureObservingTransfer()
-        renderSections()
+        if !reconcileDismissedPicker() { renderSections() }
+    }
+
+    override func pageDidFinishAppearing() {
+        super.pageDidFinishAppearing()
+        reconcileDismissedPicker()
     }
 
     override func pageDidBecomeInactive() {

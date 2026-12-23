@@ -588,6 +588,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         default: nil
         }
         button.setImage(image, for: .normal); button.accessibilityLabel = label
+        button.accessibilityIdentifier = name
         let buttonWidth = button.widthAnchor.constraint(equalToConstant: 36)
         buttonWidth.priority = .init(999)
         buttonWidth.isActive = true
@@ -625,13 +626,19 @@ private final class ManagementRowCell: UITableViewCell {
         selectWidth.isActive = true
         select.heightAnchor.constraint(equalToConstant: 44).isActive = true
         title.font = .systemFont(ofSize: 14); title.numberOfLines = 2
-        detail.font = .systemFont(ofSize: 11); detail.numberOfLines = 2
+        detail.font = .systemFont(ofSize: 11)
+        detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.translatesAutoresizingMaskIntoConstraints = false
         badgeRow.axis = .horizontal
         badgeRow.alignment = .center
         badgeRow.spacing = 6
         badgeRow.addArrangedSubview(badge)
         badgeRow.addArrangedSubview(detail)
+        let badgeSpacer = UIView()
+        badgeSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        badgeSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        badgeRow.addArrangedSubview(badgeSpacer)
         badgeRow.isHidden = true
         let labels = UIStackView(arrangedSubviews: [title, badgeRow])
         labels.axis = .vertical; labels.spacing = 3
@@ -697,7 +704,7 @@ private final class ManagementRowCell: UITableViewCell {
         detail.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 11), compatibleWith: traitCollection)
         title.adjustsFontForContentSizeCategory = true; detail.adjustsFontForContentSizeCategory = true
         title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
-        detail.numberOfLines = title.numberOfLines
+        detail.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
         if let statusBadge = row.statusBadge {
             badge.update(status: statusBadge.status, text: statusBadge.text, theme: theme)
             badge.isHidden = false

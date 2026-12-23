@@ -66,7 +66,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         return UIColor(novelHex: text.isEmpty ? palette.foreground : text)
     }
     private var surface: UIColor { settings.popupColor.isEmpty ? paper : UIColor(novelHex: settings.popupColor) }
-    private var maxScrollY: CGFloat { max(0, scroll.contentSize.height - scroll.bounds.height) }
+    private var maxScrollY: CGFloat { max(0, scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height) }
     var offsetY: CGFloat { min(maxScrollY, max(0, scroll.contentOffset.y)) }
     private var chapterKey: String { session.book.installationId + "\n" + (session.anchor?.chapterUrl ?? "") }
 
@@ -132,31 +132,39 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             row.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(row)
         }
         top.alignment = .center; bottom.axis = .vertical; quick.axis = .vertical
-        func button(_ item: UIButton, _ text: String, _ symbol: String?, _ id: String, _ action: @escaping () -> Void) -> UIButton {
+        func button(_ item: UIButton, _ text: String, _ symbol: String?, _ id: String,
+                    compactIcon: Bool = false, _ action: @escaping () -> Void) -> UIButton {
             item.accessibilityIdentifier = "novel.reader." + id; item.accessibilityLabel = text
             item.titleLabel?.font = .systemFont(ofSize: 14)
             if let symbol {
                 item.setImage(icon(symbol), for: .normal)
-                item.widthAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
+                if compactIcon {
+                    let width = item.widthAnchor.constraint(equalToConstant: 36)
+                    width.priority = .init(999); width.isActive = true
+                    item.setContentHuggingPriority(.required, for: .horizontal)
+                    item.setContentCompressionResistancePriority(.init(999), for: .horizontal)
+                }
             } else { item.setTitle(text, for: .normal) }
             let height = item.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
             height.priority = .init(999); height.isActive = true
             item.addAction(UIAction { _ in action() }, for: .touchUpInside)
             return item
         }
-        top.addArrangedSubview(button(UIButton(type: .system), "返回", "chevron.left", "back") { [weak self] in
+        top.addArrangedSubview(button(UIButton(type: .system), "返回", "chevron.left", "back", compactIcon: true) { [weak self] in
             self?.materialize(); self?.navigationController?.popViewController(animated: true)
         })
         titleLabel.font = .systemFont(ofSize: 16)
+        titleLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         top.addArrangedSubview(titleLabel)
-        top.addArrangedSubview(button(shelf, "放入书架", "bookmark", "shelf") { [weak self] in self?.toggleShelf() })
-        top.addArrangedSubview(button(web, "打开书源网页", "safari", "web") { [weak self] in
+        top.addArrangedSubview(button(shelf, "放入书架", "bookmark", "shelf", compactIcon: true) { [weak self] in self?.toggleShelf() })
+        top.addArrangedSubview(button(web, "打开书源网页", "safari", "web", compactIcon: true) { [weak self] in
             guard let url = self?.bookURL else { return }
             UIApplication.shared.open(url)
         })
-        quick.addArrangedSubview(button(auto, "自动阅读", "play", "automatic") { [weak self] in self?.showPanel(.automatic) })
-        quick.addArrangedSubview(button(UIButton(type: .system), "刷新", "arrow.clockwise", "refresh") { [weak self] in
+        quick.addArrangedSubview(button(auto, "自动阅读", "play", "automatic", compactIcon: true) { [weak self] in self?.showPanel(.automatic) })
+        quick.addArrangedSubview(button(UIButton(type: .system), "刷新", "arrow.clockwise", "refresh", compactIcon: true) { [weak self] in
             guard let self else { return }
             materialize()
             if session.chapters.isEmpty { session.start() } else { session.refreshCatalog() }
@@ -277,7 +285,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
         intro.frame = CGRect(x: safe.minX, y: safe.minY + 48, width: safe.width, height: max(0, safe.height - 48))
-        let bar: CGFloat = activePanel == .automatic || activePanel == .paused ? 164 : 20
+        let isAutoBar = activePanel == .automatic || activePanel == .paused
+        let bar: CGFloat = pageMode == .scroll ? 20 : (isAutoBar ? 164 : 20)
+        let bottomInset: CGFloat = pageMode == .scroll && isAutoBar ? 144 : 0
+        if scroll.contentInset.bottom != bottomInset {
+            positioning = true
+            scroll.contentInset.bottom = bottomInset
+            positioning = false
+        }
         let frame = CGRect(x: safe.minX, y: safe.minY + settings.topMargin, width: safe.width,
                            height: max(1, safe.height - settings.topMargin - settings.bottomMargin - bar))
         if scroll.frame != frame {
@@ -851,6 +866,15 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 throw DebugAPIError.invalidState("No more chapters")
             }
         case "refresh_catalog": materialize(); session.refreshCatalog()
+        case "set_mode":
+            guard let value = params["mode"]?.stringValue, let mode = NovelReadingMode(rawValue: value) else {
+                throw DebugAPIError.invalidArgument("Invalid reading mode")
+            }
+            materialize()
+            if activePanel != .none { showPanel(.none) }
+            var next = settings
+            next.mode = mode
+            try await session.feature.saveSettings(next)
         case "seek_ratio":
             guard let ratio = params["ratio"]?.doubleValue, (0...1).contains(ratio), session.content != nil else {
                 throw DebugAPIError.invalidArgument("Expected ratio between 0 and 1 in a chapter")

@@ -187,8 +187,9 @@ private final class ManagementCheckButton: UIButton, PageThemeable {
         var config = UIButton.Configuration.plain()
         config.contentInsets = .zero
         config.imagePadding = 5
-        config.titleLineBreakMode = .byWordWrapping
+        config.titleLineBreakMode = .byTruncatingTail
         configuration = config
+        titleLabel?.numberOfLines = 1
         configurationUpdateHandler = { [weak self] button in
             self?.refreshConfiguration(button)
         }
@@ -221,6 +222,7 @@ private final class ManagementCheckButton: UIButton, PageThemeable {
             var attrs = incoming; attrs.font = font; return attrs
         }
         button.configuration = config
+        button.titleLabel?.numberOfLines = 1
     }
 }
 #endif
