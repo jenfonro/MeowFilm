@@ -716,7 +716,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool PlayerBuffering => Session.HasOutput && Session.IsBuffering == true;
 
-    public bool PlayerStatusVisible => !Session.HasOutput && PlayerStatusText.Length > 0 &&
+    public bool PlayerStatusVisible => !(PlayerStage == "idle" && CanPlay && !NoSources && !ConnectionFailed && !ExecutionFailed && !PlayerBusy) &&
+        !Session.HasOutput && PlayerStatusText.Length > 0 &&
         (NoSources || PlayerBusy || !Session.HasOutput || ConnectionFailed || ExecutionFailed || PlayerStage is "error" or "unavailable");
 
     public string PlayerStatusText =>

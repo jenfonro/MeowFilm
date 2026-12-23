@@ -272,10 +272,23 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         await novel.Sources.EnsureReadyAsync(token);
         await novel.Library.InitializeAsync(token);
         if (!IsCurrentNovel(operation, word, token)) return;
-        var (shared, clean) = await novel.GetSearchAsync(word, token);
+        var (shared, clean) = await novel.ActivateSearchAsync(word, token);
+        if (!IsCurrentNovel(operation, word, token)) return;
         await shared.SetRawModeAsync(raw, token);
-        await shared.StartAsync(clean, token);
-        SyncNovelCards(shared.Cards); Changed(nameof(NovelProgressText));
+        SyncNovelCards(shared.Cards);
+        Changed(nameof(NovelProgressText)); Changed(nameof(NovelLoading)); Changed(nameof(ShowNovelLoading)); Changed(nameof(IsLoading));
+        view.PublishNovel();
+        _ = ObserveNovelSearchAsync(operation, word, shared, clean, token);
+    }
+    private async Task ObserveNovelSearchAsync(SearchPresentation? operation, string word, NovelSearch shared, string clean, CancellationToken token)
+    {
+        try { await shared.StartAsync(clean, token); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            DebugLog.Warn(DebugCategories.Search, "search.results", "novel.search.failed", new { query = word }, error: ex);
+            if (IsCurrentNovel(operation, word, token)) { error = "小说搜索失败"; Changed(nameof(Error)); }
+        }
     }
     private void StartNovel(SearchPresentation? operation, string word, CancellationToken token)
     {

@@ -79,6 +79,7 @@ public partial class FilmCard : UserControl
             case nameof(ICatalogCardDisplay.Title):
                 TitleText.Text = item.Title;
                 ToolTipService.SetToolTip(TitleText, CardTitleToolTip);
+                ToolTipService.SetToolTip(HitButton, CardTitleToolTip);
                 AutomationProperties.SetName(HitButton, item.Title);
                 break;
             case nameof(ICatalogCardDisplay.Poster):

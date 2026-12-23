@@ -13,6 +13,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
 {
     private readonly NovelCapability module;
     private readonly Button sourceSort, sourceGroups, sourceMore, ruleGroups, ruleMore;
+    private FrameworkElement? activeDialogSurface;
+    private NovelSourceEditor? activeSourceEditor;
     private readonly Dictionary<string, MenuFlyout> sourceRowMenus = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MenuFlyout> ruleRowMenus = new(StringComparer.Ordinal);
     private string tab = "sources", sourceQuery = "", ruleQuery = "";
@@ -87,6 +89,34 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             RefreshActiveTab();
             Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.EnsureReadyAsync(ct); RefreshActiveTab(); }, waitPrevious: true);
         });
+    }
+
+    internal object DebugOpenDialog(string dialog, string? sourceId = null)
+    {
+        switch (dialog)
+        {
+            case "new_source": Run(ct => EditSourceAsync(null, "legado", ct)); break;
+            case "edit_source":
+                var source = sourceId is null ? module.Sources.Sources.FirstOrDefault() : module.Sources.Sources.FirstOrDefault(x => x.InstallationId == sourceId);
+                if (source is null) throw DebugApiException.NotFound("Novel source not found.");
+                Run(ct => EditSourceAsync(source, source.Protocol, ct)); break;
+            case "groups": Run(ct => ManageGroupsAsync(true, ct)); break;
+            case "new_rule": SetTab("rules"); Run(ct => EditRuleAsync(new NovelRule { Order = module.Library.Rules.Count }, ct)); break;
+            case "new_clean_rule": SetTab("clean"); Run(ct => EditSearchRuleAsync(new NovelSearchCleanRule(Guid.NewGuid().ToString("N"), ""), ct)); break;
+            default: throw DebugApiException.InvalidArgument("Unknown novel settings dialog.");
+        }
+        return new { opened = true, dialog };
+    }
+    internal object DebugScrollSourceEditor(double ratio)
+    {
+        if (activeSourceEditor is null) throw DebugApiException.InvalidState("No novel source editor is open.");
+        return new { scrolled = activeSourceEditor.ScrollFieldsToRatio(ratio), ratio };
+    }
+    internal object DebugCloseDialog()
+    {
+        DesktopModalHost.CloseFor(this, activeDialogSurface);
+        activeDialogSurface = null; activeSourceEditor = null;
+        return new { closed = true };
     }
 
     internal void PostNotice(string text) => NoticeOutlet.Post(this, text);
@@ -301,7 +331,11 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             definition = NovelJson.Text(current, "definition");
         }
 
-        var importAfterClose = await NovelSourceEditorDialogView.ShowAsync(
+        activeSourceEditor = null;
+        activeDialogSurface = DesktopModalHost.Find(this)?.ActiveContent;
+        try
+        {
+        var editorTask = NovelSourceEditorDialogView.ShowAsync(
             this,
             module,
             source,
@@ -311,8 +345,12 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             ImportSourceUrlAsync,
             async ct => await PreviewSourcesAsync(this, await module.Sources.PreviewImportAsync(text: await NovelPresentation.ClipboardTextAsync(), token: ct), ct),
             token);
+        if (DesktopModalHost.Find(this)?.ActiveContent is NovelSourceEditorDialogView dialog) { activeDialogSurface = dialog; activeSourceEditor = dialog.Editor; }
+        var importAfterClose = await editorTask;
         if (importAfterClose is not null && !token.IsCancellationRequested)
             await importAfterClose(token);
+        }
+        finally { activeDialogSurface = null; activeSourceEditor = null; }
     }
 
     private Task ImportSourceFileAsync(CancellationToken token) => ImportFileAsync(async (path, text) =>

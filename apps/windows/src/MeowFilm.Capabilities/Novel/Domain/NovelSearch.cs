@@ -12,7 +12,7 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly NovelOperationLifetime operations = new();
     private readonly SemaphoreSlim merging = new(1, 1);
-    private readonly Dictionary<string, NovelBook> raw = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, NovelBook> raw = new(StringComparer.Ordinal);
     private CancellationTokenSource? request;
     private bool closed;
     public string Query { get; private set; } = "";
@@ -95,6 +95,7 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     {
         string query = Query;
         using var concurrency = new SemaphoreSlim(6, 6);
+        if (closed || ct.IsCancellationRequested || owner.IsCancellationRequested || !ReferenceEquals(owner, request)) return true;
         await OnUiAsync(() => { Loading = true; Error = null; Changed?.Invoke(this, EventArgs.Empty); });
         try
         {
@@ -111,11 +112,13 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception error)
         {
+            if (closed || ct.IsCancellationRequested || owner.IsCancellationRequested || !ReferenceEquals(owner, request)) return true;
             await OnUiAsync(() => { if (ReferenceEquals(owner, request)) Error = error is BridgeException bridge ? bridge.Code : error.Message; });
         }
         finally
         {
-            await OnUiAsync(() => { if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } });
+            if (!closed && !ct.IsCancellationRequested && !owner.IsCancellationRequested && ReferenceEquals(owner, request))
+                await OnUiAsync(() => { if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } });
         }
         return true;
 
@@ -134,6 +137,7 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
                 bool added = false;
                 foreach (var book in books) added |= raw.TryAdd(book.SourceIdentity, book);
                 await Update(state with { Status = "完成", Page = state.Page + 1, Ended = !added });
+                if (!added) return;
                 await merging.WaitAsync(ct);
                 try
                 {
@@ -235,9 +239,14 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     public void Cancel()
     {
         request?.Cancel(); Loading = false;
-        for (int i = 0; i < States.Count; i++)
-            if (States[i].Status is "等待" or "搜索中") States[i] = States[i] with { Status = "已取消" };
-        Changed?.Invoke(this, EventArgs.Empty);
+        void Apply()
+        {
+            for (int i = 0; i < States.Count; i++)
+                if (States[i].Status is "等待" or "搜索中") States[i] = States[i] with { Status = "已取消" };
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        if (dispatcher is null || dispatcher.HasThreadAccess) Apply();
+        else dispatcher.TryEnqueue(Apply);
     }
     public async Task PrepareShutdownAsync() { closed = true; Cancel(); await operations.PauseAsync(); }
 }

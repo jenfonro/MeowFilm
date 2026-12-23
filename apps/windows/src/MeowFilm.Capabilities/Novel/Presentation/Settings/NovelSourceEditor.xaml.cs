@@ -92,6 +92,13 @@ public sealed partial class NovelSourceEditor : UserControl
 
     internal void ChangeProtocol(string protocol) => Load(protocol, null);
 
+    internal bool ScrollFieldsToRatio(double ratio)
+    {
+        FieldsScroller.UpdateLayout();
+        double target = Math.Clamp(ratio, 0, 1) * FieldsScroller.ScrollableHeight;
+        return FieldsScroller.ChangeView(null, target, null, true);
+    }
+
     private void ContentType_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!binding && ContentTypeBox.SelectedIndex >= 0)

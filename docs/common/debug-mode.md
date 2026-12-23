@@ -597,4 +597,4 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 3. **历史测试与夹具已全仓清理**：
    - 全部历史回归测试代码、夹具、旧测试脚本与纯测试生产代码钩子已从仓库移除，仅保留第 2 项所列非测试完整性与构建/打包边界检查。
 
-Windows `novel.book` 兼容映射至当前书籍阅读器导读／阅读态，`novel.reader` 直达原生阅读器；`settings.novel` 分段为 `sources | rules | clean`，阅读排版位于阅读器内。影视播放支持 `shortvideo` 命令与 `panel: "rate"`。
+Windows `novel.book` 兼容映射至当前书籍阅读器导读／阅读态，`novel.reader` 直达原生阅读器；阅读器命令支持 `panel`（`catalog`、`switch_source`、`settings[:font|spacing|tips|click]`、`click_zones`、`intro_modal`、`auto_read`、`auto_pause`、`none`）与 `seek_ratio`。`settings.novel` 分段为 `sources | rules | clean`，`setting.action` 支持 `open_dialog`、`scroll_source_editor` 与 `close_dialog`。影视播放支持 `shortvideo` 命令与 `panel: "rate"`。

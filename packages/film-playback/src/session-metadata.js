@@ -262,9 +262,15 @@ export function createSessionMetadata({ runtime }) {
         ?? session.metadata.sources.find(item => item.provider === 'tmdb')
         ?? session.metadata.sources[0];
       if (preferred && !session.browsing.userBrowsedSource && !session.candidates.noSources &&
-          typeof session.browsing.sourceId === 'string' && session.browsing.sourceId.startsWith('meta:') &&
+          !session.playback.playIntent?.sourceFilter && !session.playback.affinity &&
           session.browsing.sourceId !== preferred.id) {
         session.browsing.sourceId = preferred.id;
+        if (!session.playback.userSelected && !session.playback.current) {
+          initializePlayIntentFromMetadata(session, session.entry.initialHistory);
+          if (session.playback.playIntent?.kind === 'tv' && Number.isSafeInteger(session.playback.playIntent.season)) {
+            session.browsing.season = session.playback.playIntent.season;
+          }
+        }
         if (preferred.kind === 'tv' && session.browsing.season !== null) {
           await ensureSeasonLoaded(session, preferred, session.browsing.season, { canSchedule: admitted });
         }

@@ -168,6 +168,8 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     chapterTitle = readerSession.Chapter?.Name ?? readerSession.ContentTitle,
                     chapterCount = readerSession.Chapters.Count,
                     pageStatus = capability.DebugView.DebugReaderPageStatus,
+                    activePanel = capability.DebugView.DebugActiveReaderPanel,
+                    autoReading = capability.DebugView.DebugAutoReading,
                     onShelf = readerSession.Entry.OnShelf,
                     ruleCount = capability.Library.Rules.Count
                 }));
@@ -395,6 +397,9 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
             case "setting.action":
             {
                 var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
+                if (cmd == "open_dialog") return capability.DebugSettings.DebugOpenDialog(DebugParams.GetString(parameters, "dialog") ?? "", DebugParams.GetString(parameters, "sourceId"));
+                if (cmd == "scroll_source_editor") return capability.DebugSettings.DebugScrollSourceEditor(DebugParams.GetDouble(parameters, "ratio") ?? 0.5);
+                if (cmd == "close_dialog") return capability.DebugSettings.DebugCloseDialog();
                 if (cmd is "toggle" or "toggle_source")
                 {
                     var source = DebugLookup.ResolveItem(capability.Sources.Sources, parameters, "Novel source", (item, key) =>
@@ -462,6 +467,8 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
         DebugLog.Info(DebugCategories.Novel, "debug.command", "novel." + command, new { @params = parameters });
         switch (command)
         {
+            case "panel": return capability.DebugView.DebugSetReaderPanel(DebugParams.GetString(parameters, "panel") ?? "none");
+            case "seek_ratio": return await capability.DebugView.DebugSeekReaderRatioAsync(DebugParams.GetDouble(parameters, "ratio") ?? 0);
             case "open_book":
             {
                 var bookId = DebugParams.GetString(parameters, "bookId") ?? throw DebugApiException.InvalidArgument("open_book requires 'bookId'.");

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -18,6 +19,10 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private double lastFrame, autoElapsed, lastAutoSave;
     private CatalogBrowseView? browseView;
     private bool automatic, automaticPaused, disposed, hostVisible, suppressSliderSeek;
+    private FrameworkElement? activeReaderModal;
+    private string activeReaderPanelName = "none";
+    internal string DebugActiveReaderPanel => automatic ? (automaticPaused ? "auto_paused" : "auto_read") : activeReaderPanelName;
+    internal bool DebugAutoReading => automatic;
     private Task automaticOperation = Task.CompletedTask;
     private string renderedRoute = "", renderedDataKey = "";
     private NovelBookSession? renderedSession;
@@ -195,7 +200,9 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         var close = new Button { Content = "\uE711", Style = (Style)Application.Current.Resources["MeowFilm.ModalCloseButton"], HorizontalAlignment = HorizontalAlignment.Right };
         close.Click += (_, _) => DesktopModalHost.CloseFor(this, content); content.Children.Add(close);
         var detail = new NovelReaderIntroView(module) { DismissRequested = () => DesktopModalHost.CloseFor(this, content) }; detail.Present(session); Grid.SetRow(detail, 1); content.Children.Add(detail);
-        await DesktopModalHost.ShowSurfaceAsync(this, content, cancellationToken: ct);
+        activeReaderModal = content; activeReaderPanelName = "intro_modal";
+        try { await DesktopModalHost.ShowSurfaceAsync(this, content, cancellationToken: ct); }
+        finally { if (ReferenceEquals(activeReaderModal, content)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
     });
     private async Task ChangeChapterAsync(int index, bool keepAutomatic = false, CancellationToken token = default, bool fromPage = false)
     {
@@ -260,6 +267,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     { await SaveAndPauseAsync(); var labels = await module.FormatChaptersForDisplayAsync(chapters, token); return await NovelCatalogDialogView.ShowAsync(this, labels, module.Session?.Chapter?.Index ?? 0, token); }
     private async Task CatalogAsync(CancellationToken token)
     {
+        activeReaderPanelName = "catalog";
         if (module.Session is not { } session) return;
         if (session.Chapters.Count == 0) await session.LoadMetadataAsync(token);
         int? index = await NovelCatalogDialogView.ShowAsync(this, await module.FormatChaptersForDisplayAsync(session.Chapters, token), session.Chapter?.Index ?? 0, token,
@@ -267,7 +275,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         if (index is not null) await ChangeChapterAsync(index.Value, token: token);
     }
     private async Task SwitchSourceAsync(CancellationToken token)
-    { await SaveAndPauseAsync(); if (module.Session is { } session) await NovelSwitchSourceDialogView.ShowAsync(this, module, session, token); }
+    { activeReaderPanelName = "switch_source"; await SaveAndPauseAsync(); try { if (module.Session is { } session) await NovelSwitchSourceDialogView.ShowAsync(this, module, session, token); } finally { if (activeReaderPanelName == "switch_source") activeReaderPanelName = "none"; } }
     private async Task PurchaseAsync(CancellationToken token)
     {
         PauseReading();
@@ -292,8 +300,41 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private async Task AppearanceAsync(CancellationToken token)
     {
         await SaveAndPauseAsync();
-        await DesktopModalHost.ShowSurfaceAsync(this, new NovelReaderSettingsSheet(module, token), cancellationToken: token);
+        var sheet = new NovelReaderSettingsSheet(module, token); activeReaderModal = sheet; activeReaderPanelName = "settings";
+        try { await DesktopModalHost.ShowSurfaceAsync(this, sheet, cancellationToken: token); }
+        finally { if (ReferenceEquals(activeReaderModal, sheet)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
         surface.MaterializeScrollPosition();
+    }
+
+    private async Task ShowTrackedModalAsync(FrameworkElement content, string panel)
+    {
+        try { await DesktopModalHost.ShowSurfaceAsync(this, content, dismissOnOutside: true, cancellationToken: module.PresentationToken); }
+        finally { if (ReferenceEquals(activeReaderModal, content)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
+    }
+    internal object DebugSetReaderPanel(string panel)
+    {
+        void CloseOld() { DesktopModalHost.CloseFor(this, activeReaderModal); activeReaderModal = null; activeReaderPanelName = "none"; }
+        switch (panel)
+        {
+            case "none": CloseOld(); if (automatic) ExitAuto_Click(this, new RoutedEventArgs()); break;
+            case "catalog": CloseOld(); activeReaderPanelName = panel; module.RunUi(CatalogAsync); break;
+            case "switch_source": CloseOld(); activeReaderPanelName = panel; module.RunUi(SwitchSourceAsync); break;
+            case "intro_modal": CloseOld(); activeReaderPanelName = panel; Intro_Click(this, new RoutedEventArgs()); break;
+            case "settings": case "settings:font": case "settings:spacing": case "settings:tips": case "settings:click":
+                CloseOld(); var sheet = new NovelReaderSettingsSheet(module, module.PresentationToken); if (panel.Contains(':')) sheet.SelectSubPanel(panel[(panel.IndexOf(':') + 1)..]); activeReaderModal = sheet; activeReaderPanelName = panel; _ = ShowTrackedModalAsync(sheet, panel); break;
+            case "click_zones":
+                CloseOld(); var editor = new NovelClickAreaEditorView(module); activeReaderModal = editor; activeReaderPanelName = panel; _ = ShowTrackedModalAsync(editor, panel); break;
+            case "auto_read": ToggleAutomatic_Click(this, new RoutedEventArgs()); break;
+            case "auto_pause": AutoPause_Click(this, new RoutedEventArgs()); break;
+            default: throw DebugApiException.InvalidArgument("Unknown novel reader panel.");
+        }
+        return new { panel, activePanel = DebugActiveReaderPanel, autoReading = automatic };
+    }
+    internal async Task<object> DebugSeekReaderRatioAsync(double ratio)
+    {
+        if (module.Route != NovelCapability.ReaderRoute || module.Session is not { IntroStage: false }) throw DebugApiException.InvalidState("Novel reader is not showing chapter content.");
+        surface.Seek(Math.Clamp(ratio, 0, 1)); await SavePositionAsync(); var anchor = surface.CaptureAnchor();
+        return new { ratio = anchor.Ratio, blockIndex = anchor.BlockIndex, utf16Offset = anchor.Utf16Offset, sublineRatio = anchor.SublineRatio, inTitleZone = anchor.InTitleZone, pageStatus = surface.PageStatus };
     }
 
     private void AttachWindow()

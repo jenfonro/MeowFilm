@@ -1526,7 +1526,7 @@ public partial class FilmPlaybackView : UserControl
     private void ShortVideoBottom_SizeChanged(object sender, SizeChangedEventArgs e) => PositionPlayerMenus();
     private void ShortVideoRate_Click(object sender, RoutedEventArgs e)
     {
-        if (boundPage is not { Session.HasOutput: true } page || sender is not Button button) return;
+        if (boundPage is not { } page || sender is not Button button) return;
         bool opening = extraMenuAnchor != button || ExtraMenuPanel.Visibility != Visibility.Visible;
         ClosePlayerMenus();
         if (!opening) { ShowPlayerControls(); return; }

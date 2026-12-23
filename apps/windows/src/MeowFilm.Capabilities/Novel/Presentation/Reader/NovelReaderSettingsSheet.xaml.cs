@@ -17,6 +17,12 @@ public sealed partial class NovelReaderSettingsSheet : UserControl
         this.module = module; this.token = token; InitializeComponent(); PresentPanel();
     }
     private void Save(NovelAppearance value) => module.RunUi(ct => module.Library.SaveAppearanceAsync(value, ct));
+    internal void SelectSubPanel(string subPanel)
+    {
+        if (subPanel is not ("main" or "font" or "spacing" or "tips" or "click")) throw new ArgumentException("Unknown reader settings panel.", nameof(subPanel));
+        panel = subPanel; PresentPanel();
+    }
+
     private void PresentPanel()
     {
         Fields.Children.Clear(); BackButton.Visibility = panel == "main" ? Visibility.Collapsed : Visibility.Visible;

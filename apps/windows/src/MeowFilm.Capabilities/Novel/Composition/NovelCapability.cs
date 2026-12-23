@@ -212,11 +212,15 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         }
         return (shared, clean);
     }
+    public async Task<(NovelSearch Session, string CleanQuery)> ActivateSearchAsync(string title, CancellationToken token = default)
+    {
+        var (shared, clean) = await GetSearchAsync(title, token);
+        if (!ReferenceEquals(Search, shared)) { Search = shared; SearchChanged?.Invoke(this, EventArgs.Empty); }
+        return (shared, clean);
+    }
     public async Task SearchAsync(string query, CancellationToken token)
     {
-        var (shared, clean) = await GetSearchAsync(query, token);
-        Search = shared;
-        SearchChanged?.Invoke(this, EventArgs.Empty);
+        var (shared, clean) = await ActivateSearchAsync(query, token);
         await shared.StartAsync(clean, token);
     }
     public Task ReceiveBookAsync(NovelBook book, CancellationToken token) =>
@@ -398,12 +402,16 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
     public async Task LeaveNavigationAsync()
     {
+        Search.Cancel();
+        foreach (var s in searchSessions.Values) s.Cancel();
         CancelPresentation(); Search.Cancel(); Session?.Cancel();
         await view.SaveAndPauseAsync();
     }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {
+        Search.Cancel();
+        foreach (var s in searchSessions.Values) s.Cancel();
         stopping = true; CancelPresentation(); discovery.PrepareShutdown(); settings.Cancel();
         Exception? failure = null;
         try { await view.SaveAndPauseAsync(); }

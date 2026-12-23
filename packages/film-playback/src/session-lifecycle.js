@@ -135,6 +135,19 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     const admitted = () => runtime.isActive(session, 'init', token);
 
     try {
+      const previousHistory = await library.history(session.identity.targetId);
+      if (!admitted()) return;
+      session.entry.initialHistory = previousHistory ?? null;
+      if (!session.metadata.tmdbSlot && !session.metadata.doubanSlot) {
+        if (object(previousHistory?.tmdb) && ['movie', 'tv'].includes(previousHistory.tmdb.kind) &&
+            Number.isSafeInteger(previousHistory.tmdb.id) && previousHistory.tmdb.id > 0) {
+          session.metadata.tmdbSlot = { kind: previousHistory.tmdb.kind, id: previousHistory.tmdb.id };
+          session.identity.kind = previousHistory.tmdb.kind;
+        } else if (object(previousHistory?.douban) && ['movie', 'tv'].includes(previousHistory.douban.kind) && text(previousHistory.douban.id)) {
+          session.metadata.doubanSlot = { kind: previousHistory.douban.kind, id: text(previousHistory.douban.id) };
+          session.identity.kind = previousHistory.douban.kind;
+        }
+      }
       // Step 1: Load / enrich metadata slots according to strict configuration & guest Douban boundaries!
       if (session.metadata.doubanSlot) {
         const doubanEntry = await data.targetMetadataEntry({
@@ -228,10 +241,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       session.candidates.noSources = computeNoSources(session);
 
       // Step 2: Determine initial playIntent & resumePosition
-      const previousHistory = await library.history(session.identity.targetId);
-      if (!admitted()) return;
-      session.entry.initialHistory = previousHistory ?? null;
-
       if (session.metadata.sources.length > 0) {
         metadata.initializePlayIntentFromMetadata(session, previousHistory);
         const primaryMeta = metadata.playbackMetadataSource(session);
@@ -380,7 +389,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         return;
       }
 
-      session.playback.stage = 'idle';
+      if (!session.playback.current && !session.playback.activeResolution &&
+          (session.playback.stage === 'loading' || session.playback.stage === 'idle')) {
+        session.playback.stage = 'idle';
+      }
       runtime.publish(session);
 
       if (session.identity.restoreOnly) return;
