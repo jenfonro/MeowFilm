@@ -26,7 +26,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
     private let input: NovelWebRequest
     public private(set) var webView: WKWebView!
     private var completion: ((Result<RuntimeValue, Error>) -> Void)?
-    private let code = UITextField()
+    private let code = SettingsTextField()
     private var evaluation: Task<Void, Never>?
     private var resourceTasks: [UUID: Task<Void, Never>] = [:]
     private var javaScript: [UUID: CheckedContinuation<RuntimeValue, Error>] = [:]
@@ -88,6 +88,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
         }
         return host
     }
+    public override func applyTheme() { super.applyTheme(); code.applyTheme(theme) }
     public override func viewDidLoad() {
         pageTitle = input.request["title"].string ?? "书源网页"
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.web"
@@ -106,7 +107,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self; webView.uiDelegate = self
         view.addSubview(webView); webView.translatesAutoresizingMaskIntoConstraints = false
-        code.placeholder = "验证码"; code.borderStyle = .roundedRect; code.autocorrectionType = .no
+        code.placeholder = "验证码"; code.inputAppearance = .outlined; code.applyTheme(theme); code.autocorrectionType = .no
         code.accessibilityIdentifier = "novel.web.code"
         view.addSubview(code); code.translatesAutoresizingMaskIntoConstraints = false
         do { try interpret() } catch { finish(.failure(error)); return }
@@ -115,7 +116,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
             code.topAnchor.constraint(equalTo: contentTopAnchor, constant: 8),
             code.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             code.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            code.heightAnchor.constraint(equalToConstant: verification ? 44 : 0),
+            code.heightAnchor.constraint(equalToConstant: verification ? 40 : 0),
             webView.topAnchor.constraint(equalTo: code.bottomAnchor, constant: 8),
             webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor), webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)])

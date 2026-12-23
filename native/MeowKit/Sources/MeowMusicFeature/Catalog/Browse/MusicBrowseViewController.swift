@@ -189,10 +189,22 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             observeDistinct(page.$selectedFilter.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
             observeDistinct(page.$previewResetRevision.eraseToAnyPublisher()) { [weak self] _ in self?.resetFMPreviews() }
         }
-        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
-        observeDistinct(queue.$fmPlayback.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
-        observeDistinct(queue.$similarMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
-        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackState() }
+        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.updateVisiblePlaybackState()
+            self?.updateVisiblePlaybackLoading()
+        }
+        observeDistinct(queue.$fmPlayback.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.updateVisiblePlaybackState()
+            self?.updateVisiblePlaybackLoading()
+        }
+        observeDistinct(queue.$similarMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.updateVisiblePlaybackState()
+            self?.updateVisiblePlaybackLoading()
+        }
+        observeDistinct(playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.updateVisiblePlaybackState()
+            self?.updateVisiblePlaybackLoading()
+        }
         observeDistinct(playback.$wantsPlay.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackLoading() }
         observeDistinct(queue.$isChangingQueue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackLoading() }
         observeDistinct(sourceSession.$isResolving.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlaybackLoading() }
@@ -441,25 +453,28 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let loading: MusicBrowseCell.PlaybackLoading?
         if let origin = playbackOrigin, page?.actionPageID == origin.page,
            origin.section == section.id, origin.item == item,
-           (pendingOrigin != nil || MusicPlaybackMatch.isPlaybackLoading(
-               wantsPlayback: playback.wantsPlayback,
-               isChangingQueue: queue.isChangingQueue,
-               isResolving: sourceSession.isResolving,
-               phase: playback.phase
-           )) {
+           isOriginLoading(origin) {
             loading = origin.preview.map { .preview($0) } ?? .card
         } else { loading = nil }
         cell.setPlaybackLoading(loading, visible: isPageVisible)
     }
 
+    private func isOriginLoading(_ origin: PlaybackOrigin) -> Bool {
+        if pendingOrigin != nil { return true }
+        if !queue.isChangingQueue {
+            guard playback.phase != .playing,
+                  MusicPlaybackMatch.matchesBrowseItem(origin.item, isHome: page?.request == .discovery(.home), queue: queue) else { return false }
+        }
+        return MusicPlaybackMatch.isPlaybackLoading(
+            wantsPlayback: playback.wantsPlayback,
+            isChangingQueue: queue.isChangingQueue,
+            isResolving: sourceSession.isResolving,
+            phase: playback.phase
+        )
+    }
+
     func updateVisiblePlaybackLoading() {
-        if pendingOrigin == nil, playbackOrigin != nil,
-           !MusicPlaybackMatch.isPlaybackLoading(
-               wantsPlayback: playback.wantsPlayback,
-               isChangingQueue: queue.isChangingQueue,
-               isResolving: sourceSession.isResolving,
-               phase: playback.phase
-           ) {
+        if let origin = playbackOrigin, !isOriginLoading(origin) {
             playbackOrigin = nil
         }
         guard dataSource != nil else { return }
@@ -592,7 +607,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         )
         if moreButton == nil {
             moreButton = PageHeaderButton(
-                image: PageIcon.image(.more), accessibilityLabel: "更多",
+                image: PageIcon.image(.more, size: 20), accessibilityLabel: "更多",
                 pageMenu: nil
             )
         }
@@ -602,7 +617,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             return
         }
         var items: [PageMenuItem] = [
-            PageMenuItem(title: "刷新", icon: UIImage(systemName: "arrow.clockwise")) { [weak self] in
+            PageMenuItem(title: "刷新", icon: PageIcon.image(.refresh, size: 16)) { [weak self] in
                 guard let self, page.actionPageID == key.pageID else { return }
                 self.automaticPaginationHeld = false
                 self.artworkImages.retryFailedVisible()
@@ -615,7 +630,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             })
         }
         if page.canSaveCollection {
-            items.append(PageMenuItem(title: "收藏歌单", icon: PageIcon.image(.heart, filled: false, size: 18)) {
+            items.append(PageMenuItem(title: "收藏歌单", icon: PageIcon.image(.heart, filled: false, size: 16)) {
                 [weak self] in
                 guard page.actionPageID == key.pageID else { return }
                 self?.saveCollection()

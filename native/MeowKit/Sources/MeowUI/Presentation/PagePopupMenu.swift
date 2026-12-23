@@ -4,7 +4,7 @@ import MeowDebug
 
 /// Anchored, content-adaptive pure UIKit popup menu mounted directly in the anchor's window.
 /// Never uses `UIViewController.present`, so it never triggers `modalCovered`, `pageDidBecomeHidden`,
-/// or `UIMenu` dismissal races.
+/// or system menu dismissal races.
 @MainActor
 public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControllable, UIGestureRecognizerDelegate {
     private static weak var current: PagePopupMenu?
@@ -966,11 +966,12 @@ private final class PagePopupMenuRowButton: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         iconView.contentMode = .scaleAspectFit
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
         iconView.setContentHuggingPriority(.required, for: .horizontal)
         iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: 18),
-            iconView.heightAnchor.constraint(equalToConstant: 18),
+            iconView.widthAnchor.constraint(equalToConstant: 16),
+            iconView.heightAnchor.constraint(equalToConstant: 16),
         ])
 
         titleLabel.font = .systemFont(ofSize: 15, weight: .regular)

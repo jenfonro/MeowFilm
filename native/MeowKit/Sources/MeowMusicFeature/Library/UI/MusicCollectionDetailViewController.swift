@@ -177,7 +177,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
         searchButton = headerButton(.search, title: "歌单内搜索", id: "search") { [weak self] in self?.toggleSearch() }
         deleteButton = headerButton(.remove, title: "删除歌单", id: "delete") { [weak self] in self?.removeCollection() }
-        refreshButton = PageHeaderButton(image: UIImage(systemName: "arrow.clockwise")!, accessibilityLabel: "刷新歌单") { [weak self] in self?.refresh() }
+        refreshButton = PageHeaderButton(image: PageIcon.image(.refresh, size: 20), accessibilityLabel: "刷新歌单") { [weak self] in self?.refresh() }
         refreshButton?.accessibilityIdentifier = "music.collection.refresh"
 
         switch content {
@@ -213,7 +213,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
     private func headerButton(_ icon: PageIcon.Kind, title: String, id: String,
                               action: @escaping @MainActor () -> Void) -> PageHeaderButton {
-        let button = PageHeaderButton(image: PageIcon.image(icon), accessibilityLabel: title, action: action)
+        let button = PageHeaderButton(image: PageIcon.image(icon, size: 20), accessibilityLabel: title, action: action)
         button.accessibilityIdentifier = "music.collection." + id
         return button
     }

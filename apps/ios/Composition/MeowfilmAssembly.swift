@@ -131,7 +131,7 @@ final class MeowfilmAssembly: ObservableObject {
     private var closeNovel: (@MainActor @Sendable () async -> Void)?
     @Published private(set) var startupFailed = false
     private(set) var shutdownError: String?
-    private(set) var runtimeStartupError: String?
+    @Published private(set) var runtimeStartupError: String?
     private(set) var resources: MeowfilmResources?
     var resourcesDidOpen: (@MainActor () -> Void)?
     private var startup: Task<Void, Never>?
@@ -327,7 +327,7 @@ final class MeowfilmAssembly: ObservableObject {
         novel.images.setByteCache(resources.artworkByteCache)
         filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }
-        self.novel = novel
+        async let novelPreload: Void = novel.preloadLocal()
         let playbackSettings = FilmPlaybackSettingsModel(transport: FilmPlaybackTransport(connectionProvider: {
             try await resources.scriptSession.connection()
         }, pinConnection: false), settingsRepository: resources.filmSettings)
@@ -340,7 +340,7 @@ final class MeowfilmAssembly: ObservableObject {
                                              onTMDBChanged: { [weak filmSearch = self.filmSearch] in filmSearch?.metadataSettingsChanged() },
                                              pan: pan, playback: playbackSettings,
                                              player: playerPreferences)
-        self.filmSettings = filmSettings
+        async let filmPreload: Void = filmSettings.preloadLocal()
         self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport(connectionProvider: {
             try await resources.scriptSession.connection()
         }, pinConnection: false))
@@ -348,14 +348,17 @@ final class MeowfilmAssembly: ObservableObject {
             let model = MusicFeature(services: resources.music, transport: musicPlayback,
                 appearance: appearance, artworkImages: musicImages)
             self.musicImages.configure(byteCache: resources.artworkByteCache, sourceResolution: resources.music.songs)
+            await model.preloadLocalSettings()
             return model
         })
-        runtimeStartupError = await runtimeError
+        _ = await (novelPreload, filmPreload)
         guard !closed, !Task.isCancelled, let model else {
             do { try await model?.close() }
             catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "close.failed", error: error) }
             return
         }
+        self.novel = novel
+        self.filmSettings = filmSettings
         filmSettings.start()
         guard !closed, !Task.isCancelled else { return }
         await resources.music.scripts.start()
@@ -378,6 +381,7 @@ final class MeowfilmAssembly: ObservableObject {
             do { try await model.load() }
             catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "load.failed", error: error) }
         }
+        runtimeStartupError = await runtimeError
     }
 
     private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession) async -> String? {

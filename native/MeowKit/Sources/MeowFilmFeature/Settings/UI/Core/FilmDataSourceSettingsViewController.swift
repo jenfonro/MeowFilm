@@ -47,9 +47,7 @@ public enum FilmDoubanImageRoute: String, CaseIterable {
 
 @MainActor
 public final class FilmDataSourceSettingsViewController: SettingsListViewController {
-    private let tmdb: FilmTMDBService
-    private let douban: FilmDoubanSettingsService
-    private let onTMDBChanged: @MainActor () -> Void
+    private let model: FilmSettingsModel
     private var tmdbSaved: FilmTMDBSettings?
     private var doubanSaved: FilmDoubanSettings?
     private var tmdbBusy = false, doubanBusy = false
@@ -69,10 +67,12 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
     private lazy var dataProxy = field("豆瓣代理地址", id: "film.douban.apiProxy") { [weak self] in self?.doubanApiProxy = $0 }
     private lazy var imageProxy = field("豆瓣图片代理地址", id: "film.douban.imageProxy") { [weak self] in self?.doubanImageProxy = $0 }
 
-    public init(tmdb: FilmTMDBService, douban: FilmDoubanSettingsService, onTMDBChanged: @escaping @MainActor () -> Void, themeProvider: any PageThemeProviding) {
-        self.tmdb = tmdb; self.douban = douban; self.onTMDBChanged = onTMDBChanged
+    public init(model: FilmSettingsModel, themeProvider: any PageThemeProviding) {
+        self.model = model
         super.init(themeProvider: themeProvider)
         pageTitle = "刮削设置"
+        if let value = model.cachedTMDBSettings { applyTMDB(value) }
+        if let value = model.cachedDoubanSettings { applyDouban(value) }
     }
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -101,6 +101,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
     }
     private func loadSelectedProvider() {
         let isTMDB = provider.selectedSegmentIndex == 0
+        guard isTMDB ? tmdbSaved == nil : doubanSaved == nil else { return }
         runPageTask(key: "loadDataSourceSettings") { [weak self] in
             guard let self else { return }
             do {
@@ -124,14 +125,9 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
             ? tmdbSaved != nil && !tmdbBusy && !tmdbSaving
             : doubanSaved != nil && !doubanBusy && !doubanSaving
         var sections = [SettingsListSection(id: "provider", rows: [SettingsListRow(id: "film.dataSources.provider.row", embeddedContent: provider)])]
-        func inputSection(_ title: String, _ input: SettingsTextField) -> SettingsListSection {
-            input.isEnabled = enabled
-            return SettingsListSection(id: input.accessibilityIdentifier!, title: title,
-                rows: [SettingsListRow(id: input.accessibilityIdentifier! + ".row", embeddedContent: input)])
-        }
         if isTMDB {
-            sections += [inputSection("TMDB 数据代理地址", api), inputSection("TMDB 图片代理地址", images),
-                inputSection("TMDB API TOKEN", token), inputSection("语言", language), inputSection("地区", region)]
+            sections += [filmInputSection(api, enabled: enabled), filmInputSection(images, enabled: enabled),
+                filmInputSection(token, enabled: enabled), filmInputSection(language, enabled: enabled), filmInputSection(region, enabled: enabled)]
             sections.append(SettingsListSection(id: "adult", rows: [SettingsListRow(id: "film.tmdb.includeAdult", title: "包含成人内容",
                 accessory: .toggle(isOn: tmdbIncludeAdult, enabled: enabled) { [weak self] in self?.tmdbIncludeAdult = $0 }, enabled: enabled)]))
         } else {
@@ -141,9 +137,9 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
                 SettingsListRow(id: "film.douban.imageRoute", title: "豆瓣图片代理", detail: doubanImageRoute.title, enabled: enabled,
                     action: { [weak self] in self?.chooseImageRoute() }),
             ]))
-            if doubanDataRoute == .custom { sections.append(inputSection("豆瓣代理地址", dataProxy)) }
-            if doubanImageRoute == .custom { sections.append(inputSection("豆瓣图片代理地址", imageProxy)) }
-            sections.append(inputSection("豆瓣搜索 Cookie", cookie))
+            if doubanDataRoute == .custom { sections.append(filmInputSection(dataProxy, enabled: enabled)) }
+            if doubanImageRoute == .custom { sections.append(filmInputSection(imageProxy, enabled: enabled)) }
+            sections.append(filmInputSection(cookie, enabled: enabled))
         }
         let saving = isTMDB ? tmdbSaving : doubanSaving
         sections.append(SettingsListSection(id: "save", rows: [
@@ -187,7 +183,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
     private func loadTMDB() async throws {
         guard tmdbSaved == nil, !tmdbBusy else { return }
         tmdbBusy = true; defer { tmdbBusy = false }
-        let value = try await tmdb.settings()
+        let value = try await model.tmdb.settings()
         try Task.checkCancellation()
         applyTMDB(value)
     }
@@ -201,20 +197,21 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
             "apiKey": .string(tmdbApiToken), "accessToken": .string(""),
             "language": .string(tmdbLanguage), "region": .string(tmdbRegion), "includeAdult": .bool(tmdbIncludeAdult),
         ]
-        let value = try await tmdb.updateSettings(patch)
+        let value = try await model.tmdb.updateSettings(patch)
         applyTMDB(value)
-        if value != previous { onTMDBChanged() }
+        if value != previous { model.onTMDBChanged() }
     }
     private func applyTMDB(_ value: FilmTMDBSettings) {
         tmdbApiBase = value.apiBase == "https://api.themoviedb.org/3" ? "" : value.apiBase
         tmdbImageBase = value.imageBase == "https://image.tmdb.org" ? "" : value.imageBase
         tmdbApiToken = value.apiToken; tmdbLanguage = value.language; tmdbRegion = value.region; tmdbIncludeAdult = value.includeAdult
+        model.updateCachedTMDB(value)
         tmdbSaved = value
     }
     private func loadDouban() async throws {
         guard doubanSaved == nil, !doubanBusy else { return }
         doubanBusy = true; defer { doubanBusy = false }
-        let value = try await douban.settings()
+        let value = try await model.douban.settings()
         try Task.checkCancellation()
         applyDouban(value)
     }
@@ -231,7 +228,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
             "imageProxy": .string(doubanImageRoute == .custom ? doubanImageProxy.trimmingCharacters(in: .whitespacesAndNewlines) : ""),
             "cookie": .string(doubanCookie),
         ]
-        let value = try await douban.updateSettings(patch)
+        let value = try await model.douban.updateSettings(patch)
         applyDouban(value)
         if value != previous { render() }
     }
@@ -242,6 +239,7 @@ public final class FilmDataSourceSettingsViewController: SettingsListViewControl
             return addresses.api == value.apiBase && addresses.search == value.searchBase && addresses.proxy == value.apiProxy
         } ?? .custom
         doubanImageRoute = FilmDoubanImageRoute.allCases.first { $0.base == value.imageBase && value.imageProxy.isEmpty } ?? .custom
+        model.updateCachedDouban(value)
         doubanSaved = value
     }
 

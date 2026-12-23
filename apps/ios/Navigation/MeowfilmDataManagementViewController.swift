@@ -20,7 +20,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     private let transferProvider: @MainActor () -> MeowfilmSettingsTransfer?
     private let tempDirectory: AppTempDirectory?
     private let resetUserData: (@MainActor () async throws -> Void)?
-    private weak var filePicker: UIDocumentPickerViewController?
+    private var filePicker: UIDocumentPickerViewController?
     private var activePicker: ActivePicker?
     private var activity: TransferActivity?
     private var requestingReset = false
@@ -63,10 +63,24 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         observe(transfer.$isBusy.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderSections() }
     }
 
+    @discardableResult
+    private func reconcileDismissedPicker() -> Bool {
+        guard let picker = filePicker, canPresentPageAlert, picker.presentingViewController == nil else { return false }
+        filePicker = nil
+        clearActivePicker()
+        renderSections()
+        return true
+    }
+
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
         ensureObservingTransfer()
-        renderSections()
+        if !reconcileDismissedPicker() { renderSections() }
+    }
+
+    override func pageDidFinishAppearing() {
+        super.pageDidFinishAppearing()
+        reconcileDismissedPicker()
     }
 
     override func pageDidBecomeInactive() {
@@ -127,7 +141,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         activePicker = .importing
         renderSections()
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = self
         filePicker = picker
@@ -154,20 +168,27 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             guard let self, self.isPageActive else { return }
             self.clearActivePicker()
             guard let root = self.tempDirectory?.rootURL else { throw MeowfilmSettingsTransferError.unavailable }
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let url = root.appendingPathComponent("meowfilm-settings.json", isDirectory: false)
-            try AtomicFileWriter.write(bytes, to: url)
-            self.presentExportPicker(url)
+            let exportDirectoryURL = root.appendingPathComponent("settings-export-\(UUID().uuidString)", isDirectory: true)
+            let fileURL = exportDirectoryURL.appendingPathComponent("meowfilm-settings.json", isDirectory: false)
+            do {
+                try FileManager.default.createDirectory(at: exportDirectoryURL, withIntermediateDirectories: true)
+                try bytes.write(to: fileURL, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o644))], ofItemAtPath: fileURL.path)
+            } catch {
+                try? FileManager.default.removeItem(at: exportDirectoryURL)
+                throw error
+            }
+            self.activePicker = .exporting(exportDirectoryURL)
+            self.presentExportPicker(fileURL)
         }
         renderSections()
     }
 
     private func presentExportPicker(_ url: URL) {
         guard isPageActive, canPresentPageAlert else {
-            removeExportFile(url)
+            clearActivePicker()
             return
         }
-        activePicker = .exporting(url)
         renderSections()
         let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
         picker.delegate = self
@@ -207,14 +228,14 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         renderSections()
     }
 
-    private func removeExportFile(_ url: URL) {
+    private func removeExportDirectory(_ url: URL) {
         do { try FileManager.default.removeItem(at: url) }
         catch { DebugRuntime.logError(.storage, sub: "settings.export", event: "cleanup.failed", error: error) }
     }
 
     private func clearActivePicker() {
-        if case .exporting(let url) = activePicker {
-            removeExportFile(url)
+        if case .exporting(let directory) = activePicker {
+            removeExportDirectory(directory)
         }
         activePicker = nil
     }

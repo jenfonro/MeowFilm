@@ -28,6 +28,8 @@ public final class PlaybackVideoLease {
     public var diagnostics: PlaybackVideoDiagnostics? { active?.kernel.diagnostics }
     public var bufferedPosition: Double { active?.kernel.bufferedPosition ?? 0 }
     public var videoSize: CGSize { active?.kernel.videoSize ?? .zero }
+    public var videoFPS: Double { active?.kernel.videoFPS ?? 0 }
+    public var engineVersion: String { active?.kernel.engineVersion ?? "" }
     public var canSeek: Bool { active?.kernel.seekable == true && (active?.kernel.duration ?? 0) > 0 }
 
     private let coordinator: VideoPlaybackCoordinator
@@ -437,6 +439,7 @@ public final class PlaybackVideoLease {
             error: error, pictureInPicture: pip, engine: transport.kernel.engine, chapters: transport.kernel.chapters,
             tracks: transport.kernel.tracks, bufferedPosition: transport.kernel.bufferedPosition,
             isBuffering: transport.kernel.isBuffering, videoSize: transport.kernel.videoSize,
+            videoFPS: transport.kernel.videoFPS, engineVersion: transport.kernel.engineVersion,
             canSeek: transport.kernel.seekable && (transport.kernel.duration ?? 0) > 0,
             diagnostics: transport.kernel.diagnostics
         ))

@@ -255,6 +255,15 @@ public struct FilmPlaybackRequest: Sendable {
 
 public enum FilmPanProvider: String, CaseIterable, Sendable {
     case yidong, tianyi, quark, uc, baidu
+    public var shortTitle: String {
+        switch self {
+        case .yidong: "移动"
+        case .tianyi: "天翼"
+        case .quark: "夸克"
+        case .uc: "UC"
+        case .baidu: "百度"
+        }
+    }
     public var title: String {
         switch self {
         case .yidong: "移动云盘"
@@ -271,8 +280,8 @@ public enum FilmResourceQuality: String, CaseIterable, Sendable {
     public var title: String {
         switch self {
         case .uhd8K: "8K"
-        case .hdr: "4K HDR"
-        case .highFrameRate: "4K 60帧"
+        case .hdr: "4K·HDR"
+        case .highFrameRate: "4K·60帧"
         case .uhd: "4K"
         case .qhd: "2K"
         case .fullHD: "1080P"
@@ -458,9 +467,11 @@ public struct FilmWorkSnapshot: Equatable, Sendable {
 
 public struct FilmDirectoryItem: Equatable, Sendable {
     public let id: String
+    public let candidateID: String?
     public let index: Int
     public let season: Int?
     public let episode: Int?
+    public let globalEpisode: Int?
     public let numberLabel: String
     public let title: String
     public let fileName: String
@@ -476,10 +487,14 @@ public struct FilmDirectoryItem: Equatable, Sendable {
 
     init(_ value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
-        id = try fields.filmString("id")
+        let id = try fields.filmString("id")
+        self.id = id
+        candidateID = fields["candidateId"]?.filmText ?? (id.hasPrefix("cand:") ? String(id.dropFirst(5)) : nil)
         index = fields["index"]?.filmInteger ?? 0
         season = fields["season"]?.filmInteger
         episode = fields["episode"]?.filmInteger
+        let encodedGlobal = id.hasPrefix("ep:") ? id.split(separator: ":").dropFirst(3).first.flatMap { Int($0) } : nil
+        globalEpisode = fields["globalEpisode"]?.filmInteger ?? encodedGlobal
         numberLabel = fields["numberLabel"]?.filmText ?? ""
         title = fields["title"]?.filmRuleDisplayText ?? ""
         fileName = fields["fileName"]?.filmRuleDisplayText ?? ""
@@ -503,11 +518,47 @@ public struct FilmPlayerOption: Equatable, Sendable {
     public let active: Bool
 }
 
+public struct PlayerHistory: Equatable, Sendable {
+    public let candidateID: String?
+    public let fileName: String?
+    public let season: Int?
+    public let episode: Int?
+    public let globalEpisode: Int?
+    public let position: Double
+    public let duration: Double
+    public let ended: Bool
+
+    init?(_ value: RuntimeValue?) throws {
+        guard let value, value != .null else { return nil }
+        let fields = try value.filmRequiredObject()
+        candidateID = fields["candidateId"]?.filmText
+        fileName = fields["fileName"]?.filmText
+        season = fields["season"]?.filmInteger
+        episode = fields["episode"]?.filmInteger
+        globalEpisode = fields["globalEpisode"]?.filmInteger
+        position = fields["position"]?.filmNumber ?? 0
+        duration = fields["duration"]?.filmNumber ?? 0
+        ended = fields["ended"] == .bool(true)
+    }
+
+    func matches(_ item: FilmDirectoryItem) -> Bool {
+        if let season, let other = item.season, season != other { return false }
+        if let episode, let other = item.episode, episode != other { return false }
+        if let globalEpisode, let other = item.globalEpisode, globalEpisode != other { return false }
+
+        if let candidateID, !candidateID.isEmpty, candidateID == item.candidateID { return true }
+        if let globalEpisode, globalEpisode > 0, globalEpisode == item.globalEpisode { return true }
+        if let season, let episode, episode > 0, season == item.season, episode == item.episode { return true }
+        return false
+    }
+}
+
 public struct FilmPlayerCurrent: Equatable, Sendable {
     public let occurrenceID: String
     public let candidateID: String
     public let position: Double
     public let duration: Double
+    public let prewarm: Bool?
     public let paused: Bool
     public let title: String
     public let season: Int?
@@ -529,6 +580,7 @@ public struct FilmPlayerCurrent: Equatable, Sendable {
         candidateID = fields["candidateId"]?.filmText ?? ""
         position = fields["position"]?.filmNumber ?? 0
         duration = fields["duration"]?.filmNumber ?? 0
+        if case .bool(let flag)? = fields["prewarm"] { prewarm = flag } else { prewarm = nil }
         paused = fields["paused"] == .bool(true)
         title = fields["title"]?.filmText ?? ""
         season = fields["season"]?.filmInteger
@@ -548,6 +600,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let sequence: Int64
     public let targetID: String
     public let keyword: String
+    public let entryResolution: String?
     public let stage: String
     public let error: String?
     public let errorStage: String?
@@ -586,6 +639,8 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     }
     public private(set) var directory: Directory
     public struct Player: Equatable, Sendable {
+        public var current: FilmPlayerCurrent?
+        public var history: PlayerHistory?
         public var shortVideo: Bool
         public var canPrevious: Bool
         public var canNext: Bool
@@ -602,7 +657,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     }
     public private(set) var player: Player
 
-    public let current: FilmPlayerCurrent?
+    public var current: FilmPlayerCurrent? { player.current }
 
     public init(value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
@@ -614,6 +669,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         self.sequence = Int64(sequence)
         targetID = try fields.filmString("targetId")
         keyword = fields["keyword"]?.filmText ?? ""
+        entryResolution = fields["entryResolution"]?.filmText
         stage = try fields.filmString("stage")
         error = fields["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         errorStage = fields["errorStage"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
@@ -651,6 +707,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
             }
         }
         player = Player(
+            current: try FilmPlayerCurrent(pl["current"]), history: try PlayerHistory(pl["history"]),
             shortVideo: pl["shortVideo"] == .bool(true), canPrevious: pl["canPrevious"] == .bool(true),
             canNext: pl["canNext"] == .bool(true), canSwitchSource: pl["canSwitchSource"] == .bool(true),
             canBlockSource: pl["canBlockSource"] == .bool(true), activeSourceLabel: pl["activeSourceLabel"]?.filmText ?? "",
@@ -658,7 +715,6 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
             activePan: pl["activePan"]?.filmText ?? "", availableQualities: try playerOptions("availableQualities", key: "key"),
             availablePans: try playerOptions("availablePans", key: "provider"), mode: pl["mode"]?.filmText ?? "smart",
             canRetry: pl["canRetry"] == .bool(true))
-        current = try FilmPlayerCurrent(pl["current"])
     }
 
     func retainingLoadedPresentation(_ previous: Self?) -> Self {
@@ -675,12 +731,25 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         return result
     }
 
+    var loadingStageTitle: String? {
+        switch stage {
+        case "loading": "加载片源…"
+        case "searching", "cached", "history", "manual": "匹配片源…"
+        case "resolving": "正在获取播放地址…"
+        case "pending": "准备播放…"
+        default: nil
+        }
+    }
+
     func hasSamePresentation(as other: Self) -> Bool {
-        sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
-        stage == other.stage && error == other.error && errorStage == other.errorStage &&
+        // Timeline samples belong to the media store, not directory presentation.
+        var lhs = player, rhs = other.player
+        lhs.current = nil; rhs.current = nil
+        return sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
+        entryResolution == other.entryResolution && stage == other.stage && error == other.error && errorStage == other.errorStage &&
         reportError == other.reportError && noSources == other.noSources && work == other.work &&
         sourceMenu == other.sourceMenu && lineMenu == other.lineMenu && directory == other.directory &&
-        player == other.player &&
+        lhs == rhs && current?.prewarm == other.current?.prewarm &&
         current?.occurrenceID == other.current?.occurrenceID &&
         current?.candidateID == other.current?.candidateID &&
         current?.siteLabel == other.current?.siteLabel && current?.lineLabel == other.current?.lineLabel &&
@@ -745,6 +814,9 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "PICTURE_IN_PICTURE_UNAVAILABLE": return "画中画不可用"
         case "PICTURE_IN_PICTURE_FAILED": return "画中画启动失败"
         case "NO_VIDEO_SOURCES": return "暂无可用视频源"
+        case "NO_MATCH_PAN": return "暂无匹配网盘片源"
+        case "NO_MATCH_QUALITY": return "暂无匹配画质片源"
+        case "NO_MATCH_SWITCH": return "暂无其他可用片源"
         case "NO_MATCH": return "未找到匹配片源"
         case "MEDIA_UNAVAILABLE": return "媒体暂不可用"
         case "NO_EPISODE_MAPPING": return "未找到对应集数"

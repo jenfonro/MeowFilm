@@ -145,7 +145,7 @@ public actor MusicPlatformClient {
                 case "UPSTREAM_ERROR": return .requestRejected
                 case "RATE_LIMITED": return .rateLimited
                 case "MEDIA_UNAVAILABLE": return .audioUnavailable
-                case "QUALITY_UNAVAILABLE": return .qualityDisabled
+                case "QUALITY_UNAVAILABLE": return .qualityUnavailable
                 case "FORBIDDEN": return .permissionDenied
                 case "TRIAL_ONLY": return .previewOnly
                 case "STORAGE_ERROR": return .storageFailed

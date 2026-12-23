@@ -8,7 +8,7 @@ import MeowUI
 
 @MainActor
 public extension FilmPlaybackModel {
-    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = []) -> DebugJSONValue {
+    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = [], seekPreview: DebugJSONValue = .null) -> DebugJSONValue {
         let stateStr: String
         switch playbackStatus {
         case .idle: stateStr = "stopped"
@@ -63,6 +63,10 @@ public extension FilmPlaybackModel {
             ?? mediaStopError?.code ?? sessionReleaseError?.code ?? snapshot?.error
         return .object([
             "state": .string(stateStr),
+            "shortVideo": .bool(requestedShortVideoMode || snapshot?.player.shortVideo == true),
+            "holdSpeedActive": .bool(heldRate != nil),
+            "seekPreview": seekPreview,
+            "statsRows": .array(statsRows.map { .object(["name": .string($0.name), "value": .string($0.value)]) }),
             "stage": .optional(snapshot?.stage),
             "noSources": .bool(snapshot?.noSources == true),
             "engine": .string(mediaState.engine.rawValue),
@@ -175,6 +179,13 @@ public extension FilmPlaybackModel {
                 throw DebugAPIError.invalidState("No active film playback session for aspect")
             }
             setVideoScale(scale)
+        case "shortvideo":
+            guard let enabled = params["enabled"]?.boolValue else {
+                throw DebugAPIError.invalidArgument("Provide 'enabled' for shortvideo")
+            }
+            requestedShortVideoMode = enabled
+            try await requirePlaybackTask(self.command("shortvideo", parameters: ["enabled": .bool(enabled)]),
+                                          message: "Cannot switch short video mode")
         case "pip_start":
             guard canControlPlayback, mediaState.pictureInPictureAvailable else {
                 throw DebugAPIError.invalidState("Picture-in-Picture is not available right now")
@@ -491,7 +502,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             moduleId: "film",
             route: "film/detail/\(originalDetail.item.id)",
             title: model?.snapshot?.work.title ?? originalDetail.item.title,
-            isBusy: model?.playbackStatus.busy == true || model?.opening == true,
+            isBusy: isDirectoryLoading,
             statusText: model?.playbackStatus.title,
             isError: model?.actionError != nil || model?.observationError != nil,
             errorText: model?.actionError?.code ?? model?.observationError?.code
@@ -517,7 +528,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
                 id: item.id,
                 title: item.fileName.isEmpty ? item.title : item.fileName,
                 selected: item.active,
-                actions: ["play", "select"]
+                actions: ["select"]
             )
         }
         let seasons = (snap?.directory.seasons ?? []).map { s -> DebugJSONValue in
@@ -572,10 +583,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             guard items.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Episode index \(idx) out of range")
             }
-            model.selectItem(items[idx].id)
-            if (request.params["verb"]?.stringValue ?? "play") == "play" {
-                onPresentPlayback?()
-            }
+            model.previewSelectItem(items[idx].id)
             return .object(["selectedItemId": .string(items[idx].id)])
         case "list.load_more":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
@@ -664,7 +672,7 @@ extension FilmEpisodeListViewController: DebugPageInspectable, DebugPageActionab
                 id: item.id,
                 title: item.fileName.isEmpty ? item.title : item.fileName,
                 selected: item.active,
-                actions: ["play", "select"]
+                actions: ["select"]
             )
         }
         let detailJSON: DebugJSONValue = .object([
@@ -698,10 +706,8 @@ extension FilmEpisodeListViewController: DebugPageInspectable, DebugPageActionab
             guard rows.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Episode index \(idx) out of range")
             }
-            model.selectItem(rows[idx].id)
-            if (request.params["verb"]?.stringValue ?? "play") == "play" {
-                onPresentPlayback?()
-            }
+            model.previewSelectItem(rows[idx].id)
+            navigationController?.popViewController(animated: true)
             return .object(["selectedItemId": .string(rows[idx].id)])
         case "list.load_more":
             guard let model = filmPlaybackModel else {

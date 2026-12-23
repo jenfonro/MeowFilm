@@ -48,19 +48,12 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
 
     func render() {
         guard isViewLoaded else { return }
-        name.isEnabled = !busy; sourceURL.isEnabled = !busy
         var sections: [SettingsListSection] = []
-        if isUpdatingLocal {
-            // No name field when updating local script.
-        } else {
-            sections.append(SettingsListSection(id: "name", title: "名称", rows: [
-                SettingsListRow(id: "film.cat.editor.name.row", embeddedContent: name),
-            ]))
+        if !isUpdatingLocal {
+            sections.append(filmInputSection(name, enabled: !busy, sectionID: "name"))
         }
         if !local {
-            sections.append(SettingsListSection(id: "url", title: "URL", rows: [
-                SettingsListRow(id: "film.cat.editor.url.row", embeddedContent: sourceURL),
-            ]))
+            sections.append(filmInputSection(sourceURL, enabled: !busy, sectionID: "url"))
         }
         if local, importing || isUpdatingLocal {
             sections.append(SettingsListSection(id: "file", title: "文件", rows: [

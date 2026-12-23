@@ -50,6 +50,11 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
         if (sourceId) detachedBrowsing(session, browsing.selectSource(session, sourceId, { refresh: input.refresh !== false }));
         break;
       }
+      case 'select.item':
+        await session.entry.initialization;
+        selection.selectItem(session, input.itemId);
+        runtime.publish(session);
+        break;
       case 'episodes.more': detachedBrowsing(session, browsing.loadMoreSmartEpisodes(session)); break;
       case 'search.more': {
         if (session.candidates.noSources) break;
@@ -98,6 +103,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     requireValue(current?.occurrenceId === input.occurrenceId, 'STALE_SESSION');
     const position = playbackTime(input.position), duration = playbackTime(input.duration);
     requireValue(typeof input.paused === 'boolean');
+    current.prewarm = false;
     const changedPause = session.playback.paused !== input.paused;
     session.playback.position = position;
     session.playback.duration = duration;

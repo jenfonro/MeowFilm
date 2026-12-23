@@ -172,7 +172,7 @@ public actor MusicSourceSession {
     private func validHit(quality: String) -> MusicSourceResult? { results.first { $0.selection.quality == quality && !invalidMedia.contains($0.audio.url) && !rejected.contains($0.selection.sourceKey) } }
     private func errorPriority(_ error: Error) -> Int {
         let failure = MusicServiceError.sanitized(error)
-        switch failure { case .previewOnly: return 0; case .permissionDenied: return 1; case .audioUnavailable: return 2; case .rateLimited: return 3; case .timeout, .networkOffline, .connectionFailed: return 4; case .requestRejected, .upstreamFailed: return 5; default: return 6 }
+        switch failure { case .previewOnly: return 0; case .permissionDenied: return 1; case .audioUnavailable: return 2; case .rateLimited: return 3; case .timeout, .networkOffline, .connectionFailed: return 4; case .requestRejected, .upstreamFailed: return 5; case .qualityUnavailable: return 7; default: return 6 }
     }
     public func beginSelection() {
         invalidMedia.removeAll()
@@ -183,6 +183,7 @@ public actor MusicSourceSession {
         loading = true
         defer { loading = false; publish() }
         let qualities = quality.map { [$0] } ?? MusicQualityPolicy.ordered(settings, automatic: true)
+        if sourceID == nil && qualities.isEmpty { throw MusicServiceError.qualityDisabled }
         probeErrors.removeAll()
         if let sourceID {
             guard let result = results.first(where: { $0.display.id == sourceID }), !rejected.contains(result.selection.sourceKey), !invalidMedia.contains(result.audio.url) else { throw MusicServiceError.notFound }

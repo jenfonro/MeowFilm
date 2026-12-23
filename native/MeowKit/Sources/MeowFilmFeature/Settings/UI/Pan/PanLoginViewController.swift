@@ -11,6 +11,17 @@ import UniformTypeIdentifiers
 @MainActor
 final class PanLoginViewController: FloatingCardDialogController {
     let model: PanLoginModel
+    private let accounts: PanAccountsModel
+    private var account: PanAccountRow? { accounts.rows.first { $0.id == model.provider.id } }
+    override var showsCloseButton: Bool { true }
+    override var showsFooter: Bool { account?.isConfigured == true }
+    private let statusBadge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
+    private lazy var refreshButton = SettingsActionButton(title: "刷新", style: .tintedPrimary, size: .dialog) { [weak self] in
+        self?.refreshAccount()
+    }
+    private lazy var logoutButton = SettingsActionButton(title: "退出登录", style: .tintedDestructive, size: .dialog) { [weak self] in
+        self?.confirmLogout()
+    }
     private let closeHandler: () -> Void
     private var qrImage: UIImage?
     private var observation: AnyCancellable?
@@ -33,10 +44,12 @@ final class PanLoginViewController: FloatingCardDialogController {
         self?.model.save()
     }
 
-    init(model: PanLoginModel, themeProvider: any PageThemeProviding, close: @escaping () -> Void) {
+    init(model: PanLoginModel, accounts: PanAccountsModel, themeProvider: any PageThemeProviding, close: @escaping () -> Void) {
         self.model = model
+        self.accounts = accounts
         self.closeHandler = close
-        super.init(title: model.provider.id.title + "登录", themeProvider: themeProvider)
+        let configured = accounts.rows.first { $0.id == model.provider.id }?.isConfigured == true
+        super.init(title: model.provider.id.title + (configured ? "管理" : "登录"), themeProvider: themeProvider)
         model.validateChallenge = { [weak self] challenge in
             self?.qrImage = try PanQRCode.image(challenge)
         }
@@ -47,6 +60,16 @@ final class PanLoginViewController: FloatingCardDialogController {
         view.accessibilityIdentifier = "pan.login"
         setHeaderLeading(platformMark)
         registerThemeable(platformMark)
+        statusBadge.accessibilityIdentifier = "pan.login.status"
+        setHeaderTrailing(statusBadge)
+        registerThemeable(statusBadge)
+        refreshButton.accessibilityIdentifier = "pan.login.refresh"
+        logoutButton.accessibilityIdentifier = "pan.login.logout"
+        footerStack.distribution = .fillEqually
+        for button in [refreshButton, logoutButton] {
+            registerThemeable(button)
+            footerStack.addArrangedSubview(button)
+        }
 
         if model.provider.login {
             methodControl.accessibilityIdentifier = "pan.login.method"
@@ -112,7 +135,6 @@ final class PanLoginViewController: FloatingCardDialogController {
             input.keyboardType = field.isNumber ? .numberPad : .default
             input.accessibilityLabel = field.title
             input.accessibilityIdentifier = "pan.login.field." + field.rawValue
-            input.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             input.addAction(UIAction { [weak self, weak input] _ in
                 guard let self, let input else { return }
                 self.model.draft[field.rawValue] = input.text ?? ""
@@ -127,7 +149,7 @@ final class PanLoginViewController: FloatingCardDialogController {
         manualContainer.addArrangedSubview(saveButton)
         addBodyView(manualContainer)
 
-        observation = model.objectWillChange
+        observation = model.objectWillChange.merge(with: accounts.objectWillChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.render() }
         applyTheme()
@@ -167,8 +189,28 @@ final class PanLoginViewController: FloatingCardDialogController {
         qrSpinner.color = UIColor(theme.settings.muted)
     }
 
+    private func refreshAccount() {
+        accounts.refresh(model.provider.id)
+    }
+
+    private func confirmLogout() {
+        presentPageConfirmation(title: "退出登录？", confirmTitle: "退出", destructive: true) { [weak self] in
+            guard let self else { return }
+            accounts.logout(model.provider.id)
+            closeHandler()
+        }
+    }
+
     private func render() {
         guard isViewLoaded else { return }
+        let row = account
+        row?.updateStatusBadge(statusBadge, theme: theme)
+        footerContainer.isHidden = !showsFooter
+        let accountBusy = row?.busy == true
+        refreshButton.isBusy = row?.isRefreshing == true
+        logoutButton.isBusy = row?.isLoggingOut == true
+        refreshButton.isEnabled = !accountBusy && !model.saving
+        logoutButton.isEnabled = !accountBusy && !model.saving
         if model.challenge == nil { qrImage = nil }
         if model.completed, view.window != nil {
             closeHandler()
@@ -179,7 +221,7 @@ final class PanLoginViewController: FloatingCardDialogController {
             if methodControl.selectedSegmentIndex != targetIndex {
                 methodControl.selectedSegmentIndex = targetIndex
             }
-            methodControl.isEnabled = !(model.method == .manual && model.busy)
+            methodControl.isEnabled = !accountBusy && !(model.method == .manual && model.busy)
         }
 
         let isQR = model.method == .qr
@@ -212,13 +254,15 @@ final class PanLoginViewController: FloatingCardDialogController {
                 entry.input.isEnabled = !model.busy
             }
             saveButton.isBusy = model.saving
-            saveButton.isEnabled = !model.busy
+            saveButton.isEnabled = !model.busy && !accountBusy
         }
 
-        setErrorMessage(model.notice?.message)
+        setErrorMessage(model.notice?.message ?? accounts.notice?.message)
     }
 
     // MARK: - DebugDialogControllable
+
+    override var debugDialogMessage: String? { statusBadge.accessibilityLabel }
 
     override func debugDialogActions() -> [DebugDialogActionDescriptor] {
         var items: [DebugDialogActionDescriptor] = [
@@ -227,7 +271,11 @@ final class PanLoginViewController: FloatingCardDialogController {
         if model.method == .qr && model.canRetry {
             items.append(DebugDialogActionDescriptor(index: 1, label: "重试", kind: "default", enabled: true))
         } else if model.method == .manual {
-            items.append(DebugDialogActionDescriptor(index: 1, label: "保存", kind: "default", enabled: !model.busy))
+            items.append(DebugDialogActionDescriptor(index: 1, label: "保存", kind: "default", enabled: saveButton.isEnabled))
+        }
+        if showsFooter {
+            items.append(DebugDialogActionDescriptor(index: 2, label: "刷新", kind: "default", enabled: refreshButton.isEnabled))
+            items.append(DebugDialogActionDescriptor(index: 3, label: "退出登录", kind: "destructive", enabled: logoutButton.isEnabled))
         }
         return items
     }
@@ -245,6 +293,8 @@ final class PanLoginViewController: FloatingCardDialogController {
             model.save()
             return
         }
+        if action.index == 2, showsFooter { refreshAccount(); return }
+        if action.index == 3, showsFooter { confirmLogout(); return }
         throw DebugAPIError.notFound("PanLoginViewController action not available")
     }
 }

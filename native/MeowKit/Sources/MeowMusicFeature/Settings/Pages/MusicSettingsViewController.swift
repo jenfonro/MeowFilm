@@ -67,6 +67,8 @@ public final class MusicSettingsViewController: SettingsListViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        selection = model.services.preferences.cachedHomeSourceSelection
+        loaded = selection != nil
         table.accessibilityIdentifier = "music.settings.list"
         observeDistinct(appearance.$preferences.map(\.lockLyric).dropFirst().eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
             self?.render()

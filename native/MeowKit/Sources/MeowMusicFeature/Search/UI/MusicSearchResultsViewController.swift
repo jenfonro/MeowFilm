@@ -65,6 +65,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     var renderedPlaylists: [MusicPublicBrowseCollection] { results.playlists }
     var submittedKeyword: String
     private var syncingSearchTarget = false
+    private var paginationDragStarted = false
     var songRows: [Data: (song: MusicSearchSong, index: Int)] = [:]
     var actionTask: Task<Void, Never>?
     private var loadingPlaylistID: String?
@@ -122,11 +123,11 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         self.primaryTarget = primaryTarget
         self.additionalCategories = additionalCategories
         submittedKeyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        selected = additionalCategories.first { $0.target.id == initialTargetID }.map { .additional($0.target.id) } ?? .all
+        selected = additionalCategories.first { $0.target.id == initialTargetID }.map { .additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs)
         results = .init(catalog: catalog, songs: songs, matcher: matcher, accounts: accounts, cache: cache)
         super.init(themeProvider: themeProvider, query: query)
         searchTargets = [primaryTarget] + additionalCategories.map(\.target)
-        searchTargetID = initialTargetID ?? primaryTarget.id
+        syncSearchTarget(initialTargetID ?? primaryTarget.id)
     }
 
     public override func viewDidLoad() {
@@ -277,19 +278,26 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
 
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
-        kinds.first == selected
+        guard super.shouldBeginInteractiveBack(at: point, in: view) else { return false }
+        return kinds.first == selected || self.view.convert(point, from: view).x <= 28
+    }
+
+    private func syncSearchTarget(_ id: String) {
+        guard !syncingSearchTarget, searchTargetID != id else { return }
+        syncingSearchTarget = true
+        defer { syncingSearchTarget = false }
+        searchTargetID = id
     }
 
     func select(_ kind: Kind, animated: Bool) {
         guard let index = allKinds.firstIndex(of: kind) else { return }
         selected = kind
-        let targetID: String
-        if case .additional(let id) = kind { targetID = id } else { targetID = primaryTarget.id }
-        if searchTargetID != targetID {
-            syncingSearchTarget = true
-            searchTargetID = targetID
-            syncingSearchTarget = false
+        switch kind {
+        case .additional(let id): syncSearchTarget(id)
+        case .songs, .playlists: syncSearchTarget(primaryTarget.id)
+        case .all: break
         }
+        guard isViewLoaded else { return }
         pager.select(index, animated: animated)
         results.holdPagination()
         activateSelectedContent()
@@ -304,17 +312,17 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         select(additionalCategories.first { $0.target.id == searchTargetID }.map { .additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs), animated: false)
     }
     private func activateSelectedContent() {
-        guard isPageVisible else { return }
+        guard isViewLoaded, isPageVisible else { return }
         let previous = selected
         if !kinds.contains(selected) { selected = .songs }
         if previous != selected, let index = allKinds.firstIndex(of: selected) { pager.select(index, animated: false) }
         for (id, content) in additionalContents where selected != .additional(id) && id == "film" { content.cancel() }
         if case .additional(let id) = selected {
-            searchTargetID = id
+            syncSearchTarget(id)
             results.disappear()
             additionalContents[id]?.submit(submittedKeyword)
         } else {
-            searchTargetID = primaryTarget.id
+            if selected != .all { syncSearchTarget(primaryTarget.id) }
             if !results.isCurrentQuery(submittedKeyword) {
                 results.submit(submittedKeyword, preferences: preferences.preferences)
                 results.holdPagination()
@@ -737,7 +745,12 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let kind = pages.first(where: { $0.value.table === scrollView })?.key,
               isPageVisible, selected == kind, kind != .all,
-              scrollView.contentSize.height > 0,
+              scrollView.isDragging || scrollView.isDecelerating, scrollView.contentOffset.y > 0 else { return }
+        if paginationDragStarted {
+            paginationDragStarted = false
+            results.resumePagination()
+        }
+        guard scrollView.contentSize.height > 0,
               scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.height < 260 else { return }
         if kind == .songs { results.more(.songs, automatic: true) }
         if kind == .playlists { results.more(.playlists, automatic: true) }
@@ -747,12 +760,13 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         for cell in pages[selected]?.table.visibleCells.compactMap({ $0 as? MusicSearchPlaylistCell }) ?? [] {
             cell.resetPressFeedback()
         }
-        results.resumePagination()
+        paginationDragStarted = true
     }
     public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         let kind = Kind.music[tableView.tag]
         (cell as? MusicSearchPlaylistCell)?.setDisplayVisible(isPageVisible && selected == kind)
-        guard isPageVisible, selected == kind, kind != .all else { return }
+        guard isPageVisible, selected == kind, kind != .all,
+              tableView.isDragging || tableView.isDecelerating, tableView.contentOffset.y > 0 else { return }
         let rowCount = tableView.numberOfRows(inSection: indexPath.section)
         if rowCount > 0, indexPath.row >= max(0, rowCount - 3),
            (kind == .songs ? results.moreSongs : results.morePlaylists) {

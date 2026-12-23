@@ -24,6 +24,8 @@ struct NovelLibraryStorageSnapshot: Equatable, Sendable {
     var entries: [NovelBookStorageRecord] = []
     var settings = NovelReadingSettings()
     var rules: [NovelRule] = []
+    var preferences = NovelPreferences()
+    var searchPurifyRules: [NovelSearchPurifyRule] = []
 }
 
 /// Strongly-typed SQLite repository for iOS novel shelf, progress, reading settings and purification rules.
@@ -66,8 +68,9 @@ enum NovelLibraryRepository {
         }
 
         result.entries = try db.query(
-            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms " +
-            "FROM novel_books b LEFT JOIN novel_progress p ON p.book_id=b.book_id ORDER BY b.added_at_ms,b.book_id"
+            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,COALESCE(e.subline_ratio,0),COALESCE(e.in_title_zone,0) " +
+            "FROM novel_books b LEFT JOIN novel_progress p ON p.book_id=b.book_id " +
+            "LEFT JOIN ios_novel_progress_extras e ON e.book_id=p.book_id ORDER BY b.added_at_ms,b.book_id"
         ) { c in
             let bookID = try c.text(0)
             return try decodeJoinedRecord(c, nodes: variablesByBook[bookID] ?? [])
@@ -75,6 +78,46 @@ enum NovelLibraryRepository {
 
         if let settings = try loadSettings(db) {
             result.settings = settings
+        }
+
+        try db.scan("SELECT auto_switch_source FROM ios_novel_preferences") {
+            result.preferences.autoSwitchSource = try $0.bool(0)
+        }
+        result.searchPurifyRules = try db.query(
+            "SELECT rule_id,name,pattern,replacement,is_regex,is_enabled,sort_order " +
+            "FROM ios_novel_search_purify_rules ORDER BY sort_order,rowid"
+        ) { cursor in
+            var rule = NovelSearchPurifyRule()
+            rule.id = try cursor.text(0)
+            rule.name = try cursor.text(1)
+            rule.pattern = try cursor.text(2)
+            rule.replacement = try cursor.text(3)
+            rule.isRegex = try cursor.bool(4)
+            rule.isEnabled = try cursor.bool(5)
+            rule.order = try cursor.integer(6)
+            return rule
+        }
+        try db.scan("SELECT brightness,body_color,popup_color,top_margin,bottom_margin,animate_duration_ms," +
+                    "auto_read_mode,click_area_mode FROM ios_novel_reading_extras") { c in
+            guard let auto = NovelAutoReadMode(rawValue: try c.text(6)),
+                  let area = NovelClickAreaMode(rawValue: try c.text(7)) else { throw NovelError.corruptStorage }
+            result.settings.brightness = try c.integer(0)
+            result.settings.bodyColor = try c.text(1)
+            result.settings.popupColor = try c.text(2)
+            result.settings.topMargin = try c.double(3)
+            result.settings.bottomMargin = try c.double(4)
+            result.settings.animateDurationMs = try c.integer(5)
+            result.settings.autoReadMode = auto
+            result.settings.clickAreaMode = area
+        }
+        try db.scan("SELECT mode,zone_index,action FROM ios_novel_click_area_actions") { c in
+            guard let mode = NovelClickAreaMode(rawValue: try c.text(0)),
+                  let action = NovelClickZoneAction(rawValue: try c.text(2)) else { throw NovelError.corruptStorage }
+            let index = try c.integer(1)
+            switch mode {
+            case .threeZone: result.settings.threeZoneActions[index] = action
+            case .nineGrid: result.settings.nineGridActions[index] = action
+            }
         }
 
         result.rules = try db.query(
@@ -110,7 +153,7 @@ enum NovelLibraryRepository {
             next.pinnedAt = existing.pinnedAt
             next.addedAt = (!existing.onShelf && shelf) ? Date() : existing.addedAt
         } else {
-            next.id = UUID().uuidString.lowercased()
+            if UUID(uuidString: incoming.id) == nil { next.id = UUID().uuidString.lowercased() }
             next.onShelf = shelf
             next.pinnedAt = nil
             next.addedAt = Date()
@@ -120,16 +163,7 @@ enum NovelLibraryRepository {
         if let inheritedProgress {
             let hasProgress = try db.queryOne("SELECT 1 FROM novel_progress WHERE book_id=?", [.text(next.id)], map: { _ in true }) == true
             if !hasProgress {
-                try db.upsert(
-                    "novel_progress",
-                    columns: ["book_id", "chapter_url", "chapter_title", "chapter_index", "block_index", "utf16_offset", "ratio", "read_at_ms"],
-                    values: [
-                        .text(next.id), .text(inheritedProgress.anchor.chapterUrl), .text(inheritedProgress.anchor.chapterTitle),
-                        .integer(inheritedProgress.anchor.chapterIndex), .integer(inheritedProgress.anchor.blockIndex),
-                        .integer(inheritedProgress.anchor.utf16Offset), .real(inheritedProgress.anchor.ratio), .epochMillis(inheritedProgress.readAt),
-                    ],
-                    key: ["book_id"]
-                )
+                try saveProgress(next.id, anchor: inheritedProgress.anchor, readAt: inheritedProgress.readAt, db)
             }
         }
         return next.id
@@ -160,26 +194,38 @@ enum NovelLibraryRepository {
     }
 
     static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> String {
-        var resolvedID = incoming.id
-        let exists = try db.queryOne("SELECT 1 FROM novel_books WHERE book_id=?", [.text(resolvedID)]) { _ in true } ?? false
-        if !exists { resolvedID = try retain(incoming, shelf: false, db) }
+        let matches = try db.queryOne(
+            "SELECT 1 FROM novel_books WHERE book_id=? AND installation_id=? AND book_url=? AND identity_key=?",
+            [.text(incoming.id), .text(incoming.installationId), .text(incoming.bookUrl), .text(incoming.identity)]
+        ) { _ in true }
+        let resolvedID = matches == true ? incoming.id : try retain(incoming, shelf: false, db)
+        try saveProgress(resolvedID, anchor: anchor, readAt: Date(), db)
+        return resolvedID
+    }
+
+    private static func saveProgress(_ resolvedID: String, anchor: NovelAnchor, readAt: Date, _ db: SQLiteConnection) throws {
         try db.upsert(
             "novel_progress",
             columns: ["book_id", "chapter_url", "chapter_title", "chapter_index", "block_index", "utf16_offset", "ratio", "read_at_ms"],
             values: [
                 .text(resolvedID), .text(anchor.chapterUrl), .text(anchor.chapterTitle),
-                .integer(anchor.chapterIndex), .integer(anchor.blockIndex),
-                .integer(anchor.utf16Offset), .real(anchor.ratio), .epochMillis(Date()),
+                .integer(anchor.chapterIndex), .integer(anchor.inTitleZone ? 0 : anchor.blockIndex),
+                .integer(anchor.inTitleZone ? 0 : anchor.utf16Offset), .real(anchor.inTitleZone ? 0 : anchor.ratio),
+                .epochMillis(readAt),
             ],
             key: ["book_id"]
         )
-        return resolvedID
+        try db.upsert("ios_novel_progress_extras",
+                      columns: ["book_id", "subline_ratio", "in_title_zone"],
+                      values: [.text(resolvedID), .real(anchor.sublineRatio), .bool(anchor.inTitleZone)],
+                      key: ["book_id"])
     }
 
     private static func resolveConflicts(_ next: inout NovelBookStorageRecord, preserveProgress: Bool, _ db: SQLiteConnection) throws -> (anchor: NovelAnchor, readAt: Date)? {
         let conflicts = try db.query(
-            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms " +
+            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,COALESCE(e.subline_ratio,0),COALESCE(e.in_title_zone,0) " +
             "FROM novel_books b LEFT JOIN novel_progress p ON p.book_id=b.book_id " +
+            "LEFT JOIN ios_novel_progress_extras e ON e.book_id=p.book_id " +
             "WHERE b.book_id<>? AND ((b.installation_id=? AND b.book_url=?) OR (?<>'' AND b.identity_key=?)) " +
             "ORDER BY COALESCE(p.read_at_ms, 0) DESC, b.added_at_ms ASC, b.book_id ASC",
             [.text(next.id), .text(next.installationId), .text(next.bookUrl), .text(next.identity), .text(next.identity)]
@@ -265,6 +311,47 @@ enum NovelLibraryRepository {
             values: values,
             key: ["singleton"]
         )
+        try db.upsert("ios_novel_reading_extras",
+                      columns: ["singleton_id", "brightness", "body_color", "popup_color", "top_margin", "bottom_margin",
+                                "animate_duration_ms", "auto_read_mode", "click_area_mode"],
+                      values: [.integer(1), .integer(settings.brightness), .text(settings.bodyColor), .text(settings.popupColor),
+                               .real(settings.topMargin), .real(settings.bottomMargin), .integer(settings.animateDurationMs),
+                               .text(settings.autoReadMode.rawValue), .text(settings.clickAreaMode.rawValue)],
+                      key: ["singleton_id"])
+        for mode in NovelClickAreaMode.allCases {
+            let actions = mode == .threeZone ? settings.threeZoneActions : settings.nineGridActions
+            for (index, action) in actions.enumerated() {
+                try db.upsert("ios_novel_click_area_actions", columns: ["mode", "zone_index", "action"],
+                              values: [.text(mode.rawValue), .integer(index), .text(action.rawValue)],
+                              key: ["mode", "zone_index"])
+            }
+        }
+    }
+
+    static func savePreferences(_ value: NovelPreferences, _ db: SQLiteConnection) throws {
+        try db.upsert("ios_novel_preferences", columns: ["singleton_id", "auto_switch_source"],
+                      values: [.integer(1), .bool(value.autoSwitchSource)], key: ["singleton_id"])
+    }
+
+    static func saveSearchPurifyRules(_ rules: [NovelSearchPurifyRule], _ db: SQLiteConnection) throws {
+        if rules.isEmpty {
+            try db.execute("DELETE FROM ios_novel_search_purify_rules")
+            return
+        }
+        let placeholders = Array(repeating: "?", count: rules.count).joined(separator: ",")
+        try db.execute(
+            "DELETE FROM ios_novel_search_purify_rules WHERE rule_id NOT IN (\(placeholders))",
+            rules.map { .text($0.id) }
+        )
+        for rule in rules {
+            try db.upsert(
+                "ios_novel_search_purify_rules",
+                columns: ["rule_id", "name", "pattern", "replacement", "is_regex", "is_enabled", "sort_order"],
+                values: [.text(rule.id), .text(rule.name), .text(rule.pattern), .text(rule.replacement),
+                         .bool(rule.isRegex), .bool(rule.isEnabled), .integer(rule.order)],
+                key: ["rule_id"]
+            )
+        }
     }
 
     static func saveRules(_ rules: [NovelRule], previous: [NovelRule]?, _ db: SQLiteConnection) throws {
@@ -383,7 +470,9 @@ enum NovelLibraryRepository {
                 chapterIndex: try c.integer(15),
                 blockIndex: try c.integer(16),
                 utf16Offset: try c.integer(17),
-                ratio: try c.double(18)
+                ratio: try c.double(18),
+                sublineRatio: try c.double(20),
+                inTitleZone: try c.bool(21)
             )
         }
         return record

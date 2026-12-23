@@ -297,10 +297,8 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         playOverlay.translatesAutoresizingMaskIntoConstraints = false
         created.addSubview(playOverlay)
         NSLayoutConstraint.activate([
-            playOverlay.leadingAnchor.constraint(equalTo: created.leadingAnchor),
-            playOverlay.trailingAnchor.constraint(equalTo: created.trailingAnchor),
-            playOverlay.topAnchor.constraint(equalTo: created.topAnchor),
-            playOverlay.bottomAnchor.constraint(equalTo: created.bottomAnchor),
+            playOverlay.centerXAnchor.constraint(equalTo: created.centerXAnchor),
+            playOverlay.centerYAnchor.constraint(equalTo: created.centerYAnchor),
         ])
         artwork = created
         return created
@@ -336,13 +334,6 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         artwork?.backgroundColor = UIColor(theme.chip)
         heading.textColor = UIColor(theme.ink)
         summary.textColor = UIColor(theme.muted)
-        updateActiveAppearance(theme: theme)
-    }
-
-    private func updateActiveAppearance(theme: PageTheme) {
-        guard let artwork else { return }
-        artwork.layer.borderWidth = isActive ? 2 : 0
-        artwork.layer.borderColor = isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
         playOverlay.configure(active: isActive, playing: isPlaying)
     }
 }

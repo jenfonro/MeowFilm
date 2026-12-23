@@ -164,38 +164,6 @@ extension NovelCategoryViewController: DebugPageInspectable, DebugPageActionable
     }
 }
 
-// MARK: - NovelDetailViewController
-
-extension NovelDetailViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugBook: NovelBook { book }
-
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus( target: "novel.book", moduleId: "novel", route: "novel/book/\(book.id)", title: book.name,
-            isBusy: false
-        )
-    }
-
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        let onShelf = feature.local.entries.contains {
-            ($0.id == book.id || ($0.book.installationId == book.installationId && $0.book.bookUrl == book.bookUrl)) && $0.onShelf
-        }
-        return DebugContentSnapshot( target: "novel.book", kind: "detail", detail: .object([ "id": .string(book.id),
-                "name": .string(book.name), "author": .string(book.author), "intro": .string(book.intro),
-                "latestChapterTitle": .string(book.latestChapterTitle), "installationId": .string(book.installationId),
-                "bookUrl": .string(book.bookUrl), "onShelf": .bool(onShelf)
-            ])
-        )
-    }
-
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" {
-            onRead?(book)
-            return .object(["startedReading": .string(book.id)])
-        }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelDetailViewController")
-    }
-}
-
 // MARK: - NovelReaderViewController
 
 extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
@@ -203,20 +171,7 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
         guard request.action == "setting.action", let command = request.params["command"]?.stringValue else {
             throw DebugAPIError.invalidArgument("Expected a reader command")
         }
-        switch command {
-        case "next_page": return .object(["changed": .bool(debugNextPage())])
-        case "previous_page": return .object(["changed": .bool(debugPrevPage())])
-        case "chapter.select":
-            guard let index = request.params["index"]?.intValue, session.chapters.indices.contains(index) else {
-                throw DebugAPIError.invalidArgument("Expected a valid chapter index")
-            }
-            session.jump(index)
-            return .object(["chapterIndex": .int(index)])
-        case "refresh_catalog":
-            session.refreshCatalog()
-            return .object(["started": .bool(true)])
-        default: throw DebugAPIError.invalidArgument("Unknown reader command")
-        }
+        return try await debugPerformReaderCommand(command, params: request.params)
     }
     public var debugPageStatus: DebugPageStatus {
         DebugPageStatus( target: "novel.reader", moduleId: "novel", route: "novel/reader/\(session.book.id)",
@@ -228,80 +183,71 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
         let currentChapterTitle = session.chapters.indices.contains(session.chapterIndex)
             ? session.chapters[session.chapterIndex].name
             : (session.content?.title ?? "")
-        let pageText: String
+        var pageText = ""
         if pages.indices.contains(currentPage), let blocks = session.content?.blocks {
-            pageText = pages[currentPage].elements.compactMap { element -> String? in
+            let page = pages[currentPage]
+            let elements = pageMode == .scroll ? page.slice(offsetY, offsetY + view.bounds.height) : page.elements[...]
+            pageText = elements.compactMap { element -> String? in
                 guard blocks.indices.contains(element.blockIndex),
                       let blockText = blocks[element.blockIndex].text,
                       let range = element.range else { return nil }
-                let ns = blockText as NSString
-                guard range.location >= 0, NSMaxRange(range) <= ns.length else { return nil }
-                return ns.substring(with: range)
+                return (blockText as NSString).substring(with: range)
             }.joined(separator: "\n")
-        } else {
-            pageText = session.content?.blocks.compactMap(\.text).joined(separator: "\n") ?? ""
         }
-        let headSnippet = String(pageText.prefix(200))
-        let tailSnippet = String(pageText.suffix(120))
         let settings = session.feature.local.settings
-        return DebugContentSnapshot( target: "novel.reader", kind: "reader", loading: session.loading, error: session.error,
-            reader: .object([ "bookId": .string(session.book.id), "bookName": .string(session.book.name),
-                "sourceId": .string(session.book.installationId), "chapterIndex": .int(session.chapterIndex),
-                "chapterTitle": .string(currentChapterTitle), "chapterCount": .int(session.chapters.count),
-                "pageIndex": .int(currentPage), "pageCount": .int(pages.count), "headText": .string(headSnippet),
-                "tailText": .string(tailSnippet), "rulesCount": .int(session.feature.local.rules.count),
-                "awaitingSourceConfirmation": .bool(session.sourceConfirmation != nil),
-                "awaitingSourceSelection": .bool(session.sourceSelection != nil), "settings": .object([
-                    "mode": .string(settings.mode.title), "fontSize": .number(settings.fontSize),
-                    "lineSpacing": .number(settings.lineSpacing), "conversion": .string(settings.conversion),
-                    "theme": .int(settings.theme)
-                ])
-            ])
-        )
+        let anchor = currentAnchor()
+        var reader: [String: DebugJSONValue] = [
+            "bookId": .string(session.book.id), "bookName": .string(session.book.name),
+            "sourceId": .string(session.book.installationId), "chapterIndex": .int(session.chapterIndex),
+            "chapterTitle": .string(currentChapterTitle), "chapterCount": .int(session.chapters.count),
+            "inIntro": .bool(session.chapterIndex == -1), "shelfRetained": .bool(session.shelfRetained),
+            "pageIndex": .int(currentPage), "pageCount": .int(pages.count),
+            "headText": .string(String(pageText.prefix(200))), "tailText": .string(String(pageText.suffix(120))),
+            "rulesCount": .int(session.feature.local.rules.count), "activePanel": .string(activePanel.rawValue),
+            "autoReading": .bool(session.automatic), "pageMode": .string(pageMode.rawValue),
+            "scrollY": .number(Double(offsetY)), "sublineRatio": .number(anchor?.sublineRatio ?? 0),
+            "inTitleZone": .bool(anchor?.inTitleZone ?? false),
+            "awaitingSourceConfirmation": .bool(session.sourceConfirmation != nil),
+            "awaitingSourceSelection": .bool(session.sourceSelection != nil)
+        ]
+        reader["anchor"] = anchor.map { value in
+            .object(["chapterUrl": .string(value.chapterUrl), "chapterTitle": .string(value.chapterTitle),
+                     "chapterIndex": .int(value.chapterIndex), "blockIndex": .int(value.blockIndex),
+                     "utf16Offset": .int(value.utf16Offset), "ratio": .number(value.ratio),
+                     "sublineRatio": .number(value.sublineRatio), "inTitleZone": .bool(value.inTitleZone)])
+        } ?? .null
+        reader["settings"] = .object([
+            "mode": .string(settings.mode.title), "fontSize": .number(settings.fontSize),
+            "fontWeight": .number(settings.fontWeight), "lineSpacing": .number(settings.lineSpacing),
+            "conversion": .string(settings.conversion), "theme": .int(settings.theme),
+            "brightness": .int(settings.brightness), "animateDurationMs": .int(settings.animateDurationMs),
+            "clickAreaMode": .string(settings.clickAreaMode.rawValue), "autoReadMode": .string(settings.autoReadMode.rawValue)
+        ])
+        return DebugContentSnapshot(target: "novel.reader", kind: "reader", loading: session.loading,
+                                    error: session.error, reader: .object(reader))
     }
 
-    public func debugNextPage() -> Bool {
-        if currentPage + 1 < pages.count {
-            showPage(currentPage + 1, animated: false)
-            return true
-        }
-        if session.chapterIndex + 1 < session.chapters.count {
-            session.jump(session.chapterIndex + 1, ratio: 0)
-            return true
-        }
-        return false
-    }
-
-    public func debugPrevPage() -> Bool {
-        if currentPage > 0 {
-            showPage(currentPage - 1, animated: false)
-            return true
-        }
-        if session.chapterIndex > 0 {
-            session.jump(session.chapterIndex - 1, ratio: 0)
-            return true
-        }
-        return false
-    }
+    public func debugNextPage() -> Bool { turn(1, animated: false) }
+    public func debugPrevPage() -> Bool { turn(-1, animated: false) }
 }
 
 // MARK: - NovelSearchResultsContent
 
 extension NovelSearchResultsContent: DebugPageInspectable, DebugPageActionable {
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus( target: "search", moduleId: "novel", route: "search/novel", title: "小说搜索", isBusy: session.loading,
-            isError: session.error != nil, errorText: session.error
+        DebugPageStatus( target: "search", moduleId: "novel", route: "search/novel", title: "小说搜索", isBusy: session?.loading ?? false,
+            isError: session?.error != nil, errorText: session?.error
         )
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let projected = rows.prefix(maxItems).enumerated().map { idx, row in
-            DebugContentRow( index: idx, id: row.book.id, title: row.book.name,
-                subtitle: "\(row.book.author) · \(row.candidates.count) 源", actions: ["open"]
+            DebugContentRow( index: idx, id: row.primaryBook.id, title: row.title,
+                subtitle: "\(row.author) · \(row.subtitle) · \(row.badge)", actions: ["open"]
             )
         }
-        return DebugContentSnapshot( target: "search", kind: "search", loading: session.loading, error: session.error,
-            rows: projected, hasMore: session.canLoadMore
+        return DebugContentSnapshot( target: "search", kind: "search", loading: session?.loading ?? false, error: session?.error,
+            rows: projected, hasMore: session?.canLoadMore ?? false
         )
     }
 
@@ -312,10 +258,10 @@ extension NovelSearchResultsContent: DebugPageInspectable, DebugPageActionable {
             guard rows.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Novel search index \(idx) out of range")
             }
-            onSelect?(rows[idx].book)
-            return .object(["openedBookId": .string(rows[idx].book.id)])
+            onSelect?(rows[idx].primaryBook)
+            return .object(["openedBookId": .string(rows[idx].primaryBook.id)])
         case "list.load_more":
-            session.loadMore()
+            session?.loadMore()
             return .object(["triggered": .bool(true)])
         default:
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelSearchResultsContent")
@@ -333,8 +279,8 @@ extension NovelSettingsViewController: DebugSettingsListConfigurable {
             page = NovelSourcesViewController(feature: feature, tempRoot: tempRoot, themeProvider: themeProvider)
         case "rules":
             page = NovelRulesViewController(feature: feature, tempRoot: tempRoot, themeProvider: themeProvider)
-        case "appearance":
-            page = NovelAppearanceViewController(feature: feature, themeProvider: themeProvider)
+        case "clean":
+            page = NovelSearchPurifyViewController(feature: feature, tempRoot: tempRoot, themeProvider: themeProvider)
         default:
             throw DebugAPIError.notFound("Unknown novel settings section: \(section)")
         }
@@ -350,7 +296,7 @@ extension NovelSettingsViewController: DebugSettingsListConfigurable {
         }
         return [
                 "domain": .string("novel"), "section": .string("root"),
-                "sections": .array(["sources", "rules", "appearance"].map(DebugJSONValue.string)),
+                "sections": .array(["sources", "rules", "clean"].map(DebugJSONValue.string)),
                 "sources": .array(sources), "rulesCount": .int(feature.local.rules.count),
                 "booksCount": .int(feature.local.entries.count)
             ]
@@ -402,8 +348,8 @@ extension NovelRulesViewController: DebugManagementPageConfigurable {
     public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel/rules", fallbackTitle: "替换净化", domain: "novel", section: "rules") }
 }
 
-extension NovelAppearanceViewController: DebugSettingsListConfigurable {
-    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel/appearance", fallbackTitle: "阅读排版", domain: "novel", section: "appearance") }
+extension NovelSearchPurifyViewController: DebugManagementPageConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel/clean", fallbackTitle: "搜索净化", domain: "novel", section: "clean") }
 }
 
 extension NovelPersonalLibraryViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {

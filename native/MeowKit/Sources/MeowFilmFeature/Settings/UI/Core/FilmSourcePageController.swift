@@ -13,8 +13,9 @@ final class FilmSourcePageState {
     private(set) var stopBatchRequested = false
     private var snapshotNeedsRender = false
 
-    init(service: FilmSourceService, host: PageViewController, onRender: @escaping @MainActor () -> Void) {
+    init(service: FilmSourceService, initialSnapshot: FilmSourceSnapshot?, host: PageViewController, onRender: @escaping @MainActor () -> Void) {
         self.service = service
+        snapshot = initialSnapshot
         self.host = host
         self.onRender = onRender
     }
@@ -22,7 +23,7 @@ final class FilmSourcePageState {
     func observeSnapshots() {
         host?.runObservationTask(key: "snapshots") { [weak self, service] in
             do {
-                try await service.initialize()
+                if self?.snapshot == nil { try await service.initialize() }
             } catch {
                 guard !Task.isCancelled, let self, let host = self.host, host.isPageActive else { return }
                 host.enqueueError(error.localizedDescription)
@@ -30,6 +31,7 @@ final class FilmSourcePageState {
             }
             for await snapshot in await service.snapshots() {
                 guard !Task.isCancelled, let self, let host = self.host else { return }
+                guard self.snapshot != snapshot else { continue }
                 self.snapshot = snapshot
                 if host.isPageVisible {
                     self.snapshotNeedsRender = false
@@ -58,9 +60,11 @@ final class FilmSourcePageState {
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void,
                  success: String? = nil,
-                 busyRowID: String? = nil) {
+                 busyRowID: String? = nil,
+                 onBegin: (@MainActor () -> Void)? = nil) {
         guard !busy else { return }
-        busy = true; self.busyRowID = busyRowID; onRender()
+        busy = true; self.busyRowID = busyRowID
+        (onBegin ?? onRender)()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -137,14 +141,17 @@ final class FilmSourcePageState {
 class FilmSourcePageController: SettingsListViewController {
     override var avoidsKeyboard: Bool { false }
     let service: FilmSourceService
-    private lazy var state = FilmSourcePageState(service: service, host: self) { [weak self] in self?.render() }
+    private var state: FilmSourcePageState!
     var snapshot: FilmSourceSnapshot? { state.snapshot }
     var busy: Bool { state.busy }
     var busyRowID: String? { state.busyRowID }
 
-    init(service: FilmSourceService, themeProvider: any PageThemeProviding) {
+    init(service: FilmSourceService, initialSnapshot: FilmSourceSnapshot?, themeProvider: any PageThemeProviding) {
         self.service = service
         super.init(themeProvider: themeProvider)
+        state = FilmSourcePageState(service: service, initialSnapshot: initialSnapshot, host: self) { [weak self] in
+            self?.render()
+        }
     }
 
     override func viewDidLoad() {
@@ -175,14 +182,17 @@ class FilmSourcePageController: SettingsListViewController {
 @MainActor
 class FilmSourceManagementController: ManagementPageViewController {
     let service: FilmSourceService
-    private lazy var state = FilmSourcePageState(service: service, host: self) { [weak self] in self?.render() }
+    private var state: FilmSourcePageState!
     var snapshot: FilmSourceSnapshot? { state.snapshot }
     var busy: Bool { state.busy }
     var busyRowID: String? { state.busyRowID }
 
-    init(service: FilmSourceService, themeProvider: any PageThemeProviding) {
+    init(service: FilmSourceService, initialSnapshot: FilmSourceSnapshot?, themeProvider: any PageThemeProviding) {
         self.service = service
         super.init(themeProvider: themeProvider)
+        state = FilmSourcePageState(service: service, initialSnapshot: initialSnapshot, host: self) { [weak self] in
+            self?.render()
+        }
     }
 
     override func viewDidLoad() {
@@ -205,6 +215,11 @@ class FilmSourceManagementController: ManagementPageViewController {
         state.perform(operation, success: success, busyRowID: busyRowID)
     }
 
+    func performMove(_ operation: @escaping @MainActor () async throws -> Void) {
+        // ManagementListView already moved the row. Don't project the old snapshot while saving.
+        state.perform(operation, onBegin: { [manager] in manager.setEditing(false, animated: false) })
+    }
+
     func runBatch(
         completed: (@MainActor () -> Void)? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
@@ -220,18 +235,25 @@ class FilmSourceManagementController: ManagementPageViewController {
 }
 
 @MainActor
-func filmTextField(_ placeholder: String, id: String, value: String = "",
-                   appearance: SettingsInputAppearance = .plain) -> SettingsTextField {
+func filmTextField(_ title: String, id: String, value: String = "") -> SettingsTextField {
     let field = SettingsTextField()
-    field.inputAppearance = appearance
-    field.placeholder = placeholder; field.text = value
+    field.inputAppearance = .plain
+    field.text = value
     field.font = .preferredFont(forTextStyle: .body)
     field.adjustsFontForContentSizeCategory = true
     field.borderStyle = .none
     field.autocorrectionType = .no; field.autocapitalizationType = .none
     field.smartQuotesType = .no; field.smartDashesType = .no
-    field.accessibilityIdentifier = id; field.accessibilityLabel = placeholder
+    field.accessibilityIdentifier = id; field.accessibilityLabel = title
     return field
+}
+
+@MainActor
+func filmInputSection(_ field: SettingsTextField, enabled: Bool, sectionID: String? = nil) -> SettingsListSection {
+    field.isEnabled = enabled
+    let id = field.accessibilityIdentifier!
+    return SettingsListSection(id: sectionID ?? id, title: field.accessibilityLabel,
+        rows: [SettingsListRow(id: id + ".row", embeddedContent: field, enabled: enabled)])
 }
 
 func filmSourceStatusBadge(_ state: String) -> (status: SettingsStatusBadge.Status, text: String) {

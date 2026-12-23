@@ -17,6 +17,9 @@ public final class FilmSettingsModel: ObservableObject {
     @Published public private(set) var loadError: String?
     @Published public private(set) var rulesError: String?
     @Published public private(set) var sourcesError: String?
+    public private(set) var cachedTMDBSettings: FilmTMDBSettings?
+    public private(set) var cachedDoubanSettings: FilmDoubanSettings?
+    var cachedPanInterception: [PanProviderID: Bool]?
     private var observation: Task<Void, Never>?
     private var loading: Task<Void, Never>?
 
@@ -27,44 +30,83 @@ public final class FilmSettingsModel: ObservableObject {
         self.onTMDBChanged = onTMDBChanged; self.tmdb = tmdb; self.douban = douban; self.pan = pan; self.playback = playback
         self.player = player ?? FilmPlayerPreferencesStore()
     }
-    public func start(loadError: String? = nil) {
-        if observation != nil, self.loadError == nil, rulesError == nil, sourcesError == nil { return }
-        if self.loadError != nil || rulesError != nil || sourcesError != nil {
-            observation?.cancel(); observation = nil
+
+    public func updateCachedTMDB(_ value: FilmTMDBSettings) { cachedTMDBSettings = value }
+    public func updateCachedDouban(_ value: FilmDoubanSettings) { cachedDoubanSettings = value }
+
+    public func preloadLocal() async {
+        loadError = nil
+        async let ruleLoad: Void = loadRules()
+        async let sourceLoad: Void = loadSourcesAndInterception()
+        async let preferences: Void = loadPlayback()
+        async let tmdbLoad: Void = loadTMDB()
+        async let doubanLoad: Void = loadDouban()
+        async let accounts: Void = pan.preloadLocal()
+        _ = await (ruleLoad, sourceLoad, preferences, tmdbLoad, doubanLoad, accounts)
+        observeSources()
+    }
+
+    private func loadRules() async {
+        do {
+            try await rules.service.initialize()
+            try await rules.load()
+            rulesError = nil
+        } catch {
+            rulesError = error.localizedDescription
+            loadError = error.localizedDescription
         }
-        self.loadError = loadError
-        rulesError = nil; sourcesError = nil
-        if loading == nil {
-            loading = Task { [weak self, rules] in
-                defer { self?.loading = nil }
-                do {
-                    try await rules.service.initialize()
-                    try await rules.load()
-                    self?.rulesError = nil
-                }
-                catch {
-                    guard let self, !Task.isCancelled else { return }
-                    self.rulesError = error.localizedDescription
-                    self.loadError = error.localizedDescription
-                }
-            }
+    }
+
+    private func loadSourcesAndInterception() async {
+        do {
+            // readPanInterception runs the service's local source load without starting runtime observation.
+            cachedPanInterception = try await sources.readPanInterception()
+            snapshot = await sources.snapshot
+            sourcesError = nil
+        } catch {
+            sourcesError = error.localizedDescription
+            loadError = error.localizedDescription
         }
+    }
+
+    private func loadPlayback() async {
+        do { try await playback?.loadPreferences() }
+        catch { loadError = error.localizedDescription }
+    }
+
+    private func loadTMDB() async {
+        do { cachedTMDBSettings = try await tmdb.settings() }
+        catch { loadError = error.localizedDescription }
+    }
+
+    private func loadDouban() async {
+        do { cachedDoubanSettings = try await douban.settings() }
+        catch { loadError = error.localizedDescription }
+    }
+
+    private func observeSources() {
+        guard observation == nil else { return }
         observation = Task { [weak self, sources] in
-            do {
-                try await sources.initialize()
-                guard !Task.isCancelled else { return }
-                self?.sourcesError = nil
-            } catch {
-                guard let self, !Task.isCancelled else { return }
-                self.sourcesError = error.localizedDescription
-                self.loadError = error.localizedDescription
-            }
             for await snapshot in await sources.snapshots() {
                 guard let self, !Task.isCancelled else { return }
-                self.snapshot = snapshot
+                if !snapshot.videos.isEmpty, self.snapshot != snapshot { self.snapshot = snapshot }
             }
         }
     }
+
+    public func start(loadError: String? = nil) {
+        guard loading == nil else { return }
+        observeSources()
+        if let loadError { self.loadError = loadError }
+        guard rules.draft == nil || snapshot == nil else { return }
+        loading = Task { [weak self] in
+            guard let self else { return }
+            defer { loading = nil }
+            if rules.draft == nil { await loadRules() }
+            if snapshot == nil { await loadSourcesAndInterception() }
+        }
+    }
+
     public func close() async {
         let load = loading
         let observe = observation
@@ -77,6 +119,10 @@ public final class FilmSettingsModel: ObservableObject {
     public func reloadAfterImport() async throws {
         try await rules.service.initialize()
         try await rules.reloadAfterImport()
+        cachedTMDBSettings = try await tmdb.settings()
+        cachedDoubanSettings = try await douban.settings()
+        cachedPanInterception = try await sources.readPanInterception()
+        snapshot = await sources.snapshot
         onTMDBChanged()
         try await playback?.reloadAfterImport()
         await player.reload()

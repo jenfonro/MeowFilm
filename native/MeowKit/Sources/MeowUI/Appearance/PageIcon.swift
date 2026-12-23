@@ -8,8 +8,9 @@ public enum PageIcon {
     public enum Kind: Hashable, Sendable {
         case home, channels, film, novel, person, menu, search, plus, append, more, play, pause, queue, down
         case previous, next
-        case heart, translation, image, remove, reorder, multiSelect
+        case heart, translation, image, remove, reorder, multiSelect, selection, selectionChecked
         case back, close, list, grid, settings
+        case sort, folder, edit, refresh, episodes, shortVideo, shortVideoExit
     }
     private struct CacheKey: Hashable {
         let kind: Kind
@@ -40,7 +41,8 @@ public enum PageIcon {
                 let solid = kind == .previous || kind == .next || kind == .heart && filled
                 if solid || filled {
                     context.setAlpha(solid ? 1 : 0.12)
-                    context.addPath(path); context.fillPath()
+                    context.addPath(kind == .selectionChecked ? shape(.selection) : path)
+                    context.fillPath()
                     context.setAlpha(1)
                 }
                 context.addPath(path); context.strokePath()
@@ -117,6 +119,39 @@ public enum PageIcon {
             for y in [6.0,12.0,18.0] { line([(8,y),(21,y)]) }
             line([(2,4),(5,6),(2,8)], close: true)
         case .down: line([(5.5,9),(12,15.5),(18.5,9)])
+        case .sort:
+            line([(7,4),(7,20)]); line([(4,7),(7,4),(10,7)])
+            line([(17,20),(17,4)]); line([(14,17),(17,20),(20,17)])
+        case .folder:
+            p.move(to: .init(x: 3, y: 7))
+            p.addQuadCurve(to: .init(x: 5, y: 5), control: .init(x: 3, y: 5))
+            p.addLine(to: .init(x: 9.5, y: 5))
+            p.addLine(to: .init(x: 11.5, y: 7))
+            p.addLine(to: .init(x: 19, y: 7))
+            p.addQuadCurve(to: .init(x: 21, y: 9), control: .init(x: 21, y: 7))
+            p.addLine(to: .init(x: 21, y: 17))
+            p.addQuadCurve(to: .init(x: 19, y: 19), control: .init(x: 21, y: 19))
+            p.addLine(to: .init(x: 5, y: 19))
+            p.addQuadCurve(to: .init(x: 3, y: 17), control: .init(x: 3, y: 19))
+            p.closeSubpath()
+        case .edit:
+            line([(5,19),(6,15),(17,4),(20,7),(9,18),(5,19)], close: true); line([(15,6),(18,9)])
+        case .refresh:
+            p.addArc(center: .init(x: 12, y: 12), radius: 8, startAngle: .pi * 0.1, endAngle: .pi * 1.75, clockwise: false)
+            let tip = p.currentPoint
+            line([(tip.x - 4.5, tip.y), (tip.x, tip.y), (tip.x, tip.y - 4.5)])
+        case .episodes:
+            for y: CGFloat in [6.0, 12.0, 18.0] {
+                line([(4.2, y), (5.0, y)])
+                line([(9.2, y), (19.8, y)])
+            }
+        case .shortVideo:
+            p.addRoundedRect(in: CGRect(x: 6, y: 3, width: 12, height: 18), cornerWidth: 2.5, cornerHeight: 2.5)
+            line([(10.2, 9.2), (14.8, 12.0), (10.2, 14.8)], close: true)
+        case .shortVideoExit:
+            p.addRoundedRect(in: CGRect(x: 3, y: 6, width: 18, height: 12), cornerWidth: 2.2, cornerHeight: 2.2)
+            line([(6.5, 12.5), (6.5, 9.5), (9.5, 9.5)])
+            line([(14.5, 14.5), (17.5, 14.5), (17.5, 11.5)])
         case .previous: line([(19,20),(9,12),(19,4)], close: true); line([(5,19),(5,5)])
         case .next: line([(5,4),(15,12),(5,20)], close: true); line([(19,5),(19,19)])
         case .heart:
@@ -144,6 +179,11 @@ public enum PageIcon {
             line([(10,11),(10,17)]); line([(14,11),(14,17)])
         case .reorder:
             for y in [7.0, 12.0, 17.0] { line([(5,y),(19,y)]) }
+        case .selection:
+            p.addEllipse(in: .init(x: 3, y: 3, width: 18, height: 18))
+        case .selectionChecked:
+            p.addEllipse(in: .init(x: 3, y: 3, width: 18, height: 18))
+            line([(7.2, 12.2), (10.5, 15.5), (17.2, 8.8)])
         case .multiSelect:
             line([(3,6),(5,8),(8,4)])
             line([(11,6),(21,6)])

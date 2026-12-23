@@ -143,6 +143,7 @@ public final class MusicPlaybackController: ObservableObject {
     }
 
     public func beginPrepareCurrent(automatic: Bool = true) {
+        lastError = nil
         preparation?.cancel()
         restoreTask?.cancel()
         restoreTask = nil
@@ -152,17 +153,13 @@ public final class MusicPlaybackController: ObservableObject {
         if !automatic { restrictedFailed.removeAll() }
         preparation = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            do { try await self.prepareCurrent(automatic: automatic) }
-            catch {
-                if !Task.isCancelled, !(error is CancellationError), self.restrictedSkipIdentity == nil {
-                    self.report(error)
-                }
-            }
+            do { try await self.prepareCurrent(automatic: automatic) } catch {}
         }
     }
 
     public func prepareCurrent(automatic: Bool = false) async throws {
         guard !isClosed, !isClosing else { throw MusicServiceError.closed }
+        lastError = nil
         restoreTask?.cancel()
         restoreTask = nil
         restoredAudioDelivery = nil
@@ -190,6 +187,7 @@ public final class MusicPlaybackController: ObservableObject {
 
     func completeAdmission(_ value: MusicPlaybackCandidate, native: PlayAttempt) {
         guard candidate?.attemptId == value.attemptId else { return }
+        lastError = nil
         nativeAttempt = native
         pendingResourceID = nil
         syncActiveAudioDelivery(stream: transport.activeAudioStreamInfo)
@@ -236,7 +234,12 @@ public final class MusicPlaybackController: ObservableObject {
             if let selection = candidate?.resolvedSelection, let current = queue.current,
                try await services.exclusions.isSourceExcluded(songID: current.songID,
                    provider: selection.installationId, platform: selection.siteId) {
-                try await sourceSession.select(.quality(selection.quality))
+                preparation?.cancel()
+                preparation = Task { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    // The source session reports the switch failure even when the donor survives.
+                    do { try await self.sourceSession.select(.quality(selection.quality)) } catch {}
+                }
             } else {
                 terminalAttemptID = nil
                 if !transport.resume(attempt: nativeAttempt) { retireSelection(reason: .ui); beginPrepareCurrent(automatic: false) }
@@ -277,8 +280,9 @@ public final class MusicPlaybackController: ObservableObject {
                     return
                 }
                 do {
-                    if self.terminalAttemptID != nil, self.phase != .ended { try await self.prepareCurrent() }
-                    else {
+                    if self.terminalAttemptID != nil, self.phase != .ended {
+                        do { try await self.prepareCurrent() } catch {}
+                    } else {
                         try self.candidate?.fileAuthorization?.check()
                         try self.candidate?.playbackAuthorization?.check()
                         let terminal = self.terminalAttemptID

@@ -16,7 +16,13 @@ public final class PageNavigationController: UINavigationController,
     }
 
     private enum BackTransitionPhase { case idle, interactive(UIPercentDrivenInteractiveTransition), confirming }
+    private static let leadingEdgeBackWidth: CGFloat = 28
     private var backTransition: BackTransitionPhase = .idle
+
+    private func startsNearLeadingEdge(_ gesture: UIGestureRecognizer) -> Bool {
+        guard let host = gesture.view else { return false }
+        return gesture.location(in: host).x <= Self.leadingEdgeBackWidth
+    }
 
     /// Each page observes the theme provider itself; the stack keeps no theme state.
     public init() {
@@ -139,6 +145,7 @@ public final class PageNavigationController: UINavigationController,
         guard gestureRecognizer === interactiveBackGesture else { return false }
         guard let scroll = otherGestureRecognizer.view as? UIScrollView,
               otherGestureRecognizer === scroll.panGestureRecognizer else { return false }
+        if startsNearLeadingEdge(gestureRecognizer) { return true }
         if scroll.contentSize.width > scroll.bounds.width + 1,
            scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1 {
             return false
@@ -152,6 +159,7 @@ public final class PageNavigationController: UINavigationController,
     ) -> Bool {
         guard gestureRecognizer === interactiveBackGesture else { return false }
         if otherGestureRecognizer.view is UIControl || otherGestureRecognizer.view is any UITextInput { return true }
+        if startsNearLeadingEdge(gestureRecognizer) { return false }
         if let scroll = otherGestureRecognizer.view as? UIScrollView,
            otherGestureRecognizer === scroll.panGestureRecognizer,
            scroll.contentSize.width > scroll.bounds.width + 1 {

@@ -62,8 +62,40 @@ public final class MusicPreferencesService: Sendable {
     private let dataDatabase: SQLiteDatabase
     private let songs: MusicSongService
     private let scope: String
+    private struct State {
+        var homeSelection: MusicHomeSourceSelection?
+        var metadata: MusicMetadataPreferences?
+        var playback: MusicPlaybackPreferences?
+    }
+    private let state = Mutex(State())
+    public var cachedHomeSourceSelection: MusicHomeSourceSelection? { state.withLock { $0.homeSelection } }
+    public var cachedMetadataPreferences: MusicMetadataPreferences? { state.withLock { $0.metadata } }
+    public var cachedPlaybackPreferences: MusicPlaybackPreferences? { state.withLock { $0.playback } }
+
     private let homeSourceInvalidation = Mutex<(@Sendable () async throws -> Void)?>(nil)
     private let changeObservers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
+
+    private func cache(_ value: MusicPlaybackPreferences) {
+        state.withLock {
+            if let current = $0.playback, current.revision > value.revision { return }
+            $0.playback = value
+        }
+    }
+
+    private func cache(_ value: MusicHomeSourceSelection) {
+        state.withLock {
+            if let current = $0.homeSelection, current.revision > value.revision { return }
+            $0.homeSelection = value
+        }
+    }
+
+    private func cache(_ value: MusicMetadataPreferences) {
+        state.withLock {
+            if let current = $0.metadata, current.revision > value.revision { return }
+            $0.metadata = value
+        }
+    }
+
     public func changes() -> AsyncStream<Void> {
         let id = UUID()
         return AsyncStream { continuation in
@@ -113,7 +145,7 @@ public final class MusicPreferencesService: Sendable {
             value.revision = row.0
             value.mode = mode
             value.lyricsEnabled = row.2
-            value.requestQuality = row.3 ?? "auto"
+            value.requestQuality = row.3 ?? "flac"
         }
         value.showTranslation = try db.queryOne("SELECT show_translation FROM ios_music_playback_state WHERE scope=?", [.text(scope)]) { try $0.bool(0) } ?? true
         let lists = try Self.lists(db, scope: scope)
@@ -131,11 +163,15 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func playbackPreferences() async throws -> MusicPlaybackPreferences {
-        try await dataDatabase.snapshot { [self] db in try readPlayback(db) }
+        let value = try await dataDatabase.snapshot { [self] db in try readPlayback(db) }
+        cache(value)
+        return value
     }
 
     func playbackPreferencesSync() throws -> MusicPlaybackPreferences {
-        try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0, readPlayback) }
+        let value = try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0, readPlayback) }
+        cache(value)
+        return value
     }
 
     private func advanceRevision(_ db: SQLiteConnection, expected: Int) throws {
@@ -145,11 +181,15 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func updatePlaybackPreferences(_ change: MusicSettingsChange) async throws -> MusicPlaybackPreferences {
-        try await dataDatabase.transaction { [self] db in try applyPlaybackChange(db, change: change) }
+        let value = try await dataDatabase.transaction { [self] db in try applyPlaybackChange(db, change: change) }
+        cache(value)
+        return value
     }
 
     func updatePlaybackPreferencesSync(_ change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
-        try dataDatabase.transactionSync { db in try applyPlaybackChange(db, change: change) }
+        let value = try dataDatabase.transactionSync { db in try applyPlaybackChange(db, change: change) }
+        cache(value)
+        return value
     }
 
     private func applyPlaybackChange(_ db: SQLiteConnection, change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
@@ -221,11 +261,15 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func homeSourceSelection() async throws -> MusicHomeSourceSelection {
-        try await dataDatabase.read { [self] db in try readHomeSelection(db) }
+        let value = try await dataDatabase.read { [self] db in try readHomeSelection(db) }
+        cache(value)
+        return value
     }
 
     func homeSourceSelectionSync() throws -> MusicHomeSourceSelection {
-        try dataDatabase.readSync { db in try readHomeSelection(db) }
+        let value = try dataDatabase.readSync { db in try readHomeSelection(db) }
+        cache(value)
+        return value
     }
 
     private func readHomeSelection(_ db: SQLiteConnection) throws -> MusicHomeSourceSelection {
@@ -242,6 +286,7 @@ public final class MusicPreferencesService: Sendable {
             guard existing.selected != platform else { return (existing, false) }
             return (try applyHomeSelection(db, platform: platform, ifRevision: ifRevision), true)
         }
+        cache(value)
         if changed {
             let invalidate = homeSourceInvalidation.withLock { $0 }
             try await invalidate?()
@@ -273,15 +318,20 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func metadataPreferences() async throws -> MusicMetadataPreferences {
-        try await dataDatabase.snapshot { [self] db in try Self.readMetadata(db, scope: scope) }
+        let value = try await dataDatabase.snapshot { [self] db in try Self.readMetadata(db, scope: scope) }
+        cache(value)
+        return value
     }
 
     func metadataPreferencesSync() throws -> MusicMetadataPreferences {
-        try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0) { try Self.readMetadata($0, scope: scope) } }
+        let value = try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0) { try Self.readMetadata($0, scope: scope) } }
+        cache(value)
+        return value
     }
 
     public func updateMetadataPreferences(_ change: MusicMetadataPreferencesChange) async throws -> MusicMetadataPreferences {
         let result = try await dataDatabase.transaction { [self] db in try applyMetadataChange(db, change: change) }
+        cache(result)
         try await songs.reprojectArtwork(metadataPolicy: result)
         notifyChanged()
         return result

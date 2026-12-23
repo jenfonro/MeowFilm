@@ -48,13 +48,20 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private var summaryContainer: UIView?
     private var dateContainer: UIView?
     let play = UIButton(type: .system)
+    private let shortVideoButton = UIButton(type: .system)
     private let favorite = UIButton(type: .custom)
     private var togglingFavorite = false
     let seasonButton = UIButton(type: .system)
-    private let seasonSpacer = UIView()
-    private lazy var seasonRow = UIStackView(arrangedSubviews: [seasonButton, seasonSpacer, episodeMore])
+    private let seasonLeadingHost = UIView()
+    private let episodeRangeClip = UIView()
+    private var rangeWidth: NSLayoutConstraint!
+    private var rangesExpanded = false
+    private let episodeRangeButton = PageHeaderButton(image: PageIcon.image(.episodes, size: 18), accessibilityLabel: "集数范围")
+    private lazy var episodeActions = UIStackView(arrangedSubviews: [episodeRangeButton, episodeMore])
+    private lazy var seasonRow = UIStackView(arrangedSubviews: [seasonLeadingHost, episodeActions])
     private var seasonRowContainer: UIView?
-    private let episodeRangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.detail.episode-range")
+    private let episodeRangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.detail.episode-range",
+                                                         horizontalInset: 0, managesVisibility: false)
     private let episodeLoadingSlot = UIView()
     private let episodeLoadingIndicator = UIActivityIndicatorView(style: .medium)
     private var episodeLoadingHeight: NSLayoutConstraint!
@@ -70,6 +77,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         let itemID: String?
     }
     private var lastActiveEpisodeScroll: ActiveEpisodeScroll?
+    private var animateEpisodeScroll = false
     private var pendingActiveEpisodeScroll: ActiveEpisodeScroll?
     private(set) lazy var episodeCollection = FilmEpisodeCollectionView(images: images, theme: theme)
     private(set) lazy var castRail = FilmCastRailView(images: images, theme: theme)
@@ -77,6 +85,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private var castHeadingContainer: UIView?
     private var similarHeadingContainer: UIView?
     private var heroSpaceHeight: NSLayoutConstraint!
+    private var heroPosterHeight: CGFloat = 240
     var episodeDirectory: EpisodeDirectoryKey?
     var episodeOffsets: [EpisodeDirectoryKey: CGPoint] = [:]
     private var sectionTitles: [UILabel] = []
@@ -142,7 +151,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         more.setPageMenu { [weak self] in self?.buildMoreMenu() }
         pageHeader.setTrailing([more])
         heroMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-        heroMask.locations = [0, 0.5, 1]
+        heroMask.locations = [0, 0.55, 1]
         heroClip.clipsToBounds = true
         heroClip.layer.mask = heroMask
         poster.layer.cornerRadius = 0
@@ -261,15 +270,22 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         titleContainer = inset(titleLabel, horizontal: 24)
         content.addArrangedSubview(titleContainer)
         content.setCustomSpacing(16, after: content.arrangedSubviews.last!)
+        logo.decodeMaxPixelSize = 960
         logo.contentMode = .scaleAspectFit
         logo.accessibilityIdentifier = "film.detail.logo"
         logo.backgroundColor = .clear
         logo.layer.cornerRadius = 0
+        logo.clipsToBounds = false
+        logo.layer.shadowColor = UIColor.black.cgColor
+        logo.layer.shadowRadius = 6
+        logo.layer.shadowOffset = CGSize(width: 0, height: 2)
         logoHeight = logo.heightAnchor.constraint(equalToConstant: 72)
         logoHeight.isActive = true
         logoContainer = inset(logo, horizontal: 56)
+        logoContainer.clipsToBounds = false
         logoContainer.isHidden = true
         content.insertArrangedSubview(logoContainer, at: 1)
+        content.setCustomSpacing(14, after: logoContainer)
         logo.onImage = { [weak self] _, _ in self?.setLogoVisible(true) }
         metadata.font = .systemFont(ofSize: 15)
         metadata.numberOfLines = 2
@@ -277,10 +293,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         content.addArrangedSubview(inset(metadata, horizontal: 24))
         renderMetadata()
         content.setCustomSpacing(10, after: content.arrangedSubviews.last!)
-        dateLabel.text = detail.releaseDate
         dateLabel.font = .systemFont(ofSize: 14)
         dateLabel.textAlignment = .center
-        dateLabel.isHidden = detail.releaseDate?.isEmpty != false
         let date = inset(dateLabel, horizontal: 24)
         dateContainer = date
         date.isHidden = dateLabel.isHidden
@@ -302,9 +316,37 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         play.configuration = configuration
         play.accessibilityIdentifier = "film.detail.play"
         play.isEnabled = false
-        play.heightAnchor.constraint(equalToConstant: 48).isActive = true
         play.addAction(UIAction { [weak self] _ in self?.playSelection() }, for: .touchUpInside)
-        let playContainer = inset(play, horizontal: 44)
+        var short = UIButton.Configuration.filled()
+        short.image = PageIcon.image(.shortVideo, size: 18)
+        short.cornerStyle = .capsule
+        short.contentInsets = .zero
+        shortVideoButton.configuration = short
+        shortVideoButton.accessibilityIdentifier = "film.detail.short-video"
+        shortVideoButton.accessibilityLabel = "短视频"
+        shortVideoButton.isEnabled = false
+        shortVideoButton.addAction(UIAction { [weak self] _ in
+            guard let self, let model, model.canStartPlayback else { return }
+            model.enterShortVideoAndPlay()
+            onPresentPlayback?()
+        }, for: .touchUpInside)
+        let actions = UIStackView(arrangedSubviews: [play, shortVideoButton])
+        actions.spacing = 8
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        let playContainer = UIView()
+        playContainer.addSubview(actions)
+        let preferred = play.widthAnchor.constraint(equalToConstant: 228)
+        preferred.priority = UILayoutPriority(999)
+        let shortWidth = shortVideoButton.widthAnchor.constraint(equalToConstant: 44)
+        shortWidth.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            actions.centerXAnchor.constraint(equalTo: playContainer.safeAreaLayoutGuide.centerXAnchor),
+            actions.topAnchor.constraint(equalTo: playContainer.topAnchor),
+            actions.bottomAnchor.constraint(equalTo: playContainer.bottomAnchor),
+            actions.heightAnchor.constraint(equalToConstant: 44),
+            shortWidth,
+            preferred, play.widthAnchor.constraint(lessThanOrEqualTo: playContainer.safeAreaLayoutGuide.widthAnchor, constant: -112),
+        ])
         content.addArrangedSubview(playContainer)
         content.setCustomSpacing(14, after: playContainer)
 
@@ -362,12 +404,46 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         seasonButton.setContentHuggingPriority(.required, for: .horizontal)
         seasonRow.axis = .horizontal
         seasonRow.alignment = .center
-        seasonRow.spacing = 8
-        seasonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        seasonSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        episodeActions.spacing = -4
+        seasonButton.translatesAutoresizingMaskIntoConstraints = false
+        seasonLeadingHost.addSubview(seasonButton)
+        episodeRangeClip.translatesAutoresizingMaskIntoConstraints = false
+        episodeRangeClip.clipsToBounds = true
+        seasonLeadingHost.addSubview(episodeRangeClip)
+        episodeRangeBar.translatesAutoresizingMaskIntoConstraints = false
+        episodeRangeClip.addSubview(episodeRangeBar)
+        rangeWidth = episodeRangeClip.widthAnchor.constraint(equalToConstant: 0)
+        rangeWidth.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            seasonLeadingHost.heightAnchor.constraint(equalToConstant: 44),
+            seasonButton.leadingAnchor.constraint(equalTo: seasonLeadingHost.leadingAnchor),
+            seasonButton.centerYAnchor.constraint(equalTo: seasonLeadingHost.centerYAnchor),
+            episodeRangeClip.trailingAnchor.constraint(equalTo: seasonLeadingHost.trailingAnchor),
+            episodeRangeClip.centerYAnchor.constraint(equalTo: seasonLeadingHost.centerYAnchor),
+            episodeRangeClip.heightAnchor.constraint(equalToConstant: 28),
+            episodeRangeClip.widthAnchor.constraint(lessThanOrEqualTo: seasonLeadingHost.widthAnchor),
+            rangeWidth,
+            episodeRangeBar.leadingAnchor.constraint(equalTo: episodeRangeClip.leadingAnchor),
+            episodeRangeBar.trailingAnchor.constraint(equalTo: episodeRangeClip.trailingAnchor),
+            episodeRangeBar.centerYAnchor.constraint(equalTo: episodeRangeClip.centerYAnchor),
+        ])
+        episodeRangeButton.accessibilityIdentifier = "film.detail.ranges"
+        episodeRangeButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            rangesExpanded.toggle()
+            updateRanges(animated: true)
+        }, for: .touchUpInside)
         episodeMore.accessibilityIdentifier = "film.detail.episodes-more"
         episodeMore.addAction(UIAction { [weak self] _ in self?.showEpisodeList() }, for: .touchUpInside)
-        let rowContainer = inset(seasonRow)
+        let rowContainer = UIView()
+        seasonRow.translatesAutoresizingMaskIntoConstraints = false
+        rowContainer.addSubview(seasonRow)
+        NSLayoutConstraint.activate([
+            seasonRow.leadingAnchor.constraint(equalTo: rowContainer.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            seasonRow.trailingAnchor.constraint(equalTo: rowContainer.safeAreaLayoutGuide.trailingAnchor, constant: -6),
+            seasonRow.topAnchor.constraint(equalTo: rowContainer.topAnchor),
+            seasonRow.bottomAnchor.constraint(equalTo: rowContainer.bottomAnchor),
+        ])
         rowContainer.isHidden = true
         seasonRowContainer = rowContainer
         content.addArrangedSubview(rowContainer)
@@ -385,10 +461,6 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         episodeLoadingSlot.isHidden = true
         content.addArrangedSubview(episodeLoadingSlot)
         content.setCustomSpacing(6, after: episodeLoadingSlot)
-
-        episodeRangeBar.isHidden = true
-        content.addArrangedSubview(episodeRangeBar)
-        content.setCustomSpacing(8, after: episodeRangeBar)
 
         episodeCollection.isHidden = true
         episodeCollection.onNearEnd = { [weak self] in
@@ -420,27 +492,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
 
     func renderMetadata() {
         titleLabel.text = detail.title; pageTitle = detail.title
-        var facts: [String] = []
-        if let count = detail.seasonCount, count > 0 {
-            facts.append("共\u{00A0}\(count)\u{00A0}季" + (detail.episodeCount.map { "\u{00A0}\($0)\u{00A0}集" } ?? ""))
-        } else if let count = detail.episodeCount, count > 0 { facts.append("共\u{00A0}\(count)\u{00A0}集") }
-        if facts.isEmpty, !detail.item.subtitle.isEmpty {
-            let hasReleaseDate = !(detail.releaseDate ?? "").isEmpty
-            if detail.item.subtitle != "聚合" || hasReleaseDate {
-                facts.append(detail.item.subtitle)
-            }
-        }
-        if !detail.item.score.isEmpty { facts.append("评\u{2060}分\u{00A0}\(detail.item.score)") }
-        metadata.text = facts.joined(separator: " · "); metadata.isHidden = facts.isEmpty
-        metadata.superview?.isHidden = facts.isEmpty
-        let releaseText = detail.releaseDate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let metadataText = metadata.text ?? ""
-        let releaseParts = releaseText.split(separator: "·").map { $0.trimmingCharacters(in: .whitespaces) }
-        let repeatsMetadata = !releaseParts.isEmpty && releaseParts.allSatisfy { metadataText.contains($0) }
-        dateLabel.text = repeatsMetadata ? nil : releaseText
-        dateLabel.isHidden = dateLabel.text?.isEmpty != false
-        dateContainer?.isHidden = dateLabel.isHidden
-
+        renderHeaderFacts()
         let summaryText = detail.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         summaryMeasuredWidth = 0
         updateSummaryText()
@@ -448,6 +500,37 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         loadHeroCandidates()
         logo.load(detail.logoURL, displayIdentity: logoDisplayIdentity)
         if detail.logoURL == nil { setLogoVisible(false) }
+    }
+
+    private func renderHeaderFacts() {
+        let snapshot = model?.presentation
+        let source = snapshot?.sourceMenu.options.first { $0.id == snapshot?.sourceMenu.selectedID }
+        let item = model?.activeDisplayItem
+        var facts: [String] = []
+        if let source, source.kind != "tmdb", source.kind != "douban" {
+            if source.kind == "smart", let item, !item.sourceLabel.isEmpty { facts.append(item.sourceLabel) }
+            else { facts.append(source.triggerLabel) }
+        }
+        if snapshot?.directory.seasons.isEmpty == false, let season = snapshot?.directory.selectedSeason {
+            facts.append("第 \(season) 季")
+        }
+        if let item, snapshot?.directory.mode != "movies" {
+            let number = item.numberLabel.isEmpty ? item.episode.map { String($0) } : item.numberLabel
+            if let number { facts.append("第 \(number) 集") }
+            var title = item.title
+            if let number, snapshot?.directory.mode == "episodes" {
+                let label = "第\(number)集"
+                if title == label { title = "" }
+                else if title.hasPrefix(label + " · ") { title.removeFirst(label.count + 3) }
+            }
+            if !title.isEmpty { facts.append(title) }
+        }
+        metadata.text = facts.joined(separator: " · ")
+        metadata.superview?.isHidden = facts.isEmpty
+        let date = item?.airDate.split(separator: "-").compactMap { Int($0) } ?? []
+        dateLabel.text = source?.kind == "tmdb" && date.count == 3 ? "\(date[0])年\(date[1])月\(date[2])日" : nil
+        dateLabel.isHidden = dateLabel.text == nil
+        dateContainer?.isHidden = dateLabel.isHidden
     }
 
     private func setLogoVisible(_ visible: Bool) {
@@ -585,7 +668,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             if poster.image == nil {
                 heroUnavailable = true
                 if isViewLoaded, heroSpaceHeight != nil {
-                    heroSpaceHeight.constant = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+                    heroPosterHeight = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+                    heroSpaceHeight.constant = heroPosterHeight
                     view.setNeedsLayout()
                 }
                 updateHero()
@@ -611,6 +695,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         super.applyTheme()
         guard isViewLoaded else { return }
         DebugUIMetrics.shared.increment("film.detail.applyTheme")
+        logo.layer.shadowOpacity = theme.dark ? 0.28 : 0.52
         titleLabel.textColor = UIColor(theme.ink)
         metadata.textColor = UIColor(theme.ink)
         dateLabel.textColor = UIColor(theme.muted)
@@ -618,6 +703,10 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         play.configuration?.baseBackgroundColor = UIColor(theme.accent)
         play.configuration?.baseForegroundColor = UIColor(theme.onAccent)
         seasonButton.configuration?.baseForegroundColor = UIColor(seasonButton.isUserInteractionEnabled ? theme.accent : theme.ink)
+        shortVideoButton.configuration?.baseBackgroundColor = UIColor(theme.accent)
+        shortVideoButton.configuration?.baseForegroundColor = UIColor(theme.onAccent)
+        episodeMore.tintColor = UIColor(theme.ink)
+        episodeRangeButton.tintColor = UIColor(rangesExpanded ? theme.accent : theme.ink)
         episodeLoadingIndicator.color = UIColor(theme.muted)
         episodeRangeBar.applyTheme(theme)
         for label in sectionTitles { label.textColor = UIColor(theme.ink) }
@@ -638,10 +727,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.safeAreaLayoutGuide.layoutFrame.width
-        let height = heroUnavailable
+        let posterHeight = heroUnavailable
             ? view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
             : min(340, width * 0.59) + view.safeAreaInsets.top + 150
-        if heroSpaceHeight.constant != height { heroSpaceHeight.constant = height }
+        heroPosterHeight = posterHeight
+        let spaceHeight = heroUnavailable
+            ? posterHeight
+            : max(view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16, posterHeight - 76)
+        if heroSpaceHeight.constant != spaceHeight { heroSpaceHeight.constant = spaceHeight }
         updateScrollInsets()
         heroScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
                                  height: view.safeAreaInsets.top + PageLayoutMetrics.navigation + 24)
@@ -674,7 +767,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
 
     private func updateHero() {
         guard isViewLoaded, heroSpaceHeight != nil else { return }
-        let height = heroSpaceHeight.constant
+        let height = max(heroSpaceHeight.constant, heroPosterHeight)
         let geometry = FilmHeroGeometry(offset: scroll.contentOffset.y, height: height,
                                         headerHeight: view.safeAreaInsets.top + PageLayoutMetrics.navigation,
                                         reduceMotion: UIAccessibility.isReduceMotionEnabled)
@@ -758,8 +851,7 @@ extension FilmDetailViewController {
         let page = FilmEpisodeListViewController(
             model: model,
             images: images,
-            themeProvider: themeProvider,
-            onPresentPlayback: onPresentPlayback
+            themeProvider: themeProvider
         )
         navigationController?.pushViewController(page, animated: animated)
     }
@@ -769,15 +861,31 @@ extension FilmDetailViewController {
         presentPageModal(FilmSourcePickerDialogController(model: model, themeProvider: themeProvider))
     }
 
+    var isDirectoryLoading: Bool {
+        guard let model, !noSources, model.activeDirectoryErrorMessage == nil else { return false }
+        guard let snapshot = model.snapshot else { return true }
+        return snapshot.entryResolution == "loading" || (snapshot.directory.loading && snapshot.directory.items.isEmpty)
+    }
+
     func renderPlayback() {
         guard isViewLoaded, let model else { return }
         DebugUIMetrics.shared.increment("film.detail.renderPlayback")
         let snapshot = model.presentation
         let canStart = model.canStartPlayback
         let noVideo = model.directoryHasNoVideoSource || noSources
-        let playTitle = noVideo ? "暂无可用视频源"
-            : (model.snapshot?.current != nil ? "继续播放" : "播放")
-        play.isEnabled = !noVideo && canStart
+        let loading = isDirectoryLoading
+        let playTitle: String
+        if loading { playTitle = "加载中" }
+        else if noVideo { playTitle = "暂无可用视频源" }
+        else if let history = snapshot?.player.history, !history.ended,
+                let item = model.activeDisplayItem, history.matches(item) {
+            let seconds = Int(history.position)
+            playTitle = String(format: "继续 %02d:%02d", seconds / 60, seconds % 60)
+        } else { playTitle = "播放" }
+        play.isEnabled = !loading && !noVideo && canStart
+        shortVideoButton.isHidden = snapshot?.work.kind == .movie
+        shortVideoButton.isEnabled = play.isEnabled && !shortVideoButton.isHidden
+        play.configuration?.showsActivityIndicator = loading
         play.configuration?.title = playTitle
         play.accessibilityLabel = playTitle
         presentPlaybackError()
@@ -852,31 +960,53 @@ extension FilmDetailViewController {
     private func renderEpisodes() {
         let snapshot = model?.presentation
         let items = snapshot?.directory.items ?? []
-        let loading = model != nil && !noSources &&
-            (model?.opening == true || (snapshot?.directory.loading == true && snapshot?.directory.items.isEmpty == true))
+        let loading = isDirectoryLoading && items.isEmpty && episodeCollection.currentItems.isEmpty
         episodeLoadingSlot.isHidden = !loading
         episodeLoadingHeight.constant = loading ? 120 : 0
         if loading { episodeLoadingIndicator.startAnimating() } else { episodeLoadingIndicator.stopAnimating() }
 
+        if isDirectoryLoading && items.isEmpty && !episodeCollection.currentItems.isEmpty { return }
+        renderHeaderFacts()
         let seasons = snapshot?.directory.seasons ?? []
         let hideSeasonRow = seasons.isEmpty && items.isEmpty
         seasonRow.isHidden = hideSeasonRow
         seasonRowContainer?.isHidden = hideSeasonRow
-        seasonButton.isHidden = seasons.isEmpty
         episodeMore.isHidden = items.isEmpty
         renderSeason(snapshot)
 
-        guard !loading, !noSources, let snapshot, !items.isEmpty else {
+        guard let snapshot, !items.isEmpty else {
             episodeCollection.isHidden = true
             clearEpisodeCollection()
             episodeRangeBar.configure(items: [], mode: "empty", theme: theme) { _ in }
+            updateRanges(animated: false)
             return
         }
         episodeCollection.isHidden = false
         episodeRangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] firstItemID in
             self?.episodeCollection.scrollToItem(id: firstItemID, animated: true)
         }
+        updateRanges(animated: false)
         applyEpisodeItems(items, snapshot: snapshot)
+    }
+
+    private func updateRanges(animated: Bool) {
+        episodeRangeButton.isHidden = !episodeRangeBar.hasRanges
+        if !episodeRangeBar.hasRanges { rangesExpanded = false }
+        episodeRangeButton.tintColor = UIColor(rangesExpanded ? theme.accent : theme.ink)
+        seasonButton.isHidden = rangesExpanded || model?.presentation?.directory.seasons.isEmpty != false
+        if animated { episodeRangeBar.isHidden = false }
+        let width = rangesExpanded ? episodeRangeBar.preferredWidth : 0
+        if rangeWidth.constant != width { rangeWidth.constant = width }
+        if animated {
+            UIView.animate(withDuration: 0.22, animations: {
+                self.seasonLeadingHost.layoutIfNeeded()
+            }, completion: { _ in
+                self.episodeRangeBar.isHidden = !self.rangesExpanded
+                if self.rangesExpanded { self.episodeRangeBar.scrollToActiveRange(animated: false) }
+            })
+        } else {
+            episodeRangeBar.isHidden = !rangesExpanded
+        }
     }
 
     private func clearEpisodeCollection() {
@@ -908,8 +1038,7 @@ extension FilmDetailViewController {
             return attributes
         }
         if selectable {
-            configuration.image = UIImage(systemName: "chevron.up.chevron.down",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+            configuration.image = PageIcon.image(.down, size: 13)
             configuration.imagePlacement = .trailing
             configuration.imagePadding = 4
         }
@@ -953,8 +1082,7 @@ extension FilmDetailViewController {
             var handler: (@MainActor () -> Void)? = nil
             if row.isPlayable {
                 handler = { [weak self] in
-                    self?.model?.selectItem(itemID)
-                    self?.onPresentPlayback?()
+                    self?.model?.previewSelectItem(itemID)
                 }
             }
             rows.append(FilmEpisodeListItem(
@@ -983,6 +1111,7 @@ extension FilmDetailViewController {
     private func scrollToActiveEpisode(directory: EpisodeDirectoryKey, activeID: String?) {
         let state = ActiveEpisodeScroll(directory: directory, itemID: activeID)
         guard state != lastActiveEpisodeScroll else { return }
+        animateEpisodeScroll = lastActiveEpisodeScroll?.directory == directory && lastActiveEpisodeScroll?.itemID != nil
         lastActiveEpisodeScroll = state
         guard let activeID else { return }
         pendingActiveEpisodeScroll = state
@@ -992,12 +1121,12 @@ extension FilmDetailViewController {
     private func applyPendingActiveEpisodeScroll() {
         guard let pending = pendingActiveEpisodeScroll, let id = pending.itemID else { return }
         guard !episodeCollection.isHidden, episodeCollection.collectionView.bounds.width > 0, episodeCollection.collectionView.bounds.height > 0 else { return }
-        if episodeCollection.scrollToItem(id: id, animated: true) { pendingActiveEpisodeScroll = nil }
+        if episodeCollection.scrollToItem(id: id, animated: animateEpisodeScroll) { pendingActiveEpisodeScroll = nil }
     }
 
     func playSelection() {
         guard let model, model.canStartPlayback else { return }
-        model.activatePlayback()
+        model.playSelection()
         onPresentPlayback?()
     }
 

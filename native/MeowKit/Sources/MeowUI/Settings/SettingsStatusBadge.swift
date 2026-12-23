@@ -9,31 +9,34 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
 
     private let label = UILabel(), dot = UIView()
     private var status: Status
-    private var theme: PageTheme
 
     public init(status: Status, text: String, theme: PageTheme) {
-        self.status = status; self.theme = theme
+        self.status = status
         super.init(frame: .zero)
-        label.text = text; label.numberOfLines = 0
+        label.text = text; label.numberOfLines = 1
+        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11, weight: .regular))
         label.adjustsFontForContentSizeCategory = true
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.layer.cornerRadius = 3
         let stack = UIStackView(arrangedSubviews: [dot, label])
         stack.alignment = .center; stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false; addSubview(stack)
+        let trailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6)
+        trailing.priority = .init(999)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            trailing,
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
             dot.widthAnchor.constraint(equalToConstant: 6),
             dot.heightAnchor.constraint(equalToConstant: 6),
         ])
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.defaultHigh, for: .vertical)
         isAccessibilityElement = true; accessibilityLabel = text
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (badge: SettingsStatusBadge, _: UITraitCollection) in
-            badge.applyTheme(badge.theme)
-        }
         applyTheme(theme)
     }
 
@@ -48,7 +51,6 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
     }
 
     public func applyTheme(_ theme: PageTheme) {
-        self.theme = theme
         let colors = theme.settings
         let ink: PageColor
         switch status {
@@ -58,8 +60,6 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
         case .warning: ink = colors.warning
         case .danger: ink = colors.danger
         }
-        label.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12),
-            compatibleWith: traitCollection)
         label.textColor = UIColor(ink)
         dot.backgroundColor = UIColor(ink)
         backgroundColor = UIColor(colors.surface.mixed(with: ink, ratio: theme.dark ? 0.14 : 0.09))

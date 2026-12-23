@@ -156,7 +156,8 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         sections: [PosterCatalogSection],
         isLoading: Bool,
         hasError: Bool,
-        emptyText: String
+        emptyText: String,
+        errorText: String? = nil
     ) {
         guard isViewLoaded, dataSource != nil else { return }
         let switchedSource = currentSourceID != sourceID
@@ -180,8 +181,9 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
             collection.setContentOffset(.zero, animated: false)
         }
         stateView.isHidden = !sections.isEmpty
-        let showEmptyLabel = !isLoading && !hasError
-        status.text = showEmptyLabel ? emptyText : nil
+        stateView.isUserInteractionEnabled = false
+        let showEmptyLabel = !isLoading && (!hasError || errorText != nil)
+        status.text = showEmptyLabel ? (hasError ? errorText : emptyText) : nil
         status.isHidden = !showEmptyLabel
         if isLoading && sections.isEmpty {
             activity.startAnimating()

@@ -129,7 +129,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 "musicCatalogSource": try await resources.music.preferences.homeSourceSelection().selected.rawValue,
                 "playbackVolumes": assembly.volumeStore.exportedVolumes()],
             "ios": ["musicAppearanceExtras": appearance.extras, "musicSearchPlaylists": search.searchPlaylists,
-                "filmPlayer": assembly.playerPreferences.exportTransferFields()],
+                "filmPlayer": assembly.playerPreferences.exportTransferFields(),
+                "novelExtras": try await resources.novelLibrary.exportIOSNovelExtras()],
             "film": ["tmdb": try await resources.filmMetadata.exportTransferFields(),
                 "douban": try await resources.filmDoubanSettings.exportTransferFields(),
                 "preferences": try await resources.filmSettings.exportPreferencesTransferFields(),
@@ -164,13 +165,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 musicTouched = false
             }
             if novelTouched {
-                if throwing {
-                    try await assembly.novel?.reloadLocal()
-                    try await assembly.novel?.refreshSources()
-                } else {
-                    try? await assembly.novel?.reloadLocal()
-                    try? await assembly.novel?.refreshSources()
-                }
+                await assembly.novel?.preloadLocal()
                 novelTouched = false
             }
         }
@@ -256,18 +251,22 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 try await assembly.music?.reloadAfterSettingsImport(modeChanged: musicModeChanged)
                 musicTouched = false
             }
+            let extras = ios?.fields("novelExtras")
             if let novel = root.fields("novel") {
-                try await resources.novelLibrary.importTransferFields(novel)
                 novelTouched = true
+                try await resources.novelLibrary.importTransferFields(novel, iosNovelExtras: extras)
                 if let sources = novel["sources"] as? [Any] {
                     try await resources.novelSources.importTransferFields(sources)
                 }
                 if let cookies = novel["cookies"] as? [Any] {
                     try await NovelSourceClient(runtime: resources.novelRuntime).importCookiesTransferFields(cookies)
                 }
-                try await assembly.novel?.reloadLocal()
-                try await assembly.novel?.refreshSources()
-                novelTouched = false
+            } else if let extras {
+                novelTouched = true
+                try await resources.novelLibrary.importIOSNovelExtras(extras)
+            }
+            if novelTouched {
+                await assembly.novel?.preloadLocal()
             }
         } catch {
             try? await refreshTouched(throwing: false)

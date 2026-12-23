@@ -337,9 +337,14 @@ public final class NovelDiscoverySession: ObservableObject {
     }
 
     static func errorText(_ error: Error) -> String {
-        (error as? RuntimeHTTPError) == .remote("WEB_INTERACTION_REQUIRED")
-            ? "书源需要网页验证"
-            : error.localizedDescription
+        if error is URLError || (error as? NovelError) == .invalidResponse { return "请求书源失败" }
+        switch error as? RuntimeHTTPError {
+        case .remote("WEB_INTERACTION_REQUIRED"): return "书源需要网页验证"
+        case .remote(let code) where code.hasPrefix("UPSTREAM_") || ["SOURCE_FAILURE", "NETWORK_ERROR", "INVALID_RESPONSE"].contains(code):
+            return "请求书源失败"
+        case .timeout, .invalidResponse: return "请求书源失败"
+        default: return error.localizedDescription
+        }
     }
 
     public func close() async {

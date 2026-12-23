@@ -466,6 +466,7 @@ extension MeowfilmDebugHost {
                         }
                         if let value = params["includeAdult"]?.boolValue { patch["includeAdult"] = .bool(value) }
                         let saved = try await filmSettings.tmdb.updateSettings(patch)
+                        filmSettings.updateCachedTMDB(saved)
                         if saved != previous { filmSettings.onTMDBChanged() }
                         return .object([ "executed": .bool(true), "command": .string(cmd), "provider": .string("tmdb"),
                             "configured": .bool(!saved.apiToken.isEmpty)
@@ -488,6 +489,7 @@ extension MeowfilmDebugHost {
                             "imageProxy": .string(imageRoute == .custom ? params["imageProxy"]?.stringValue ?? previous.imageProxy : ""),
                             "cookie": .string(params["cookie"]?.stringValue ?? previous.cookie)
                         ])
+                        filmSettings.updateCachedDouban(saved)
                         return .object([ "executed": .bool(true), "command": .string(cmd), "provider": .string("douban"),
                             "hasCookie": .bool(!saved.cookie.isEmpty)
                         ])
@@ -525,7 +527,11 @@ extension MeowfilmDebugHost {
         let musicJSON = assembly?.music?.playback.debugPlaybackState ?? .null
         let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback
         let activePlayer = coordinator?.filmPlayer.flatMap { $0.viewIfLoaded?.window != nil ? $0 : nil }
-        let filmJSON = filmModel?.debugPlaybackState(activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false, panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? []) ?? .null
+        let filmJSON = filmModel?.debugPlaybackState(
+            activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false,
+            panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? [],
+            seekPreview: activePlayer?.debugSeekPreview ?? .null
+        ) ?? .null
         let activeOwner: String? = (assembly?.videoPlayback.snapshot.owner == "film" && assembly?.videoPlayback.snapshot.phase != .idle)
             ? "film"
             : playback?.snapshot.owner
@@ -548,7 +554,7 @@ extension MeowfilmDebugHost {
             return .object(["domain": .string("music"), "command": .string(command), "state": updated])
         case "film":
             if command == "panel" {
-                guard let panel = params["panel"]?.stringValue, ["settings", "info", "pan", "quality", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
+                guard let panel = params["panel"]?.stringValue, ["settings", "info", "pan", "quality", "rate", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
                 guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
                 return .object(["domain": .string("film"), "command": .string("panel"), "state": debugPlaybackState()["film"] ?? .null])
@@ -568,7 +574,7 @@ extension MeowfilmDebugHost {
             throw DebugAPIError.invalidArgument("novel/command requires 'command'")
         }
         let params = body["params"]?.objectValue ?? [:]
-        guard let novel = assembly?.novel else {
+        guard assembly?.novel != nil else {
             throw DebugAPIError.invalidState("Novel feature is not ready")
         }
         DebugRuntime.log(.novel, sub: "debug.command", event: command, data: .object(params))
@@ -581,91 +587,15 @@ extension MeowfilmDebugHost {
             return try await debugNavOpen(["target": .string("novel.book"), "params": .object(["bookId": .string(bookId)])])
 
         case "start_reading":
-            var p: [String: DebugJSONValue] = [:]
-            if let bookId = params["bookId"] { p["bookId"] = bookId }
-            return try await debugNavOpen(["target": .string("novel.reader"), "params": .object(p)])
-
-        case "select_chapter":
+            if !(activeBusinessController() is NovelReaderViewController) {
+                _ = try await debugNavOpen(["target": .string("novel.reader"), "params": .object(params)])
+            }
             let reader = try requireNovelReader()
-            guard let idx = params["index"]?.intValue else {
-                throw DebugAPIError.invalidArgument("select_chapter requires numeric 'index'")
-            }
-            guard reader.session.chapters.indices.contains(idx) else {
-                throw DebugAPIError.invalidArgument("Chapter index \(idx) out of range (0..<\(reader.session.chapters.count))")
-            }
-            reader.session.jump(idx, ratio: 0)
+            try await reader.debugStartReading()
             return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
-
-        case "next_chapter":
-            let reader = try requireNovelReader()
-            let nextIdx = reader.session.chapterIndex + 1
-            guard reader.session.chapters.indices.contains(nextIdx) else {
-                throw DebugAPIError.invalidState("Already at the last chapter")
-            }
-            reader.session.jump(nextIdx, ratio: 0)
-            return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
-
-        case "prev_chapter":
-            let reader = try requireNovelReader()
-            let prevIdx = reader.session.chapterIndex - 1
-            guard reader.session.chapters.indices.contains(prevIdx) else {
-                throw DebugAPIError.invalidState("Already at the first chapter")
-            }
-            reader.session.jump(prevIdx, ratio: 0)
-            return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
-
-        case "next_page":
-            let reader = try requireNovelReader()
-            let moved = reader.debugNextPage()
-            return .object(["moved": .bool(moved), "content": reader.debugContent(maxItems: 50, includeRaw: false).toJSON()])
-
-        case "prev_page":
-            let reader = try requireNovelReader()
-            let moved = reader.debugPrevPage()
-            return .object(["moved": .bool(moved), "content": reader.debugContent(maxItems: 50, includeRaw: false).toJSON()])
-
-        case "switch_source":
-            let reader = try requireNovelReader()
-            let candidate: NovelBook
-            if let bookId = params["bookId"]?.stringValue, let found = findNovelBook(bookId: bookId) {
-                candidate = found
-            } else if let sourceId = params["sourceId"]?.stringValue,
-                      let entry = novel.local.entries.first(where: { $0.book.installationId == sourceId }) {
-                candidate = entry.book
-            } else if let sIdx = params["sourceIndex"]?.intValue, novel.sources.indices.contains(sIdx) {
-                let targetSource = novel.sources[sIdx]
-                if let entry = novel.local.entries.first(where: { $0.book.installationId == targetSource.installationId }) {
-                    candidate = entry.book
-                } else {
-                    throw DebugAPIError.notFound("No candidate book found for source index \(sIdx)")
-                }
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'bookId', 'sourceId', or 'sourceIndex' for switch_source")
-            }
-            reader.session.switchSource(candidate)
-            return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
-
-        case "toggle_shelf":
-            let targetBook: NovelBook
-            if let bookId = params["bookId"]?.stringValue {
-                guard let found = findNovelBook(bookId: bookId) else {
-                    throw DebugAPIError.notFound("Novel book not found: \(bookId)")
-                }
-                targetBook = found
-            } else if let detail = activeBusinessController() as? NovelDetailViewController {
-                targetBook = detail.debugBook
-            } else if let reader = activeBusinessController() as? NovelReaderViewController {
-                targetBook = reader.session.book
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'bookId' or open a book for toggle_shelf")
-            }
-            let currentlyOnShelf = novel.local.entries.first(where: { $0.book.id == targetBook.id })?.onShelf ?? false
-            let desired = params["present"]?.boolValue ?? !currentlyOnShelf
-            try await novel.setShelf(targetBook, present: desired)
-            return .object(["bookId": .string(targetBook.id), "onShelf": .bool(desired)])
 
         default:
-            throw DebugAPIError.invalidArgument("Unsupported novel command: \(command)")
+            return try await requireNovelReader().debugPerformReaderCommand(command, params: params)
         }
     }
 

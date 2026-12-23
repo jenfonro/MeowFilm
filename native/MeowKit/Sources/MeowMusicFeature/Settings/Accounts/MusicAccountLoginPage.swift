@@ -53,6 +53,9 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         addBodyView(methodControl)
         buildQR()
         buildSMS()
+        model.$error.removeDuplicates().sink { [weak self] message in
+            self?.enqueueError(message)
+        }.store(in: &subscriptions)
         model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
             self?.render()
             self?.finishIfSignedIn()
@@ -138,7 +141,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         regionButton.accessibilityLabel = "区号"
         regionButton.isEnabled = platform != .kugou
         regionButton.setContentHuggingPriority(.required, for: .horizontal)
-        let sendCode = SettingsActionButton(title: "获取验证码", style: .secondary, theme: theme) { [weak self] in
+        let sendCode = SettingsActionButton(title: "获取验证码", style: .secondary, size: .compactCapsule, theme: theme) { [weak self] in
             self?.model.sendSMS()
         }
         sendCode.accessibilityIdentifier = "music.accounts.login.sendCode"
@@ -190,7 +193,6 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     }
     private func render() {
         guard isViewLoaded else { return }
-        setErrorMessage(model.error)
         methodControl.isHidden = !model.supportsSMS(platform)
         methodControl.selectedSegmentIndex = model.loginMethod == .sms ? 0 : 1
         qrContainer.isHidden = model.loginMethod != .qr

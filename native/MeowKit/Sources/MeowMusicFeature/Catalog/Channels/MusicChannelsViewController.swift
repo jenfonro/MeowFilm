@@ -128,11 +128,11 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         host: PageViewController,
         openSearch: @escaping @MainActor () -> Void
     ) -> ((PageTheme) -> Void)? {
-        let picker = PageHeaderButton(image: PageIcon.image(.channels), accessibilityLabel: "选择频道") { [weak self] in
+        let picker = PageHeaderButton(image: PageIcon.image(.channels, size: 20), accessibilityLabel: "选择频道") { [weak self] in
             self?.showPicker()
         }
         picker.accessibilityIdentifier = "app.channels"
-        let search = PageHeaderButton(image: PageIcon.image(.search, size: 22), accessibilityLabel: "搜索", action: openSearch)
+        let search = PageHeaderButton(image: PageIcon.image(.search, size: 20), accessibilityLabel: "搜索", action: openSearch)
         search.layer.cornerRadius = 22
         search.accessibilityIdentifier = "search.open"
         header.setLeading(picker)

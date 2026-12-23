@@ -5,6 +5,7 @@ import MeowUI
 final class MeowfilmRootContainerViewController: PageViewController, PageNoticeHost {
     /// The window root hosts the navigation stack and fixed page chrome; the visible header
     /// belongs to the top page inside it.
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
     override var usesPageHeader: Bool { false }
     /// Pages inside the stack decide the status bar style.
     override var childForStatusBarStyle: UIViewController? { navigation }

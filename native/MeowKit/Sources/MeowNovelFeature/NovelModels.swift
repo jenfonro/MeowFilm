@@ -225,12 +225,44 @@ public struct NovelAnchor: Codable, Equatable, Sendable {
     public var blockIndex: Int
     public var utf16Offset: Int
     public var ratio: Double
+    public var sublineRatio: Double = 0
+    public var inTitleZone: Bool = false
     public init(chapterUrl: String, chapterTitle: String, chapterIndex: Int, blockIndex: Int = 0,
-                utf16Offset: Int = 0, ratio: Double = 0) {
+                utf16Offset: Int = 0, ratio: Double = 0, sublineRatio: Double = 0, inTitleZone: Bool = false) {
+        self.sublineRatio = sublineRatio; self.inTitleZone = inTitleZone
         self.chapterUrl = chapterUrl; self.chapterTitle = chapterTitle; self.chapterIndex = chapterIndex
         self.blockIndex = blockIndex; self.utf16Offset = utf16Offset; self.ratio = ratio
     }
 }
+public struct NovelPreferences: Codable, Equatable, Sendable {
+    public var autoSwitchSource: Bool = true
+    public init() {}
+}
+
+public struct NovelSearchPurifyRule: Codable, Equatable, Sendable, Identifiable {
+    public var id = UUID().uuidString.lowercased()
+    public var name = ""
+    public var pattern = ""
+    public var replacement = ""
+    public var isRegex = true
+    public var isEnabled = true
+    public var order = 0
+    public init() {}
+}
+
+public struct NovelSearchCard: Equatable, Sendable, Identifiable {
+    public var displayKey: String
+    public var title: String
+    public var author: String
+    public var poster: String
+    public var badge: String
+    public var subtitle: String
+    public var sourceCount: Int
+    public var primaryBook: NovelBook
+    public var candidates: [NovelBook]
+    public var id: String { displayKey }
+}
+
 public struct NovelRule: Codable, Equatable, Sendable, Identifiable {
     public var id: String = UUID().uuidString.lowercased()
     public var name = ""
@@ -276,10 +308,32 @@ public enum NovelReadingMode: String, Codable, CaseIterable, Sendable {
     case cover, slide, instant, scroll
     public var title: String { switch self { case .cover: return "覆盖"; case .slide: return "平移"; case .instant: return "无动画"; case .scroll: return "上下滚动" } }
 }
+public enum NovelAutoReadMode: String, Codable, CaseIterable, Sendable {
+    case paged, scroll
+}
+
+public enum NovelClickAreaMode: String, Codable, CaseIterable, Sendable {
+    case threeZone = "three-zone", nineGrid = "nine-grid"
+}
+
+public enum NovelClickZoneAction: String, Codable, CaseIterable, Sendable {
+    case none, menu, prev, next
+}
+
 public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var mode: NovelReadingMode = .slide
-    public var fontSize: Double = 21
-    public var fontWeight: Double = 0
+    public var fontSize: Double = 18
+    public var fontWeight: Double = 400
+    public var brightness: Int = 100
+    public var bodyColor: String = ""
+    public var popupColor: String = ""
+    public var topMargin: Double = 12
+    public var bottomMargin: Double = 12
+    public var animateDurationMs: Int = 220
+    public var autoReadMode: NovelAutoReadMode = .scroll
+    public var clickAreaMode: NovelClickAreaMode = .threeZone
+    public var threeZoneActions: [NovelClickZoneAction] = [.prev, .menu, .next]
+    public var nineGridActions: [NovelClickZoneAction] = [.prev, .prev, .next, .prev, .menu, .next, .prev, .next, .next]
     public var fontName: String = ""
     public var lineSpacing: Double = 8
     public var paragraphSpacing: Double = 16

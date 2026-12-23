@@ -57,7 +57,6 @@ public final class NovelHomeViewController: PageViewController {
     }
 
     public func didRequestRefresh() {
-        clearErrorSource("discovery")
         discovery.refresh()
     }
 
@@ -182,14 +181,14 @@ public final class NovelHomeViewController: PageViewController {
             sections: projected,
             isLoading: discovery.loading,
             hasError: discovery.error != nil,
-            emptyText: emptyText
+            emptyText: emptyText,
+            errorText: discovery.error
         )
         presentErrors()
     }
 
     private func presentErrors() {
         guard isPageVisible else { return }
-        syncErrorSource("discovery", message: discovery.error)
         if let error = discovery.feature.error {
             discovery.feature.error = nil
             enqueueError(error)

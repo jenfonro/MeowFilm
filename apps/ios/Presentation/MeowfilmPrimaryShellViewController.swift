@@ -107,7 +107,7 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
             return primary
         }
         if let leading = leadingAction(page) {
-            let button = PageHeaderButton(image: PageIcon.image(leading.icon), accessibilityLabel: leading.accessibilityLabel) {}
+            let button = PageHeaderButton(image: PageIcon.image(leading.icon, size: 20), accessibilityLabel: leading.accessibilityLabel) {}
             button.addAction(UIAction { [weak button] _ in if let button { leading.handler(button) } }, for: .touchUpInside)
             button.accessibilityIdentifier = leading.accessibilityID
             leadingButtons[page] = button
@@ -127,7 +127,7 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
         }
         if !descriptor.trailingActions.isEmpty {
             let buttons = descriptor.trailingActions.map { item in
-                let button = PageHeaderButton(image: PageIcon.image(item.icon), accessibilityLabel: item.accessibilityLabel, action: item.handler)
+                let button = PageHeaderButton(image: PageIcon.image(item.icon, size: 20), accessibilityLabel: item.accessibilityLabel, action: item.handler)
                 button.accessibilityIdentifier = item.accessibilityID
                 button.isEnabled = item.isEnabled
                 return button

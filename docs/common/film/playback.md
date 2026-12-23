@@ -129,6 +129,10 @@ sequenceDiagram
 | `play.block` | 当前 `occurrenceId`、可选 `wholeItem` → 持久屏蔽及 snapshot |
 | `play.chapters` | 当前 `occurrenceId` 与真实章节 → 标准片头／片尾区间，不自动 seek |
 
+详情页通过 `session.command` 的 `select.item` 预览选中目录项，不启动播放。智能季集（`ep:`、`smart:`）按季集或总集号匹配历史；指定文件（`cand:`、`raw:`）按候选、季集或文件匹配。命中未结束的记录才续播。后续 `play.resolve` 的 `play`／`prepare` 未显式指定模式或季集时沿用选中项，指定文件保持 `direct`，不回到智能匹配。
+
+详情预热使用 `play.resolve(prewarm:true, paused:true)`。`player.current.prewarm` 为真期间，换选、停止或释放只回收预热流，不保存历史或上报 `stopped`。以 `paused:false` 起播或收到真实进度后退出预热态。`player.history` 投影最近已保存的 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended}`，无记录时为 null；返回详情时直接使用最新记录，删除历史同步清空续播信息。
+
 切换到不同目标季集（显式 `(season, episode)`、`next`/`previous` 或 `direct` 改变目标）时立即释放旧 `current` 并清空 `activePlayIntent`、`lastFailed`、`actionCurrent`、续播位置、播放位置与时长以及排除集合，目标集立即进入干净加载态；`retry`／`switch` 才把旧 `current` 记为 `lastFailed`。显式传入的 `globalEpisode` 原样透传。请求被取消时立即撤销当前解析令牌并复位瞬态解析阶段，阻断后续调度与迟到解析提交。
 
 电影模式候选目录只纳入当前有效来源、非仅展示、未整条目或单线路屏蔽的候选，按 `(站点顺序升序, 画质权重降序, 线路顺序升序, 目录索引升序)` 排序；画质权重沿用 `8k > 4k_hdr > 4k_fps > 4k > 2k > 1080p > 720p > 未知`。同 `(画质, 站源)` 重复项追加 ` 2`、` 3` 序号，标题为 `{画质} - {站源}{序号}`（无画质时为 `{站源}{序号}`），副标题保留有效文件名，不使用作品标题占位。

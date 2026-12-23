@@ -566,7 +566,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     requireValue(['movie', 'tv'].includes(target.kind) && /^[1-9]\d*$/.test(String(target.metadataId)));
     return metadataRequest(target.metadataProvider, target.metadataProvider === 'tmdb'
       ? `/3/${target.kind}/${target.metadataId}` : `/rexxar/api/v2/${target.kind}/${target.metadataId}`,
-    target.metadataProvider === 'tmdb' ? { append_to_response: 'credits,similar,images' } : {});
+    target.metadataProvider === 'tmdb' ? { append_to_response: 'credits,similar,images', include_image_language: 'zh,cn,en,null' } : {});
   }
   async function targetMetadataEntry(target, { signal, canSchedule, rules, refresh = false } = {}) {
     if (!target?.metadataProvider) { open(signal); return null; }
