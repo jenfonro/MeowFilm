@@ -150,7 +150,7 @@ public sealed record NovelOpenRequest(NovelBook PrimaryBook, IReadOnlyList<Novel
 public sealed record NovelSearchCleanRule(string Id, string Pattern, string Replacement = "", bool IsRegex = true,
     [property: JsonPropertyName("isEnabled")] bool Enabled = true,
     [property: JsonPropertyName("timeoutMillisecond")] int TimeoutMs = 3000);
-public sealed class NovelSearchDisplay : IFilmCardDisplay, INotifyPropertyChanged
+public sealed class NovelSearchDisplay : ICatalogCardDisplay, INotifyPropertyChanged
 {
     private string title, author, poster, badge, subtitle;
     private int sourceCount;
@@ -190,7 +190,6 @@ public sealed class NovelSearchDisplay : IFilmCardDisplay, INotifyPropertyChange
     public bool ShowPlayMark => false;
     public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
         MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, DisplayKey);
-    public FilmCardItem ToCard() => new(DisplayKey, Title, Poster, "") { TextBadge = Badge, Subtitle = Subtitle, ShowPlayMark = false };
     public bool HasSameDisplay(ICatalogCardDisplay other) => other is NovelSearchDisplay n && DisplayKey == n.DisplayKey && Title == n.Title && Poster == n.Poster && Badge == n.Badge && Subtitle == n.Subtitle;
 }
 

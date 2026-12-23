@@ -17,7 +17,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     public SearchResultsPage Page => page;
 
     private int filmColumns = 1;
-    private bool novelBooksDirty = true, novelStatesDirty = true;
     private bool filmLoadingMore, novelLoadingMore, suppressFilmSentinel, suppressNovelSentinel;
     private readonly HashSet<GridViewItem> animatedFilmContainers = [];
     private Dictionary<string, int> lastFilmIndexById = new(StringComparer.Ordinal);
@@ -45,12 +44,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             page.PropertyChanged += PageChanged;
             AttachFilmCards();
             FilmItems.BeforeMeasureWidth = ApplyFilmCardMetrics;
-            if (page.Novel is { } module)
-            {
-
-                novelBooksDirty = novelStatesDirty = true;
-                PublishNovel();
-            }
+            if (page.Novel is not null) PublishNovel();
         };
         Unloaded += (_, _) =>
         {
@@ -61,11 +55,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
             filmReorderPending = false;
             ResetAllAnimatedFilmContainers();
-            if (page.Novel is { } module)
-            {
-
-            }
-            novelBooksDirty = novelStatesDirty = true;
         };
     }
 
@@ -268,9 +257,9 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         NovelLoadingRing.Visibility = display.Count == 0 && module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
         NovelLoadingRing.IsActive = display.Count == 0 && module.Search.Loading;
     }
-    private void NovelCard_Activated(object? sender, CatalogCardActivatedEventArgs e)
+    private async void NovelCard_Activated(object? sender, CatalogCardActivatedEventArgs e)
     {
-        if (e.Item is NovelSearchDisplay card) page.OpenNovelAsync(card);
+        if (e.Item is NovelSearchDisplay card) await page.OpenNovelAsync(card);
     }
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
