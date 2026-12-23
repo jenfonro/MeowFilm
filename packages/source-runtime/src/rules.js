@@ -454,11 +454,21 @@ function executeSingleRule(expanded, content, context) {
   if (/^https?:\/\//i.test(expanded) || expanded.startsWith('/')) {
     if (!expanded.startsWith('//')) return [expanded];
   }
+  if (content && typeof content === 'object' && typeof content.value === 'string' && Array.isArray(content.groups)) {
+    const groupMatch = /^\$(\d+)$/.exec(expanded);
+    if (groupMatch) {
+      const idx = Number(groupMatch[1]);
+      return [idx === 0 ? content.value : (content.groups[idx - 1] ?? '')];
+    }
+  }
   const json = parseJson(content);
-  if (json !== null && (/^(?:\$|@json:)/i.test(expanded) || /^[A-Za-z_$][\w$.-]*(?:\[|$)/.test(expanded))) {
-    const path = /^(?:\$|@json:)/i.test(expanded) ? expanded : `$.${expanded}`;
+  if (/^(?:\$|@json:)/i.test(expanded)) {
+    if (json === null) return [];
+    let path = expanded.replace(/^@json:/i, '').trim();
+    if (!path.startsWith('$')) path = path.startsWith('[') ? `$${path}` : `$.${path}`;
     return queryJson(json, path);
   }
+  if (json !== null && /^[A-Za-z_$][\w$.-]*(?:\[|$)/.test(expanded)) return queryJson(json, `$.${expanded}`);
   const root = isDomNode(content)
     ? content : parseMarkup(toText(content));
   return queryDom(root, expanded);
@@ -521,11 +531,14 @@ async function readRuleValuesCore(raw, content, context) {
   }
   const script = scriptSplit(raw);
   if (script) {
-    const initial = script.prefix
-      ? expandedVariables.literal
-        ? script.prefix
-        : await readRuleValues(script.prefix, content, context)
-      : content;
+    let initial = content;
+    if (script.prefix) {
+      if (expandedVariables.literal) initial = script.prefix;
+      else if (context.stringMode && !script.suffix) {
+        initial = await readRuleString(script.prefix, content, { ...context, stringMode: false },
+          { html: Boolean(context.stringHtml) });
+      } else initial = await readRuleValues(script.prefix, content, { ...context, stringMode: false });
+    }
     const result = await context.evaluateScript(await replaceTemplates(script.script, content, context), {
       result: Array.isArray(initial) && initial.length === 1 ? initial[0] : initial,
       baseUrl: context.baseUrl, key: context.key, page: context.page,
@@ -570,28 +583,57 @@ function valueText(value) {
   return toText(value);
 }
 
-export async function readRuleString(rule, content, context = {}, { url = false, html = false } = {}) {
-  const values = await readRuleValues(rule, content, context);
-  let result = values.map(value => html && isDomNode(value) ? domHTML(value) : valueText(value)).join('\n');
-  if (url && result) {
-    try { result = new URL(result, context.baseUrl || context.source?.bookSourceUrl || undefined).href; }
-    catch { /* Preserve non-URL values for the caller to classify. */ }
+export function splitLegadoUrl(value) {
+  const raw = String(value ?? '').trim();
+  let text = raw;
+  const options = {};
+  const headerMatch = /@headers?:\s*(\{[\s\S]*\})\s*$/i.exec(text);
+  if (headerMatch) {
+    options.headers = headerMatch[1];
+    text = text.slice(0, headerMatch.index).trim();
   }
-  return result;
+  for (let index = text.lastIndexOf(','); index >= 0; index = index ? text.lastIndexOf(',', index - 1) : -1) {
+    const suffix = text.slice(index + 1).trim();
+    if (!suffix.startsWith('{')) continue;
+    try {
+      const parsed = parseLiteral(suffix);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return {
+          basePart: text.slice(0, index).trim(), suffixPart: raw.slice(index),
+          options: { ...options, ...parsed, headers: parsed.headers ?? options.headers },
+        };
+      }
+    } catch { /* The comma belongs to the URL or script output. */ }
+  }
+  return { basePart: text, suffixPart: headerMatch ? raw.slice(headerMatch.index) : '', options };
+}
+
+function resolveRuleUrl(raw, baseUrl) {
+  const { basePart, suffixPart } = splitLegadoUrl(raw);
+  if (!basePart) return '';
+  try { return new URL(basePart, baseUrl).href + suffixPart; }
+  catch { return raw; }
+}
+
+export async function readRuleString(rule, content, context = {}, { url = false, html = false } = {}) {
+  const values = await readRuleValues(rule, content, { ...context, stringMode: true, stringHtml: html });
+  const result = values.map(value => html && isDomNode(value) ? domHTML(value) : valueText(value)).join('\n');
+  return url && result ? resolveRuleUrl(result, context.baseUrl || context.source?.bookSourceUrl || undefined) : result;
 }
 
 export function normalizeBook(book, source = {}) {
   sourceObject(book);
+  const cleanInline = value => htmlToText(value).replace(/\s+/g, ' ').trim();
   return {
-    name: toText(book.name).replace(/[《》]/g, '').trim(),
-    author: toText(book.author).replace(/^作者[:：\s]*/, '').trim(),
-    kind: toText(book.kind),
+    name: cleanInline(book.name).replace(/[《》]/g, '').trim(),
+    author: cleanInline(book.author).replace(/^作者[:：\s]*/, '').trim(),
+    kind: cleanInline(book.kind),
     coverUrl: toText(book.coverUrl),
     intro: htmlToText(book.intro),
     bookUrl: toText(book.bookUrl || book.url),
     tocUrl: toText(book.tocUrl || book.bookUrl || book.url),
-    wordCount: toText(book.wordCount),
-    latestChapterTitle: toText(book.latestChapterTitle || book.lastChapter),
+    wordCount: cleanInline(book.wordCount),
+    latestChapterTitle: cleanInline(book.latestChapterTitle || book.lastChapter),
     type: Number(book.type ?? source.bookSourceType ?? 0) || 0,
     origin: toText(source.bookSourceUrl),
     originName: toText(source.bookSourceName),

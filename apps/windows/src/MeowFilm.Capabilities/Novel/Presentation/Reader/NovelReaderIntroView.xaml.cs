@@ -7,22 +7,41 @@ public sealed partial class NovelReaderIntroView : UserControl
 {
     private readonly NovelCapability module;
     private NovelBook? displayed;
+    private string? displayedLatest;
+    private int displayedChapterCount;
     private Point? pressed;
     internal Action? DismissRequested { get; set; }
-    internal NovelReaderIntroView(NovelCapability module) { this.module = module; InitializeComponent(); }
+    internal NovelReaderIntroView(NovelCapability module)
+    {
+        this.module = module;
+        InitializeComponent();
+        EmptyCoverText.Visibility = Cover.HasImage ? Visibility.Collapsed : Visibility.Visible;
+        Cover.RegisterPropertyChangedCallback(MeowFilm.Desktop.Artwork.ArtworkImage.HasImageProperty,
+            (_, _) => EmptyCoverText.Visibility = Cover.HasImage ? Visibility.Collapsed : Visibility.Visible);
+    }
     internal void Present(NovelBookSession session)
     {
         var book = session.Book;
-        if (displayed is null || !displayed.ContentEquals(book))
+        string latest = !string.IsNullOrWhiteSpace(book.LatestChapterTitle) ? book.LatestChapterTitle
+            : session.Chapters.LastOrDefault(c => !c.IsVolume)?.Name ?? "";
+        if (displayed is null || !displayed.ContentEquals(book) || displayedLatest != latest || displayedChapterCount != session.Chapters.Count)
         {
             displayed = book;
+            displayedLatest = latest;
+            displayedChapterCount = session.Chapters.Count;
             Cover.DisplayIdentity = book.SourceIdentity;
             Cover.Address = NovelSourceService.BuildCoverAddress(book.InstallationId, book.CoverUrl, book.BookUrl);
-            NameText.Text = book.Name; AuthorText.Text = book.Author; LatestText.Text = book.LatestChapterTitle; IntroText.Text = book.Intro;
+            NameText.Text = book.Name;
+            AuthorText.Text = book.Author;
+            AuthorText.Visibility = book.Author.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            LatestText.Text = latest.Length > 0 ? $"最新：{latest}" : "";
+            LatestText.Visibility = latest.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            IntroText.Text = book.Intro;
+            IntroText.Visibility = book.Intro.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             SourceText.Text = module.Sources.Sources.FirstOrDefault(s => s.InstallationId == book.InstallationId)?.Name ?? "";
         }
         ShelfButton.Content = session.Entry.OnShelf ? "已在书架" : "加入书架";
-        ReadButton.IsEnabled = !session.Loading && session.Chapters.Count > 0;
+        ReadButton.IsEnabled = session.Chapters.Count > 0;
         LoadingRing.IsActive = session.Loading; LoadingRing.Visibility = session.Loading ? Visibility.Visible : Visibility.Collapsed;
     }
     private void Read_Click(object sender, RoutedEventArgs e) => Start();

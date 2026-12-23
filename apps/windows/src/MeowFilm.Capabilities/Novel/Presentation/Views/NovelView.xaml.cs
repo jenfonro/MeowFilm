@@ -114,11 +114,14 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             var foreground = new SolidColorBrush(NovelTextStyle.Color(value.Foreground));
             Stage.Background = new SolidColorBrush(NovelTextStyle.BodyColor(value));
             Paper.Background = new SolidColorBrush(NovelTextStyle.Color(value.Background)); Paper.MaxWidth = value.ContentWidth;
-            var bg = NovelTextStyle.Color(value.Background);
-            bool darkPaper = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) < 128;
-            var controlTheme = darkPaper ? ElementTheme.Dark : ElementTheme.Light;
+            var controlTheme = NovelTextStyle.IsDark(value) ? ElementTheme.Dark : ElementTheme.Light;
+            Paper.RequestedTheme = controlTheme;
             ReaderControls.RequestedTheme = controlTheme; AutoReadBar.RequestedTheme = controlTheme;
-            Topbar.Background = BottomBar.Background = AutoReadBar.Background = new SolidColorBrush(NovelTextStyle.PanelColor(value));
+            var panelBrush = new SolidColorBrush(NovelTextStyle.PanelColor(value));
+            Topbar.Background = BottomBar.Background = AutoReadBar.Background = panelBrush;
+            foreach (var button in RightBar.Children.OfType<Button>()) button.Background = panelBrush;
+            HeaderLeft.Foreground = HeaderCenter.Foreground = HeaderRight.Foreground =
+                FooterLeft.Foreground = FooterCenter.Foreground = FooterRight.Foreground = foreground;
             Foreground = foreground; BrightnessMask.Opacity = 1 - value.Brightness;
             HeaderLine.BorderThickness = new(0,0,0,value.HeaderShowDivider ? 1 : 0); FooterLine.BorderThickness = new(0,value.FooterShowDivider ? 1 : 0,0,0);
             BookTitle.Text = session.Book.Name; ChapterTitle.Text = session.IntroStage ? "" : session.ContentTitle;
@@ -193,9 +196,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     {
         await SaveAndPauseAsync(); if (module.Session is not { } session) return;
         var content = new Grid { MinWidth = 440, MaxWidth = 660, MaxHeight = 660, Padding = new(20), Background = Paper.Background };
-        var bg = NovelTextStyle.Color(module.Library.ReadingAppearance.Background);
-        var controlTheme = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) < 128 ? ElementTheme.Dark : ElementTheme.Light;
-        content.RequestedTheme = controlTheme;
+        content.RequestedTheme = NovelTextStyle.IsDark(module.Library.ReadingAppearance) ? ElementTheme.Dark : ElementTheme.Light;
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); content.RowDefinitions.Add(new RowDefinition());
         var close = new Button { Content = "\uE711", Style = (Style)Application.Current.Resources["MeowFilm.ModalCloseButton"], HorizontalAlignment = HorizontalAlignment.Right };
         close.Click += (_, _) => DesktopModalHost.CloseFor(this, content); content.Children.Add(close);
@@ -309,6 +310,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private async Task ShowTrackedModalAsync(FrameworkElement content, string panel)
     {
         try { await DesktopModalHost.ShowSurfaceAsync(this, content, dismissOnOutside: true, cancellationToken: module.PresentationToken); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Novel, "ui.modal", "Reader modal failed", error: ex); }
         finally { if (ReferenceEquals(activeReaderModal, content)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
     }
     internal object DebugSetReaderPanel(string panel)

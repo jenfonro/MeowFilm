@@ -1537,11 +1537,12 @@ public partial class FilmPlaybackView : UserControl
             var row = new Grid { ColumnSpacing = 6 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var check = new DesktopIcon { Kind = DesktopIconKind.Check, Size = 12, Foreground = playerActiveForeground, VerticalAlignment = VerticalAlignment.Center, Visibility = page.Session.PlaybackRate == rate ? Visibility.Visible : Visibility.Collapsed };
-            var text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            bool selected = page.Session.PlaybackRate == rate;
+            var check = new DesktopIcon { Kind = DesktopIconKind.Check, Size = 12, Foreground = playerActiveForeground, VerticalAlignment = VerticalAlignment.Center, Visibility = selected ? Visibility.Visible : Visibility.Collapsed };
+            var text = new TextBlock { Text = label, Foreground = selected ? playerActiveForeground : playerForeground, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(text, 1); row.Children.Add(check); row.Children.Add(text);
             var item = new Button { Content = row, Tag = rate.ToString("0.##", CultureInfo.InvariantCulture), Style = (Style)Application.Current.Resources["Film.PlayerMenuOption"] };
-            SetPlayerButtonActive(item, page.Session.PlaybackRate == rate);
+            SetPlayerButtonActive(item, selected);
             item.Click += async (_, _) => { ClosePlayerMenus(); await ExecuteAsync(page, () => page.Session.RateAsync(rate)); UpdateControlSelections(); };
             ExtraMenuItems.Children.Add(item);
         }

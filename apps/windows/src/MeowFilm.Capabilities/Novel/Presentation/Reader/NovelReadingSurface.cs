@@ -119,7 +119,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         SystemAppearance.Changed += HighContrastChanged;
         SizeChanged += (_, _) =>
         {
-            surfaceClip.Rect = new(0, 0, ActualWidth, ActualHeight);
             double nextTextWidth = Math.Max(1, Math.Min(appearance.ContentWidth, ActualWidth - appearance.Margin * 2));
             resizePending = true;
             resizeTimer.Stop();
@@ -282,22 +281,22 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     public string PageStatus => appearance.Mode == "scroll" ? $"{CaptureAnchor().Ratio:P0}" : $"{page + 1} / {Math.Max(1, pages.Count)}";
     public void Seek(double ratio)
     {
-        UserInteracted?.Invoke(this, EventArgs.Empty); wheelTarget = offset; EnsureLayout();
+        UserInteracted?.Invoke(this, EventArgs.Empty); EnsureLayout();
         double target = PositionOf(AnchorAtRatio(ratio));
         if (appearance.Mode == "scroll") offset = Math.Clamp(target, 0, Math.Max(0, totalHeight - ActualHeight));
         else if (pages.Count == 0) { page = 0; offset = 0; pendingAnchor = AnchorAtRatio(ratio); }
         else { page = Math.Max(0, pages.FindLastIndex(p => p <= target + .1)); offset = pages[page]; }
+        wheelTarget = offset;
         PublishPosition();
     }
     public async Task<bool> TurnAsync(int delta)
     {
         EnsureLayout();
-        wheelTarget = offset;
         if (session?.IntroStage == true && delta > 0) { await session.ReadAsync(0); return true; }
         if (appearance.Mode == "scroll")
         {
             double next = Math.Clamp(offset + delta * Math.Max(1, ActualHeight * .85), 0, Math.Max(0, totalHeight - ActualHeight));
-            if (Math.Abs(next - offset) > .1) { offset = next; PublishPosition(); return true; }
+            if (Math.Abs(next - offset) > .1) { offset = next; wheelTarget = offset; PublishPosition(); return true; }
         }
         else if (page + delta >= 0 && page + delta < pages.Count)
         {
@@ -333,7 +332,18 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         var size = new WinSize(double.IsInfinity(availableSize.Width) ? 700 : availableSize.Width,
             double.IsInfinity(availableSize.Height) ? 600 : availableSize.Height);
-        base.MeasureOverride(size); return size;
+        double frameHeight = !double.IsNaN(frame.Height) && frame.Height > 0 ? frame.Height : size.Height;
+        previous.Measure(size);
+        frame.Measure(new WinSize(size.Width, frameHeight));
+        return size;
+    }
+    protected override WinSize ArrangeOverride(WinSize finalSize)
+    {
+        surfaceClip.Rect = new(0, 0, finalSize.Width, finalSize.Height);
+        double frameHeight = !double.IsNaN(frame.Height) && frame.Height > 0 ? frame.Height : finalSize.Height;
+        previous.Arrange(new Rect(0, 0, finalSize.Width, finalSize.Height));
+        frame.Arrange(new Rect(0, 0, finalSize.Width, frameHeight));
+        return finalSize;
     }
     private void EnsureLayout()
     {
@@ -461,6 +471,11 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         bufferOriginY = scroll ? Math.Max(0, offset - ActualHeight) : offset;
         drawOffset = bufferOriginY;
         frame.Height = drawHeight; frame.VerticalAlignment = Xaml.VerticalAlignment.Top;
+        if (Math.Abs(frame.ActualHeight - drawHeight) > 0.5)
+        {
+            InvalidateMeasure();
+            InvalidateArrange();
+        }
         frame.Source = raster.Render(new(ActualWidth, drawHeight), PixelsPerDip, DrawPage);
         frameTransform.Y = scroll ? -(offset - bufferOriginY) : 0;
         bufferValid = true;
@@ -471,17 +486,20 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         context.FillRectangle(bounds, background);
         if (backgroundImage is not null && !highContrast) context.DrawImage(backgroundImage, bounds);
         double x = (ActualWidth - textWidth) / 2;
-        double end = appearance.Mode != "scroll" && page + 1 < pages.Count ? pages[page + 1] + appearance.Margin : drawOffset + drawHeight - appearance.Margin;
-        double clipHeight = Math.Max(0, Math.Min(drawHeight - appearance.Margin, end - drawOffset) - appearance.Margin);
-        using var clip = context.CreateLayer(1, new Rect(0, appearance.Margin, ActualWidth, clipHeight));
+        bool scroll = appearance.Mode == "scroll";
+        double margin = scroll ? 0 : appearance.Margin;
+        double start = drawOffset + margin;
+        double end = !scroll && page + 1 < pages.Count ? pages[page + 1] + margin : drawOffset + drawHeight - margin;
+        double clipHeight = Math.Max(0, Math.Min(drawHeight - margin, end - drawOffset) - margin);
+        using var clip = scroll ? null : context.CreateLayer(1, new Rect(0, margin, ActualWidth, clipHeight));
         CanvasTextLayout? lastLayout = null;
         CanvasTextFormat? placeholderFormat = null;
         try
         {
-            for (int i = Math.Max(0, RowAt(drawOffset + appearance.Margin)); i < rows.Count; i++)
+            for (int i = Math.Max(0, RowAt(start)); i < rows.Count; i++)
             {
                 var row = rows[i];
-                if (row.Y + row.Height <= drawOffset + appearance.Margin) continue;
+                if (row.Y + row.Height <= start) continue;
                 if (row.Y >= end) break;
                 if (row.Layout is { } layout)
                 {

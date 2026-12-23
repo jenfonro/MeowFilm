@@ -132,8 +132,13 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private async Task SetNovelRawModeAsync(bool value)
     {
-        await novel!.Search.SetRawModeAsync(value);
-        if (!disposed && active && tab == "novel") RestoreScroll();
+        try
+        {
+            await novel!.Search.SetRawModeAsync(value);
+            if (!disposed && active && tab == "novel") RestoreScroll();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Search, "novel.raw_mode", "Toggle novel raw mode failed", error: ex); }
     }
     public bool CanLoadMore => canLoadMore;
     public bool HasMore => hasMore;

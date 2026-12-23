@@ -66,13 +66,23 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     private async Task<(NovelBook Book, NovelChapter[] Chapters, string IdentityKey)> MetadataAsync(NovelBook book, CancellationToken token)
     {
         var source = await sources.RequireAsync(book, token);
-        var info = await sources.InvokeAsync(source, "bookInfo", book.Payload(), token);
-        var detail = NovelBook.From(info.GetProperty("book"), source);
+        var detail = book;
+        if (source.Actions.Contains("bookInfo", StringComparer.Ordinal))
+        {
+            var info = await sources.InvokeAsync(source, "bookInfo", book.Payload(), token);
+            detail = NovelBook.From(info.GetProperty("book"), source);
+        }
         // Stable source URL comes from the runtime. Local identity remains independent of author enrichment.
         var toc = await sources.InvokeAsync(source, "toc", detail.Payload(), token);
         if (toc.TryGetProperty("book", out var updated) && updated.ValueKind == JsonValueKind.Object) detail = NovelBook.From(updated, source);
+        var chapters = NovelJson.Decode<NovelChapter[]>(toc.GetProperty("chapters"));
+        if (string.IsNullOrWhiteSpace(detail.LatestChapterTitle) && chapters.Length > 0)
+        {
+            var lastChapter = chapters.LastOrDefault(c => !c.IsVolume) ?? chapters[^1];
+            if (!string.IsNullOrWhiteSpace(lastChapter.Name)) detail = detail with { LatestChapterTitle = lastChapter.Name };
+        }
         string key = await rules.IdentityAsync(detail, token);
-        return (detail, NovelJson.Decode<NovelChapter[]>(toc.GetProperty("chapters")), key);
+        return (detail, chapters, key);
     }
 
     private async Task<(NovelBook Book, NovelChapter[] Chapters, string IdentityKey, int ChapterIndex)> RefreshPurchaseCatalogAsync(
@@ -154,7 +164,8 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         if (Chapters.Count == 0) throw new InvalidDataException("EMPTY_TOC");
         if (IntroStage)
         {
-            introPrefetch = await ContentAsync(Book, Chapters, Chapters[0], ct, requiresProcessedContent: false);
+            try { introPrefetch = await ContentAsync(Book, Chapters, Chapters[0], ct, requiresProcessedContent: false); }
+            catch (Exception) when (!ct.IsCancellationRequested) { }
         }
         else
         {
@@ -202,6 +213,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         if (content is not null) CommitContent(next, nextChapters, content, restoring: anchor is not null);
         else { Chapters = nextChapters; Entry = next; }
+        if (IntroStage) Changed?.Invoke(this, EventArgs.Empty);
     }
 
     public Task ReadAsync(int index, NovelAnchor? anchor = null, CancellationToken token = default) =>

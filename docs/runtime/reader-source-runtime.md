@@ -86,7 +86,7 @@ App 书源配置和共享 SQLite 的 owner、提交及按源懒解码语义见[�
 
 load 必填 `installationId,sourceRevision,revision,expectedRevision`；protocol/version/metadata 可选，默认自动识别、1.0.0、空对象，metadata 验证 JSON 对象且不设字节配额。invoke 必填 `installationId,revision,generation,action,payload`，可选 timeoutMs 为 1 至 60000；unload 必填 installationId/revision，generation 可选。
 
-`rules.process {request}` 承载六种固定小说运算，字段、执行预算、失败与关闭语义见[小说纯规则契约](source-library.md#小说纯规则)。本地配置仍由原生 owner 持有。
+`rules.process {request}` 承载八种固定小说运算，字段、执行预算、失败与关闭语义见[小说纯规则契约](source-library.md#小说纯规则)。本地配置仍由原生 owner 持有。
 
 加载使用 installation、revision、expectedRevision 做 CAS，调用与卸载核对 generation；候选失败保留原实例，发布后清理失败触发回滚或明确 `SOURCE_CLEANUP`。开发版不提供旧数据迁移或旧契约兼容层。
 

@@ -37,8 +37,11 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
             var candidates = c.GetProperty("candidates").EnumerateArray().Select(Read).OfType<NovelBook>().ToArray();
             if (candidates.Length == 0) continue;
             var primaryBook = Read(c.GetProperty("primaryBook")) ?? candidates[0];
+            string rawPoster = c.GetProperty("poster").GetString()!;
+            var posterOwner = candidates.FirstOrDefault(b => b.CoverUrl == rawPoster) ?? primaryBook;
+            string poster = NovelSourceService.BuildCoverAddress(posterOwner.InstallationId, rawPoster, posterOwner.BookUrl);
             cards.Add(new NovelSearchDisplay(c.GetProperty("displayKey").GetString()!, c.GetProperty("title").GetString()!,
-                c.GetProperty("author").GetString()!, c.GetProperty("poster").GetString()!, c.GetProperty("badge").GetString()!,
+                c.GetProperty("author").GetString()!, poster, c.GetProperty("badge").GetString()!,
                 c.GetProperty("subtitle").GetString()!, c.GetProperty("sourceCount").GetInt32(), primaryBook, candidates));
         }
         await OnUiAsync(() => Cards = cards.ToArray());
@@ -81,7 +84,15 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
         if (!closed && !(Loading && States.Count == 0) && request is { IsCancellationRequested: false } && Query.Length > 0 &&
             (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
              States.Any(s => !sources.IsCurrent(s.Source))))
-            _ = StartAsync(Query, restart: true);
+            _ = RestartAsync();
+
+        async Task RestartAsync()
+        {
+            try { await StartAsync(Query, restart: true); }
+            catch (OperationCanceledException) { }
+            catch (InvalidOperationException) { }
+            catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Novel, "novel.search", "Restart after sources change failed", error: ex); }
+        }
     }
     public Task LoadMoreAsync(CancellationToken token = default)
     {

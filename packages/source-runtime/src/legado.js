@@ -6,7 +6,7 @@ import {
   sourceFault, sourceObject, sourceRequire, sourceSafeError,
 } from './errors.js';
 import {
-  normalizeBook, parseLiteral, parseRuleObject, readRuleString, readRuleValues,
+  normalizeBook, parseRuleObject, readRuleString, readRuleValues, splitLegadoUrl,
 } from './rules.js';
 
 const textEncoder = new TextEncoder();
@@ -36,27 +36,15 @@ export function parseLegadoRequestParts(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return { url: String(value.url ?? ''), options: { ...value } };
   }
-  let text = String(value ?? '').trim();
-  const options = {};
-  const headerMatch = /@headers?:\s*(\{[\s\S]*\})\s*$/i.exec(text);
-  if (headerMatch) {
-    options.headers = headerMatch[1];
-    text = text.slice(0, headerMatch.index).trim();
-  }
-  for (let index = text.lastIndexOf(','); index >= 0; index = text.lastIndexOf(',', index - 1)) {
-    const suffix = text.slice(index + 1).trim();
-    if (!suffix.startsWith('{')) continue;
-    try {
-      const parsed = parseLiteral(suffix);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return {
-          url: text.slice(0, index).trim(),
-          options: { ...options, ...parsed, headers: parsed.headers ?? options.headers },
-        };
-      }
-    } catch { /* The comma belongs to the URL or script output. */ }
-  }
-  return { url: text, options };
+  const { basePart, options } = splitLegadoUrl(value);
+  return { url: basePart, options };
+}
+
+function resolveLegadoUrl(value, baseUrl) {
+  const { basePart, suffixPart } = splitLegadoUrl(value);
+  if (!basePart) return '';
+  const resolved = absolute(basePart, baseUrl);
+  return resolved ? `${resolved}${suffixPart}` : String(value ?? '').trim();
 }
 
 function text(value) {
@@ -344,9 +332,9 @@ export class LegadoAdapter {
       type: fallback.type,
       variable: fallback.variable,
     }, this.source);
-    result.bookUrl = absolute(result.bookUrl || fallback.url, baseUrl);
-    result.tocUrl = absolute(result.tocUrl || result.bookUrl, baseUrl);
-    result.coverUrl = absolute(result.coverUrl, baseUrl);
+    result.bookUrl = resolveLegadoUrl(result.bookUrl || fallback.url, baseUrl);
+    result.tocUrl = resolveLegadoUrl(result.tocUrl || result.bookUrl, baseUrl);
+    result.coverUrl = resolveLegadoUrl(result.coverUrl, baseUrl);
     result.variable = this.kernel.variableValue(invocation.id) ?? fallback.variable ?? result.variable;
     return result;
   }
@@ -476,7 +464,8 @@ export class LegadoAdapter {
   async toc(payload, invocation) {
     const book = { ...(payload.book ?? {}) };
     payload = { ...payload, book };
-    let initialUrl = String(payload.tocUrl ?? book.tocUrl ?? payload.bookUrl ?? payload.url ?? '');
+    const originalTocUrl = String(payload.tocUrl ?? book.tocUrl ?? payload.bookUrl ?? payload.url ?? '');
+    let initialUrl = originalTocUrl;
     sourceRequire(initialUrl);
     this.kernel.ruleVariables(invocation.id);
     if (this.tocRule.preUpdateJs) {
@@ -485,6 +474,7 @@ export class LegadoAdapter {
         payload, invocation, { baseUrl: initialUrl });
       Object.assign(book, itemObject(updated));
       initialUrl = String(book.tocUrl ?? initialUrl);
+      if (initialUrl !== originalTocUrl) delete book.tocHtml;
     }
     const queue = [{ template: initialUrl, baseUrl: payload.bookUrl ?? this.source.bookSourceUrl }];
     const chapters = [];
@@ -495,10 +485,10 @@ export class LegadoAdapter {
     while (queue.length) {
       if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
       const { template, baseUrl } = queue.shift();
-      const url = absolute(template, baseUrl);
+      const url = resolveLegadoUrl(template, baseUrl);
       if (processedPages.has(url)) continue;
       const response = firstPage && book.tocHtml &&
-          absolute(book.tocUrl ?? payload.bookUrl, payload.bookUrl) === url
+          resolveLegadoUrl(book.tocUrl ?? payload.bookUrl, payload.bookUrl) === url
         ? { data: book.tocHtml, url, bodylessGet: true }
         : await this.request(template, payload, invocation, { baseUrl }, requestedPages);
       firstPage = false;
@@ -540,9 +530,13 @@ export class LegadoAdapter {
             ? await this.string(this.tocRule.chapterUrl, item, itemPayload, invocation,
               { baseUrl: response.url })
             : text(fallback.chapterUrl ?? fallback.url ?? fallback.chapterId);
-          sourceRequire(Boolean(name || chapterUrl), 'INVALID_RESPONSE');
+          if (isDomNode(item)) {
+            if ((!name && !chapterUrl) || (!chapterUrl && !isVolume && Boolean(this.tocRule.chapterUrl))) continue;
+          } else {
+            sourceRequire(Boolean(name || chapterUrl), 'INVALID_RESPONSE');
+          }
           if (!chapterUrl) chapterUrl = isVolume ? `${name}${chapter.index}` : response.url;
-          else if (!isVolume || !chapterUrl.startsWith(name)) chapterUrl = absolute(chapterUrl, response.url);
+          else if (!isVolume || !chapterUrl.startsWith(name)) chapterUrl = resolveLegadoUrl(chapterUrl, response.url);
           const identity = chapterUrl || `${name}:${chapters.length}`;
           if (!name && !chapterUrl || seenChapters.has(identity)) continue;
           seenChapters.add(identity);
@@ -569,7 +563,7 @@ export class LegadoAdapter {
           { baseUrl: response.url });
         for (const value of next.flatMap(value => typeof value === 'string' ? value.split(/\r?\n/) : [value])) {
           const template = text(value);
-          const nextUrl = absolute(template, response.url);
+          const nextUrl = resolveLegadoUrl(template, response.url);
           if (nextUrl && !processedPages.has(nextUrl) &&
               !seenChapters.has(nextUrl)) queue.push({ template, baseUrl: response.url });
         }
@@ -596,7 +590,7 @@ export class LegadoAdapter {
     const chapterIndex = chapter.index ?? chapter.chapterIndex ?? payload.chapterIndex;
     const nextChapter = Array.isArray(catalog) && Number.isSafeInteger(chapterIndex)
       ? catalog[chapterIndex + 1] : null;
-    const nextChapterUrl = absolute(payload.nextChapterUrl ?? nextChapter?.chapterUrl ?? nextChapter?.url ?? '',
+    const nextChapterUrl = resolveLegadoUrl(payload.nextChapterUrl ?? nextChapter?.chapterUrl ?? nextChapter?.url ?? '',
       payload.bookUrl ?? firstUrl);
     payload = { ...payload, chapter, nextChapterUrl };
     const queue = [{ template: firstUrl, baseUrl: payload.bookUrl ?? this.source.bookSourceUrl }];
@@ -608,7 +602,7 @@ export class LegadoAdapter {
     while (queue.length) {
       if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
       const { template, baseUrl } = queue.shift();
-      const url = absolute(template, baseUrl);
+      const url = resolveLegadoUrl(template, baseUrl);
       if (processedPages.has(url) ||
           visited.length > 0 && url === nextChapterUrl) continue;
       const response = await this.request(template, payload, invocation, { baseUrl,
@@ -636,7 +630,7 @@ export class LegadoAdapter {
           { baseUrl: response.url });
         for (const item of next.flatMap(value => typeof value === 'string' ? value.split(/\r?\n/) : [value])) {
           const template = text(item);
-          const nextUrl = absolute(template, response.url);
+          const nextUrl = resolveLegadoUrl(template, response.url);
           if (nextUrl && nextUrl !== nextChapterUrl &&
               !processedPages.has(nextUrl)) {
             queue.push({ template, baseUrl: response.url });

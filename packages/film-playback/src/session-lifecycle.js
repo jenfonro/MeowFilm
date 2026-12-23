@@ -138,19 +138,21 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       const previousHistory = await library.history(session.identity.targetId);
       if (!admitted()) return;
       session.entry.initialHistory = previousHistory ?? null;
-      if (!session.metadata.tmdbSlot && !session.metadata.doubanSlot) {
-        if (object(previousHistory?.tmdb) && ['movie', 'tv'].includes(previousHistory.tmdb.kind) &&
-            Number.isSafeInteger(previousHistory.tmdb.id) && previousHistory.tmdb.id > 0) {
-          session.metadata.tmdbSlot = { kind: previousHistory.tmdb.kind, id: previousHistory.tmdb.id };
-          session.identity.kind = previousHistory.tmdb.kind;
-        } else if (object(previousHistory?.douban) && ['movie', 'tv'].includes(previousHistory.douban.kind) && text(previousHistory.douban.id)) {
-          session.metadata.doubanSlot = { kind: previousHistory.douban.kind, id: text(previousHistory.douban.id) };
-          session.identity.kind = previousHistory.douban.kind;
-        }
+      if (!session.metadata.tmdbSlot && object(previousHistory?.tmdb) &&
+          ['movie', 'tv'].includes(previousHistory.tmdb.kind) &&
+          Number.isSafeInteger(previousHistory.tmdb.id) && previousHistory.tmdb.id > 0) {
+        session.metadata.tmdbSlot = { kind: previousHistory.tmdb.kind, id: previousHistory.tmdb.id };
+        session.identity.kind = previousHistory.tmdb.kind;
+      }
+      if (!session.metadata.doubanSlot && object(previousHistory?.douban) &&
+          ['movie', 'tv'].includes(previousHistory.douban.kind) && text(previousHistory.douban.id)) {
+        session.metadata.doubanSlot = { kind: previousHistory.douban.kind, id: text(previousHistory.douban.id) };
+        if (!session.metadata.tmdbSlot) session.identity.kind = previousHistory.douban.kind;
       }
       // Step 1: Load / enrich metadata slots according to strict configuration & guest Douban boundaries!
+      let doubanEntry = null;
       if (session.metadata.doubanSlot) {
-        const doubanEntry = await data.targetMetadataEntry({
+        doubanEntry = await data.targetMetadataEntry({
           kind: session.metadata.doubanSlot.kind,
           title: session.identity.fallbackTitle,
           metadataProvider: 'douban',
@@ -164,9 +166,28 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           );
           metadata.acceptMetadataCache(session, row.id, doubanEntry);
         }
+      }
+      if (session.metadata.tmdbSlot) {
+        if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
+          const tmdbEntry = await data.targetMetadataEntry({
+            kind: session.metadata.tmdbSlot.kind,
+            title: session.identity.fallbackTitle,
+            metadataProvider: 'tmdb',
+            metadataId: session.metadata.tmdbSlot.id,
+          }, { rules: session.candidates.rules, canSchedule: admitted });
+          if (!admitted()) return;
+          if (tmdbEntry?.value) {
+            const row = metadata.installMetadataRow(
+              session, 'tmdb', session.metadata.tmdbSlot.kind, session.metadata.tmdbSlot.id,
+              tmdbEntry.value, tmdbEntry.value.seasons,
+            );
+            metadata.acceptMetadataCache(session, row.id, tmdbEntry);
+          }
+        }
+      } else if (session.metadata.doubanSlot) {
         // Only resolve TMDB cross-match if TMDB is actually configured!
         try {
-          if (!session.metadata.tmdbSlot && await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
+          if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
             const resolvedTmdb = await data.tmdbTargetEntry({
               kind: session.metadata.doubanSlot.kind,
               title: doubanEntry?.value?.title ?? session.identity.fallbackTitle,
@@ -184,23 +205,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         } catch (error) {
           if (!admitted()) return;
           recordSupplementalMetadataError(session, error, 'tmdb');
-        }
-      } else if (session.metadata.tmdbSlot) {
-        if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
-          const tmdbEntry = await data.targetMetadataEntry({
-            kind: session.metadata.tmdbSlot.kind,
-            title: session.identity.fallbackTitle,
-            metadataProvider: 'tmdb',
-            metadataId: session.metadata.tmdbSlot.id,
-          }, { rules: session.candidates.rules, canSchedule: admitted });
-          if (!admitted()) return;
-          if (tmdbEntry?.value) {
-            const row = metadata.installMetadataRow(
-              session, 'tmdb', session.metadata.tmdbSlot.kind, session.metadata.tmdbSlot.id,
-              tmdbEntry.value, tmdbEntry.value.seasons,
-            );
-            metadata.acceptMetadataCache(session, row.id, tmdbEntry);
-          }
         }
       } else {
         // Pure site card (Search or Site Category): only look up TMDB if configured, or Douban if Cookie configured!

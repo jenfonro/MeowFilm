@@ -241,15 +241,8 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   async function invoke(params, signal, admittedCall = undefined) {
     admittedCall ??= await admitted(params.installationId, params.revision, signal);
     const { item, state, generation, signal: active } = admittedCall;
-    const invocation = host.invoke({ installationId: item.installationId, generation,
-      siteId: 'source', operation: params.action, payload: params.payload }, { signal: active }).catch(error => {
-      const code = errorCode(error);
-      if (['INVALID_REQUEST', 'UNSUPPORTED_RULE'].includes(code) || error?.code === 'SCRIPT_PROTOCOL_ERROR')
-        throw fail('CORRUPT_STORAGE');
-      throw error;
-    });
-    invocation.catch(() => {});
-    const value = await invocation;
+    const value = await host.invoke({ installationId: item.installationId, generation,
+      siteId: 'source', operation: params.action, payload: params.payload }, { signal: active });
     guard(active);
     require(records.get(item.installationId) === item && states.get(item.installationId) === state &&
       state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');

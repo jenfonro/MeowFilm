@@ -3,7 +3,12 @@
   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel Spacing="14" HorizontalAlignment="Center" MaxWidth="580">
-    <Border Width="138" Height="184" CornerRadius="18" HorizontalAlignment="Center" Background="#18808080" local:CardClip.Radius="18"><art:ArtworkImage x:Name="Cover" ShowRetry="False"/></Border>
+    <Border Width="138" Height="184" CornerRadius="18" HorizontalAlignment="Center" Background="#18808080" local:CardClip.Radius="18">
+     <Grid>
+      <TextBlock IsHitTestVisible="False" x:Name="EmptyCoverText" Text="暂无封面" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+      <art:ArtworkImage x:Name="Cover" Stretch="UniformToFill" ShowRetry="False"/>
+     </Grid>
+    </Border>
     <TextBlock x:Name="NameText" FontSize="30" FontWeight="Normal" TextAlignment="Center" TextWrapping="Wrap"/>
     <TextBlock x:Name="AuthorText" FontSize="15" FontWeight="Normal" TextAlignment="Center" Opacity="0.7"/>
     <TextBlock x:Name="SourceText" FontSize="12" FontWeight="Normal" TextAlignment="Center" Opacity="0.7"/>

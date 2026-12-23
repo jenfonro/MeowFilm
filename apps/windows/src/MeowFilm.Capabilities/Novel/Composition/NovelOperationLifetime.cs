@@ -10,6 +10,10 @@ internal sealed class NovelOperationLifetime
     internal Task<T> Run<T>(Func<CancellationToken, Task<T>> action, CancellationToken token = default)
     {
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = completion.Task.ContinueWith(static done => _ = done.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
         var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (gate)
         {
@@ -23,7 +27,10 @@ internal sealed class NovelOperationLifetime
         async Task ExecuteAsync()
         {
             try { completion.TrySetResult(await action(token)); }
-            catch (OperationCanceledException error) { completion.TrySetCanceled(error.CancellationToken); }
+            catch (OperationCanceledException error)
+            {
+                completion.TrySetCanceled(error.CancellationToken.IsCancellationRequested ? error.CancellationToken : default);
+            }
             catch (Exception error) { completion.TrySetException(error); }
             finally { lock (gate) { operations.Remove(drained.Task); drained.SetResult(); } }
         }

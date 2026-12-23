@@ -1,5 +1,5 @@
 import {
-  decodeHttpBody, encodeText, hostApiVersion,
+  decodeHttpResponse, encodeText, hostApiVersion,
 } from './capabilities.js';
 import {
   sourceFault, sourceIdentifier, sourceObject, sourceRequire,
@@ -40,7 +40,7 @@ function headerValue(headers, name) {
 function responseEncoding(headers, fallback) {
   const contentType = headerValue(headers, 'content-type');
   const match = /(?:^|;)\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType);
-  return match?.[1] || fallback || 'utf-8';
+  return match?.[1] || fallback || '';
 }
 
 function normalizeUrl(value, baseUrl) {
@@ -143,7 +143,7 @@ export class SourceHttpClient {
       cookieProfile: `${this.profile}:http`,
     }, trustedContext);
     const encoding = responseEncoding(response.headers, input.responseEncoding ?? input.charset);
-    const data = await decodeHttpBody(
+    const { data, encoding: resolvedEncoding } = await decodeHttpResponse(
       response, this.capabilities, encoding, trustedContext,
     );
     return {
@@ -153,7 +153,7 @@ export class SourceHttpClient {
       url: response.url,
       body: response.body,
       data,
-      encoding,
+      encoding: resolvedEncoding,
     };
   }
 }

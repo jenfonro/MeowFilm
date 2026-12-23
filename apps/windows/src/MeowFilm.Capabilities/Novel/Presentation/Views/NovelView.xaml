@@ -1,6 +1,13 @@
 <UserControl x:Class="MeowFilm.Capabilities.NovelView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:desktop="using:MeowFilm.Desktop">
  <UserControl.Resources>
   <Style x:Key="ReaderCircle" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}"><Setter Property="Width" Value="42"/><Setter Property="Height" Value="42"/><Setter Property="CornerRadius" Value="21"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="Padding" Value="0"/></Style>
+  <Style x:Key="ReaderFloatingButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
+   <Setter Property="Width" Value="42"/><Setter Property="Height" Value="42"/>
+   <Setter Property="MinWidth" Value="42"/><Setter Property="MinHeight" Value="42"/>
+   <Setter Property="CornerRadius" Value="21"/><Setter Property="Padding" Value="0"/>
+   <Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="Normal"/>
+   <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
+  </Style>
  </UserControl.Resources>
  <Grid>
   <ContentControl x:Name="BrowseHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
@@ -18,7 +25,7 @@
    </Grid>
    <Border x:Name="BrightnessMask" Background="Black" IsHitTestVisible="False"/>
    <Grid x:Name="ReaderControls">
-    <Border x:Name="Topbar" Background="#DFFFFFFF" CornerRadius="24" Padding="10,6" Margin="24,12,24,0" VerticalAlignment="Top">
+    <Border x:Name="Topbar" BorderThickness="1" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" Background="#DFFFFFFF" CornerRadius="24" Padding="10,6" Margin="24,12,24,0" VerticalAlignment="Top">
      <Grid ColumnSpacing="14"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <Button Content="‹" FontSize="30" Style="{StaticResource ReaderCircle}" Click="Back_Click" AutomationProperties.Name="返回"/>
       <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock x:Name="BookTitle" FontWeight="Normal" FontSize="16" TextTrimming="CharacterEllipsis"/><TextBlock x:Name="ChapterTitle" FontWeight="Normal" FontSize="12" Opacity="0.65" TextTrimming="CharacterEllipsis"/></StackPanel>
@@ -26,16 +33,16 @@
       <Button Grid.Column="3" Content="↻" Style="{StaticResource ReaderCircle}" Click="Refresh_Click" AutomationProperties.Name="刷新正文"/>
      </Grid>
     </Border>
-    <StackPanel Orientation="Vertical" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,18,0" Spacing="10">
-     <Button Content="换源" Style="{StaticResource ReaderCircle}" Click="SwitchSource_Click"/>
-     <Button Content="目录" Style="{StaticResource ReaderCircle}" Click="Catalog_Click"/>
-     <Button x:Name="NightButton" Content="夜间" Style="{StaticResource ReaderCircle}" Click="Night_Click"/>
-     <Button Content="设置" Style="{StaticResource ReaderCircle}" Click="Appearance_Click"/>
-     <Button Content="自动" Style="{StaticResource ReaderCircle}" Click="ToggleAutomatic_Click"/>
-     <Button Content="简介" Style="{StaticResource ReaderCircle}" Click="Intro_Click"/>
-     <Button x:Name="ShelfAction" Content="书架" Style="{StaticResource ReaderCircle}" Click="ToggleShelf_Click"/>
+    <StackPanel x:Name="RightBar" Orientation="Vertical" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,18,0" Spacing="10">
+     <Button Content="换源" Style="{StaticResource ReaderFloatingButton}" Click="SwitchSource_Click"/>
+     <Button Content="目录" Style="{StaticResource ReaderFloatingButton}" Click="Catalog_Click"/>
+     <Button x:Name="NightButton" Content="夜间" Style="{StaticResource ReaderFloatingButton}" Click="Night_Click"/>
+     <Button Content="设置" Style="{StaticResource ReaderFloatingButton}" Click="Appearance_Click"/>
+     <Button Content="自动" Style="{StaticResource ReaderFloatingButton}" Click="ToggleAutomatic_Click"/>
+     <Button Content="简介" Style="{StaticResource ReaderFloatingButton}" Click="Intro_Click"/>
+     <Button x:Name="ShelfAction" Content="书架" Style="{StaticResource ReaderFloatingButton}" Click="ToggleShelf_Click"/>
     </StackPanel>
-    <Border x:Name="BottomBar" Background="#DFFFFFFF" CornerRadius="24" Padding="18,8" Margin="48,0,76,12" MaxWidth="820" HorizontalAlignment="Stretch" VerticalAlignment="Bottom">
+    <Border x:Name="BottomBar" BorderThickness="1" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" Background="#DFFFFFFF" CornerRadius="24" Padding="18,8" Margin="48,0,76,12" MaxWidth="820" HorizontalAlignment="Stretch" VerticalAlignment="Bottom">
      <StackPanel Spacing="4">
       <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <Button Content="上一章" FontWeight="Normal" Style="{StaticResource MeowFilm.QuietButton}" Click="PreviousChapter_Click"/>
@@ -54,7 +61,7 @@
      </StackPanel>
     </Border>
    </Grid>
-   <Border x:Name="AutoReadBar" Visibility="Collapsed" Background="#DFFFFFFF" CornerRadius="24" Padding="12,6" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,24">
+   <Border x:Name="AutoReadBar" BorderThickness="1" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" Visibility="Collapsed" Background="#DFFFFFFF" CornerRadius="24" Padding="12,6" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,24">
     <StackPanel Orientation="Horizontal" Spacing="10"><Button x:Name="AutoPauseButton" Content="暂停" FontWeight="Normal" Style="{StaticResource MeowFilm.QuietButton}" Click="AutoPause_Click"/><Button Content="−" FontWeight="Normal" Style="{StaticResource MeowFilm.QuietButton}" Click="Slower_Click"/><TextBlock x:Name="SpeedText" FontWeight="Normal" VerticalAlignment="Center"/><Button Content="+" FontWeight="Normal" Style="{StaticResource MeowFilm.QuietButton}" Click="Faster_Click"/><Button Content="退出自动阅读" FontWeight="Normal" Style="{StaticResource MeowFilm.QuietButton}" Click="ExitAuto_Click"/></StackPanel>
    </Border>
   </Grid>

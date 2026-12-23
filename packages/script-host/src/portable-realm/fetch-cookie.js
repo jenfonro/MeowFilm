@@ -1,25 +1,10 @@
 import { state, taskContext, error, then, capability, parse, timer } from './globals.js';
 import { ScriptBuffer, PortableURL, PortableURLSearchParams, byteView } from './encoding-crypto.js';
-export const makeResponse = value => ({
-    statusCode:Number(value?.statusCode ?? value?.status ?? 0),
-    statusMessage:String(value?.statusMessage ?? value?.statusText ?? ''),
-    headers:value?.headers ?? {},
-    url:String(value?.url ?? ''),
-    body() { return String(value?.data ?? value?.body ?? ''); },
-    getBody() { return this.body(); },
-    bodyBytes() { return ScriptBuffer.from(value?.body ?? []); },
-    callTime() { return Number(value?.callTime ?? 0); },
-    toString() { return this.body(); },
-  });
-export function makeBrowserResponse(value, fallbackUrl) {
-    const details = value && typeof value === 'object' ? value : { data:String(value ?? '') };
-    const response = state.makeResponse({ ...details,
-      data:details.data ?? details.html ?? details.body ?? '',
-      url:details.responseUrl ?? details.url ?? fallbackUrl,
-      statusCode:details.statusCode ?? details.status ?? 200 });
-    const headers = {};
-    for (const [name, value] of Object.entries(response.headers)) headers[name.toLowerCase()] = value;
-    if (response.url !== fallbackUrl && !headers.location) headers.location = response.url;
+export const makeResponse = (value, headers = undefined) => {
+    if (!headers) {
+      headers = {};
+      for (const [name, val] of Object.entries(value?.headers ?? {})) headers[name.toLowerCase()] = val;
+    }
     const header = name => {
       if (!name) return headerValues;
       const key = String(name).trim().toLowerCase(), value = headers[key];
@@ -47,13 +32,43 @@ export function makeBrowserResponse(value, fallbackUrl) {
       });
       return result;
     };
+    const headersFn = name => header(name);
+    for (const [key, val] of Object.entries(value?.headers ?? {})) {
+      Object.defineProperty(headersFn, key, { value:val, enumerable:true, configurable:true, writable:true });
+    }
+    const response = {
+      statusCode:Number(value?.statusCode ?? value?.status ?? 0),
+      statusMessage:String(value?.statusMessage ?? value?.statusText ?? ''),
+      headers:headersFn, header,
+      cookie:name => cookies().get(name), cookies, raw:() => raw,
+      url:String(value?.url ?? ''),
+      code() { return this.statusCode; },
+      isSuccessful() { return this.statusCode >= 200 && this.statusCode < 300; },
+      body() { return String(value?.data ?? value?.body ?? ''); },
+      getBody() { return this.body(); },
+      bodyBytes() { return ScriptBuffer.from(value?.body ?? []); },
+      callTime() { return Number(value?.callTime ?? 0); },
+      toString() { return this.body(); },
+    };
+    const raw = { headers:header, request:() => ({ url:() => response.url }), code:() => response.statusCode,
+      priorResponse:() => null, isRedirect:() => value?.redirected === true };
+    return response;
+  };
+export function makeBrowserResponse(value, fallbackUrl) {
+    const details = value && typeof value === 'object' ? value : { data:String(value ?? '') };
+    const headers = {};
+    for (const [name, val] of Object.entries(details.headers ?? {})) headers[name.toLowerCase()] = val;
+    const responseUrl = String(details.responseUrl ?? details.url ?? fallbackUrl ?? '');
+    if (responseUrl !== fallbackUrl && !headers.location) headers.location = responseUrl;
+    const response = state.makeResponse({ ...details,
+      data:details.data ?? details.html ?? details.body ?? '',
+      url:responseUrl, statusCode:details.statusCode ?? details.status ?? 200 }, headers);
+    const { header, cookie, cookies, raw } = response;
     const url = () => response.url, code = () => response.statusCode;
-    const raw = { headers:header, request:() => ({ url }), code,
-      priorResponse:() => null, isRedirect:() => details.redirected === true };
     return {
-      responseUrl:response.url, url, body:() => response.body(), header, headers:header,
-      cookie:name => cookies().get(name), cookies, raw:() => raw, code, statusCode:code,
-      isSuccessful:() => response.statusCode >= 200 && response.statusCode < 300,
+      responseUrl, url, body:() => response.body(), header, headers:header,
+      cookie, cookies, raw, code, statusCode:code,
+      isSuccessful:() => response.isSuccessful(),
       toString:() => response.body(), [Symbol.toPrimitive]:() => response.body(),
     };
   }

@@ -6,6 +6,28 @@
  </ResourceDictionary.MergedDictionaries>
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
+   <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="#F7F8FA"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="#509CA3AF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="#B8B9CDD7"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Surface" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Text" Color="#374151"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Muted" Color="#6B7280"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Border" Color="#D1D5DB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSelectedBorder" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Hover" Color="#B3FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Pressed" Color="#E5E7EB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Disabled" Color="#727783"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Accent" Color="#22C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentHover" Color="#16A34A"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentText" Color="#15803D"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.OnAccent" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentSoft" Color="#3322C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Error" Color="#B62535"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ErrorSurface" Color="#FFF0F0"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementNeutral" Color="#F9FAFB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlue" Color="#EFF6FF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlueText" Color="#1D4ED8"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSuccess" Color="#F0FDF4"/>
    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
@@ -151,6 +173,28 @@
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Light">
+   <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="#F7F8FA"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="#509CA3AF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="#B8B9CDD7"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Surface" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Text" Color="#374151"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Muted" Color="#6B7280"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Border" Color="#D1D5DB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSelectedBorder" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Hover" Color="#B3FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Pressed" Color="#E5E7EB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Disabled" Color="#727783"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Accent" Color="#22C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentHover" Color="#16A34A"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentText" Color="#15803D"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.OnAccent" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentSoft" Color="#3322C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Error" Color="#B62535"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ErrorSurface" Color="#FFF0F0"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementNeutral" Color="#F9FAFB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlue" Color="#EFF6FF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlueText" Color="#1D4ED8"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSuccess" Color="#F0FDF4"/>
    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
@@ -296,6 +340,26 @@
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Dark">
+   <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="#16171A"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="#73000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="#26FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Surface" Color="#232429"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSelectedBorder" Color="Transparent"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Hover" Color="#1FFFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Pressed" Color="#2EFFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Disabled" Color="#71717A"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Accent" Color="#22C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentHover" Color="#16A34A"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentText" Color="#4ADE80"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.OnAccent" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.AccentSoft" Color="#3322C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Error" Color="#F87171"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ErrorSurface" Color="#3A1A1C"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementNeutral" Color="#27272A"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlue" Color="#152A45"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlueText" Color="#93C5FD"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSuccess" Color="#14331F"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.InputSurface" Color="#2A2B31"/>
    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
@@ -495,38 +559,6 @@
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="{ThemeResource SystemColorHighlightTextColor}"/>
   </ResourceDictionary>
  </ResourceDictionary.ThemeDictionaries>
- <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="#F7F8FA"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="#509CA3AF"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="#B8B9CDD7"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Surface" Color="#FFFFFF"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Text" Color="#374151"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Muted" Color="#6B7280"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Border" Color="#D1D5DB"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSelectedBorder" Color="Transparent"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Hover" Color="#B3FFFFFF"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Pressed" Color="#E5E7EB"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Disabled" Color="#727783"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Accent" Color="#22C55E"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.AccentHover" Color="#16A34A"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.AccentText" Color="#15803D"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.OnAccent" Color="#FFFFFF"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.AccentSoft" Color="#3322C55E"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.Error" Color="#B62535"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.ErrorSurface" Color="#FFF0F0"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.ManagementNeutral" Color="#F9FAFB"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlue" Color="#EFF6FF"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlueText" Color="#1D4ED8"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSuccess" Color="#F0FDF4"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusNeutralBackground" Color="#F3F4F6"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusNeutralForeground" Color="#4B5563"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusSuccessBackground" Color="#DCFCE7"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusSuccessForeground" Color="#15803D"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusWarningBackground" Color="#FEF3C7"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusWarningForeground" Color="#B45309"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusInfoBackground" Color="#DBEAFE"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusInfoForeground" Color="#1D4ED8"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusFailureBackground" Color="#FEE2E2"/>
- <SolidColorBrush x:Key="MeowFilm.Brush.StatusFailureForeground" Color="#B91C1C"/>
  <FontWeight x:Key="ControlContentThemeFontWeight">Normal</FontWeight>
  <FontWeight x:Key="TextControlThemeFontWeight">Normal</FontWeight>
  <FontWeight x:Key="ComboBoxItemSelectedFontWeight">Normal</FontWeight>

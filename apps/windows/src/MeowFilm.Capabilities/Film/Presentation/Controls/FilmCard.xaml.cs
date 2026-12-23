@@ -47,6 +47,9 @@ public partial class FilmCard : UserControl
     public FilmCard()
     {
         InitializeComponent();
+        EmptyPosterText.Visibility = Poster.HasImage ? Visibility.Collapsed : Visibility.Visible;
+        Poster.RegisterPropertyChangedCallback(MeowFilm.Desktop.Artwork.ArtworkImage.HasImageProperty,
+            (_, _) => EmptyPosterText.Visibility = Poster.HasImage ? Visibility.Collapsed : Visibility.Visible);
         DataContextChanged += (_, _) => Observe();
         Loaded += (_, _) => Observe();
         Unloaded += (_, _) =>

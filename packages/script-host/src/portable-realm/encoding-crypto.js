@@ -278,6 +278,15 @@ export function createJava(taskId, bindings, dom) {
       return value === null || value === undefined
         ? sync(taskId, 'legado.sourceGet', { key:String(key) }) : value;
     };
+    const ruleString = (value, isUrl) => {
+      const raw = String(value ?? '');
+      if (!isUrl || !raw) return raw;
+      const comma = raw.indexOf(',{');
+      const urlPart = comma > 0 ? raw.slice(0, comma) : raw;
+      const suffix = comma > 0 ? raw.slice(comma) : '';
+      try { return new PortableURL(urlPart, currentBaseUrl || undefined).href + suffix; }
+      catch (_) { return raw; }
+    };
     const java = {
       ajax: async (url, headers) => (await request('GET', url, '', headers)).body(),
       aJax: async (url, headers) => (await request('GET', url, '', headers)).body(),
@@ -305,15 +314,20 @@ export function createJava(taskId, bindings, dom) {
       ),
       connect: async (url, headers) => request('GET', url, '', headers),
       connectUrl: async (url, headers) => (await request('GET', url, '', headers)).url,
-      getString: (rule, content = currentContent) =>
-        sync(taskId, 'legado.ruleString', { rule:String(rule), content:ruleContent(content) }),
+      getString: (rule, content = currentContent, isUrl = false) => {
+        if (typeof content === 'boolean') { isUrl = content; content = currentContent; }
+        const value = sync(taskId, 'legado.ruleString', { rule:String(rule), content:ruleContent(content) });
+        return ruleString(value, isUrl);
+      },
       getElement: (rule, content = currentContent) => java.getElements(rule, content).first() ?? '',
       getElements: (rule, content = currentContent) => new state.JsoupSelection(taskId,
         sync(taskId, 'legado.ruleValues', {
           rule:String(rule), content:ruleContent(content),
         }).map(value => state.hydrateValue(taskId, value)), currentBaseUrl),
-      getStringList: (rule, content = currentContent) =>
-        java.getElements(rule, content).toArray().map(String),
+      getStringList: (rule, content = currentContent, isUrl = false) => {
+        if (typeof content === 'boolean') { isUrl = content; content = currentContent; }
+        return java.getElements(rule, content).toArray().map(item => ruleString(item, isUrl));
+      },
       setContent: (content, url = currentBaseUrl) => {
         currentContent = content;
         currentBaseUrl = String(url ?? '');

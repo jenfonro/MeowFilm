@@ -61,7 +61,7 @@ JS 公开 `createRuntimeClient().call("source.runtime.rules.process",...)` 使�
 
 ## Reader 调用上下文
 
-payload 显式传 `book`、`chapter` 和稳定 `bookUrl`，缺省顶层 URL 可从相应对象补齐。正文应同时传 `nextChapterUrl`，或在 `book.catalog/book.chapters`（也可顶层 catalog）和 chapter.index 中提供下一章；分页不会跟随此章地址。目录原始数组的空项或没有名称／地址的条目明确失败，不以目录页补造可读章节或删除后重编号；合法具名无 URL 章节和卷仍沿现有语义解析。目录支持 `preUpdateJs`、`book.tocHtml`、多 nextTocUrl 和字段规则；正文支持多 nextContentUrl、title、imageStyle、合并后 replaceRegex 和有序块。重复页去重，循环结束，不设置固定页数截断；超时、取消及已有 DOM／解析预算仍生效。
+payload 显式传 `book`、`chapter` 和稳定 `bookUrl`，缺省顶层 URL 可从相应对象补齐。正文应同时传 `nextChapterUrl`，或在 `book.catalog/book.chapters`（也可顶层 catalog）和 chapter.index 中提供下一章；分页不会跟随此章地址。JSON／JS 对象目录数组中的空项或名称和地址均为空的条目以 `INVALID_RESPONSE` 失败，不删除后重编号；合法具名无 URL 章节和卷仍沿现有语义解析。Legado DOM 目录选择器跳过空布局节点，以及已配置章节地址规则但未取到链接的非卷节点，不以目录页地址补造章节。目录支持 `preUpdateJs`、`book.tocHtml`、多 nextTocUrl 和字段规则；正文支持多 nextContentUrl、title、imageStyle、合并后 replaceRegex 和有序块。重复页去重，循环结束，不设置固定页数截断；超时、取消及已有 DOM／解析预算仍生效。
 
 content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,type}`，`blocks` 的公开结构只有 `{type:"text",text}` 或 `{type:"image",src,alt}`，图片地址按所属页面最终 URL 解析。Legado 在实际变量读取或结果写回时导入 book／chapter.variable，各并行动作隔离；content 写回 chapter.variable 本身就是消费者，导入失败在 HTTP 前终止并释放本次上下文。Cat 和纯 Cookie loginStatus 不解析 Reader 变量；loginCheckJs 实际读取变量时仍执行导入并传播失败。`source.get/put/getVariable/setVariable`、cache 和 Cookie 由源仓库持久化；Reader 永久变量启动时只捕获存储材料，解析和字段消费延后到实际 get／put。values 与 variable 分别读取，修改其一不校验或重写另一项；未改键和封套扩展精确保留。实际解析／读取／提交失败仍报错，串行提交、取消和回滚不变；只恢复源私有数据，不恢复 QuickJS 执行内存。jsLib 的 JSON 库名→HTTP URL 映射在每个 generation 初始化时获取并缓存，普通 jsLib 字符串继续作为内联脚本。
 

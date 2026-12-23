@@ -5,6 +5,7 @@
     <Grid IsHitTestVisible="False">
      <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
      <Grid IsHitTestVisible="False" x:Name="PosterFrame" Grid.ColumnSpan="2" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="14" RenderTransformOrigin=".5,0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.03">
+      <TextBlock IsHitTestVisible="False" x:Name="EmptyPosterText" Text="暂无封面" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center" />
       <artwork:ArtworkImage IsHitTestVisible="False" ShowRetry="False" x:Name="Poster" DisplayIdentity="{x:Bind CardId}" Address="{x:Bind PosterAddress}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.05" />
       <local:FilmHoverShade IsHitTestVisible="False" x:Name="HoverShade" Opacity="0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
       <local:FilmPlayMark IsHitTestVisible="False" x:Name="PlayMark" Opacity="0" Visibility="{x:Bind PlayMarkVisibility}" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
