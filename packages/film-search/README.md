@@ -15,3 +15,5 @@ Site identities preserve the full site key and typed detail ID, including the di
 The host supplies saved rules and the previous settled round orders. Before the first settlement, streaming results sort dynamically; later rounds retain old positions, recompute changed members and badges, and append sorted new keys. Display operates on copies and does not mutate cached TMDB items. Network scheduling, empty-search fallback admission, source cursors and lifecycle belong to the host.
 
 The complete algorithm and handoff contract is [Film search](../../docs/common/film/search.md). Runtime ownership is documented in [film-playback](../../docs/runtime/film-playback.md); third-party provenance is recorded in [NOTICE](../../LICENSES/NOTICE.md).
+
+For non-TMDB aggregate cards, `display` accepts `previousPosters` keyed by `displayKey`. Cover selection prefers a nonempty configured `searchCoverSite` cover, then a still-present previously locked cover, then the first nonempty cover in source order. TMDB aggregate episode-count remarks replace `textBadge` only for `tmdbType === 'tv'`; movie year badges are preserved.

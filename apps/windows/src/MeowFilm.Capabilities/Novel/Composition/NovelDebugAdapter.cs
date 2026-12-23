@@ -26,7 +26,6 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
         {
             NovelCapability.HomeRoute => "novel.home",
             NovelCapability.DataRoute => "novel.data",
-            NovelCapability.BookRoute => "novel.book",
             NovelCapability.ReaderRoute => "novel.reader",
             _ => "novel.home"
         };
@@ -107,11 +106,11 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     if (card is null)
                         throw DebugApiException.NotFound($"Novel bookId not found: '{bookId}'.");
                     await capability.ReceiveBookAsync(card.Book, cancellationToken);
-                    await capability.NavigateAsync(NovelCapability.BookRoute, cancellationToken);
+                    await capability.OpenReaderDirectAsync(cancellationToken);
                     return true;
                 }
                 if (capability.Session is null) throw DebugApiException.InvalidState("No active novel book session.");
-                await capability.NavigateAsync(NovelCapability.BookRoute, cancellationToken);
+                await capability.OpenReaderDirectAsync(cancellationToken);
                 return true;
             }
             case "novel.reader":
@@ -140,8 +139,11 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
             return Task.FromResult<object?>(new DebugContent(Target: "settings.novel",
                 Kind: "settings",
                 Error: string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
-                Tabs: DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化")], capability.DebugSettings.CurrentDebugTab, "settings-section"),
-                Rows: capability.DebugSettings.CurrentDebugTab == "rules"
+                Tabs: DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化"), ("clean", "搜索净化")], capability.DebugSettings.CurrentDebugTab, "settings-section"),
+                Rows: capability.DebugSettings.CurrentDebugTab == "clean"
+                    ? capability.Library.SearchCleanRules.Take(maxItems).Select((rule, index) => (object)new DebugRow(index,
+                        rule.Id, rule.Pattern, rule.Replacement, rule.Enabled, "clean-rule", ["toggle"])).ToArray()
+                    : capability.DebugSettings.CurrentDebugTab == "rules"
                     ? capability.Library.Rules.Take(maxItems).Select((rule, index) => (object)new DebugRow(index,
                         rule.Id, rule.Name.Length == 0 ? rule.Pattern : rule.Name, rule.Group, rule.Enabled, "rule", ["toggle"])).ToArray()
                     : capability.Sources.Sources.Take(maxItems).Select((source, index) => (object)new DebugRow(index,
@@ -162,6 +164,7 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     author = readerSession.Book.Author,
                     sourceId = readerSession.Book.InstallationId,
                     chapterIndex = readerSession.Chapter?.Index,
+                    introStage = readerSession.IntroStage,
                     chapterTitle = readerSession.Chapter?.Name ?? readerSession.ContentTitle,
                     chapterCount = readerSession.Chapters.Count,
                     pageStatus = capability.DebugView.DebugReaderPageStatus,
@@ -170,27 +173,6 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 }));
         }
 
-        if (capability.Route == NovelCapability.BookRoute && capability.Session is { } bookSession)
-        {
-            return Task.FromResult<object?>(new DebugContent(Target: "novel.book",
-                Kind: "detail",
-                Loading: bookSession.Loading,
-                Error: string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
-                Rows: bookSession.Chapters.Take(maxItems).Select((chapter, index) => (object)new DebugRow(index,
-                    chapter.ChapterUrl, chapter.Name, chapter.IsVip ? "VIP" : "", bookSession.Chapter?.Index == chapter.Index,
-                    "chapter", ["open"])).ToArray(),
-                Detail: new
-                {
-                    bookId = bookSession.Entry.BookId,
-                    name = bookSession.Book.Name,
-                    author = bookSession.Book.Author,
-                    coverUrl = bookSession.Book.CoverUrl,
-                    intro = bookSession.Book.Intro,
-                    latestChapterTitle = bookSession.Book.LatestChapterTitle,
-                    onShelf = bookSession.Entry.OnShelf,
-                    chapterCount = bookSession.Chapters.Count
-                }));
-        }
 
         if (capability.Discovery.IsData)
             return Task.FromResult<object?>(BuildDataDebugContent(maxItems));
@@ -300,7 +282,8 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     if (!string.IsNullOrWhiteSpace(id)) key = id;
                     else if (idx is 0) key = "sources";
                     else if (idx is 1) key = "rules";
-                    else throw DebugApiException.InvalidArgument("Novel settings tab index must be 0 or 1.");
+                    else if (idx is 2) key = "clean";
+                    else throw DebugApiException.InvalidArgument("Novel settings tab index must be 0, 1, or 2.");
                     if (!capability.DebugSettings.SelectDebugTab(key)) throw DebugApiException.NotFound($"Unknown novel settings tab '{key}'.");
                     return new { group = "settings-section", selected = key };
                 }
@@ -345,6 +328,15 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                             ? item with { Enabled = nextEnabled } : item).ToArray(), cancellationToken);
                         return new { invoked = true, id = rule.Id, enabled = nextEnabled };
                     }
+                    if (capability.DebugSettings.CurrentDebugTab == "clean")
+                    {
+                        var cleanRule = DebugLookup.ResolveItem(capability.Library.SearchCleanRules, parameters, "Novel search clean rule", (item, key) =>
+                            string.Equals(item.Id, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Pattern, key, StringComparison.OrdinalIgnoreCase));
+                        bool nextEnabled = DebugParams.GetBool(parameters, "enabled") ?? !cleanRule.Enabled;
+                        await capability.Library.SaveSearchCleanRulesAsync(capability.Library.SearchCleanRules.Select(item => item.Id == cleanRule.Id
+                            ? item with { Enabled = nextEnabled } : item).ToArray(), cancellationToken);
+                        return new { invoked = true, id = cleanRule.Id, enabled = nextEnabled };
+                    }
                     var source = DebugLookup.ResolveItem(capability.Sources.Sources, parameters, "Novel source", (item, key) =>
                         string.Equals(item.InstallationId, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase));
                     bool sourceEnabled = DebugParams.GetBool(parameters, "enabled") ?? !source.Enabled;
@@ -353,7 +345,7 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 }
                 var id = DebugParams.GetString(parameters, "id");
                 var idxParam = DebugParams.GetInt(parameters, "index");
-                if (capability.Route == NovelCapability.BookRoute && capability.Session is { } s)
+                if (capability.Route == NovelCapability.ReaderRoute && capability.Session is { } s)
                 {
                     int idx = DebugLookup.ResolveIndex(s.Chapters, parameters, "Chapter", (chapter, key) =>
                         string.Equals(chapter.ChapterUrl, key, StringComparison.OrdinalIgnoreCase) || string.Equals(chapter.Name, key, StringComparison.OrdinalIgnoreCase));
@@ -525,10 +517,8 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 var sourceIdx = DebugParams.GetInt(parameters, "sourceIndex");
                 if (sourceId is null && sourceIdx is null)
                     throw DebugApiException.InvalidArgument("switch_source requires 'sourceId' or 'sourceIndex'.");
-                var search = new NovelSearch(capability.Sources, capability.Rules, s.Book);
-                try
-                {
-                    await search.StartAsync(s.Book.Name, cancellationToken, restart: true);
+                var (search, clean) = await capability.GetSearchAsync(s.Book.Name, cancellationToken);
+                await search.StartAsync(clean, cancellationToken);
                     var candidates = search.Groups
                         .SelectMany(g => g.GetProperty("candidates").EnumerateArray())
                         .Select(g =>
@@ -545,11 +535,6 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     bool confirmedUnknown = DebugParams.GetBool(parameters, "confirmUnknown") ?? false;
                     await s.SwitchSourceAsync(picked, cancellationToken, confirmedUnknown: confirmedUnknown);
                     return new { switched = true, sourceId = s.Book.InstallationId, bookName = s.Book.Name, chapter = s.Chapter?.Name };
-                }
-                finally
-                {
-                    await search.PrepareShutdownAsync();
-                }
             }
             case "toggle_shelf":
             {

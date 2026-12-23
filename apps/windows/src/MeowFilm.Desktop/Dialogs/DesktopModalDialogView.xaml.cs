@@ -117,6 +117,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
             DesktopButton.SetIsBusy(PrimaryButton, true);
             SecondaryButton.IsEnabled = false;
             CloseButton.IsEnabled = false;
+            DismissButton.IsEnabled = false;
             try
             {
                 if (!await request.OnPrimaryAsync()) return;
@@ -136,6 +137,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
                 PrimaryButton.IsEnabled = request.IsPrimaryEnabled;
                 SecondaryButton.IsEnabled = true;
                 CloseButton.IsEnabled = true;
+                DismissButton.IsEnabled = true;
             }
         }
         outcome = DesktopDialogResult.Primary;

@@ -3,6 +3,7 @@ import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
 import { createSessionRecord, historyPosition } from './session-helpers.js';
+import { isItemBlocked } from './policy.js';
 
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
   const { data, library, rules, sourceRegistry, sessions, sessionsByKey, debug } = runtime;
@@ -229,6 +230,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       // Step 2: Determine initial playIntent & resumePosition
       const previousHistory = await library.history(session.identity.targetId);
       if (!admitted()) return;
+      session.entry.initialHistory = previousHistory ?? null;
 
       if (session.metadata.sources.length > 0) {
         metadata.initializePlayIntentFromMetadata(session, previousHistory);
@@ -320,6 +322,27 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
             ?? session.metadata.sources.find(r => r.provider === 'tmdb')
             ?? session.metadata.sources[0];
           await browsing.selectSource(session, chosenMeta.id, { season: session.browsing.season ?? undefined });
+          runtime.publish(session);
+        } else if (previousHistory?.sourceKey && previousHistory?.detailId) {
+          const histSource = session.candidates.sources.find(source => source.key === previousHistory.sourceKey && source.enabled !== false);
+          if (histSource && !isItemBlocked(library.read().blocks, session.identity.targetId, histSource.key, previousHistory.detailId)) {
+            let histResult = session.candidates.results.find(result => result.source.key === histSource.key &&
+              String(result.source.detailId) === String(previousHistory.detailId));
+            if (!histResult) {
+              await candidates.addResults(session, histSource, [{ id: previousHistory.detailId, detailId: previousHistory.detailId,
+                rawTitle: session.identity.fallbackTitle, vod_name: session.identity.fallbackTitle }], { kind: 'linked' });
+              if (!admitted()) return;
+              histResult = session.candidates.results.find(result => result.source.key === histSource.key &&
+                String(result.source.detailId) === String(previousHistory.detailId));
+            }
+            if (histResult && browsing.hasSmartList(session)) {
+              await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined,
+                preferredSmartResultId: histResult.id });
+            } else if (histResult) {
+              if (previousHistory.lineId != null) session.browsing.lineId = previousHistory.lineId;
+              await browsing.selectSource(session, histResult.id);
+            }
+          }
         } else if (browsing.hasSmartList(session)) {
           await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined });
           const { seasonEpisodes } = browsing.smartListSeasons(session);
@@ -585,6 +608,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function stop(session) {
+    session.playback.shortVideo = false;
+    session.playback.shortVideoPrefetchKey = null;
     session.playback.stopped = true;
     session.playback.stage = 'stopped';
     const current = session.playback.current;
@@ -622,6 +647,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function releaseSession(session, input = {}) {
+    session.playback.shortVideo = false;
+    session.playback.shortVideoPrefetchKey = null;
     if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 && session.sse.attachmentId && input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
     if (session.playback.released) return { released: true };
     if (input.forceDestroy || runtime.isClosed()) {

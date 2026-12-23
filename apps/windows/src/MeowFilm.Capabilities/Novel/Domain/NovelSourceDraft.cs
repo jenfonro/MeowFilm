@@ -15,7 +15,7 @@ internal sealed partial class NovelSourceDraft
     internal NovelSourceDraft(string protocol, string? definition = null)
     {
         Protocol = protocol;
-        original = definition is null ? new JsonObject { ["bookSourceType"] = 0, ["enabledCookieJar"] = true,
+        original = definition is null ? new JsonObject { ["bookSourceName"] = "新建书源", ["bookSourceType"] = 0, ["enabledCookieJar"] = true,
             ["enabledExplore"] = true, ["enabled"] = true } : JsonNode.Parse(definition) switch
             { JsonObject value => value, JsonValue value when protocol == "qysg" && value.TryGetValue<string>(out _) => new() { ["html"] = value.DeepClone() }, _ => throw new InvalidDataException() };
         if (definition is null) original[protocol == "legado" ? "ruleSearch" : "html"] =
@@ -116,7 +116,7 @@ internal static class NovelGroups
 
 
 internal enum NovelSourceFieldKind { Text, Number, Bool, Json }
-internal sealed record NovelSourceField(string Path, string Label, int Rows = 1, NovelSourceFieldKind Kind = NovelSourceFieldKind.Text, string[]? Components = null)
+internal sealed record NovelSourceField(string Path, string Label, int Rows = 1, NovelSourceFieldKind Kind = NovelSourceFieldKind.Text, string[]? Components = null, bool IsRequired = false)
 {
     internal string[] Parts => Components ?? Path.Split('.');
     internal string Key => string.Concat(Parts.Select(part => part.Length + ":" + part));
@@ -127,8 +127,8 @@ internal sealed partial class NovelSourceDraft
     internal static string Title(string protocol) => protocol switch { "legado" => "阅读源", "qysg" => "轻悦时光", _ => protocol };
     internal static readonly NovelSourceTab[] Legado = [
         new("基本", [
-            new("bookSourceUrl", "源 URL（sourceUrl）", 1, NovelSourceFieldKind.Text),
-            new("bookSourceName", "源名称（sourceName）", 1, NovelSourceFieldKind.Text),
+            new("bookSourceUrl", "源 URL（sourceUrl）", 1, NovelSourceFieldKind.Text, IsRequired: true),
+            new("bookSourceName", "源名称（sourceName）", 1, NovelSourceFieldKind.Text, IsRequired: true),
             new("bookSourceGroup", "源分组（sourceGroup）", 1, NovelSourceFieldKind.Text),
             new("bookSourceComment", "源注释（sourceComment）", 4, NovelSourceFieldKind.Text),
             new("loginUrl", "登录 URL(loginUrl)", 1, NovelSourceFieldKind.Text),
@@ -205,8 +205,8 @@ internal sealed partial class NovelSourceDraft
     ];
     internal static readonly NovelSourceTab[] Qysg = [
         new("基本", [
-            new("bookSourceUrl", "源 URL（bookSourceUrl）", 1, NovelSourceFieldKind.Text),
-            new("bookSourceName", "源名称（bookSourceName）", 1, NovelSourceFieldKind.Text),
+            new("bookSourceUrl", "源 URL（bookSourceUrl）", 1, NovelSourceFieldKind.Text, IsRequired: true),
+            new("bookSourceName", "源名称（bookSourceName）", 1, NovelSourceFieldKind.Text, IsRequired: true),
             new("bookSourceGroup", "源分组（bookSourceGroup）", 1, NovelSourceFieldKind.Text),
             new("bookSourceComment", "源注释（bookSourceComment）", 4, NovelSourceFieldKind.Text),
             new("customOrder", "排序（customOrder）", 1, NovelSourceFieldKind.Number),

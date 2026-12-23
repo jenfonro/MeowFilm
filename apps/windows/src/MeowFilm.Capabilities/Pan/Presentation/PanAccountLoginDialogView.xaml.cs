@@ -31,7 +31,11 @@ public sealed partial class PanAccountLoginDialogView : UserControl
             Control input = field.IsSecret
                 ? new PasswordBox { PasswordRevealMode = PasswordRevealMode.Peek }
                 : new TextBox { Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox") };
-            input.CornerRadius = new CornerRadius(10); input.Height = 40;
+            input.CornerRadius = new CornerRadius(10); input.Height = 34; input.MinHeight = 34;
+            input.Background = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Surface");
+            input.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Border");
+            input.BorderThickness = new Thickness(1);
+            DesktopCursor.SetShape(input, DesktopCursorShape.IBeam);
             AutomationProperties.SetName(input, field.Label);
             Fields.Children.Add(new TextBlock { Text = field.Label, Style = (Style)DesktopVisual.Resource(this, "Settings.Text") });
             input.Tag = field;

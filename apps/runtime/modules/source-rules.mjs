@@ -10,6 +10,8 @@ const requests = {
   sourceCandidates: ['books', 'target'],
   matchChapter: ['chapters', 'anchor'],
   transform: ['title', 'blocks', 'book', 'source', 'rules', 'conversion'],
+  cleanSearch: ['text', 'rules'],
+  searchDisplay: ['query', 'books', 'sources', 'cleanRules', 'rawMode', 'previousPosters'],
   matchUrl: ['pattern', 'url'],
 };
 const nativeCodes = {
@@ -48,15 +50,17 @@ export function createSourceRules({ debug = null } = {}) {
     }
   }
   async function process(request, signal) {
-    if (request.operation !== 'transform') {
+    const ruleKey = request.operation === 'searchDisplay' ? 'cleanRules' : 'rules';
+    if (!['transform', 'cleanSearch', 'searchDisplay'].includes(request.operation)) {
       return invoke(request, signal, request.operation === 'matchUrl' ? 2_000 : 3_000);
     }
-    if (!Array.isArray(request.rules)) throw fault('INVALID_REQUEST');
+    const rules = request[ruleKey];
+    if (!Array.isArray(rules)) throw fault('INVALID_REQUEST');
     let totalBudget = 3_000;
-    for (const rule of request.rules) {
+    for (const rule of rules) {
       if (!object(rule)) throw fault('INVALID_REQUEST');
       if (rule.isEnabled === false) continue;
-      const budget = rule.timeoutMillisecond ?? 3_000;
+      const budget = rule.timeoutMillisecond ?? rule.timeoutMs ?? 3_000;
       totalBudget += Number.isSafeInteger(budget) && budget > 0 ? budget : 3_000;
     }
     // Single cross-thread call: novel-rules tightens each step via __meowRunWithDeadline.

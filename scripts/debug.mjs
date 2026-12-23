@@ -867,13 +867,15 @@ export async function runCli(argv = process.argv.slice(2)) {
       }
       let normalized = sub === 'prev' ? 'previous' : sub;
       const cmdParams = buildParamsMap(params, payloadJson ?? getOpt('json-params'));
-      if (normalized === 'panel') { const panel = args[1]; if (!['settings', 'pan', 'quality', 'none'].includes(panel)) throw new CliError('playback panel expects settings|pan|quality|none'); cmdParams.panel = panel; normalized = 'panel'; }
+      if (normalized === 'panel') { const panel = args[1]; if (!['settings', 'pan', 'quality', 'rate', 'none'].includes(panel)) throw new CliError('playback panel expects settings|pan|quality|rate|none'); cmdParams.panel = panel; normalized = 'panel'; }
       const posArg = args[1];
       if (normalized === 'pip' && posArg !== undefined) {
         const lowered = posArg.toLowerCase();
         if (['start', 'on', 'true', '1'].includes(lowered)) normalized = 'pip_start';
         else if (['stop', 'off', 'false', '0'].includes(lowered)) normalized = 'pip_stop';
         else throw new CliError(`Invalid pip action: ${posArg} (expected start|stop)`);
+      } else if (normalized === 'shortvideo' && posArg !== undefined && cmdParams.enabled === undefined) {
+        cmdParams.enabled = parseBoolFlag(posArg, 'shortvideo');
       } else if (normalized === 'seek' && posArg !== undefined && cmdParams.seconds === undefined) {
         const sec = Number(posArg);
         if (!Number.isFinite(sec) || sec < 0) throw new CliError(`Invalid seek seconds: ${posArg}`);

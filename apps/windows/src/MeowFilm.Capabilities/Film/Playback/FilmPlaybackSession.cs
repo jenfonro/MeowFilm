@@ -384,7 +384,14 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             (next.SessionId != previous.SessionId || next.Sequence <= previous.Sequence)) return;
         string error = DisplayError(next);
         string previousError = snapshot is { } old ? DisplayError(old) : "";
+        bool leavingShortVideo = snapshot?.Player.ShortVideo == true && !next.Player.ShortVideo;
         snapshot = next;
+        if (leavingShortVideo && rate != 1)
+        {
+            rate = 1;
+            if (media.HasOutput && current is { } rateInput) _ = Track(media.RateAsync(rateInput.OccurrenceId, 1));
+            NotifyMedia();
+        }
         if (current is { } active && !IsTransitioning && next.Player.Current?.OccurrenceId != active.OccurrenceId)
         {
             progressDirty = false;
@@ -840,8 +847,18 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
 
     internal Task RetryAsync(FilmPlaybackPage targetPage) => ScheduleSmartAsync(targetPage, "retry");
 
-    internal Task StepAsync(FilmPlaybackPage targetPage, bool next) =>
-        ScheduleSmartAsync(targetPage, next ? "next" : "previous", immediateSwitch: true);
+    internal Task StepAsync(FilmPlaybackPage targetPage, bool next)
+    {
+        if (!IsCurrentPage(targetPage) || !HasSession || rpc is null || snapshot is null || connection is null)
+            return Task.FromException(new FilmPlaybackException("STALE_SESSION"));
+        bool canMove = next ? targetPage.CanNext : targetPage.CanPrevious;
+        if (!canMove)
+        {
+            targetPage.NotifyNotice(next ? "已经是最后一集" : "已经是第一集");
+            return Task.CompletedTask;
+        }
+        return ScheduleSmartAsync(targetPage, next ? "next" : "previous", immediateSwitch: true);
+    }
 
     private Task ScheduleSmartAsync(FilmPlaybackPage targetPage, string action, object? parameters = null,
         bool immediateSwitch = false)
@@ -1130,6 +1147,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             }
             if (failed && (state.Player.Mode == "direct" || IsLocalPlaybackFailure(code ?? "")))
                 throw new FilmPlaybackException(code ?? PlaybackError.PlaybackFailed);
+            if (!failed && state.Player.CanNext != true) return;
             var request = new Dictionary<string, object?>
             {
                 ["mode"] = "smart",

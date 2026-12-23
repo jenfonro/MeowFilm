@@ -285,10 +285,11 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
 
         return new
         {
+            shortVideo = page?.ShortVideo ?? false,
             activePanel = playerView.DebugActivePlayerPanel,
             controlsVisible = playerView.DebugControlsVisible,
             activeWindow = (playerView.IsPipActive || playerView.IsFullscreenActive) ? "film-player" : "main",
-            panelOptions = new { pan = (page?.PlayerPanOptions ?? []).Select(o => o.Label).ToArray(), quality = (page?.PlayerQualityOptions ?? []).Select(o => o.Label).ToArray() },
+            panelOptions = new { pan = (page?.PlayerPanOptions ?? []).Select(o => o.Label).ToArray(), quality = (page?.PlayerQualityOptions ?? []).Select(o => o.Label).ToArray(), rate = new[] { "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "3×" } },
             state,
             stage = page?.CurrentStage,
             engine = "libmpv",
@@ -374,9 +375,16 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             string.Equals(item.Label, id, StringComparison.OrdinalIgnoreCase), idKeys: ["id"], defaultIndex: null);
         switch (command)
         {
+            case "shortvideo":
+            {
+                var shortPage = RequirePage();
+                bool enabled = DebugParams.GetBool(parameters, "enabled") ?? !shortPage.ShortVideo;
+                await session.CommandAsync("shortvideo", new { enabled });
+                break;
+            }
             case "panel":
                 string panel = Text("panel");
-                if (panel is not ("settings" or "pan" or "quality" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
+                if (panel is not ("settings" or "pan" or "quality" or "rate" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
                 try { view.DebugSetPlayerPanel(panel, DebugParams.GetBool(parameters, "open")); }
                 catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
                 break;

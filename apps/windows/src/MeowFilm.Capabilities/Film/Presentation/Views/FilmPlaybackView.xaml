@@ -16,6 +16,7 @@
   </ResourceDictionary>
  </UserControl.Resources>
  <Grid x:Name="PageCanvas" Background="{ThemeResource Film.PageBackground}">
+  <Grid x:Name="ShortVideoStage" Background="Black" Visibility="Collapsed" />
   <ScrollViewer x:Name="PageScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Background="Transparent" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
    <StackPanel x:Name="PageContent" Margin="32,12,32,32">
     <local:FilmHeroPanel x:Name="HeroGrid">
@@ -25,7 +26,7 @@
        <ContentControl x:Name="VideoHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
         <Grid x:Name="PlayerOverlay" RequestedTheme="Dark" Background="#01000000" Loaded="Overlay_Loaded" Unloaded="Overlay_Unloaded" SizeChanged="Overlay_SizeChanged" PointerMoved="Player_MouseMove" PointerEntered="Player_MouseEnter" PointerExited="Player_MouseLeave" RightTapped="Player_RightTapped" Tapped="Picture_Tapped" DoubleTapped="Picture_DoubleTapped">
          <Border x:Name="PlayerStatusShade" IsHitTestVisible="False" Visibility="{x:Bind Page.PlayerStatusVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}"><Border.Background><RadialGradientBrush Center="0.5,0.5" RadiusX="0.8" RadiusY="0.8"><GradientStop Color="#18000000" /><GradientStop Color="#A8000000" Offset="1" /></RadialGradientBrush></Border.Background></Border>
-        <Border x:Name="ShortVideoGesture" Background="Transparent" Visibility="{x:Bind Page.ShortVideo, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" ManipulationCompleted="Swipe_Completed" AutomationProperties.Name="滑动切集" Tapped="ShortVideo_Tapped" DoubleTapped="Picture_DoubleTapped" ManipulationMode="TranslateY" PointerWheelChanged="ShortVideo_Wheel" />
+        <Border x:Name="ShortVideoGesture" Background="Transparent" Visibility="{x:Bind Page.ShortVideo, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Tapped="ShortVideo_Tapped" DoubleTapped="Picture_DoubleTapped" PointerWheelChanged="ShortVideo_Wheel" />
          <StackPanel x:Name="PlayerStatusStack" HorizontalAlignment="Stretch" VerticalAlignment="Center" MaxWidth="520" Margin="24,0">
           <StackPanel x:Name="PlayerStatusPanel" Visibility="{x:Bind Page.PlayerStatusVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" IsHitTestVisible="False">
           <ProgressRing x:Name="StatusSpinner" Width="20" Height="20" HorizontalAlignment="Center" IsActive="True" Visibility="{x:Bind Page.PlayerBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
@@ -93,15 +94,18 @@
            </Border>
           </Grid>
          </StackPanel>
-         <Grid x:Name="ShortVideoChrome" Visibility="Collapsed" IsHitTestVisible="True">
-          <Grid VerticalAlignment="Top" Margin="12" ColumnSpacing="10" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
+         <Grid x:Name="ShortVideoChrome" Visibility="Collapsed" IsHitTestVisible="True" PointerWheelChanged="ShortVideo_Wheel">
+          <Grid x:Name="ShortVideoTop" VerticalAlignment="Top" Padding="14,12" ColumnSpacing="10" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#99000000"/><GradientStop Color="#00000000" Offset="1"/></LinearGradientBrush></Grid.Background>
            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-           <Button Click="ExitShortVideo_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="退出短视频模式"><desktop:DesktopIcon x:Name="ExitShortVideoIcon" Kind="ChevronLeft" Size="15" /></Button>
-           <TextBlock x:Name="ShortVideoTitle" Grid.Column="1" Text="{x:Bind Page.PlayerEpisodeLabel, Mode=OneWay}" Foreground="#EBFFFFFF" FontSize="16" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+           <Button x:Name="ExitShortVideoButton" Click="ExitShortVideo_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="退出短视频模式"><desktop:DesktopIcon x:Name="ExitShortVideoIcon" Kind="ChevronLeft" Size="15" /></Button>
+           <TextBlock x:Name="ShortVideoTitle" Grid.Column="1" Text="{x:Bind Page.ShortVideoTitle, Mode=OneWay}" Foreground="#EBFFFFFF" FontSize="16" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
           </Grid>
-          <Button x:Name="ShortVideoResume" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" Click="PauseOrResume_Click" Style="{StaticResource Film.PlayerButton}" Width="132" Height="104" CornerRadius="22" Background="#66000000" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="继续播放"><desktop:DesktopIcon Kind="Play" Size="48" Foreground="White" /></Button>
-          <StackPanel x:Name="ShortVideoBottom" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" VerticalAlignment="Bottom" Padding="12" Spacing="14">
-           <Button x:Name="ShortVideoRateButton" Content="1×" Click="ShortVideoRate_Click" Style="{StaticResource Film.PlayerTextButton}" HorizontalAlignment="Right" AutomationProperties.Name="播放速度" />
+          <StackPanel x:Name="ShortVideoBottom" SizeChanged="ShortVideoBottom_SizeChanged" VerticalAlignment="Bottom" Padding="14,12" Spacing="12" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><StackPanel.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#00000000"/><GradientStop Color="#A6000000" Offset="1"/></LinearGradientBrush></StackPanel.Background>
+           <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="ShortVideoTime" Style="{StaticResource Film.PlayerTime}" VerticalAlignment="Center" />
+            <Button x:Name="ShortVideoRateButton" Grid.Column="1" Content="1×" Click="ShortVideoRate_Click" Style="{StaticResource Film.PlayerTextButton}" AutomationProperties.Name="播放速度" />
+            <Button x:Name="ShortVideoFullscreenButton" Grid.Column="2" Click="Fullscreen_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="全屏"><desktop:DesktopIcon x:Name="ShortVideoFullscreenIcon" Kind="Fullscreen" Size="15" /></Button>
+           </Grid>
            <local:FilmBufferedSlider x:Name="ShortVideoSeek" Style="{StaticResource Film.PlayerSeek}" TrackHeight="4" ThumbSize="12" Height="12" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ScrubStarted="Seek_Begin" ScrubCommitted="Seek_End" ScrubCancelled="Seek_Cancelled" ValueChanged="Seek_Preview" LostFocus="Seek_LostFocus" PreviewKeyDown="Seek_KeyDown" KeyUp="Seek_KeyUp" AutomationProperties.Name="短视频播放进度" />
           </StackPanel>
          </Grid>
@@ -210,7 +214,7 @@
        <TextBlock x:Name="FilmTitle" Text="{x:Bind Page.Title, Mode=OneWay}" FontSize="26" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1" />
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,12,0,0" Spacing="12">
            <desktop:FavoriteButton x:Name="FavoriteButton" IsFavorited="{x:Bind Page.IsFavorite, Mode=OneWay, FallbackValue=False}" IsEnabled="{x:Bind Page.CanFavorite, Mode=OneWay, FallbackValue=False}" Width="44" Height="44" CornerRadius="22" IconSize="20" VerticalAlignment="Center" Click="Favorite_Changed" />
-           <ToggleButton x:Name="ShortVideoButton" IsEnabled="{x:Bind Page.HasExecution, Mode=OneWay, FallbackValue=False}" Content="短视频" Style="{StaticResource Film.ShortVideo}" MinWidth="0" Height="36" Padding="12,0" CornerRadius="18" IsChecked="{x:Bind Page.ShortVideo, Mode=OneWay, FallbackValue=False}" Click="ShortVideo_Click" VerticalAlignment="Center" AutomationProperties.Name="短视频模式">
+           <ToggleButton x:Name="ShortVideoButton" IsEnabled="{x:Bind Page.CanShortVideo, Mode=OneWay, FallbackValue=False}" Content="短视频" Style="{StaticResource Film.ShortVideo}" MinWidth="0" Height="36" Padding="12,0" CornerRadius="18" IsChecked="{x:Bind Page.ShortVideo, Mode=OneWay, FallbackValue=False}" Click="ShortVideo_Click" VerticalAlignment="Center" AutomationProperties.Name="短视频模式">
             <ToggleButton.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries><ResourceDictionary x:Key="Default">
              <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="MeowFilm.Brush.Pressed" />
              <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="MeowFilm.Brush.Pressed" />

@@ -1,0 +1,12 @@
+<UserControl x:Class="MeowFilm.Capabilities.NovelReaderSettingsSheet" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:desktop="using:MeowFilm.Desktop" MinWidth="430" MaxWidth="520" MaxHeight="700">
+ <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="20" Padding="24">
+  <Grid RowSpacing="16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+   <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Button x:Name="BackButton" Content="‹" Click="Back_Click" Style="{StaticResource MeowFilm.QuietButton}" FontWeight="Normal"/>
+    <TextBlock x:Name="TitleText" Grid.Column="1" Text="阅读设置" FontSize="20" FontWeight="Normal" VerticalAlignment="Center"/>
+    <Button Grid.Column="2" Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}" Click="Close_Click" AutomationProperties.Name="关闭"/>
+   </Grid>
+   <ScrollViewer Grid.Row="1" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Fields" Spacing="14"/></ScrollViewer>
+  </Grid>
+ </Border>
+</UserControl>

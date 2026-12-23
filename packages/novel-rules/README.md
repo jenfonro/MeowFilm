@@ -78,3 +78,5 @@ The fixed simplified/traditional character pairs transform display text; they do
 not provide a user dictionary. Source attribution is maintained in
 [third-party notices](../../LICENSES/NOTICE.md). The business contract is defined in
 [the common novel contract](../../docs/common/novel/reading.md).
+
+The search operations return exact display projections. `cleanSearch` accepts `{operation:'cleanSearch',text,rules}` and returns `{text}` after enabled rules are ordered by `position` (then input order), applied as global regular-expression or literal replacements, and trimmed; rule budgets read `timeoutMillisecond` then `timeoutMs`, defaulting to 3000 ms. `searchDisplay` accepts `{operation:'searchDisplay',query,books,sources,cleanRules,rawMode,previousPosters}` and returns `{cards,lockedPosters}`. Each card has `{displayKey,title,author,poster,badge,subtitle,sourceCount,primaryBook,candidates}`; the book fields retain the original JSON objects. Aggregated cards use a preferred source book and raw mode emits source-specific cards.

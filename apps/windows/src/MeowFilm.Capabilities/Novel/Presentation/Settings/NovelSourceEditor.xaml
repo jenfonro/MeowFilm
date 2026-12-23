@@ -13,7 +13,6 @@
    <Setter Property="BorderBrush" Value="Transparent"/>
   </Style>
  </UserControl.Resources>
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="10" BorderThickness="1">
   <Grid>
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
@@ -24,7 +23,7 @@
     <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
       <TextBlock Text="类型" Style="{StaticResource MeowFilm.MutedText}" FontSize="13" VerticalAlignment="Center"/>
-      <ComboBox x:Name="ContentTypeBox" MinWidth="80" Height="32" MinHeight="32" VerticalAlignment="Center"
+      <ComboBox x:Name="ContentTypeBox" MinWidth="80" Height="34" MinHeight="34" VerticalAlignment="Center"
                 Style="{StaticResource MeowFilm.ComboBox}" desktop:DropdownPlacement.Enabled="True"
                 AutomationProperties.Name="内容类型" AutomationProperties.AutomationId="novel.source.contentType"
                 SelectionChanged="ContentType_SelectionChanged"/>
@@ -53,10 +52,10 @@
      </ItemsControl>
     </ScrollViewer>
    </Border>
-   <ScrollViewer x:Name="FieldsScroller" Grid.Row="2" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Padding="12"
-                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <Border Style="{StaticResource MeowFilm.FloatingSurface}" Background="{ThemeResource MeowFilm.Brush.Surface}"
-            VerticalAlignment="Top" CornerRadius="8" BorderThickness="1">
+   <Border Grid.Row="2" Margin="0,12,0,0" Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="10" BorderThickness="1">
+    <Grid local:CardClip.Radius="9">
+     <ScrollViewer x:Name="FieldsScroller" Style="{StaticResource MeowFilm.OverlayScrollViewer}"
+                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <ItemsControl x:Name="FieldsList">
       <ItemsControl.Resources>
        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
@@ -71,8 +70,8 @@
                    Style="{StaticResource MeowFilm.ManagementCheck}" Margin="12,8" MinHeight="32"
                    VerticalContentAlignment="Center" AutomationProperties.Name="{x:Bind Label}"/>
          <StackPanel Visibility="{x:Bind TextVisibility}" Margin="12,8">
-          <TextBlock Text="{x:Bind Label}" Style="{StaticResource MeowFilm.MutedText}"
-                     FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0,0,0,5" TextWrapping="Wrap"/>
+          <StackPanel Orientation="Horizontal" Spacing="4"><TextBlock Text="*" Foreground="{ThemeResource MeowFilm.Brush.Error}" Visibility="{x:Bind RequiredVisibility}"/><TextBlock Text="{x:Bind Label}" Style="{StaticResource MeowFilm.MutedText}"
+                     FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0,0,0,5" TextWrapping="Wrap"/></StackPanel>
           <TextBox Style="{StaticResource Novel.InlineField}" Text="{x:Bind TextValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                    AcceptsReturn="{x:Bind IsMultiline}" TextWrapping="Wrap" MinHeight="32" Height="{x:Bind InputHeight}"
                    VerticalContentAlignment="{x:Bind ContentAlignment}" ScrollViewer.VerticalScrollBarVisibility="{x:Bind ScrollVisibility}"
@@ -84,8 +83,8 @@
        </DataTemplate>
       </ItemsControl.ItemTemplate>
      </ItemsControl>
-    </Border>
-   </ScrollViewer>
+     </ScrollViewer>
+    </Grid>
+   </Border>
   </Grid>
- </Border>
 </UserControl>

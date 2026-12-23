@@ -128,12 +128,14 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           tmdbItems: session.tmdbItems.slice(),
           siteOrder: session.cursors.map(cursor => cursor.source.key),
           searchCoverSite: session.coverSite,
+          previousPosters: session.lockedPosters,
           previousOrder: session.order,
           previousRawOrder: session.rawOrder,
         });
         admitted(session, runToken);
         session.cards = value.cards;
         session.rawCards = value.rawCards;
+        for (const card of session.cards) if (card.sourceKind !== 'tmdb' && card.poster) session.lockedPosters[card.displayKey] = card.poster;
         session.cleanCards = catalog.searchCards(value.cards);
         session.cleanRawCards = catalog.searchCards(value.rawCards);
         for (const card of [...session.cards, ...session.rawCards]) session.selections.set(card.displayKey, card);
@@ -208,7 +210,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           cursor.confirmedPage = cursor.page;
           cursor.ended = !mapped.hasMore || !mapped.explicitPageCount && added === 0;
           cursor.failed = false; cursor.page++; cursor.recovery = false; succeeded++;
-          await display(session, runToken);
+          if (session.awaitingMetadataSearch && !session.tmdbMapped) publish(session);
+          else await display(session, runToken);
         } catch (error) {
           admitted(session, runToken);
           cursor.recovery = false;
@@ -240,8 +243,14 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   }
 
   async function readMetadata(session, runToken) {
+    const releaseMetadataGate = () => {
+      if (session.activeRun === runToken) session.awaitingMetadataSearch = false;
+    };
+    try {
     if (!await data.isMetadataConfigured('tmdb', { signal: session.controller.signal })) {
       session.metadataState = 'unavailable';
+      releaseMetadataGate();
+      if (session.siteItems.length > 0 && active(session, runToken)) await display(session, runToken);
       return;
     }
     session.metadataState = 'loading';
@@ -259,6 +268,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
             session.metadataError = codeOf(error);
             debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
               data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
+            releaseMetadataGate();
+            if (session.siteItems.length > 0 && active(session, runToken)) await display(session, runToken);
             return;
           }
           session.metadataQuery = session.query;
@@ -278,6 +289,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
               session.metadataError = codeOf(error);
               debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
                 data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
+              releaseMetadataGate();
+              if (session.siteItems.length > 0 && active(session, runToken)) await display(session, runToken);
               return;
             }
             if (next.results.length) {
@@ -291,6 +304,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         const mapped = await invoke(session, runToken,
           { operation: 'tmdb', query: session.query, payload: session.metadataSearch });
         session.tmdbItems = mapped.items; session.tmdbMapped = true;
+        releaseMetadataGate();
       }
       await display(session, runToken);
       const pendingDetails = session.tmdbItems.slice().filter(item =>
@@ -329,8 +343,10 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       }
       throw error;
     } finally {
+      releaseMetadataGate();
       if (active(session, runToken)) publish(session);
     }
+    } finally { releaseMetadataGate(); }
   }
 
   function start(session, mode) {
@@ -349,6 +365,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           (mode !== 'resume' || cursor.recovery));
         const metadataPending = ['idle', 'loading', 'cancelled'].includes(session.metadataState) ||
           mode === 'more' && session.metadataState === 'failed';
+        session.awaitingMetadataSearch = Boolean(metadataPending && !session.firstRoundSettled && !session.tmdbMapped);
         await settle([readPages(session, runToken, cursors),
           metadataPending ? readMetadata(session, runToken) : Promise.resolve()]);
         admitted(session, runToken);
@@ -392,7 +409,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         source, order, page: 1, confirmedPage: 0, ended: false, failed: false, recovery: true, pages: new Map(),
       })),
       coverSite: sources.find(source => source.aggregateImages)?.key ?? '',
-      round: 0, firstRoundSettled: false, sequence: 0, activeRun: null,
+      round: 0, firstRoundSettled: false, sequence: 0, activeRun: null, awaitingMetadataSearch: false,
+      lockedPosters: Object.create(null),
       controller: new AbortController(), work: Promise.resolve(),
       stopped: false, released: false, invalidated: false, loading: false,
       siteState: 'idle', metadataState: 'idle', siteItems: [], tmdbItems: [],
@@ -410,6 +428,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
 
   function stop(session) {
     session.activeRun = null;
+    session.awaitingMetadataSearch = false;
     for (const listener of [...session.listeners]) listener();
     if (session.stopped) return false;
     session.stopped = true;
@@ -585,6 +604,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       for (let index = 0; index < cursors.length; index++) cursors[index].source = sources[index];
       if (session.coverSite === coverSite) continue;
       session.coverSite = coverSite;
+      session.lockedPosters = Object.create(null);
       if (!session.stopped) {
         const runToken = {};
         session.activeRun = runToken;

@@ -23,16 +23,22 @@
         <RadioButton x:Name="RulesTab" Content="替换净化" GroupName="novel-settings-area"
                      Style="{StaticResource MeowFilm.SettingsTab}" AutomationProperties.Name="替换净化"
                      Tag="rules" Checked="Tab_Checked"/>
+        <RadioButton x:Name="SearchRulesTab" Content="搜索净化" GroupName="novel-settings-area"
+                     Style="{StaticResource MeowFilm.SettingsTab}" AutomationProperties.Name="搜索净化"
+                     Tag="clean" Checked="Tab_Checked"/>
        </StackPanel>
       </desktop:SettingsTabHost>
      </ScrollViewer>
-     <Button x:Name="AppearanceButton" Grid.Column="1" Content="阅读排版" Style="{StaticResource MeowFilm.QuietButton}"
-             Margin="0" Height="32" MinHeight="32" Padding="12,0"
-             AutomationProperties.Name="阅读排版" Click="Appearance_Click"/>
+
     </Grid>
    </Border>
    <Grid Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}">
     <desktop:ManagementList x:Name="SourceList" AutomationProperties.Name="书源列表"/>
+    <StackPanel x:Name="SearchRulePanel" Visibility="Collapsed" Spacing="12">
+     <CheckBox x:Name="AutoSwitchCheck" Content="首次打开阅读器加载失败自动换源" IsChecked="True" FontWeight="Normal" Click="AutoSwitch_Click"/>
+     <Button Content="新增搜索净化规则" FontWeight="Normal" Click="AddSearchRule_Click" HorizontalAlignment="Left"/>
+     <desktop:ManagementList x:Name="SearchRuleList" AutomationProperties.Name="搜索净化规则列表"/>
+    </StackPanel>
     <desktop:ManagementList x:Name="RuleList" Visibility="Collapsed" AutomationProperties.Name="替换规则列表"/>
    </Grid>
   </Grid>

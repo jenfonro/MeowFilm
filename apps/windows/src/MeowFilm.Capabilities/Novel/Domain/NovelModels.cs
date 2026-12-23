@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.ComponentModel;
 using System.Text.Json.Serialization;
 
 namespace MeowFilm.Capabilities;
@@ -12,7 +13,7 @@ public sealed record NovelSource(string InstallationId, long Revision, string Na
     public override string ToString() => Name;
 }
 public sealed record NovelAnchor(string ChapterUrl = "", string ChapterTitle = "", int ChapterIndex = 0,
-    int BlockIndex = 0, int Utf16Offset = 0, double Ratio = 0);
+    int BlockIndex = 0, int Utf16Offset = 0, double Ratio = 0, double SublineRatio = 0, bool InTitleZone = false);
 [JsonConverter(typeof(NovelBlockConverter))]
 public sealed record NovelBlock(string Type, string Text = "", string Src = "", string Alt = "");
 public sealed record NovelChapter(string Name, string ChapterUrl, int Index, bool IsVip = false,
@@ -145,6 +146,54 @@ public sealed record NovelEntry(string BookId, string IdentityKey, NovelBook Boo
           Equals(Anchor, other.Anchor) &&
           Book.ContentEquals(other.Book)));
 }
+public sealed record NovelOpenRequest(NovelBook PrimaryBook, IReadOnlyList<NovelBook> FrozenCandidatesSnapshot, string CleanTitle);
+public sealed record NovelSearchCleanRule(string Id, string Pattern, string Replacement = "", bool IsRegex = true,
+    [property: JsonPropertyName("isEnabled")] bool Enabled = true,
+    [property: JsonPropertyName("timeoutMillisecond")] int TimeoutMs = 3000);
+public sealed class NovelSearchDisplay : IFilmCardDisplay, INotifyPropertyChanged
+{
+    private string title, author, poster, badge, subtitle;
+    private int sourceCount;
+    private NovelBook primaryBook;
+    private NovelBook[] candidates;
+    public string DisplayKey { get; }
+    public string Title => title;
+    public string Author => author;
+    public string Poster => poster;
+    public string ImageUrl => poster;
+    public string Badge => badge;
+    public string Subtitle => subtitle;
+    public int SourceCount => sourceCount;
+    public NovelBook PrimaryBook => primaryBook;
+    public NovelBook[] Candidates => candidates;
+    public NovelSearchDisplay(string displayKey,string title,string author,string poster,string badge,string subtitle,int sourceCount,NovelBook primaryBook,NovelBook[] candidates) => (DisplayKey,this.title,this.author,this.poster,this.badge,this.subtitle,this.sourceCount,this.primaryBook,this.candidates)=(displayKey,title,author,poster,badge,subtitle,sourceCount,primaryBook,candidates);
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public void Apply(NovelSearchDisplay n)
+    {
+        void Changed(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        if (title != n.title) { title = n.title; Changed(nameof(Title)); }
+        if (author != n.author) { author = n.author; Changed(nameof(Author)); }
+        if (poster != n.poster) { poster = n.poster; Changed(nameof(Poster)); Changed(nameof(ImageUrl)); }
+        if (badge != n.badge) { badge = n.badge; Changed(nameof(Badge)); Changed(nameof(TextBadge)); Changed(nameof(HasTextBadge)); }
+        if (subtitle != n.subtitle) { subtitle = n.subtitle; Changed(nameof(Subtitle)); Changed(nameof(HasSubtitle)); }
+        if (sourceCount != n.sourceCount) { sourceCount = n.sourceCount; Changed(nameof(SourceCount)); }
+        if (!primaryBook.ContentEquals(n.primaryBook)) { primaryBook = n.primaryBook; Changed(nameof(PrimaryBook)); }
+        if (candidates.Length != n.candidates.Length || !candidates.Select(c => c.SourceIdentity).SequenceEqual(n.candidates.Select(c => c.SourceIdentity), StringComparer.Ordinal))
+        { candidates = n.candidates; Changed(nameof(Candidates)); }
+    }
+    public string Id => DisplayKey;
+    public string Score => "";
+    public bool HasScore => false;
+    public string TextBadge => Badge;
+    public bool HasTextBadge => Badge.Length > 0;
+    public bool HasSubtitle => Subtitle.Length > 0;
+    public bool ShowPlayMark => false;
+    public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
+        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, DisplayKey);
+    public FilmCardItem ToCard() => new(DisplayKey, Title, Poster, "") { TextBadge = Badge, Subtitle = Subtitle, ShowPlayMark = false };
+    public bool HasSameDisplay(ICatalogCardDisplay other) => other is NovelSearchDisplay n && DisplayKey == n.DisplayKey && Title == n.Title && Poster == n.Poster && Badge == n.Badge && Subtitle == n.Subtitle;
+}
+
 public sealed record NovelRule
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
@@ -168,6 +217,24 @@ public sealed record NovelAppearance
     public double FontSize { get; init; } = 22;
     public string FontFamily { get; init; } = "Microsoft YaHei UI";
     public bool Bold { get; init; }
+    public int FontWeight { get; init; } = 400;
+    public bool AutoSwitchSource { get; init; } = true;
+    public string ClickZonesCsv { get; init; } = "previous,menu,next,previous,menu,next,previous,menu,next";
+    public double AnimateMs { get; init; } = 220;
+    public double Brightness { get; init; } = 1;
+    public double LetterSpacing { get; init; }
+    public double TitleSize { get; init; } = 26;
+    public double TitleTopSpacing { get; init; } = 12;
+    public double TitleBottomSpacing { get; init; } = 20;
+    public double ParagraphIndent { get; init; } = 2;
+    public string TipHeaderLeft { get; init; } = "book";
+    public string TipHeaderCenter { get; init; } = "none";
+    public string TipHeaderRight { get; init; } = "none";
+    public string TipFooterLeft { get; init; } = "chapter";
+    public string TipFooterCenter { get; init; } = "none";
+    public string TipFooterRight { get; init; } = "progress";
+    public bool HeaderShowDivider { get; init; }
+    public bool FooterShowDivider { get; init; }
     public double LineHeight { get; init; } = 1.8;
     public double ParagraphSpacing { get; init; } = 14;
     public double Margin { get; init; } = 32;
@@ -239,6 +306,21 @@ public sealed record NovelAppearance
         {
             Mode = Mode is "cover" or "slide" or "none" or "scroll" ? Mode : fallback.Mode,
             Conversion = ReadingConversion, Theme = Theme >= 0 && Theme < Themes.Length ? Theme : fallback.Theme,
+            FontWeight = Math.Clamp(FontWeight, 100, 900),
+            AnimateMs = double.IsFinite(AnimateMs) ? Math.Clamp(AnimateMs, 0, 500) : fallback.AnimateMs,
+            Brightness = double.IsFinite(Brightness) ? Math.Clamp(Brightness, 0.2, 1.0) : fallback.Brightness,
+            LetterSpacing = double.IsFinite(LetterSpacing) && LetterSpacing is >= -5 and <= 20 ? LetterSpacing : fallback.LetterSpacing,
+            TitleSize = ValidSize(TitleSize) ? TitleSize : fallback.TitleSize,
+            TitleTopSpacing = Nonnegative(TitleTopSpacing) ? TitleTopSpacing : fallback.TitleTopSpacing,
+            TitleBottomSpacing = Nonnegative(TitleBottomSpacing) ? TitleBottomSpacing : fallback.TitleBottomSpacing,
+            ParagraphIndent = double.IsFinite(ParagraphIndent) ? Math.Clamp(ParagraphIndent, 0, 6) : fallback.ParagraphIndent,
+            ClickZonesCsv = ClickZonesCsv?.Split(',') is { Length: 9 } zones && zones.All(z => z is "previous" or "menu" or "next" or "none") ? ClickZonesCsv : fallback.ClickZonesCsv,
+            TipHeaderLeft = TipHeaderLeft is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipHeaderLeft : fallback.TipHeaderLeft,
+            TipHeaderCenter = TipHeaderCenter is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipHeaderCenter : fallback.TipHeaderCenter,
+            TipHeaderRight = TipHeaderRight is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipHeaderRight : fallback.TipHeaderRight,
+            TipFooterLeft = TipFooterLeft is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipFooterLeft : fallback.TipFooterLeft,
+            TipFooterCenter = TipFooterCenter is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipFooterCenter : fallback.TipFooterCenter,
+            TipFooterRight = TipFooterRight is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipFooterRight : fallback.TipFooterRight,
             FontFamily = font, FontSize = size,
             LineHeight = lineHeight,
             ParagraphSpacing = Nonnegative(ParagraphSpacing) ? ParagraphSpacing : fallback.ParagraphSpacing,

@@ -36,7 +36,7 @@ internal static class NovelAnchorResolver
             {
                 double ratio = RelocatedRatio(anchor, previous, next, anchor.BlockIndex);
                 int offset = block.Type == "text" ? AlignUtf16Offset(anchor.Utf16Offset, block.Text) : 0;
-                return (new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, anchor.BlockIndex, offset, ratio),
+                return (new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, anchor.BlockIndex, offset, ratio, anchor.SublineRatio, anchor.InTitleZone),
                     NovelAnchorStrategy.Exact);
             }
 
@@ -56,7 +56,7 @@ internal static class NovelAnchorResolver
             {
                 double ratio = RelocatedRatio(anchor, previous, next, matchIndex);
                 int offset = block.Type == "text" ? AlignUtf16Offset(anchor.Utf16Offset, block.Text) : 0;
-                return (new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, matchIndex, offset, ratio),
+                return (new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, matchIndex, offset, ratio, anchor.SublineRatio, false),
                     NovelAnchorStrategy.Unique);
             }
         }

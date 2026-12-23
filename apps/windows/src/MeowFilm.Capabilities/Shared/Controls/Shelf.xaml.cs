@@ -309,6 +309,7 @@ public partial class Shelf : UserControl
         double hostWidth = ItemsHost.ActualWidth > 0 ? ItemsHost.ActualWidth : e.NewSize.Width;
         double previousPitch = CardWidth, oldMaximum = MaximumOffset;
         ApplyCardMetrics(hostWidth);
+        if (e.PreviousSize.Width <= 0 && e.NewSize.Width > 0 && pendingScrollItemIndex is not null) ApplyPendingScroll();
         if (e.PreviousSize.Width > 0 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.01)
         {
             double old = targetOffset ?? PresentedOffset;

@@ -1,3 +1,4 @@
+using MeowFilm.Capabilities;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -24,12 +25,13 @@ public sealed class CardMotion : DependencyObject
     public static readonly DependencyProperty KeepVisibleProperty = DependencyProperty.RegisterAttached("KeepVisible", typeof(bool), typeof(CardMotion),
         new PropertyMetadata(false, TargetPropertyChanged));
     public static readonly DependencyProperty AnimationProgressProperty = DependencyProperty.Register(nameof(AnimationProgress), typeof(double), typeof(CardMotion),
-        new PropertyMetadata(0d, (owner, args) => { if (((CardMotion)owner).target is { } element) SetProgress(element, (double)args.NewValue); }));
+        new PropertyMetadata(0d, (owner, args) => { var motion=(CardMotion)owner; if (!motion.SuppressCallback && motion.target is { } element) SetProgress(element, (double)args.NewValue); }));
 
     private static readonly DependencyProperty MotionStateProperty = DependencyProperty.RegisterAttached("MotionState", typeof(Motion), typeof(CardMotion), new PropertyMetadata(null));
     private static readonly DependencyProperty TargetRegistrationProperty = DependencyProperty.RegisterAttached("TargetRegistration", typeof(TargetRegistration), typeof(CardMotion), new PropertyMetadata(null));
 
     private readonly FrameworkElement? target;
+    internal bool SuppressCallback;
     public double AnimationProgress { get => (double)GetValue(AnimationProgressProperty); set => SetValue(AnimationProgressProperty, value); }
     public CardMotion() { }
     private CardMotion(FrameworkElement target) => this.target = target;
@@ -191,9 +193,10 @@ public sealed class CardMotion : DependencyObject
         element.Loaded += (_, _) => Loaded();
         element.DataContextChanged += (_, _) =>
         {
-            if (ReferenceEquals(state.BoundDataContext, element.DataContext)) return;
+            bool sameCard = state.BoundDataContext is ICatalogCardDisplay prev && element.DataContext is ICatalogCardDisplay next &&
+                prev.Id.Length > 0 && string.Equals(prev.Id, next.Id, StringComparison.Ordinal);
             state.BoundDataContext = element.DataContext;
-            Reset(element, state);
+            if (!sameCard) Reset(element, state);
         };
         if (element is Microsoft.UI.Xaml.Controls.Control control)
             control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.IsEnabledProperty, (_, _) => Refresh(element, state));
@@ -227,24 +230,31 @@ public sealed class CardMotion : DependencyObject
             if (!visible) Reset(element, motion);
         });
         if (motion.Storyboard is null && Math.Abs(from - to) <= .001) return;
-        motion.Storyboard?.Stop(); motion.Storyboard = null;
+        motion.AnimationTarget.SuppressCallback = true; motion.Storyboard?.Stop(); motion.AnimationTarget.SuppressCallback = false; motion.Storyboard = null;
         if (DesktopVisual.CanAnimate(element) && Math.Abs(from - to) > .001)
         {
+            motion.AnimationTarget.SuppressCallback = true;
             motion.AnimationTarget.AnimationProgress = from;
+            motion.AnimationTarget.SuppressCallback = false;
             Storyboard? animation = null;
             animation = DesktopVisual.AnimateDouble(motion.AnimationTarget, nameof(AnimationProgress), from, to,
                 TimeSpan.FromMilliseconds(to > 0 ? 220 : 160), () =>
                 {
                     if (!ReferenceEquals(motion.Storyboard, animation)) return;
+                    motion.AnimationTarget.SuppressCallback = true;
                     motion.AnimationTarget.AnimationProgress = to;
-                    motion.Storyboard?.Stop(); motion.Storyboard = null;
+                    motion.Storyboard?.Stop();
+                    motion.AnimationTarget.SuppressCallback = false;
+                    motion.Storyboard = null;
                     if (Math.Abs(GetProgress(element) - to) > .001) SetProgress(element, to);
                 });
             motion.Storyboard = animation;
         }
         else
         {
+            motion.AnimationTarget.SuppressCallback = true;
             motion.AnimationTarget.AnimationProgress = to;
+            motion.AnimationTarget.SuppressCallback = false;
             if (Math.Abs(GetProgress(element) - to) > .001) SetProgress(element, to);
         }
     }
@@ -253,8 +263,11 @@ public sealed class CardMotion : DependencyObject
     {
         motion.Pointer = motion.Focus = false;
         motion.Visibility?.Dispose(); motion.Visibility = null;
-        motion.Storyboard?.Stop(); motion.Storyboard = null;
+        motion.AnimationTarget.SuppressCallback = true;
+        motion.Storyboard?.Stop();
         motion.AnimationTarget.AnimationProgress = 0;
+        motion.AnimationTarget.SuppressCallback = false;
+        motion.Storyboard = null;
         if (GetProgress(element) != 0) SetProgress(element, 0);
     }
 }

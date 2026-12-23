@@ -55,7 +55,7 @@
     </Grid>
    </Border>
    <Border desktop:DockPanel.Dock="Bottom" Style="{StaticResource MeowFilm.DialogFooter}"
-           BorderThickness="0,1,0,0" Padding="16,12,16,12"
+           BorderThickness="0" Padding="16,12,16,12"
            AutomationProperties.AutomationId="novel.dialog.footer">
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
      <Button x:Name="CancelButton" Content="取消" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72"

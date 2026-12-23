@@ -42,7 +42,14 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         Directory.PropertyChanged += Directory_PropertyChanged;
         EpisodeList.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => SyncActiveEpisode(force: true));
         EpisodeShelf.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => SyncActiveEpisode(force: true));
+        EpisodeShelf.SizeChanged += OnEpisodeViewSizeChanged;
+        EpisodeList.SizeChanged += OnEpisodeViewSizeChanged;
         SyncActiveEpisode();
+    }
+
+    private void OnEpisodeViewSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.PreviousSize.Width <= 0 && e.NewSize.Width > 0) SyncActiveEpisode();
     }
 
     private void Directory_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -119,13 +126,17 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         string identity = selected?.Identity ?? "";
         string slot = selected is null ? "" : selected.SlotId.ToString("N");
         if (!force && scope == activeScope && identity == activeEpisodeIdentity && slot == activeEpisodeSlot) return;
+        if (selected is not null &&
+            (EpisodeShelf.Visibility != Visibility.Visible || EpisodeShelf.ActualWidth <= 0) &&
+            (EpisodeList.Visibility != Visibility.Visible || EpisodeList.ActualWidth <= 0)) return;
+        string previousScope = activeScope;
         activeScope = scope;
         activeEpisodeIdentity = identity;
         activeEpisodeSlot = slot;
         if (selected is null) return;
         int index = Directory.Episodes.ToList().IndexOf(selected);
         if (index < 0) return;
-        if (EpisodeShelf.Visibility == Visibility.Visible) EpisodeShelf.ScrollToItemPage(index);
+        if (EpisodeShelf.Visibility == Visibility.Visible) EpisodeShelf.ScrollToItemPage(index, animate: previousScope.Length > 0 && scope == previousScope);
         if (EpisodeList.Visibility == Visibility.Visible) EpisodeList.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
     }
 

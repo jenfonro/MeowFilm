@@ -367,8 +367,8 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | | `film.playback` | `{}` | `film` / `film-playback` | `FilmPlayerViewController` |
 | **小说** | `novel.home` | `{ sourceId? }` | `novel` / `novel-home` | Primary `.novel`（`NovelHomeViewController`） |
 | | `novel.data` | `{ sourceId?, category?, sectionId?, sectionIndex? }` | `novel` / `novel-data` | `NovelCategoryViewController` |
-| | `novel.book` | `{ bookId? }` | `novel` / `novel-book` | `NovelDetailViewController` |
-| | `novel.reader` | `{}` | `novel` / `novel-reader` | `NovelReaderViewController` |
+| | `novel.book` | `{ bookId? }` | `novel` / `novel-reader`（Windows 映射至当前阅读器导读／阅读态） | `NovelDetailViewController` |
+| | `novel.reader` | `{}` | `novel` / `novel-reader` | `NovelReaderViewController` / Windows 原生阅读器 |
 | **收藏与历史** | `history` | `{ tab?: "film"\|"novel", section?: "favorites"\|"history" }` | 侧栏顶部公共「历史」页 `HistoryPage` | `UNSUPPORTED_ON_PLATFORM`（iOS 使用 `library.*`） |
 | | `history.film` | `{ section?: "favorites"\|"history" }` | `HistoryPage`（影视 Tab） | `UNSUPPORTED_ON_PLATFORM`（iOS 使用 `library.film`） |
 | | `history.novel` | `{ section?: "favorites"\|"history" }` | `HistoryPage`（小说 Tab） | `UNSUPPORTED_ON_PLATFORM`（iOS 使用 `library.novel`） |
@@ -380,7 +380,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | **通用设置** | `settings.general` | `{ section?: "appearance"\|"sources"\|"cache"\|"data"\|"window"\|"shortcuts" }` | `ShellWindow` 通用设置 + 对应区域 Tab | `MeowfilmSettingsViewController` / `MeowfilmGeneralSettingsViewController`（无 `section` 打开二级通用设置页；`appearance`→外观设置，`cache`→缓存管理，`data`→数据管理；`window`/`shortcuts` 返 `UNSUPPORTED_ON_PLATFORM`） |
 | **音乐设置** | `settings.music` | `{ section?: "accounts"\|"sources"\|"exclusions"\|"search"\|"quality"\|"playback"\|"metadata"\|"home-source"\|"cache" }` | `MusicSettingsView` 对应锚点/子区（`home-source`/`cache` 切到通用设置对应区或子面板） | `MusicSettingsViewController` + 对应子页面（`.aggregation`/`.sources`/`.exclusions`/`.search`/`.playback`/`.metadata`） |
 | **影视设置** | `settings.film` | `{ section?: "rules"\|"search-rules"\|"cats"\|"videos"\|"metadata"\|"pan"\|"pan-routing"\|"preferences"\|"player"\|"cache" }` | `FilmSettingsView` 对应分段锚点（`cache`→缓存子页） | `FilmSettingsViewController` + 对应子页面（`.matching`/`.search`/`.cats`/`.videos`/`.dataSources`/`.pan`/`.panInterception`/`.preferences`/`.player`/缓存页） |
-| **小说设置** | `settings.novel` | `{ section?: "sources"\|"rules"\|"appearance" }` | `NovelSettingsView`（`sources`/`rules` Tab；`appearance`→阅读排版面板） | `NovelSettingsViewController` + 对应子页（书源/净化/阅读排版） |
+| **小说设置** | `settings.novel` | `{ section?: "sources"\|"rules"\|"clean"\|"appearance" }` | `NovelSettingsView`（`sources`/`rules` Tab；`clean`→搜索净化；阅读排版位于 Windows 阅读器内） | `NovelSettingsViewController` + 对应子页（书源/净化/阅读排版） |
 | **独立设置快捷项** | `settings.cache` | — | 通用设置 `cache` 区 | `MeowfilmCacheManagementViewController` |
 | | `settings.media-controls` | — | 通用设置 `shortcuts` 区（媒体控制与快捷键） | `UNSUPPORTED_ON_PLATFORM` |
 
@@ -499,7 +499,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /debug/v1/playback/state` | 返回聚合播放态：`{ activeOwner: "music"\|"film"\|null, music: { state, track, source, quality, positionSec, durationSec, bufferedSec, mode, queueIndex, queueCount, lyricLine, lastError }, film: { state, stage, engine, title, source, episode, line, positionSec, durationSec, bufferedSec, canSeek, paused, buffering, rate, volume (0.0..1.0), pictureInPicture, pictureInPictureState, videoSize, videoTracks, audioTracks, subtitleTracks, selectedVideoTrack, selectedAudioTrack, selectedSubtitleTrack, chapters, diagnostics, lastError, activePanel, controlsVisible, panelOptions, activeWindow? } }`（绝不返回原始媒体 URL、Headers 或凭据；`activeWindow` 为 Windows 字段） |
-| `POST /debug/v1/playback/command` | `{ domain: "music"\|"film", command, params? }`；统一响应 `{ domain, command, state }`；支持 `play`、`pause`、`toggle`、`stop`、`next`、`previous`、`seek`（`seconds`）、`rate`、`volume`（`0.0..1.0`）、`mute`、`aspect`、`pip_start`、`pip_stop`、`retry`、`switch`、`block`、`pan`、`quality`、`mode`（循环模式）、`select_episode`（`index`/`id`）、`select_source`（`index`/`id`）、`select_line`、`select_season`（`season`/`index`/`id`）、`episodes_more`、`search_more`、`select_candidate`、`select_video_track`、`select_audio_track`、`select_subtitle_track`（`disable: true` / `id: -1` / `null` 关闭字幕）、`play_queue_index`、影视 `panel`（`panel: settings|pan|quality|none`, `open?`）。状态含 `activePanel`、`controlsVisible`、`panelOptions`；Windows 另含 `activeWindow`。 |
+| `POST /debug/v1/playback/command` | `{ domain: "music"\|"film", command, params? }`；统一响应 `{ domain, command, state }`；支持 `play`、`pause`、`toggle`、`stop`、`next`、`previous`、`seek`（`seconds`）、`rate`、`volume`（`0.0..1.0`）、`mute`、`aspect`、`pip_start`、`pip_stop`、`retry`、`switch`、`block`、`pan`、`quality`、`mode`（循环模式）、`select_episode`（`index`/`id`）、`select_source`（`index`/`id`）、`select_line`、`select_season`（`season`/`index`/`id`）、`episodes_more`、`search_more`、`select_candidate`、`select_video_track`、`select_audio_track`、`select_subtitle_track`（`disable: true` / `id: -1` / `null` 关闭字幕）、`play_queue_index`、影视 `panel`（`panel: settings|pan|quality|rate|none`, `open?`）。状态含 `activePanel`、`controlsVisible`、`panelOptions`；Windows 另含 `activeWindow`。 |
 | `POST /debug/v1/novel/command` | `{ command, params? }`；支持 `open_book`（`bookId`）、`start_reading`、`select_chapter`（`index`）、`next_chapter`、`prev_chapter`、`next_page`、`prev_page`、`switch_source`（`sourceIndex`/`sourceId`）、`toggle_shelf` |
 
 ### 6.7 日志、Blob、会话文件、Runtime 与 SQLite 透视
@@ -596,3 +596,5 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
    - 构建与依赖边界校验继续保留：`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`、`scripts/verify-boundaries.mjs`、`scripts/shared/verify-dependency-lock.mjs`、`scripts/ios/check-source-scope.py`、`scripts/shared/package-runtime.mjs`、`scripts/accept-sources.mjs`、`scripts/accept-reader-sources.mjs`。
 3. **历史测试与夹具已全仓清理**：
    - 全部历史回归测试代码、夹具、旧测试脚本与纯测试生产代码钩子已从仓库移除，仅保留第 2 项所列非测试完整性与构建/打包边界检查。
+
+Windows `novel.book` 兼容映射至当前书籍阅读器导读／阅读态，`novel.reader` 直达原生阅读器；`settings.novel` 分段为 `sources | rules | clean`，阅读排版位于阅读器内。影视播放支持 `shortvideo` 命令与 `panel: "rate"`。

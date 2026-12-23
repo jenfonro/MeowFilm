@@ -11,61 +11,14 @@ using MeowFilm.Desktop.Artwork;
 
 namespace MeowFilm.Capabilities;
 
-public sealed class NovelSearchStatusItem(string id, string text) : INotifyPropertyChanged
-{
-    private string text = text;
-    public string Id { get; } = id;
-    public string Text
-    {
-        get => text;
-        internal set
-        {
-            if (text == value) return;
-            text = value;
-            PropertyChanged?.Invoke(this, new(nameof(Text)));
-        }
-    }
-    public event PropertyChangedEventHandler? PropertyChanged;
-}
-
-public sealed class NovelSearchCardItem(NovelBook book) : INotifyPropertyChanged
-{
-    private NovelBook book = book;
-    public string Identity { get; } = book.SourceIdentity;
-    public NovelBook Book => book;
-    public string CoverAddress => NovelSourceService.BuildCoverAddress(book.InstallationId, book.CoverUrl, book.BookUrl);
-    public IEnumerable<ArtworkItemResource> ArtworkResources => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(CoverAddress, Identity);
-    public string Name => book.Name;
-    public string Author => book.Author;
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal void Update(NovelBook nextBook)
-    {
-        bool bookChanged = !ReferenceEquals(book, nextBook);
-        string previousAddress = CoverAddress;
-        string previousName = book.Name;
-        string previousAuthor = book.Author;
-        book = nextBook;
-        if (bookChanged) PropertyChanged?.Invoke(this, new(nameof(Book)));
-        if (previousAddress != CoverAddress)
-        {
-            PropertyChanged?.Invoke(this, new(nameof(CoverAddress)));
-            PropertyChanged?.Invoke(this, new(nameof(ArtworkResources)));
-        }
-        if (previousName != nextBook.Name) PropertyChanged?.Invoke(this, new(nameof(Name)));
-        if (previousAuthor != nextBook.Author) PropertyChanged?.Invoke(this, new(nameof(Author)));
-    }
-}
-
 public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 {
     private readonly SearchResultsPage page;
     public SearchResultsPage Page => page;
-    public ObservableCollection<NovelSearchStatusItem> NovelStatuses { get; } = [];
-    public ObservableCollection<NovelSearchCardItem> NovelCardItems { get; } = [];
+
     private int filmColumns = 1;
     private bool novelBooksDirty = true, novelStatesDirty = true;
-    private bool filmLoadingMore, novelLoadingMore, suppressFilmSentinel;
+    private bool filmLoadingMore, novelLoadingMore, suppressFilmSentinel, suppressNovelSentinel;
     private readonly HashSet<GridViewItem> animatedFilmContainers = [];
     private Dictionary<string, int> lastFilmIndexById = new(StringComparer.Ordinal);
     private ObservableCollection<FilmSearchCardItem>? observedFilmCards;
@@ -79,8 +32,10 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         InitializeComponent();
         var musicResults = new MusicSearchResultsView(page.Music.Search, page.Music.Library, page.Music.Playback);
         MusicHost.Content = musicResults;
-        ArtworkItemsScope.SetItemKeySelector(NovelBooks, item => ((NovelSearchCardItem)item).Identity);
-        ArtworkItemsScope.SetItemResourcesSelector(NovelBooks, item => ((NovelSearchCardItem)item).ArtworkResources);
+
+        ArtworkItemsScope.SetItemKeySelector(NovelBooks, item => ((NovelSearchDisplay)item).DisplayKey);
+        ArtworkItemsScope.SetItemResourcesSelector(NovelBooks, item => ((NovelSearchDisplay)item).ArtworkResources);
+        NovelBooks.BeforeMeasureWidth = ApplyNovelCardMetrics;
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
             item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
@@ -92,10 +47,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             FilmItems.BeforeMeasureWidth = ApplyFilmCardMetrics;
             if (page.Novel is { } module)
             {
-                module.Search.Books.CollectionChanged -= NovelBooksChanged;
-                module.Search.Books.CollectionChanged += NovelBooksChanged;
-                module.Search.States.CollectionChanged -= NovelStatesChanged;
-                module.Search.States.CollectionChanged += NovelStatesChanged;
+
                 novelBooksDirty = novelStatesDirty = true;
                 PublishNovel();
             }
@@ -111,8 +63,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             ResetAllAnimatedFilmContainers();
             if (page.Novel is { } module)
             {
-                module.Search.Books.CollectionChanged -= NovelBooksChanged;
-                module.Search.States.CollectionChanged -= NovelStatesChanged;
+
             }
             novelBooksDirty = novelStatesDirty = true;
         };
@@ -130,6 +81,27 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         if (FilmScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
         SuppressFilmSentinelUntilLayout();
         scroll.ChangeView(null, offset, null, true);
+    }
+
+    internal void RestoreNovelScroll(double offset)
+    {
+        if (NovelScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
+        SuppressNovelSentinelUntilLayout();
+        scroll.ChangeView(null, offset, null, true);
+    }
+
+    private void ApplyNovelCardMetrics(double availableWidth)
+    {
+        if (NovelBooks.ItemsPanelRoot is not ItemsWrapGrid panel) return;
+        double scale = XamlRoot?.RasterizationScale ?? 1d;
+        var metrics = CatalogCardMetrics.Film;
+        double gap = metrics.CardGap;
+        var (columns, rawPitch) = Shelf.MeasureCards(Math.Min(1490d, Math.Max(0d, availableWidth - 80d)), metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
+        rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
+        double pitch = Math.Floor(rawPitch * scale) / scale;
+        double height = FilmCard.MeasureHeight(Math.Max(0, pitch - gap), true, scale, NovelBooks.UseLayoutRounding) + gap;
+        if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
+        if (panel.ItemHeight != height) panel.ItemHeight = height;
     }
 
     private void ApplyFilmCardMetrics(double availableWidth)
@@ -277,7 +249,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         else page.Music.Search.Activate();
         MusicHost.Visibility = film || novel ? Visibility.Collapsed : Visibility.Visible;
         FilmBody.Visibility = film ? Visibility.Visible : Visibility.Collapsed;
-        FilmTools.Visibility = FilmBody.Visibility;
+        FilmTools.Visibility = film || novel ? Visibility.Visible : Visibility.Collapsed;
         NovelBody.Visibility = novel ? Visibility.Visible : Visibility.Collapsed;
         if (page.Novel is { } module)
         {
@@ -287,73 +259,19 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         HeaderChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void NovelBooksChanged(object? sender, NotifyCollectionChangedEventArgs args) => novelBooksDirty = true;
-    private void NovelStatesChanged(object? sender, NotifyCollectionChangedEventArgs args) => novelStatesDirty = true;
-
     internal void PublishNovel()
     {
         if (page.SelectedTab != "novel" || page.Novel is not { } module) return;
-        if (novelStatesDirty)
-        {
-            novelStatesDirty = false;
-            var incoming = module.Search.States;
-            var ids = incoming.Select(state => state.Source.InstallationId).ToHashSet(StringComparer.Ordinal);
-            for (int i = NovelStatuses.Count - 1; i >= 0; i--)
-                if (!ids.Contains(NovelStatuses[i].Id)) NovelStatuses.RemoveAt(i);
-            for (int index = 0; index < incoming.Count; index++)
-            {
-                var source = incoming[index];
-                string id = source.Source.InstallationId;
-                string value = source.Source.Name + " · " + source.Status;
-                int existing = index;
-                while (existing < NovelStatuses.Count && NovelStatuses[existing].Id != id) existing++;
-                if (existing == NovelStatuses.Count) NovelStatuses.Insert(index, new(id, value));
-                else
-                {
-                    if (existing != index) NovelStatuses.Move(existing, index);
-                    NovelStatuses[index].Text = value;
-                }
-            }
-            while (NovelStatuses.Count > incoming.Count) NovelStatuses.RemoveAt(NovelStatuses.Count - 1);
-        }
-        if (novelBooksDirty)
-        {
-            novelBooksDirty = false;
-            var incoming = module.Search.Books;
-            var ids = incoming.Select(book => book.SourceIdentity).ToHashSet(StringComparer.Ordinal);
-            for (int i = NovelCardItems.Count - 1; i >= 0; i--)
-                if (!ids.Contains(NovelCardItems[i].Identity)) NovelCardItems.RemoveAt(i);
-            for (int index = 0; index < incoming.Count; index++)
-            {
-                var book = incoming[index];
-                int existing = index;
-                while (existing < NovelCardItems.Count && NovelCardItems[existing].Identity != book.SourceIdentity) existing++;
-                if (existing == NovelCardItems.Count) NovelCardItems.Insert(index, new(book));
-                else
-                {
-                    if (existing != index) NovelCardItems.Move(existing, index);
-                    NovelCardItems[index].Update(book);
-                }
-            }
-            while (NovelCardItems.Count > incoming.Count) NovelCardItems.RemoveAt(NovelCardItems.Count - 1);
-        }
+        var display = module.Search.Cards;
         NovelState.Text = module.Search.Status;
-        bool novelLoading = NovelCardItems.Count == 0 && module.Search.Loading;
-        NovelLoadingRing.Visibility = novelLoading ? Visibility.Visible : Visibility.Collapsed;
-        NovelLoadingRing.IsActive = novelLoading;
-        NovelState.Visibility = NovelCardItems.Count == 0 && !module.Search.Loading && module.Search.Status.Length > 0
-            ? Visibility.Visible : Visibility.Collapsed;
-        NovelLoadingText.Visibility = NovelCardItems.Count > 0 && module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
-        NovelCancelButton.IsEnabled = module.Search.Loading;
+        NovelState.Visibility = display.Count == 0 && !module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
+        NovelLoadingRing.Visibility = display.Count == 0 && module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
+        NovelLoadingRing.IsActive = display.Count == 0 && module.Search.Loading;
     }
-
-    private void NovelCard_Click(object sender, RoutedEventArgs e)
+    private void NovelCard_Activated(object? sender, CatalogCardActivatedEventArgs e)
     {
-        if (sender is Button { Tag: NovelSearchCardItem item } && page.Novel is { } module)
-            module.RunUi(() => page.OpenNovelAsync(item.Book));
+        if (e.Item is NovelSearchDisplay card) page.OpenNovelAsync(card);
     }
-
-    private void NovelCancel_Click(object sender, RoutedEventArgs e) => page.Novel?.Search.Cancel();
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
     {
@@ -365,6 +283,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     private void RawList_Click(object sender, RoutedEventArgs e)
     {
         SuppressFilmSentinelUntilLayout();
+        SuppressNovelSentinelUntilLayout();
         page.RawListMode = RawListToggle.IsChecked == true;
     }
     private void SuppressFilmSentinelUntilLayout()
@@ -377,6 +296,17 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         FilmItems.LayoutUpdated -= ReleaseFilmSentinelSuppression;
         suppressFilmSentinel = false;
+    }
+    private void SuppressNovelSentinelUntilLayout()
+    {
+        suppressNovelSentinel = true;
+        NovelBooks.LayoutUpdated -= ReleaseNovelSentinelSuppression;
+        NovelBooks.LayoutUpdated += ReleaseNovelSentinelSuppression;
+    }
+    private void ReleaseNovelSentinelSuppression(object? sender, object e)
+    {
+        NovelBooks.LayoutUpdated -= ReleaseNovelSentinelSuppression;
+        suppressNovelSentinel = false;
     }
     private async void FilmSentinel_EffectiveViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
@@ -393,8 +323,9 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         var visible = args.EffectiveViewport;
         visible.Intersect(new Windows.Foundation.Rect(0, 0, sender.ActualWidth, sender.ActualHeight));
-        if (novelLoadingMore || !IsLoaded || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
-        if (NovelCardItems.Count == 0 || page.Novel?.Search.CanLoadMore != true) return;
+        if (novelLoadingMore || suppressNovelSentinel || !IsLoaded || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
+        if (NovelScroll is not { ScrollableHeight: > 0 } scroll || scroll.VerticalOffset < scroll.ScrollableHeight - 240) return;
+        if (page.NovelCards.Count == 0 || page.Novel?.Search.CanLoadMore != true) return;
         novelLoadingMore = true;
         try { await page.LoadMoreNovelAsync(); }
         finally { novelLoadingMore = false; }

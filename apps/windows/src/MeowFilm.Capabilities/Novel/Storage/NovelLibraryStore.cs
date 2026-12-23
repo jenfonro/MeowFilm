@@ -33,7 +33,7 @@ internal static class NovelLibraryStore
         var entries = db.Query("""
             SELECT b.book_id,b.identity_key,b.on_shelf,b.added_at_ms,b.pinned_at_ms,e.chapter_count,e.content_signature,
                    b.installation_id,e.book_revision,b.book_url,b.name,b.author,b.cover_url,b.intro,b.toc_url,b.latest_chapter_title,
-                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms
+                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone
             FROM novel_books b
             LEFT JOIN windows_novel_book_extras e ON e.book_id=b.book_id
             LEFT JOIN novel_progress p ON p.book_id=b.book_id
@@ -51,7 +51,7 @@ internal static class NovelLibraryStore
         return db.TryQuerySingle("""
             SELECT b.book_id,b.identity_key,b.on_shelf,b.added_at_ms,b.pinned_at_ms,e.chapter_count,e.content_signature,
                    b.installation_id,e.book_revision,b.book_url,b.name,b.author,b.cover_url,b.intro,b.toc_url,b.latest_chapter_title,
-                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms
+                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone
             FROM novel_books b
             LEFT JOIN windows_novel_book_extras e ON e.book_id=b.book_id
             LEFT JOIN novel_progress p ON p.book_id=b.book_id
@@ -65,7 +65,7 @@ internal static class NovelLibraryStore
         db.Query("""
             SELECT b.book_id,b.identity_key,b.on_shelf,b.added_at_ms,b.pinned_at_ms,e.chapter_count,e.content_signature,
                    b.installation_id,e.book_revision,b.book_url,b.name,b.author,b.cover_url,b.intro,b.toc_url,b.latest_chapter_title,
-                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms
+                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone
             FROM novel_books b
             LEFT JOIN windows_novel_book_extras e ON e.book_id=b.book_id
             LEFT JOIN novel_progress p ON p.book_id=b.book_id
@@ -174,18 +174,21 @@ internal static class NovelLibraryStore
             ("$addedAt", entry.AddedAtMs ?? 0L));
 
         db.Execute("""
-            INSERT INTO windows_novel_book_extras(book_id,position,chapter_count,content_signature,book_revision)
-            VALUES($bookId,$pos,$chapterCount,$sig,$rev)
+            INSERT INTO windows_novel_book_extras(book_id,position,chapter_count,content_signature,book_revision,subline_ratio,in_title_zone)
+            VALUES($bookId,$pos,$chapterCount,$sig,$rev,$subline,$titleZone)
             ON CONFLICT(book_id) DO UPDATE SET
                 chapter_count=excluded.chapter_count,
                 content_signature=excluded.content_signature,
-                book_revision=excluded.book_revision
+                book_revision=excluded.book_revision,
+                subline_ratio=excluded.subline_ratio,
+                in_title_zone=excluded.in_title_zone
             """,
             ("$bookId", entry.BookId),
             ("$pos", position),
             ("$chapterCount", entry.ChapterCount),
             ("$sig", entry.ContentSignature),
-            ("$rev", entry.Book.Revision));
+            ("$rev", entry.Book.Revision),
+            ("$subline", entry.Anchor?.SublineRatio ?? 0), ("$titleZone", entry.Anchor?.InTitleZone == true));
 
         if (entry.Anchor is null && entry.ReadAtMs is null)
         {
@@ -211,9 +214,9 @@ internal static class NovelLibraryStore
                 ("$aUrl", anchor.ChapterUrl),
                 ("$aTitle", anchor.ChapterTitle),
                 ("$aIdx", anchor.ChapterIndex),
-                ("$aBlk", anchor.BlockIndex),
-                ("$aOff", anchor.Utf16Offset),
-                ("$aRatio", anchor.Ratio),
+                ("$aBlk", anchor.InTitleZone ? 0 : anchor.BlockIndex),
+                ("$aOff", anchor.InTitleZone ? 0 : anchor.Utf16Offset),
+                ("$aRatio", anchor.InTitleZone ? 0 : anchor.Ratio),
                 ("$readAt", readAtMs));
         }
         else
@@ -231,11 +234,14 @@ internal static class NovelLibraryStore
     internal static NovelAppearance? ReadAppearance(DatabaseSession db) =>
         db.TryQuerySingle("""
             SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing,s.margin,s.content_width,
-                   s.conversion,s.theme,s.foreground,s.background,s.background_image_blob,s.auto_speed
-            FROM novel_reading_settings s
-            WHERE s.singleton=1
-            """, row => new NovelAppearance
+                   s.conversion,s.theme,s.foreground,s.background,s.background_image_blob,s.auto_speed,
+                   p.auto_switch_source,p.click_zones_csv,p.animate_ms,p.brightness,p.font_weight,p.letter_spacing,p.title_size,p.title_top_spacing,p.title_bottom_spacing,p.paragraph_indent,p.tip_header_left,p.tip_header_center,p.tip_header_right,p.tip_footer_left,p.tip_footer_center,p.tip_footer_right,p.header_show_divider,p.footer_show_divider
+            FROM novel_reading_settings s LEFT JOIN windows_novel_preferences p ON p.singleton=s.singleton
+            WHERE s.singleton = 1
+            """, row =>
             {
+                var baseValue = new NovelAppearance
+                {
                 Mode = row.GetString(0),
                 FontSize = row.GetDouble(1),
                 Bold = row.GetDouble(2) >= 600.0,
@@ -250,12 +256,77 @@ internal static class NovelLibraryStore
                 Background = row.GetString(11),
                 BackgroundImage = row.IsDBNull(12) ? null : row.GetFieldValue<byte[]>(12),
                 AutoSpeed = row.GetDouble(13)
+                };
+                if (row.IsDBNull(14)) return baseValue;
+                return baseValue with
+                {
+                AutoSwitchSource = row.GetBool(14),
+                ClickZonesCsv = string.Join(',', row.GetString(15).Split(',').Select(t => t == "prev" ? "previous" : t)),
+                AnimateMs = row.GetDouble(16),
+                Brightness = row.GetDouble(17) / 100,
+                FontWeight = (int)row.GetDouble(18),
+                LetterSpacing = row.GetDouble(19),
+                TitleSize = row.GetDouble(20),
+                TitleTopSpacing = row.GetDouble(21),
+                TitleBottomSpacing = row.GetDouble(22),
+                ParagraphIndent = row.GetDouble(23),
+                TipHeaderLeft = row.GetString(24) == "title" ? "book" : row.GetString(24),
+                TipHeaderCenter = row.GetString(25) == "title" ? "book" : row.GetString(25),
+                TipHeaderRight = row.GetString(26) == "title" ? "book" : row.GetString(26),
+                TipFooterLeft = row.GetString(27) == "title" ? "book" : row.GetString(27),
+                TipFooterCenter = row.GetString(28) == "title" ? "book" : row.GetString(28),
+                TipFooterRight = row.GetString(29) == "title" ? "book" : row.GetString(29),
+                HeaderShowDivider = row.GetBool(30),
+                FooterShowDivider = row.GetBool(31)
+                };
             }, out var value)
             ? value
             : null;
 
     internal static void SaveAppearance(DatabaseSession db, NovelAppearance value)
     {
+        db.Execute("""
+            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,click_zones_csv,animate_ms,brightness,font_weight,letter_spacing,title_size,title_top_spacing,title_bottom_spacing,paragraph_indent,tip_header_left,tip_header_center,tip_header_right,tip_footer_left,tip_footer_center,tip_footer_right,header_show_divider,footer_show_divider)
+            VALUES(1,$auto_switch_source,$click_zones_csv,$animate_ms,$brightness,$font_weight,$letter_spacing,$title_size,$title_top_spacing,$title_bottom_spacing,$paragraph_indent,$tip_header_left,$tip_header_center,$tip_header_right,$tip_footer_left,$tip_footer_center,$tip_footer_right,$header_show_divider,$footer_show_divider)
+            ON CONFLICT(singleton) DO UPDATE SET
+                auto_switch_source=excluded.auto_switch_source,
+                click_zones_csv=excluded.click_zones_csv,
+                animate_ms=excluded.animate_ms,
+                brightness=excluded.brightness,
+                font_weight=excluded.font_weight,
+                letter_spacing=excluded.letter_spacing,
+                title_size=excluded.title_size,
+                title_top_spacing=excluded.title_top_spacing,
+                title_bottom_spacing=excluded.title_bottom_spacing,
+                paragraph_indent=excluded.paragraph_indent,
+                tip_header_left=excluded.tip_header_left,
+                tip_header_center=excluded.tip_header_center,
+                tip_header_right=excluded.tip_header_right,
+                tip_footer_left=excluded.tip_footer_left,
+                tip_footer_center=excluded.tip_footer_center,
+                tip_footer_right=excluded.tip_footer_right,
+                header_show_divider=excluded.header_show_divider,
+                footer_show_divider=excluded.footer_show_divider
+            """,
+            ("$auto_switch_source", value.AutoSwitchSource),
+            ("$click_zones_csv", string.Join(',', value.ClickZonesCsv.Split(',').Select(t => t == "previous" ? "prev" : t))),
+            ("$animate_ms", Math.Clamp((int)Math.Round(value.AnimateMs), 0, 500)),
+            ("$brightness", Math.Clamp((int)Math.Round(value.Brightness * 100), 20, 100)),
+            ("$font_weight", Math.Clamp(value.FontWeight, 100, 900)),
+            ("$letter_spacing", value.LetterSpacing),
+            ("$title_size", value.TitleSize),
+            ("$title_top_spacing", value.TitleTopSpacing),
+            ("$title_bottom_spacing", value.TitleBottomSpacing),
+            ("$paragraph_indent", Math.Clamp((int)Math.Round(value.ParagraphIndent), 0, 6)),
+            ("$tip_header_left", value.TipHeaderLeft == "book" ? "title" : value.TipHeaderLeft),
+            ("$tip_header_center", value.TipHeaderCenter == "book" ? "title" : value.TipHeaderCenter),
+            ("$tip_header_right", value.TipHeaderRight == "book" ? "title" : value.TipHeaderRight),
+            ("$tip_footer_left", value.TipFooterLeft == "book" ? "title" : value.TipFooterLeft),
+            ("$tip_footer_center", value.TipFooterCenter == "book" ? "title" : value.TipFooterCenter),
+            ("$tip_footer_right", value.TipFooterRight == "book" ? "title" : value.TipFooterRight),
+            ("$header_show_divider", value.HeaderShowDivider),
+            ("$footer_show_divider", value.FooterShowDivider));
+
         db.Execute("""
             INSERT INTO novel_reading_settings(
                 singleton,mode,font_size,font_weight,font_family,line_spacing,paragraph_spacing,margin,content_width,
@@ -281,7 +352,7 @@ internal static class NovelLibraryStore
             """,
             ("$mode", value.Mode),
             ("$fontSize", value.FontSize),
-            ("$fontWeight", value.Bold ? 700.0 : 400.0),
+            ("$fontWeight", (double)value.FontWeight),
             ("$fontFamily", value.FontFamily),
             ("$lineSpacing", value.LineHeight),
             ("$paragraphSpacing", value.ParagraphSpacing),
@@ -293,6 +364,29 @@ internal static class NovelLibraryStore
             ("$background", value.Background),
             ("$autoSpeed", value.AutoSpeed),
             ("$backgroundImage", value.BackgroundImage));
+    }
+
+    internal static NovelSearchCleanRule[] ReadSearchRules(DatabaseSession db) => db.Query("""
+        SELECT rule_id,pattern,replacement,is_regex,is_enabled,timeout_ms
+        FROM windows_novel_search_clean_rules ORDER BY position,rule_id
+        """, r => new NovelSearchCleanRule(r.GetString(0), r.GetString(1), r.GetString(2), r.GetBool(3), r.GetBool(4), r.GetInt32(5))).ToArray();
+
+    internal static void SaveSearchRules(DatabaseSession db, IReadOnlyList<NovelSearchCleanRule> rules)
+    {
+        var ids = rules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var old in ReadSearchRules(db))
+            if (!ids.Contains(old.Id)) db.Execute("DELETE FROM windows_novel_search_clean_rules WHERE rule_id=$id", ("$id", old.Id));
+        for (int i = 0; i < rules.Count; i++)
+        {
+            var r = rules[i];
+            db.Execute("""
+                INSERT INTO windows_novel_search_clean_rules(rule_id,position,pattern,replacement,is_regex,is_enabled,timeout_ms)
+                VALUES($id,$pos,$pattern,$replacement,$regex,$enabled,$timeout)
+                ON CONFLICT(rule_id) DO UPDATE SET position=excluded.position,pattern=excluded.pattern,
+                    replacement=excluded.replacement,is_regex=excluded.is_regex,is_enabled=excluded.is_enabled,timeout_ms=excluded.timeout_ms
+                """, ("$id", r.Id), ("$pos", i), ("$pattern", r.Pattern), ("$replacement", r.Replacement),
+                ("$regex", r.IsRegex), ("$enabled", r.Enabled), ("$timeout", r.TimeoutMs));
+        }
     }
 
     internal static NovelRule[] ReadRules(DatabaseSession db) =>
@@ -425,7 +519,8 @@ internal static class NovelLibraryStore
                 row.GetNullableInt32(18) ?? 0,
                 row.GetNullableInt32(19) ?? 0,
                 row.GetNullableInt32(20) ?? 0,
-                row.GetNullableDouble(21) ?? 0);
+                row.GetNullableDouble(21) ?? 0,
+                row.GetNullableDouble(23) ?? 0, row.GetNullableBool(24) == true);
             readAtMs = rawReadAt;
         }
 

@@ -28,7 +28,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     internal bool SelectDebugTab(string nextTab)
     {
         var normalized = nextTab.Trim().ToLowerInvariant();
-        if (normalized is not ("sources" or "rules")) return false;
+        if (normalized is not ("sources" or "rules" or "clean")) return false;
         if (tab == normalized) return true;
         SetTab(normalized);
         return true;
@@ -38,10 +38,12 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     {
         domain = "novel",
         section = tab,
-        tabs = DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化")], tab, "settings-section"),
+        tabs = DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化"), ("clean", "搜索净化")], tab, "settings-section"),
         sourceCount = module.Sources.Sources.Count,
         enabledSourceCount = module.Sources.Sources.Count(s => s.Enabled),
         ruleCount = module.Library.Rules.Count,
+        searchCleanRuleCount = module.Library.SearchCleanRules.Count,
+        autoSwitchSource = module.Library.Appearance.AutoSwitchSource,
         appearance = module.Library.Appearance,
         sources = module.Sources.Sources.Take(100).Select((s, i) => new
         {
@@ -67,8 +69,11 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         foreach (var button in new[] { ruleGroups, ruleMore }) RuleList.Tools.Children.Add(button);
         SourceList.Search.PlaceholderText = "搜索书源"; AutomationProperties.SetName(SourceList.Search, "搜索书源");
         RuleList.Search.PlaceholderText = "搜索替换规则"; AutomationProperties.SetName(RuleList.Search, "搜索替换规则");
+        SearchRuleList.Search.PlaceholderText = "搜索净化规则"; AutomationProperties.SetName(SearchRuleList.Search, "搜索净化规则");
         SourceList.Search.TextChanged += (_, _) => { sourceQuery = SourceList.Search.Text; RefreshSources(); };
         RuleList.Search.TextChanged += (_, _) => { ruleQuery = RuleList.Search.Text; RefreshRules(); };
+        SearchRuleList.Search.TextChanged += (_, _) => { ruleQuery = SearchRuleList.Search.Text; RefreshSearchRules(); };
+        SearchRuleList.Delete += () => Run(ct => RemoveSearchRulesAsync(module.Library.SearchCleanRules.Where(r => SearchRuleList.Selected.Contains(r.Id)).ToArray(), ct));
         SourceList.Delete += () => Run(ct => RemoveSourcesAsync(module.Sources.Sources.Where(s => SourceList.Selected.Contains(s.InstallationId)).ToArray(), ct));
         RuleList.Delete += () => Run(ct => RemoveRulesAsync(module.Library.Rules.Where(r => RuleList.Selected.Contains(r.Id)).ToArray(), ct));
         InitSourceMenus();
@@ -92,7 +97,40 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         SetTab(id);
     }
 
-    private void Appearance_Click(object sender, RoutedEventArgs e) => Run(EditAppearanceAsync);
+    private void AutoSwitch_Click(object sender, RoutedEventArgs e) => Run(ct => module.Library.SaveAppearanceAsync(module.Library.Appearance with { AutoSwitchSource = AutoSwitchCheck.IsChecked == true }, ct));
+    private void AddSearchRule_Click(object sender, RoutedEventArgs e) => Run(ct => EditSearchRuleAsync(new NovelSearchCleanRule(Guid.NewGuid().ToString("N"), ""), ct));
+    private void RefreshSearchRules()
+    {
+        AutoSwitchCheck.IsChecked = module.Library.Appearance.AutoSwitchSource;
+        string query = ruleQuery.Trim();
+        SearchRuleList.SetRows(module.Library.SearchCleanRules.Select(r => new ManagementRow(r.Id, r.Pattern, r.Replacement, r.Enabled,
+            () => Run(ct => EditSearchRuleAsync(r, ct)), enabled => Run(ct => SaveSearchRuleAsync(r with { Enabled = enabled }, ct)),
+            Menu(Item("删除", () => Run(ct => RemoveSearchRuleAsync(r, ct)))))).Where(r => query.Length == 0 || r.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) || r.Detail.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray(), module.Library.SearchCleanRules.Count,
+            module.Library.SearchCleanRules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal), "暂无搜索净化规则");
+    }
+    private Task RemoveSearchRulesAsync(NovelSearchCleanRule[] rules, CancellationToken token) => module.Library.SaveSearchCleanRulesAsync(module.Library.SearchCleanRules.Where(r => !rules.Any(x => x.Id == r.Id)).ToArray(), token);
+    private Task SaveSearchRuleAsync(NovelSearchCleanRule rule, CancellationToken token)
+    {
+        var rules = module.Library.SearchCleanRules.ToList(); int index = rules.FindIndex(r => r.Id == rule.Id);
+        if (index < 0) rules.Add(rule); else rules[index] = rule;
+        return module.Library.SaveSearchCleanRulesAsync(rules, token);
+    }
+    private Task RemoveSearchRuleAsync(NovelSearchCleanRule rule, CancellationToken token) => module.Library.SaveSearchCleanRulesAsync(module.Library.SearchCleanRules.Where(r => r.Id != rule.Id).ToArray(), token);
+    private Task EditSearchRuleAsync(NovelSearchCleanRule rule, CancellationToken token)
+    {
+        var pattern = new TextBox { Text = rule.Pattern, Height = 34, FontWeight = Microsoft.UI.Text.FontWeights.Normal, Style = (Style)Application.Current.Resources["MeowFilm.ManagementInput"] };
+        var replacement = new TextBox { Text = rule.Replacement, Height = 34, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+        var regex = new CheckBox { Content = "正则表达式", IsChecked = rule.IsRegex, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+        var enabled = new CheckBox { Content = "启用", IsChecked = rule.Enabled, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+        var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(pattern); panel.Children.Add(replacement); panel.Children.Add(regex); panel.Children.Add(enabled);
+        var required = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        required.Children.Add(new TextBlock { Text = "匹配规则", FontWeight = Microsoft.UI.Text.FontWeights.Normal });
+        required.Children.Add(new TextBlock { Text = "*", Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["MeowFilm.Brush.Error"], FontWeight = Microsoft.UI.Text.FontWeights.Normal });
+        panel.Children.Insert(0, required);
+        panel.Children.Insert(2, new TextBlock { Text = "替换为", FontWeight = Microsoft.UI.Text.FontWeights.Normal });
+        return ShowActionDialogAsync(this, "搜索净化规则", panel, message => NoticeOutlet.Post(this, message),
+            () => string.IsNullOrWhiteSpace(pattern.Text) ? throw new InvalidDataException("匹配规则不能为空") : SaveSearchRuleAsync(rule with { Pattern = pattern.Text, Replacement = replacement.Text, IsRegex = regex.IsChecked == true, Enabled = enabled.IsChecked == true }, token), "操作失败，请检查输入或重试", token);
+    }
 
     private void SetTab(string nextTab)
     {
@@ -108,16 +146,23 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         {
             SourcesTab.IsChecked = tab == "sources";
             RulesTab.IsChecked = tab == "rules";
+            SearchRulesTab.IsChecked = tab == "clean";
             SourceList.Visibility = tab == "sources" ? Visibility.Visible : Visibility.Collapsed;
             RuleList.Visibility = tab == "rules" ? Visibility.Visible : Visibility.Collapsed;
+            SearchRulePanel.Visibility = tab == "clean" ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { switchingTab = false; }
     }
 
-    public void Refresh() { if (disposed) return; RefreshSources(); RefreshRules(); }
-    private void RefreshActiveTab() { if (disposed) return; if (tab == "sources") RefreshSources(); else RefreshRules(); }
+    public void Refresh() { if (disposed) return; RefreshSources(); RefreshRules(); RefreshSearchRules(); }
+    private void RefreshActiveTab() { if (disposed) return; if (tab == "sources") RefreshSources(); else if (tab == "rules") RefreshRules(); else RefreshSearchRules(); }
     internal void RefreshSourcesIfVisible() { if (!disposed && DesktopVisual.IsVisible(this) && tab == "sources") RefreshSources(); }
-    internal void RefreshRulesIfVisible() { if (!disposed && DesktopVisual.IsVisible(this) && tab == "rules") RefreshRules(); }
+    internal void RefreshRulesIfVisible()
+    {
+        if (disposed || !DesktopVisual.IsVisible(this)) return;
+        if (tab == "rules") RefreshRules();
+        else if (tab == "clean") RefreshSearchRules();
+    }
 
     private IReadOnlyList<NovelSource> VisibleSources()
     {
@@ -344,13 +389,6 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         return item;
     }
 
-    private Task EditAppearanceAsync(CancellationToken token)
-    {
-        var editor = new NovelAppearanceEditor(module.Library.Appearance);
-        return ShowActionDialogAsync(this, "阅读排版", editor, editor.ShowError,
-            () => module.Library.SaveAppearanceAsync(editor.Read(), token), "操作失败，请检查输入或重试", token);
-    }
-
     private void Run(Func<CancellationToken, Task> action, bool waitPrevious = false)
     {
         if (disposed || shuttingDown) return;
@@ -474,6 +512,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
 
     private async Task SaveRuleAsync(NovelRule rule, CancellationToken token)
     {
+        if (string.IsNullOrWhiteSpace(rule.Name)) throw new InvalidDataException("规则名称不能为空");
+        if (string.IsNullOrWhiteSpace(rule.Pattern)) throw new InvalidDataException("匹配规则不能为空");
         NovelRuleImport.Validate(rule);
         var next = module.Library.Rules.ToList();
         int at = next.FindIndex(r => r.Id == rule.Id);
