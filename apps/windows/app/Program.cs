@@ -143,12 +143,12 @@ internal static class Program
                     // The page lease is admission only; leaving retires that lease itself.
                     await shell.NavigateFromPageAsync(page, film.Id, "film-playback");
                 };
-                page.NovelNavigationToken = () => shell.GetPageNavigationToken(page, novel.Id, NovelCapability.BookRoute);
+                page.NovelNavigationToken = () => shell.GetPageNavigationToken(page, novel.Id, NovelCapability.ReaderRoute);
                 page.NavigateToNovelAsync = async (item, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     await novel.ReceiveBookAsync(item, token);
-                    await shell.NavigateFromPageAsync(page, novel.Id, NovelCapability.BookRoute);
+                    await shell.NavigateFromPageAsync(page, novel.Id, NovelCapability.ReaderRoute);
                 };
                 history.FilmNavigationToken = () => shell.GetPageNavigationToken(history, film.Id, "film-playback");
                 history.NavigateToPlaybackAsync = async (item, token) =>
@@ -157,12 +157,12 @@ internal static class Program
                     await film.PlaybackSession.ReceiveSearchPlaybackAsync(item, token);
                     await shell.NavigateFromPageAsync(history, film.Id, "film-playback");
                 };
-                history.NovelNavigationToken = () => shell.GetPageNavigationToken(history, novel.Id, NovelCapability.BookRoute);
+                history.NovelNavigationToken = () => shell.GetPageNavigationToken(history, novel.Id, NovelCapability.ReaderRoute);
                 history.NavigateToNovelAsync = async (entry, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     novel.ReceiveLibraryEntry(entry);
-                    await shell.NavigateFromPageAsync(history, novel.Id, NovelCapability.BookRoute);
+                    await shell.NavigateFromPageAsync(history, novel.Id, NovelCapability.ReaderRoute);
                 };
                 // Platform callbacks are composed before this attachment. Host
                 // restoration is App-owned and independent of the selected page.

@@ -13,7 +13,7 @@ namespace MeowFilm.Capabilities;
 
 public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupParticipant, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopImmersiveSource, IDesktopSidebarSource, IDebugModuleAdapterSource
 {
-    public const string HomeRoute = "novel-home", DataRoute = "novel-data", BookRoute = "novel-book", ReaderRoute = "novel-reader";
+    public const string HomeRoute = "novel-home", DataRoute = "novel-data", ReaderRoute = "novel-reader";
     private readonly NovelDiscoveryController discovery;
     private bool applyingReaderSettings;
     internal NovelDiscoveryController Discovery => discovery;
@@ -38,11 +38,12 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         Sources = new NovelSourceService(runtime, store);
         Library = new NovelLibrary(store);
         Rules = new NovelRuleProgram(runtime);
-        Search = new(Sources, Rules);
+        Search = new(Sources, Rules, cleanRules: () => Library.SearchCleanRules);
+        Search.Changed += (_, e) => SearchChanged?.Invoke(this, e);
         Navigation = [new(HomeRoute, "小说", "\uE8F1", ShowInSidebar: false)
             { IconData = "M12,5 C9,3 6,3 3,4 L3,19 C6,18 9,18 12,20 C15,18 18,18 21,19 L21,4 C18,3 15,3 12,5 L12,20" },
             new(DataRoute, "栏目详情", "\uE8F1", ShowInSidebar: false),
-            new(BookRoute, "书籍详情", "\uE8F1", ShowInSidebar: false), new(ReaderRoute, "阅读", "\uE8F1", ShowInSidebar: false)];
+            new(ReaderRoute, "阅读", "\uE8F1", ShowInSidebar: false)];
         discovery = new(this);
         view = new(this); settings = new(this); debugAdapter = new(this);
         Library.Changed += LibraryChanged; Sources.Changed += SourcesChanged; Sources.ApplyFailed += SourceApplyFailed;
@@ -62,13 +63,16 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public FrameworkElement SidebarView => view.SidebarView;
     public FrameworkElement SettingsView => settings;
     public FrameworkElement? PlayerView => null;
-    public bool IsImmersive => route == ReaderRoute;
+    public bool IsImmersive => false;
     public string Route => route;
     public string Notice { get; private set; } = "";
     public NovelSourceService Sources { get; }
     public NovelLibrary Library { get; }
     public NovelRuleProgram Rules { get; }
-    public NovelSearch Search { get; }
+    public NovelSearch Search { get; private set; }
+    private readonly Dictionary<string, NovelSearch> searchSessions = new(StringComparer.Ordinal);
+    public event EventHandler? SearchChanged;
+    private NovelOpenRequest? openRequest;
     public NovelBookSession? Session { get; private set; }
     public event PropertyChangedEventHandler? PropertyChanged;
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
@@ -130,7 +134,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     }
     private void ApplySourcesChanged(EventArgs e)
     {
-        Search.SourcesChanged();
+        foreach (var search in searchSessions.Values) search.SourcesChanged();
         if (e is NovelSourceProjectionChange change)
         {
             foreach (var session in sessions.Values) session.InvalidateSources(change.Retired);
@@ -182,19 +186,57 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             discovery.BeginHomeLoad();
         else if (route == DataRoute)
             discovery.BeginDataLoad();
-        else if (route == BookRoute && Session is { Chapters.Count: 0 })
-            await Session.LoadMetadataAsync(token);
+        else if (route == ReaderRoute && Session is { Chapters.Count: 0 } initial)
+        {
+            var request = openRequest ?? new NovelOpenRequest(initial.Book, [], initial.Book.Name);
+            await initial.InitialOpenAsync(request, Library.Appearance.AutoSwitchSource, async ct =>
+            {
+                var (shared, clean) = await GetSearchAsync(request.CleanTitle, ct);
+                await shared.StartAsync(clean, ct);
+                var matched = await Rules.SourceCandidatesAsync(shared.Candidates, request.PrimaryBook, ct);
+                var keys = matched.Candidates.Where(c => c.SameBook).Select(c => c.InstallationId + "\n" + c.BookUrl).ToHashSet();
+                return shared.Candidates.Where(b => keys.Contains(b.SourceIdentity)).OrderBy(b => Sources.Sources.FirstOrDefault(s => s.InstallationId == b.InstallationId)?.Order ?? double.MaxValue).ToArray();
+            }, token);
+        }
     }
-    public Task SearchAsync(string query, CancellationToken token) => Search.StartAsync(query, token);
-    public async Task ReceiveBookAsync(NovelBook book, CancellationToken token)
+    public async Task<(NovelSearch Session, string CleanQuery)> GetSearchAsync(string title, CancellationToken token = default)
+    {
+        string trimmed = title.Trim();
+        string cleaned = (await Rules.CleanSearchAsync(trimmed, Library.SearchCleanRules, token)).Trim();
+        string clean = cleaned.Length > 0 ? cleaned : trimmed;
+        if (!searchSessions.TryGetValue(clean, out var shared))
+        {
+            shared = new NovelSearch(Sources, Rules, cleanRules: () => Library.SearchCleanRules);
+            shared.Changed += (_, e) => { if (ReferenceEquals(Search, shared)) SearchChanged?.Invoke(this, e); };
+            searchSessions.Add(clean, shared);
+        }
+        return (shared, clean);
+    }
+    public async Task<(NovelSearch Session, string CleanQuery)> ActivateSearchAsync(string title, CancellationToken token = default)
+    {
+        var (shared, clean) = await GetSearchAsync(title, token);
+        if (!ReferenceEquals(Search, shared)) { Search = shared; SearchChanged?.Invoke(this, EventArgs.Empty); }
+        return (shared, clean);
+    }
+    public async Task SearchAsync(string query, CancellationToken token)
+    {
+        var (shared, clean) = await ActivateSearchAsync(query, token);
+        await shared.StartAsync(clean, token);
+    }
+    public Task ReceiveBookAsync(NovelBook book, CancellationToken token) =>
+        ReceiveBookAsync(new NovelOpenRequest(book, [], book.Name), token);
+    public async Task ReceiveBookAsync(NovelOpenRequest request, CancellationToken token)
     {
         await Library.InitializeAsync(token);
+        var book = request.PrimaryBook;
         string key = await Rules.IdentityAsync(book, token);
         token.ThrowIfCancellationRequested();
-        var entry = Library.Find(book, key) ?? new(Guid.NewGuid().ToString("N"), key, book);
+        var entry = Library.Find(book, key);
+        entry = entry is null ? new(Guid.NewGuid().ToString("N"), key, book) : entry with { Book = book };
+        openRequest = request;
         ReceiveEntry(entry);
     }
-    public void ReceiveLibraryEntry(NovelEntry entry) => ReceiveEntry(entry);
+    public void ReceiveLibraryEntry(NovelEntry entry) { openRequest = new(entry.Book, [], entry.Book.Name); ReceiveEntry(entry); }
     private void ReceiveEntry(NovelEntry entry)
     {
         if (!sessions.TryGetValue(entry.BookId, out var session))
@@ -203,6 +245,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             session.Changed += SessionChanged; session.SelectChapterAsync = view.SelectChapterAsync;
             session.ReportError = Notify;
         }
+        session.SetOpenTarget(entry);
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
     }
     internal Task<NovelChapter[]> FormatChaptersForDisplayAsync(IReadOnlyList<NovelChapter> chapters, CancellationToken token = default) =>
@@ -213,7 +256,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     {
         token.ThrowIfCancellationRequested();
         ReceiveEntry(entry);
-        return NavigateAsync(BookRoute, Session, token);
+        return NavigateAsync(ReaderRoute, Session, token);
     }
     internal async Task StartReadingDirectAsync(CancellationToken token)
     {
@@ -227,7 +270,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public async Task OpenBookAsync(NovelBook book, CancellationToken token = default)
     {
         await ReceiveBookAsync(book, token);
-        Request(BookRoute);
+        Request(ReaderRoute);
     }
     public async Task StartReadingAsync(CancellationToken token = default)
     {
@@ -244,12 +287,17 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (ReferenceEquals(Session, session)) await session.ReprocessAsync(token);
     }
     private void SessionChanged(object? sender, EventArgs e) { if (ReferenceEquals(sender, Session)) Publish(); }
+    internal void RequestBack()
+    {
+        if (NavigationRequested is not null) NavigationRequested.Invoke(this, DesktopNavigationRequestEventArgs.Back(HomeRoute));
+        else _ = NavigateStandaloneAsync(HomeRoute);
+    }
     internal void Request(string next)
     {
         if (NavigationRequested is { } handler) handler(this, new(next));
         else _ = NavigateStandaloneAsync(next);
     }
-    private async Task NavigateStandaloneAsync(string next)
+    internal async Task NavigateStandaloneAsync(string next)
     {
         if (stopping || disposed) return;
         try { await work.Run(async ct => { await NavigateAsync(next, ct); return true; }); }
@@ -258,7 +306,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     }
     public string CaptureNavigationLocation()
     {
-        if (route is BookRoute or ReaderRoute && Session is not null)
+        if (route == ReaderRoute && Session is not null)
             return route + ":" + Session.Entry.BookId;
         if (route == DataRoute && discovery.ExploreSource is { } source && discovery.DataSections.Contains(discovery.ActiveNovelData))
             return $"{DataRoute}:{source.InstallationId}:{discovery.ActiveNovelData.Key}";
@@ -303,7 +351,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public void RetainNavigationLocations(IReadOnlySet<string> locations)
     {
         foreach (var pair in sessions.Where(p => !ReferenceEquals(p.Value, Session) &&
-            !locations.Contains(BookRoute + ":" + p.Key) && !locations.Contains(ReaderRoute + ":" + p.Key)).ToArray())
+            !locations.Contains(ReaderRoute + ":" + p.Key)).ToArray())
         {
             pair.Value.Changed -= SessionChanged;
             sessions.Remove(pair.Key);
@@ -354,12 +402,16 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
     public async Task LeaveNavigationAsync()
     {
+        Search.Cancel();
+        foreach (var s in searchSessions.Values) s.Cancel();
         CancelPresentation(); Search.Cancel(); Session?.Cancel();
         await view.SaveAndPauseAsync();
     }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {
+        Search.Cancel();
+        foreach (var s in searchSessions.Values) s.Cancel();
         stopping = true; CancelPresentation(); discovery.PrepareShutdown(); settings.Cancel();
         Exception? failure = null;
         try { await view.SaveAndPauseAsync(); }
@@ -367,7 +419,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         foreach (var session in sessions.Values) session.Cancel();
         try
         {
-            await Task.WhenAll(work.PauseAsync(), discovery.DrainDiscoveryAsync(), Search.PrepareShutdownAsync(), Rules.PrepareShutdownAsync(),
+            await Task.WhenAll(work.PauseAsync(), discovery.DrainDiscoveryAsync(), Task.WhenAll(searchSessions.Values.Select(s => s.PrepareShutdownAsync())), Rules.PrepareShutdownAsync(),
                 Task.WhenAll(sessions.Values.Select(s => s.PrepareShutdownAsync()).Concat(retiringSessions.ToArray())),
                 settings.DrainAsync(), view.DrainSavesAsync(), view.DrainImagesAsync(), Sources.PrepareShutdownAsync());
         }

@@ -144,6 +144,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.paused = session.playback.current.paused;
     session.playback.duration = 0;
     session.playback.stage = 'playing';
+    if (session.playback.shortVideo) prefetchNextShortVideo(session);
     session.playback.error = null;
     session.playback.feedbackFailure = null;
     if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
@@ -771,6 +772,51 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     };
   }
 
+  function prefetchNextShortVideo(session) {
+    if (!session.playback.shortVideo || session.playback.stage !== 'playing') return;
+    const next = adjacent(session, 1);
+    if (!next) return;
+    let candidate = null;
+    if (next.candidateId) {
+      candidate = session.candidates.items.get(next.candidateId) ?? null;
+      if (isUnexpandedHostedShare(candidate)) candidate = null;
+      if (candidate && !runtime.currentSource(session, candidate.source)) candidate = null;
+    } else if (next.intent?.mode === 'smart') {
+      const filtered = [...session.candidates.items.values()].filter(value =>
+        !isUnexpandedHostedShare(value) && runtime.currentSource(session, value.source) &&
+        !(value.fileIdentity && session.candidates.excluded.has(value.fileIdentity)) &&
+        candidates.candidateAllowed(session, value, { intent: next.intent }));
+      filtered.sort((left, right) => {
+        const sameLine = value => session.playback.affinity && value.source.key === session.playback.affinity.sourceKey &&
+          (value.detailId ?? value.source.detailId) === session.playback.affinity.detailId &&
+          (session.playback.affinity.lineId === undefined || value.lineId === session.playback.affinity.lineId);
+        const affinity = Number(sameLine(right)) - Number(sameLine(left));
+        return affinity || compareCandidates(left, right, {
+          preferences: runtime.preferences(),
+          constraint: session.playback.constraint,
+          current: session.playback.current?.candidate ?? session.playback.actionCurrent,
+          multiSeason: browsing.isMultiSeasonSession(session),
+          preferSeason: next.intent.season ?? 0,
+        });
+      });
+      candidate = filtered[0] ?? null;
+    }
+    if (!candidate || session.playback.shortVideoPrefetchKey === candidate.id) return;
+    session.playback.shortVideoPrefetchKey = candidate.id;
+    return runtime.tracked((async () => {
+      try {
+        await data.resolve(candidate, {
+          canSchedule: () =>
+            !runtime.isClosed() &&
+            !session.playback.released &&
+            session.playback.shortVideo === true &&
+            session.playback.stage === 'playing',
+        });
+      }
+      catch { if (session.playback.shortVideoPrefetchKey === candidate.id) session.playback.shortVideoPrefetchKey = null; }
+    })());
+  }
+
   async function selectItem(session, itemId) {
     requireValue(typeof itemId === 'string' && itemId.length > 0);
     session.playback.userSelected = true;
@@ -881,6 +927,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   }
 
   return {
+    prefetchNextShortVideo,
     start,
     adjacent,
     selectItem,

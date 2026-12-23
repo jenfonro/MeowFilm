@@ -41,11 +41,13 @@ Node 仅把 Cookie、Reader 状态、变量和 per-key KV 写入运行器私有�
 | `sourceCandidates` | `books,target` | `{targetIdentity,candidates:[{book,identity,sameBook,needsConfirmation,sameSource}]}`，用于批量换源候选身份匹配与同源判定 |
 | `matchChapter` | `chapters,anchor` | `{index:int|null,requiresSelection:bool}` |
 | `transform` | `title,blocks,rules,book?,source?,conversion?` | `{title,blocks}` |
+| `cleanSearch` | `text,rules` | `{text}`; enabled ordered regex/literal replacements then trim |
+| `searchDisplay` | `query,books,sources,cleanRules,rawMode,previousPosters` | `{cards:[{displayKey,title,author,poster,badge,subtitle,sourceCount,primaryBook,candidates}],lockedPosters}` |
 | `matchUrl` | `pattern,url` | boolean |
 
-`matchUrl` 使用无额外 flags 的 `new RegExp(pattern).exec(url)`，仅原匹配从 0 开始且长度等于完整 URL 才返回 true；不重写正则或将部分命中当作成功。请求分派固定为这六种 operation，只取对应字段；附加字段不会成为程序、源码或执行入口。源定义中的脚本仍走既有隔离来源调用。规则保存、导入和管理不依赖独立检查 RPC。
+`matchUrl` 使用无额外 flags 的 `new RegExp(pattern).exec(url)`，仅原匹配从 0 开始且长度等于完整 URL 才返回 true；不重写正则或将部分命中当作成功。请求分派固定为这八种 operation，只取对应字段；附加字段不会成为程序、源码或执行入口。源定义中的脚本仍走既有隔离来源调用。规则保存、导入和管理不依赖独立检查 RPC。
 
-`@meowfilm/novel-rules` 提供受信纯程序，`source-rules.mjs` 通过共享 `NativeJsonProgram` 在独立 Runtime／线程执行。原生一次提交完整规则列表；Node owner 按原 order 升序、相同 order 保持输入顺序，跳过禁用规则，每条以 `timeoutMillisecond`（缺省 3000ms）调用，最后以空规则和单独 3000ms 执行简繁转换。预算为正安全整数，不增加业务上限，也不以固定总超时截断多规则。普通小说计算默认 3000ms，`matchUrl` 为 2000ms；其他 `NativeJsonProgram.invoke(value,{signal,timeoutMs})` 调用的既有默认仍为 2000ms。每次预算在排队请求获得执行时使用，取消贯穿整次 transform。
+`@meowfilm/novel-rules` 提供受信纯程序，`source-rules.mjs` 通过共享 `NativeJsonProgram` 在独立 Runtime／线程执行。原生一次提交完整规则列表；Node owner 按原 order/position 升序、相同顺序保持输入顺序，跳过禁用规则，单规则预算读取 `timeoutMillisecond ?? timeoutMs ?? 3000`。`transform.rules`、`cleanSearch.rules` 与 `searchDisplay.cleanRules` 的启用规则预算以 3000ms 为基础累加，并限制总预算不超过 300000ms；transform 简繁转换另用 3000ms。普通小说计算默认 3000ms，`matchUrl` 为 2000ms。每次预算在排队请求获得执行时使用，取消贯穿整次调用。
 
 JS 公开 `createRuntimeClient().call("source.runtime.rules.process",...)` 使用共享 `requestWithoutDeadline()`，不以客户端默认 30000ms 或单次 `options.timeout` 截断排队及多规则执行；调用方用 `signal` 取消，客户端关闭撤销本地交换，Node owner 继续负责真实资源排空。其他 RPC 的默认及显式 timeout 不变。
 
@@ -59,7 +61,7 @@ JS 公开 `createRuntimeClient().call("source.runtime.rules.process",...)` 使�
 
 ## Reader 调用上下文
 
-payload 显式传 `book`、`chapter` 和稳定 `bookUrl`，缺省顶层 URL 可从相应对象补齐。正文应同时传 `nextChapterUrl`，或在 `book.catalog/book.chapters`（也可顶层 catalog）和 chapter.index 中提供下一章；分页不会跟随此章地址。目录原始数组的空项或没有名称／地址的条目明确失败，不以目录页补造可读章节或删除后重编号；合法具名无 URL 章节和卷仍沿现有语义解析。目录支持 `preUpdateJs`、`book.tocHtml`、多 nextTocUrl 和字段规则；正文支持多 nextContentUrl、title、imageStyle、合并后 replaceRegex 和有序块。重复页去重，循环结束，不设置固定页数截断；超时、取消及已有 DOM／解析预算仍生效。
+payload 显式传 `book`、`chapter` 和稳定 `bookUrl`，缺省顶层 URL 可从相应对象补齐。正文应同时传 `nextChapterUrl`，或在 `book.catalog/book.chapters`（也可顶层 catalog）和 chapter.index 中提供下一章；分页不会跟随此章地址。JSON／JS 对象目录数组中的空项或名称和地址均为空的条目以 `INVALID_RESPONSE` 失败，不删除后重编号；合法具名无 URL 章节和卷仍沿现有语义解析。Legado DOM 目录选择器跳过空布局节点，以及已配置章节地址规则但未取到链接的非卷节点，不以目录页地址补造章节。目录支持 `preUpdateJs`、`book.tocHtml`、多 nextTocUrl 和字段规则；正文支持多 nextContentUrl、title、imageStyle、合并后 replaceRegex 和有序块。重复页去重，循环结束，不设置固定页数截断；超时、取消及已有 DOM／解析预算仍生效。
 
 content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,type}`，`blocks` 的公开结构只有 `{type:"text",text}` 或 `{type:"image",src,alt}`，图片地址按所属页面最终 URL 解析。Legado 在实际变量读取或结果写回时导入 book／chapter.variable，各并行动作隔离；content 写回 chapter.variable 本身就是消费者，导入失败在 HTTP 前终止并释放本次上下文。Cat 和纯 Cookie loginStatus 不解析 Reader 变量；loginCheckJs 实际读取变量时仍执行导入并传播失败。`source.get/put/getVariable/setVariable`、cache 和 Cookie 由源仓库持久化；Reader 永久变量启动时只捕获存储材料，解析和字段消费延后到实际 get／put。values 与 variable 分别读取，修改其一不校验或重写另一项；未改键和封套扩展精确保留。实际解析／读取／提交失败仍报错，串行提交、取消和回滚不变；只恢复源私有数据，不恢复 QuickJS 执行内存。jsLib 的 JSON 库名→HTTP URL 映射在每个 generation 初始化时获取并缓存，普通 jsLib 字符串继续作为内联脚本。
 

@@ -7,15 +7,46 @@ namespace MeowFilm.Capabilities;
 
 public sealed record NovelSearchSourceState(NovelSource Source, string Status, int Page, bool Ended, string? ErrorCode = null);
 
-public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rules, NovelBook? matchingBook = null)
+public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rules, NovelBook? matchingBook = null, Func<IReadOnlyList<NovelSearchCleanRule>>? cleanRules = null)
 {
     private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly NovelOperationLifetime operations = new();
     private readonly SemaphoreSlim merging = new(1, 1);
-    private readonly Dictionary<string, NovelBook> raw = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, NovelBook> raw = new(StringComparer.Ordinal);
     private CancellationTokenSource? request;
     private bool closed;
     public string Query { get; private set; } = "";
+    public IReadOnlyList<NovelSearchDisplay> Cards { get; private set; } = [];
+    private JsonElement lockedPosters = JsonSerializer.SerializeToElement(new Dictionary<string, string>());
+    public bool RawMode { get; private set; }
+    public IReadOnlyList<NovelBook> Candidates => raw.Values.ToArray();
+    public async Task SetRawModeAsync(bool value, CancellationToken token = default)
+    { await OnUiAsync(() => RawMode = value); await RefreshDisplayAsync(token); await OnUiAsync(() => Changed?.Invoke(this, EventArgs.Empty)); }
+
+    private async Task RefreshDisplayAsync(CancellationToken token)
+    {
+        var snapshot = raw.Values.ToArray();
+        var result = await rules.InvokeAsync(new { operation = "searchDisplay", query = Query,
+            books = snapshot.Select(b => b.Json()).ToArray(), sources = sources.Sources,
+            cleanRules = cleanRules?.Invoke() ?? [], rawMode = RawMode, previousPosters = lockedPosters }, token);
+        var map = sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+        NovelBook? Read(JsonElement e) => map.TryGetValue(NovelJson.Text(e, "installationId"), out var src) ? NovelBook.From(e, src) : null;
+        var cards = new List<NovelSearchDisplay>();
+        foreach (var c in result.GetProperty("cards").EnumerateArray())
+        {
+            var candidates = c.GetProperty("candidates").EnumerateArray().Select(Read).OfType<NovelBook>().ToArray();
+            if (candidates.Length == 0) continue;
+            var primaryBook = Read(c.GetProperty("primaryBook")) ?? candidates[0];
+            string rawPoster = c.GetProperty("poster").GetString()!;
+            var posterOwner = candidates.FirstOrDefault(b => b.CoverUrl == rawPoster) ?? primaryBook;
+            string poster = NovelSourceService.BuildCoverAddress(posterOwner.InstallationId, rawPoster, posterOwner.BookUrl);
+            cards.Add(new NovelSearchDisplay(c.GetProperty("displayKey").GetString()!, c.GetProperty("title").GetString()!,
+                c.GetProperty("author").GetString()!, poster, c.GetProperty("badge").GetString()!,
+                c.GetProperty("subtitle").GetString()!, c.GetProperty("sourceCount").GetInt32(), primaryBook, candidates));
+        }
+        await OnUiAsync(() => Cards = cards.ToArray());
+        lockedPosters = result.GetProperty("lockedPosters").Clone();
+    }
     public ObservableCollection<NovelBook> Books { get; } = [];
     public ObservableCollection<NovelSearchSourceState> States { get; } = [];
     public IReadOnlyList<JsonElement> Groups { get; private set; } = [];
@@ -30,16 +61,21 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     public Task StartAsync(string query, CancellationToken token = default, bool restart = false)
     {
         query = query.Trim();
-        if (!restart && Query == query && States.Count > 0 &&
+        if (!restart && request?.IsCancellationRequested != true && Query == query && States.Count > 0 &&
             States.Count == sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) &&
             States.All(s => sources.IsCurrent(s.Source))) return CurrentTask;
         if (!restart && Query == query && States.Count > 0 &&
             (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
              States.Any(s => !sources.IsCurrent(s.Source)))) restart = true;
+        if (!restart && Query == query && States.Count > 0 && request?.IsCancellationRequested == true)
+        {
+            request.Dispose(); request = CancellationTokenSource.CreateLinkedTokenSource(token);
+            return CurrentTask = RunBatchAsync(request, initialize: false);
+        }
         Cancel();
         request?.Dispose();
         request = CancellationTokenSource.CreateLinkedTokenSource(token);
-        Query = query; raw.Clear(); Books.Clear(); States.Clear(); Groups = []; Error = null;
+        Query = query; raw.Clear(); Books.Clear(); States.Clear(); Groups = []; Cards = []; lockedPosters = JsonSerializer.SerializeToElement(new Dictionary<string, string>()); Error = null;
         if (query.Length == 0) { Changed?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; }
         return CurrentTask = RunBatchAsync(request, initialize: true);
     }
@@ -48,7 +84,15 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
         if (!closed && !(Loading && States.Count == 0) && request is { IsCancellationRequested: false } && Query.Length > 0 &&
             (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
              States.Any(s => !sources.IsCurrent(s.Source))))
-            _ = StartAsync(Query, restart: true);
+            _ = RestartAsync();
+
+        async Task RestartAsync()
+        {
+            try { await StartAsync(Query, restart: true); }
+            catch (OperationCanceledException) { }
+            catch (InvalidOperationException) { }
+            catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Novel, "novel.search", "Restart after sources change failed", error: ex); }
+        }
     }
     public Task LoadMoreAsync(CancellationToken token = default)
     {
@@ -62,24 +106,30 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     {
         string query = Query;
         using var concurrency = new SemaphoreSlim(6, 6);
-        Loading = true; Error = null; Changed?.Invoke(this, EventArgs.Empty);
+        if (closed || ct.IsCancellationRequested || owner.IsCancellationRequested || !ReferenceEquals(owner, request)) return true;
+        await OnUiAsync(() => { Loading = true; Error = null; Changed?.Invoke(this, EventArgs.Empty); });
         try
         {
             await sources.EnsureExecutionReadyAsync(ct);
             ct.ThrowIfCancellationRequested();
             if (initialize)
-                foreach (var source in sources.Sources.Where(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)))
-                    States.Add(new(source, "等待", 0, false));
+                await OnUiAsync(() =>
+                {
+                    foreach (var source in sources.Sources.Where(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)))
+                        States.Add(new(source, "等待", 0, false));
+                });
             await Task.WhenAll(States.Where(s => !s.Ended).ToArray().Select(SearchSourceAsync));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (ReferenceEquals(owner, request)) Error = error is BridgeException bridge ? bridge.Code : error.Message;
+            if (closed || ct.IsCancellationRequested || owner.IsCancellationRequested || !ReferenceEquals(owner, request)) return true;
+            await OnUiAsync(() => { if (ReferenceEquals(owner, request)) Error = error is BridgeException bridge ? bridge.Code : error.Message; });
         }
         finally
         {
-            if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); }
+            if (!closed && !ct.IsCancellationRequested && !owner.IsCancellationRequested && ReferenceEquals(owner, request))
+                await OnUiAsync(() => { if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } });
         }
         return true;
 
@@ -89,7 +139,7 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
             try
             {
             if (ct.IsCancellationRequested) return;
-            Update(state with { Status = "搜索中" });
+            await Update(state with { Status = "搜索中" });
             try
             {
                 var result = await sources.InvokeAsync(state.Source, "search", new { keyword = query, page = state.Page + 1 }, ct);
@@ -97,7 +147,8 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
                 if (ct.IsCancellationRequested || !ReferenceEquals(owner, request)) return;
                 bool added = false;
                 foreach (var book in books) added |= raw.TryAdd(book.SourceIdentity, book);
-                Update(state with { Status = "完成", Page = state.Page + 1, Ended = !added });
+                await Update(state with { Status = "完成", Page = state.Page + 1, Ended = !added });
+                if (!added) return;
                 await merging.WaitAsync(ct);
                 try
                 {
@@ -112,8 +163,9 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
                         groups = FilterGroups(groups, matched.Candidates.Where(c => c.SameBook)
                             .Select(c => c.InstallationId + "\n" + c.BookUrl).ToHashSet(StringComparer.Ordinal));
                     }
+                    await RefreshDisplayAsync(ct);
                     var sourceMap = sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
-                    var desired = groups.Select(g => NovelBook.From(g, sourceMap[NovelJson.Text(g, "installationId")])).ToList();
+                    var desired = groups.Select(g => sourceMap.TryGetValue(NovelJson.Text(g, "installationId"), out var src) ? NovelBook.From(g, src) : null).OfType<NovelBook>().ToList();
                     await OnUiAsync(() =>
                     {
                         if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
@@ -123,16 +175,20 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
                 finally { merging.Release(); }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-            catch (Exception error) { Update(state with { Status = "失败", Ended = true, ErrorCode = error is BridgeException bridge ? bridge.Code : error.Message }); }
+            catch (Exception error) { await Update(state with { Status = "失败", Ended = true, ErrorCode = error is BridgeException bridge ? bridge.Code : error.Message }); }
             }
             finally { concurrency.Release(); }
         }
-        void Update(NovelSearchSourceState next)
+        async Task Update(NovelSearchSourceState next)
         {
             if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
-            int index = States.ToList().FindIndex(s => s.Source.InstallationId == next.Source.InstallationId);
-            if (index >= 0) States[index] = next;
-            Changed?.Invoke(this, EventArgs.Empty);
+            await OnUiAsync(() =>
+            {
+                if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
+                int index = States.ToList().FindIndex(s => s.Source.InstallationId == next.Source.InstallationId);
+                if (index >= 0) States[index] = next;
+                Changed?.Invoke(this, EventArgs.Empty);
+            });
         }
     }, owner.Token);
 
@@ -194,9 +250,14 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     public void Cancel()
     {
         request?.Cancel(); Loading = false;
-        for (int i = 0; i < States.Count; i++)
-            if (States[i].Status is "等待" or "搜索中") States[i] = States[i] with { Status = "已取消" };
-        Changed?.Invoke(this, EventArgs.Empty);
+        void Apply()
+        {
+            for (int i = 0; i < States.Count; i++)
+                if (States[i].Status is "等待" or "搜索中") States[i] = States[i] with { Status = "已取消" };
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        if (dispatcher is null || dispatcher.HasThreadAccess) Apply();
+        else dispatcher.TryEnqueue(Apply);
     }
     public async Task PrepareShutdownAsync() { closed = true; Cancel(); await operations.PauseAsync(); }
 }

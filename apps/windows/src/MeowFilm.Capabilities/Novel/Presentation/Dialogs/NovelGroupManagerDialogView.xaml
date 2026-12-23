@@ -11,12 +11,13 @@
     <RowDefinition Height="*"/>
     <RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
-   <Grid>
+   <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <TextBlock Text="分组管理" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="18"
                Margin="0" VerticalAlignment="Center"/>
-    <Button x:Name="AddGroupButton" Content="新增分组" HorizontalAlignment="Right"
+    <Button Grid.Column="1" x:Name="AddGroupButton" Content="新增分组" HorizontalAlignment="Right"
             Style="{StaticResource MeowFilm.Button}" MinHeight="32" Padding="12,5"
             AutomationProperties.Name="新增分组" Click="AddGroup_Click"/>
+    <Button Grid.Column="2" Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}" AutomationProperties.Name="关闭" Click="Done_Click"/>
    </Grid>
    <Grid Grid.Row="1" MinHeight="120">
     <ListView x:Name="GroupList" SelectionMode="None" HorizontalContentAlignment="Stretch"

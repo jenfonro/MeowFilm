@@ -50,6 +50,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             Entry = nextEntry.Own();
         }
         Item = item with { Entry = Entry };
+        Changed(nameof(ShortVideoTitle));
         Changed("");
     }
 
@@ -179,6 +180,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     internal string CurrentStage => PlayerStage;
     internal string CurrentSnapshotError => Session.SnapshotFor(this)?.Error ?? snapshot?.Error ?? "";
     public bool ShortVideo => snapshot?.Player.ShortVideo == true;
+    public bool IsMovie => string.Equals(snapshot?.Work.Kind ?? Entry.Kind, "movie", StringComparison.Ordinal) || string.Equals(DirectoryMode, "movies", StringComparison.Ordinal);
+    public bool CanShortVideo => HasExecution && !NoSources && !IsMovie;
+    public string ShortVideoTitle => !string.IsNullOrWhiteSpace(Title) && !string.IsNullOrWhiteSpace(PlayerEpisodeLabel) &&
+        !string.Equals(Title, PlayerEpisodeLabel, StringComparison.Ordinal) ? $"{Title}·{PlayerEpisodeLabel}" :
+        !string.IsNullOrWhiteSpace(Title) ? Title : PlayerEpisodeLabel;
     public bool HasCurrent => HasExecution && Session.CurrentOccurrenceId is { Length: > 0 };
     public string PlayerSourceLabel => snapshot?.Player.ActiveSourceLabel is { Length: > 0 } source
         ? source : snapshot?.Player.Current?.SourceLabel ?? "";
@@ -215,12 +221,16 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void Apply(FilmPlaybackSnapshot value)
     {
+        bool oldCanShortVideo = CanShortVideo;
+        bool oldIsMovie = IsMovie;
         bool wasApplying = Applying;
         Applying = true;
         try
         {
             string previousTargetId = TargetId;
             var previous = snapshot;
+            string previousTitle = Title;
+            string previousEpisodeLabel = PlayerEpisodeLabel;
             var previousWork = workInfo;
 
             snapshot = value;
@@ -278,6 +288,10 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             if (previous is null || !previous.SourceMenu.SameContent(value.SourceMenu) || !previous.LineMenu.SameContent(value.LineMenu) || !previous.Directory.SameContent(value.Directory) || metadataChanged) Changed("");
             if (previous is null || previous.SourceMenu.LoadingMore != value.SourceMenu.LoadingMore) Changed(nameof(SearchingMore));
             if (previous?.ReportError != value.ReportError) Changed(nameof(ReportFailed));
+            if (previous is null || previous.Player.ShortVideo != value.Player.ShortVideo) Changed(nameof(ShortVideo));
+            if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel) Changed(nameof(ShortVideoTitle));
+            if (CanShortVideo != oldCanShortVideo) Changed(nameof(CanShortVideo));
+            if (IsMovie != oldIsMovie) Changed(nameof(IsMovie));
             if (previous is null || !previous.Player.SamePresentation(value.Player) || previous.Stage != value.Stage || previous.Error != value.Error || previous.ReportError != value.ReportError) NotifyPlayback();
         }
         finally
@@ -519,6 +533,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         return changed;
     }
 
+    internal event Action<string>? NoticeRequested;
+    internal void NotifyNotice(string message) => NoticeRequested?.Invoke(message);
+
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
     private FilmSelection? selectedMetadataSource;
 
@@ -699,7 +716,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool PlayerBuffering => Session.HasOutput && Session.IsBuffering == true;
 
-    public bool PlayerStatusVisible => !Session.HasOutput && PlayerStatusText.Length > 0 &&
+    public bool PlayerStatusVisible => !(PlayerStage == "idle" && CanPlay && !NoSources && !ConnectionFailed && !ExecutionFailed && !PlayerBusy) &&
+        !Session.HasOutput && PlayerStatusText.Length > 0 &&
         (NoSources || PlayerBusy || !Session.HasOutput || ConnectionFailed || ExecutionFailed || PlayerStage is "error" or "unavailable");
 
     public string PlayerStatusText =>

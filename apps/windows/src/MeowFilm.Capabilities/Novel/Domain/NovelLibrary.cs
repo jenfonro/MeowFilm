@@ -26,6 +26,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
     private NovelAppearance? appearance;
     private NovelAppearance? readingAppearance;
     private NovelRule[]? rules;
+    public IReadOnlyList<NovelSearchCleanRule> SearchCleanRules { get; private set; } = [];
     private long rulesRevision;
     private bool initialized;
     private readonly SemaphoreSlim serial = new(1, 1);
@@ -57,6 +58,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
     {
         if (initialized) return;
         var (loadedRecords, loadedAppearance, loadedRules) = await database.ReadSnapshotAsync(NovelLibraryStore.LoadAll, token);
+        SearchCleanRules = await database.ReadSnapshotAsync(NovelLibraryStore.ReadSearchRules, token);
         entries = loadedRecords.Select(FromRecord).ToArray();
         appearance = loadedAppearance; readingAppearance = null; rules = loadedRules; rulesRevision++;
         initialized = true;
@@ -76,6 +78,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
              (!string.IsNullOrEmpty(entry.Anchor.ChapterUrl) && entry.Anchor.ChapterTitle is not null &&
               entry.Anchor.ChapterIndex >= 0 && entry.Anchor.BlockIndex >= 0 && entry.Anchor.Utf16Offset >= 0 &&
               double.IsFinite(entry.Anchor.Ratio) && entry.Anchor.Ratio is >= 0 and <= 1 &&
+              double.IsFinite(entry.Anchor.SublineRatio) && entry.Anchor.SublineRatio is >= 0 and <= 1 &&
               entry.ReadAt!.Value.ToUnixTimeMilliseconds() > 0));
         bool valid = !string.IsNullOrEmpty(entry.BookId) && entry.IdentityKey is not null && entry.Book is { } book &&
             !string.IsNullOrEmpty(book.InstallationId) && !string.IsNullOrEmpty(book.BookUrl) && book.Revision > 0 &&
@@ -89,6 +92,10 @@ public sealed class NovelLibrary(IStorageDatabase database)
         bool valid = value is not null &&
             value.Mode is "cover" or "slide" or "none" or "scroll" &&
             NovelAppearance.ValidSize(value.FontSize) &&
+            value.FontWeight is >= 100 and <= 900 && double.IsFinite(value.AnimateMs) && value.AnimateMs is >= 0 and <= 500 &&
+            double.IsFinite(value.Brightness) && value.Brightness is >= 0.2 and <= 1.0 && NovelAppearance.ValidSize(value.TitleSize) &&
+            double.IsFinite(value.TitleTopSpacing) && value.TitleTopSpacing >= 0 && double.IsFinite(value.TitleBottomSpacing) && value.TitleBottomSpacing >= 0 &&
+            double.IsFinite(value.ParagraphIndent) && value.ParagraphIndent is >= 0 and <= 6 &&
             NovelAppearance.ValidFamily(value.FontFamily) &&
             NovelAppearance.ValidLineHeight(value.FontSize, value.LineHeight) &&
             double.IsFinite(value.ParagraphSpacing) && value.ParagraphSpacing >= 0 &&
@@ -253,6 +260,34 @@ public sealed class NovelLibrary(IStorageDatabase database)
         .ThenByDescending(e => e.AddedAt ?? DateTimeOffset.MinValue)
         .ThenBy(e => e.BookId, StringComparer.Ordinal)
         .First();
+    internal void MaterializeReading(NovelEntry value)
+    {
+        Validate(value);
+        var current = entries ?? [];
+        int index = Array.FindIndex(current, e => e.BookId == value.BookId);
+        var snapshot = index < 0 ? current.Append(value).ToArray() : (NovelEntry[])current.Clone();
+        if (index >= 0) snapshot[index] = value;
+        entries = snapshot;
+    }
+
+    public Task SaveSearchCleanRulesAsync(IReadOnlyList<NovelSearchCleanRule> values, CancellationToken token = default) => work.Run(async ct =>
+    {
+        await serial.WaitAsync(ct);
+        try
+        {
+            await database.WriteAsync(db =>
+            {
+                NovelLibraryStore.SaveSearchRules(db, values);
+                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                return true;
+            }, ct);
+            SearchCleanRules = values.ToArray();
+            Changed?.Invoke(this, new NovelLibraryChangeEventArgs(rules: true));
+            return true;
+        }
+        finally { serial.Release(); }
+    }, token);
+
     public Task RecordReadingAsync(NovelEntry entry, CancellationToken token = default) => EditEntry(entry.BookId, current =>
         current is null ? entry : entry with { OnShelf = current.OnShelf, AddedAt = current.AddedAt, PinnedAt = current.PinnedAt }, token);
     public Task SaveMetadataAsync(NovelEntry entry, CancellationToken token = default) => EditEntry(entry.BookId, current =>
@@ -428,22 +463,12 @@ public sealed class NovelLibrary(IStorageDatabase database)
         }
         double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;
 
-        var next = new NovelAppearance
+        var next = cur with
         {
-            Mode = mode,
-            FontSize = fontSize,
-            Bold = bold,
-            FontFamily = family,
-            LineHeight = lineSpacing,
-            ParagraphSpacing = paraSpacing,
-            Margin = margin,
-            ContentWidth = width,
-            Conversion = conv,
-            Theme = theme,
-            Foreground = fg,
-            Background = bg,
-            BackgroundImage = bgImg,
-            AutoSpeed = autoSpeed
+            Mode = mode, FontSize = fontSize, Bold = bold, FontWeight = bold ? Math.Max(600, cur.FontWeight) : 400,
+            FontFamily = family, LineHeight = lineSpacing, ParagraphSpacing = paraSpacing, Margin = margin,
+            ContentWidth = width, Conversion = conv, Theme = theme, Foreground = fg, Background = bg,
+            BackgroundImage = bgImg, AutoSpeed = autoSpeed
         };
         await SaveAppearanceAsync(next, token);
     }

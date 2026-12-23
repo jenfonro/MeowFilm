@@ -22,7 +22,7 @@
             Click="Cancel_Click"/>
    </Grid>
    <desktop:WrapPanel Grid.Row="1">
-    <ComboBox x:Name="GroupBox" Width="180" Margin="0,0,10,4"
+    <ComboBox x:Name="GroupBox" Width="180" Height="34" MinHeight="34" Margin="0,0,10,4"
               Style="{StaticResource MeowFilm.ComboBox}"
               desktop:DropdownPlacement.Enabled="True"
               AutomationProperties.Name="书源分组"
@@ -68,7 +68,7 @@
     <Button x:Name="CancelButton" Content="取消" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72"
             AutomationProperties.Name="取消" Click="Cancel_Click"/>
     <Button x:Name="SwitchButton" Content="切换书源" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="88"
-            IsEnabled="False" AutomationProperties.Name="切换书源" Click="Switch_Click"/>
+            IsEnabled="False" FontWeight="Normal" AutomationProperties.Name="切换书源" Click="Switch_Click"/>
    </StackPanel>
   </Grid>
  </Border>

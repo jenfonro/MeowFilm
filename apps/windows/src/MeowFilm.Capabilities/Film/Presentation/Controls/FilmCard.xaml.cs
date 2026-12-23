@@ -47,6 +47,9 @@ public partial class FilmCard : UserControl
     public FilmCard()
     {
         InitializeComponent();
+        EmptyPosterText.Visibility = Poster.HasImage ? Visibility.Collapsed : Visibility.Visible;
+        Poster.RegisterPropertyChangedCallback(MeowFilm.Desktop.Artwork.ArtworkImage.HasImageProperty,
+            (_, _) => EmptyPosterText.Visibility = Poster.HasImage ? Visibility.Collapsed : Visibility.Visible);
         DataContextChanged += (_, _) => Observe();
         Loaded += (_, _) => Observe();
         Unloaded += (_, _) =>
@@ -79,6 +82,7 @@ public partial class FilmCard : UserControl
             case nameof(ICatalogCardDisplay.Title):
                 TitleText.Text = item.Title;
                 ToolTipService.SetToolTip(TitleText, CardTitleToolTip);
+                ToolTipService.SetToolTip(HitButton, CardTitleToolTip);
                 AutomationProperties.SetName(HitButton, item.Title);
                 break;
             case nameof(ICatalogCardDisplay.Poster):

@@ -167,6 +167,13 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 token.ThrowIfCancellationRequested();
             }
         }
+        if (!token.IsCancellationRequested && !stopping && !disposed && Sections.Count > 0 && Sections.All(s => s.State == CatalogSectionState.Failed && s.Items.Count == 0))
+        {
+            DiscoveryError = Sections.Select(s => s.StatusText).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text)) ?? "书源发现加载失败";
+            Sections.Clear();
+            HomeState = NovelDiscoveryState.Failed;
+            PublishBrowseProperties();
+        }
     }
 
     internal async Task LoadHomeKindsAsync(CancellationToken token)
@@ -237,7 +244,6 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 DiscoveryError = DiscoveryErrorText(error, "发现加载失败");
                 HomeState = NovelDiscoveryState.Failed;
                 PublishBrowseProperties();
-                if (IsHome && DesktopVisual.IsVisible(view)) owner.Notify(DiscoveryError == "书源需要网页验证" ? "书源需要网页验证" : "发现加载失败，请重试");
             }
         }
         finally
@@ -292,7 +298,6 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 {
                     string text = DiscoveryErrorText(error, "栏目加载失败");
                     section.Fail(text);
-                    if (IsHome && DesktopVisual.IsVisible(view)) owner.Notify(text);
                 }
             }
             finally
@@ -399,7 +404,6 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 {
                     string text = DiscoveryErrorText(error, "书籍加载失败");
                     section.Fail(text);
-                    if ((IsHome || IsData) && DesktopVisual.IsVisible(view)) owner.Notify(text);
                 }
             }
             finally

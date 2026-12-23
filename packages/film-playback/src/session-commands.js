@@ -80,8 +80,11 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
       }
       case 'shortvideo':
         requireValue(typeof input.enabled === 'boolean');
+        requireValue(!input.enabled || session.identity.kind !== 'movie' && !session.candidates.noSources, 'INVALID_REQUEST');
         session.playback.shortVideo = input.enabled;
+        if (!input.enabled) session.playback.shortVideoPrefetchKey = null;
         runtime.publish(session);
+        if (input.enabled && session.playback.stage === 'playing') selection.prefetchNextShortVideo?.(session);
         break;
       case 'stop': await lifecycle.stop(session); break;
       default: throw fail('INVALID_REQUEST');

@@ -7,54 +7,18 @@
      <RadioButton GroupName="SearchResultTabs" Content="{x:Bind Label}" Tag="{x:Bind Id}" IsChecked="{x:Bind Selected, Mode=OneWay}" Style="{StaticResource Capability.UnderlineTab}" AutomationProperties.Name="{x:Bind AccessibleName}" Click="Tab_Click"/>
     </Grid>
    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
-   <StackPanel x:Name="FilmTools" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed" Margin="16,0,0,0"><TextBlock Text="{x:Bind Page.SiteProgressText, Mode=OneWay}" Typography.NumeralAlignment="Tabular" Margin="0,0,16,0" VerticalAlignment="Center"/><TextBlock Text="{x:Bind Page.MetadataStatus, Mode=OneWay}" Margin="0,0,16,0" Style="{StaticResource Capability.Muted}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/><TextBlock Text="原始列表" VerticalAlignment="Center" Margin="0,0,8,0"/><CheckBox x:Name="RawListToggle" IsChecked="{x:Bind Page.RawListMode, Mode=OneWay}" Click="RawList_Click" Style="{StaticResource MeowFilm.Switch}" VerticalAlignment="Center" AutomationProperties.Name="原始列表"/></StackPanel>
+   <StackPanel x:Name="FilmTools" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed" Margin="16,0,0,0"><TextBlock Text="{x:Bind Page.SiteProgressText, Mode=OneWay}" Typography.NumeralAlignment="Tabular" Margin="0,0,16,0" VerticalAlignment="Center" Visibility="{x:Bind Page.FilmToolsOnlyVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/><TextBlock Text="{x:Bind Page.MetadataStatus, Mode=OneWay}" Margin="0,0,16,0" Style="{StaticResource Capability.Muted}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" Visibility="{x:Bind Page.FilmToolsOnlyVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/><TextBlock Text="{x:Bind Page.NovelProgressText, Mode=OneWay}" Typography.NumeralAlignment="Tabular" Margin="0,0,16,0" VerticalAlignment="Center" Visibility="{x:Bind Page.NovelToolsVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/><TextBlock Text="原始列表" VerticalAlignment="Center" Margin="0,0,8,0"/><CheckBox x:Name="RawListToggle" IsChecked="{x:Bind Page.RawListMode, Mode=OneWay}" Click="RawList_Click" Style="{StaticResource MeowFilm.Switch}" VerticalAlignment="Center" AutomationProperties.Name="原始列表"/></StackPanel>
   </Grid>
   <ContentControl x:Name="MusicHost" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
   <Grid x:Name="NovelBody" Grid.Row="1" Visibility="Collapsed">
-   <local:MeasuredGridView x:Name="NovelBooks" ItemsSource="{x:Bind NovelCardItems}" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="小说搜索结果" Padding="40,0,16,24">
-    <GridView.ItemContainerStyle><Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}"/></GridView.ItemContainerStyle>
-    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="172" MaxWidth="1514" HorizontalAlignment="Center" CacheLength="1.0"/></ItemsPanelTemplate></GridView.ItemsPanel>
-    <GridView.Header>
-    <ItemsControl x:Name="NovelStatus" ItemsSource="{x:Bind NovelStatuses}" MaxWidth="1490">
-     <ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-     <ItemsControl.ItemTemplate>
-      <DataTemplate x:DataType="local:NovelSearchStatusItem">
-       <TextBlock Text="{x:Bind Text, Mode=OneWay}" Style="{StaticResource MeowFilm.MutedText}" FontSize="12" Margin="0,0,12,8"/>
-      </DataTemplate>
-     </ItemsControl.ItemTemplate>
-    </ItemsControl>
-    </GridView.Header>
-     <GridView.ItemTemplate>
-      <DataTemplate x:DataType="local:NovelSearchCardItem">
-       <Grid Margin="0,0,24,24">
-        <Button Tag="{x:Bind}" Style="{StaticResource MeowFilm.QuietButton}" Padding="0" HorizontalContentAlignment="Left"
-                VerticalContentAlignment="Top" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}" Click="NovelCard_Click">
-         <StackPanel Width="148">
-          <Grid Height="200" Margin="0,0,0,10">
-           <Border CornerRadius="8" Background="{ThemeResource MeowFilm.Brush.InputSurface}">
-            <TextBlock Text="暂无封面" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-           </Border>
-           <art:ArtworkImage Address="{x:Bind CoverAddress, Mode=OneWay}" DisplayIdentity="{x:Bind Identity}"
-                             ShowRetry="False" local:CardClip.Radius="8"/>
-          </Grid>
-          <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource MeowFilm.Text}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" MinHeight="24" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Text="{x:Bind Author, Mode=OneWay}" Style="{StaticResource MeowFilm.MutedText}" FontSize="12" MinHeight="20" TextTrimming="CharacterEllipsis"/>
-         </StackPanel>
-        </Button>
-       </Grid>
-      </DataTemplate>
-     </GridView.ItemTemplate>
-    <GridView.Footer><StackPanel>
-     <Border Height="1" EffectiveViewportChanged="NovelSentinel_EffectiveViewportChanged"/>
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,8,0,12">
-      <TextBlock x:Name="NovelLoadingText" Text="加载中" Style="{StaticResource MeowFilm.MutedText}" VerticalAlignment="Center" Visibility="Collapsed"/>
-      <Button x:Name="NovelCancelButton" Content="取消" Style="{StaticResource MeowFilm.Button}" Click="NovelCancel_Click"/>
-     </StackPanel>
-    </StackPanel></GridView.Footer>
+   <local:MeasuredGridView x:Name="NovelBooks" ItemsSource="{x:Bind Page.NovelCards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="40,0,16,16" AutomationProperties.Name="小说搜索结果" >
+    <GridView.ItemContainerStyle><Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}"><Setter Property="Padding" Value="0,0,16,16"/></Style></GridView.ItemContainerStyle>
+    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaxWidth="1506" HorizontalAlignment="Center" CacheLength="1.0"/></ItemsPanelTemplate></GridView.ItemsPanel>
+    <GridView.ItemTemplate><DataTemplate x:DataType="local:NovelSearchDisplay"><local:FilmCard CardActivated="NovelCard_Activated"/></DataTemplate></GridView.ItemTemplate>
+    <GridView.Footer><StackPanel><Border Height="1" EffectiveViewportChanged="NovelSentinel_EffectiveViewportChanged"/><ProgressRing Width="22" Height="22" HorizontalAlignment="Center" Margin="0,8,0,16" IsActive="{x:Bind Page.ShowNovelLoading, Mode=OneWay}" Visibility="{x:Bind Page.ShowNovelLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/></StackPanel></GridView.Footer>
    </local:MeasuredGridView>
-   <ProgressRing x:Name="NovelLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
-                 IsActive="False" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="搜索中"/>
-   <TextBlock x:Name="NovelState" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+   <ProgressRing x:Name="NovelLoadingRing" Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center" IsActive="{x:Bind Page.NovelLoading, Mode=OneWay}" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="搜索中"/>
+   <TextBlock x:Name="NovelState" Style="{StaticResource MeowFilm.MutedText}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
   </Grid>
   <Grid x:Name="FilmBody" Grid.Row="1" Visibility="Collapsed">
    <local:MeasuredGridView x:Name="FilmItems" ItemsSource="{x:Bind Page.Cards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="影视搜索结果" Padding="40,0,24,24" desktop:DesktopVisual.DisableContainerTransitions="True" ContainerContentChanging="FilmItems_ContainerContentChanging">
@@ -63,7 +27,7 @@
     <GridView.ItemTemplate><DataTemplate x:DataType="local:FilmSearchCardItem"><local:FilmCard Activated="Card_Activated"/></DataTemplate></GridView.ItemTemplate>
     <GridView.Footer><StackPanel>
      <Border Height="1" EffectiveViewportChanged="FilmSentinel_EffectiveViewportChanged"/>
-     <TextBlock Text="加载中" Style="{StaticResource Capability.Muted}" HorizontalAlignment="Center" Margin="0,8,0,16" Visibility="{x:Bind Page.ShowFilmLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
+     <ProgressRing Width="22" Height="22" HorizontalAlignment="Center" Margin="0,8,0,16" IsActive="{x:Bind Page.ShowFilmLoading, Mode=OneWay}" Visibility="{x:Bind Page.ShowFilmLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
     </StackPanel></GridView.Footer>
    </local:MeasuredGridView>
    <ProgressRing x:Name="FilmLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"

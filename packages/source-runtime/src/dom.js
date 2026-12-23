@@ -50,6 +50,7 @@ export function domText(node, direct = false) {
 
 export function domHTML(node, outer = false) {
   if (!isDomNode(node)) return String(node ?? '');
+  if (node.nodeType === 3) return String(node.nodeValue ?? '');
   return String(outer ? node.outerHTML ?? node.toString?.() ?? '' : node.innerHTML ?? '');
 }
 
@@ -57,7 +58,7 @@ function normalizeSelector(input) {
   let selector = String(input ?? '').trim();
   if (selector.startsWith('@css:')) selector = selector.slice(5).trim();
   if (selector.startsWith('body&&')) selector = selector.slice(6).trim();
-  const legacySelection = /((?:\.-?\d+(?::-?\d*)?|!-?\d+|:-?\d*(?::-?\d*)?))$/
+  const legacySelection = /((?:\.-?\d+(?::-?\d*)?|!-?\d+(?::-?\d+)*|:-?\d*(?::-?\d*)?))$/
     .exec(selector)?.[1] ?? '';
   const legacyBody = legacySelection ? selector.slice(0, -legacySelection.length) : selector;
   if (legacyBody.startsWith('tag.')) selector = legacyBody.slice(4) + legacySelection;
@@ -88,7 +89,7 @@ function splitAtSigns(rule) {
     if (character === '"' || character === "'") quote = character;
     else if (character === '[' || character === '(') depth++;
     else if (character === ']' || character === ')') depth--;
-    else if (character === '@' && source[index - 1] !== '/' && depth === 0 && index > start) {
+    else if (character === '@' && source[index - 1] !== '/' && source[index - 1] !== '|' && depth === 0 && index > start) {
       parts.push(source.slice(start, index));
       start = index + 1;
     }
@@ -97,31 +98,47 @@ function splitAtSigns(rule) {
   return parts;
 }
 
+const attributeNames = new Set([...semanticAttributes, 'title', 'alt', 'value', 'style', 'content',
+  'name', 'type', 'id', 'class', 'placeholder', 'rel', 'target', 'action', 'url', 'data-src',
+  'data-original', 'data-url']);
+const isAttrToken = (token, allowTagCollisions = true, rootNode = null) => {
+  const lower = token.trim().toLowerCase();
+  if (!lower) return false;
+  if (!allowTagCollisions && htmlTags.has(lower)) return lower === 'html' && rootNode?.nodeType !== 9;
+  return attributeNames.has(lower) || /^data-[\w-]+$/i.test(lower);
+};
+const parseAttrs = raw => raw.split('|').map(v => v.trim()).filter(Boolean);
+
 function selectorSegment(value) {
   const segment = value.trim();
-  if (/^(?:class|id|tag|text)\./.test(segment) || /^[.#[:]/.test(segment) ||
-      /^(?:children|body&&)/.test(segment)) return true;
-  const match = /^([A-Za-z][\w-]*)(?:(?:\.-?\d+|!-?\d+|:-?\d*(?::-?\d*)?))?$/.exec(segment);
-  return Boolean(match && htmlTags.has(match[1].toLowerCase()));
+  return /[.#[:!>+~\s]/.test(segment) || /^(?:children|body&&)/.test(segment) ||
+    htmlTags.has(segment.toLowerCase());
 }
 
-function splitAttribute(rule) {
+function splitAttribute(rule, root) {
   let source = String(rule ?? '').trim();
   if (source.startsWith('@css:')) source = source.slice(5).trim();
-  if (source.startsWith('/') || !source.includes('@')) {
-    return { selector: source, attributes: [] };
-  }
+  if (source.startsWith('/') || /^@xpath:/i.test(source)) return { stages: [source], attributes: [] };
+  const hadLeadingAt = source.startsWith('@');
+  if (hadLeadingAt) source = source.slice(1).trim();
   const parts = splitAtSigns(source);
+  if (parts.length === 1) {
+    const candidateAttrs = parseAttrs(source.replace(/\|@/g, '|'));
+    if (candidateAttrs.length && candidateAttrs.every(t => isAttrToken(t, hadLeadingAt, root))) {
+      return { stages: [':scope'], attributes: candidateAttrs };
+    }
+    return { stages: [source], attributes: [] };
+  }
   const selectors = [parts.shift()];
-  while (parts.length &&
-      !(parts.length === 1 && semanticAttributes.has(parts[0].trim().toLowerCase())) &&
-      selectorSegment(parts[0])) {
+  while (parts.length) {
+    if (parts.length === 1) {
+      const tailAttrs = parseAttrs(parts[0].replace(/\|@/g, '|'));
+      if (tailAttrs.length && tailAttrs.every(t => isAttrToken(t, true, root))) break;
+    }
+    if (!selectorSegment(parts[0])) break;
     selectors.push(parts.shift());
   }
-  return {
-    selector: selectors.map(normalizeSelector).join(' '),
-    attributes: parts.flatMap(value => value.split('|')).map(value => value.trim()).filter(Boolean),
-  };
+  return { stages: selectors, attributes: parts.flatMap(v => parseAttrs(v.replace(/\|@/g, '|'))) };
 }
 
 function splitSelectorList(value) {
@@ -161,14 +178,14 @@ function selectorPlan(input) {
       return '';
     });
   let selection = null;
-  const match = /^(.*?)(?::eq\((-?\d+)\)|\.(-?\d+)|!(-?\d+)|:(first|last)|:(lt|gt)\((-?\d+)\)|\.(-?\d+):(-?\d*)|:(-?\d*):(-?\d*))$/
+  const match = /^(.*?)(?::eq\((-?\d+)\)|\.(-?\d+)|!(-?\d+(?::-?\d+)*)|:(first|last)|:(lt|gt)\((-?\d+)\)|\.(-?\d+):(-?\d*)|:(-?\d*):(-?\d*))$/
     .exec(selector);
   if (match && match[1].trim() && !/[>\s+~]$/.test(match[1])) {
     selector = match[1];
     if (match[2] !== undefined || match[3] !== undefined) {
       selection = { kind: 'index', value: Number(match[2] ?? match[3]) };
     } else if (match[4] !== undefined) {
-      selection = { kind: 'exclude', value: Number(match[4]) };
+      selection = { kind: 'exclude', values: match[4].split(':').filter(Boolean).map(Number) };
     } else if (match[5]) {
       selection = { kind: 'index', value: match[5] === 'first' ? 0 : -1 };
     } else if (match[6]) {
@@ -192,9 +209,12 @@ function selectorPlan(input) {
 
 function applySelection(nodes, selection) {
   if (!selection) return nodes;
+  if (selection.kind === 'exclude') {
+    const excluded = new Set(selection.values.map(v => v < 0 ? nodes.length + v : v));
+    return nodes.filter((_node, at) => !excluded.has(at));
+  }
   const index = selection.value < 0 ? nodes.length + selection.value : selection.value;
   if (selection.kind === 'index') return index >= 0 && index < nodes.length ? [nodes[index]] : [];
-  if (selection.kind === 'exclude') return nodes.filter((_node, at) => at !== index);
   if (selection.kind === 'lt') {
     const end = selection.value < 0 ? Math.max(0, nodes.length + selection.value) : selection.value;
     return nodes.slice(0, end);
@@ -250,12 +270,26 @@ function queryXPath(root, expression) {
 
 export function queryDom(root, rule) {
   sourceRequire(isDomNode(root));
-  const { selector, attributes } = splitAttribute(rule);
-  const expression = selector.trim().replace(/^@xpath:/i, '').trim();
-  const nodes = /^@xpath:/i.test(selector.trim()) ||
-      expression.startsWith('//') || expression.startsWith('/')
-    ? queryXPath(root, expression)
-    : queryCSS(root, selector);
+  const { stages, attributes } = splitAttribute(rule, root);
+  let nodes = [root];
+  for (const stage of stages) {
+    const trimmed = stage.trim();
+    const expression = trimmed.replace(/^@xpath:/i, '').trim();
+    const isXpath = /^@xpath:/i.test(trimmed) || expression.startsWith('/');
+    const next = [];
+    const seen = new Set();
+    for (const current of nodes) {
+      if (!isDomNode(current)) continue;
+      const matched = isXpath ? queryXPath(current, expression) : queryCSS(current, trimmed);
+      for (const item of matched) {
+        if (seen.has(item)) continue;
+        seen.add(item);
+        next.push(item);
+      }
+    }
+    nodes = next;
+    if (!nodes.length) break;
+  }
   if (!attributes.length) return nodes;
   return nodes.map(node => {
     if (!isDomNode(node)) return String(node ?? '');
@@ -276,10 +310,11 @@ export function queryDom(root, rule) {
 }
 
 export function htmlToText(value) {
-  const document = parseMarkup(String(value ?? ''));
+  const document = parseMarkup(String(value ?? '').replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n'));
   for (const element of document.querySelectorAll('script,style,noscript')) element.remove();
-  return domText(document).replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n').trim();
+  return domText(document).replace(/\r\n/g, '\n').replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export class DocumentRegistry {

@@ -20,9 +20,14 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private string metadataStatus = "", status = "";
     private bool raw, active;
     private FilmSearchSession? session;
-    private double aggregateScroll, rawScroll, novelScroll;
+    private double aggregateScroll, rawScroll, novelAggregateScroll, novelRawScroll;
     private readonly OwnerDispatcher dispatcher;
     private sealed record SearchPresentation(string Query, string Tab);
+    public ObservableCollection<NovelSearchDisplay> NovelCards { get; } = [];
+    private void SyncNovelCards(IReadOnlyList<NovelSearchDisplay> next) { var keep = next.Select(x => x.DisplayKey).ToHashSet(StringComparer.Ordinal); for (int i = NovelCards.Count - 1; i >= 0; i--) if (!keep.Contains(NovelCards[i].DisplayKey)) NovelCards.RemoveAt(i); for (int i = 0; i < next.Count; i++) { int oldIdx = -1; for (int j = 0; j < NovelCards.Count; j++) if (StringComparer.Ordinal.Equals(NovelCards[j].DisplayKey, next[i].DisplayKey)) { oldIdx = j; break; } if (oldIdx >= 0) { var existing = NovelCards[oldIdx]; existing.Apply(next[i]); if (oldIdx != i) NovelCards.Move(oldIdx, i); } else NovelCards.Insert(i, next[i]); } Changed(nameof(NovelCards)); Changed(nameof(ShowNovelLoading)); }
+    public bool ShowNovelLoading => NovelCards.Count > 0 && NovelLoading;
+    public string NovelProgressText => novel is { } n && n.Search.States.Count > 0 ? $"书源 {n.Search.States.Count(s => s.Status is "完成" or "失败" or "已取消")}/{n.Search.States.Count}" : "";
+    public bool NovelLoading => novel?.Search.Loading == true;
     private SearchPresentation? presentation;
     private bool disposed;
     private CancellationTokenSource? novelPresentation;
@@ -49,7 +54,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         film.Search.Changed += FilmChanged;
         film.RuntimeRestored += RuntimeRestored;
         Music.Search.PropertyChanged += MusicSearchChanged;
-        if (novel is not null) novel.Search.Changed += NovelChanged;
+        if (novel is not null) novel.SearchChanged += NovelChanged;
         subscribed = true;
     }
     private void UnsubscribeDomains()
@@ -58,13 +63,14 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         film.Search.Changed -= FilmChanged;
         film.RuntimeRestored -= RuntimeRestored;
         Music.Search.PropertyChanged -= MusicSearchChanged;
-        if (novel is not null) novel.Search.Changed -= NovelChanged;
+        if (novel is not null) novel.SearchChanged -= NovelChanged;
         subscribed = false;
     }
     private void NovelChanged(object? sender, EventArgs e)
     {
         Changed(nameof(IsLoading));
-        if (!disposed && active && tab == "novel") view.PublishNovel();
+        Changed(nameof(NovelLoading)); Changed(nameof(ShowNovelLoading)); Changed(nameof(NovelProgressText));
+        if (!disposed && active && tab == "novel") { SyncNovelCards(novel?.Search.Cards ?? []); view.PublishNovel(); }
     }
     private void FilmChanged(object? sender, EventArgs e)
     {
@@ -111,14 +117,28 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public IReadOnlyList<SearchResultTab> Tabs { get; }
     public ObservableCollection<FilmSearchCardItem> Cards => shownCards;
     public string Error => error;
+    public bool NovelToolsVisible => tab == "novel";
+    public bool FilmToolsOnlyVisible => tab == "film";
     public bool RawListMode
     {
         get => raw;
         set
         {
             if (raw == value) return;
-            RememberScroll(); raw = value; Changed(); PublishFilm(); RestoreScroll();
+            RememberScroll(); raw = value; Changed();
+            if (tab == "novel" && novel is not null) _ = SetNovelRawModeAsync(value);
+            else { PublishFilm(); RestoreScroll(); }
         }
+    }
+    private async Task SetNovelRawModeAsync(bool value)
+    {
+        try
+        {
+            await novel!.Search.SetRawModeAsync(value);
+            if (!disposed && active && tab == "novel") RestoreScroll();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Search, "novel.raw_mode", "Toggle novel raw mode failed", error: ex); }
     }
     public bool CanLoadMore => canLoadMore;
     public bool HasMore => hasMore;
@@ -134,7 +154,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     internal void ReportNavigationError() { error = "搜索暂时不可用"; Changed(nameof(Error)); }
     public Func<FilmCardItem, CancellationToken, Task>? NavigateToPlaybackAsync { get; set; }
     public Func<CancellationToken>? NavigationToken { get; set; }
-    public Func<NovelBook, CancellationToken, Task>? NavigateToNovelAsync { get; set; }
+    public Func<NovelOpenRequest, CancellationToken, Task>? NavigateToNovelAsync { get; set; }
     public Func<CancellationToken>? NovelNavigationToken { get; set; }
     internal NovelCapability? Novel => novel;
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -184,7 +204,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (this.query != query)
         {
             this.query = query;
-            aggregateScroll = rawScroll = novelScroll = 0;
+            aggregateScroll = rawScroll = novelAggregateScroll = novelRawScroll = 0;
             film.Search.InvalidateQuery(query);
             session = null;
             if (target != "film") PublishFilm();
@@ -255,8 +275,25 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (novel is null) throw new InvalidOperationException("Novel search is not composed.");
         await novel.Sources.EnsureReadyAsync(token);
+        await novel.Library.InitializeAsync(token);
         if (!IsCurrentNovel(operation, word, token)) return;
-        StartNovel(operation, word, token);
+        var (shared, clean) = await novel.ActivateSearchAsync(word, token);
+        if (!IsCurrentNovel(operation, word, token)) return;
+        await shared.SetRawModeAsync(raw, token);
+        SyncNovelCards(shared.Cards);
+        Changed(nameof(NovelProgressText)); Changed(nameof(NovelLoading)); Changed(nameof(ShowNovelLoading)); Changed(nameof(IsLoading));
+        view.PublishNovel();
+        _ = ObserveNovelSearchAsync(operation, word, shared, clean, token);
+    }
+    private async Task ObserveNovelSearchAsync(SearchPresentation? operation, string word, NovelSearch shared, string clean, CancellationToken token)
+    {
+        try { await shared.StartAsync(clean, token); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            DebugLog.Warn(DebugCategories.Search, "search.results", "novel.search.failed", new { query = word }, error: ex);
+            if (IsCurrentNovel(operation, word, token)) { error = "小说搜索失败"; Changed(nameof(Error)); }
+        }
     }
     private void StartNovel(SearchPresentation? operation, string word, CancellationToken token)
     {
@@ -286,9 +323,9 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             if (IsCurrentNovel(operation, word, token)) { error = "小说搜索失败"; Changed(nameof(Error)); }
         }
     }
-    public async Task OpenNovelAsync(NovelBook book)
+    public async Task OpenNovelAsync(NovelSearchDisplay card)
     {
-        if (!active || tab != "novel" || novel is null || !novel.Search.Books.Contains(book) || NavigateToNovelAsync is null) return;
+        if (!active || tab != "novel" || novel is null || NavigateToNovelAsync is null) return;
         var operation = presentation; string word = query;
         CancellationToken token = default;
         try
@@ -296,13 +333,14 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             token = NovelNavigationToken?.Invoke() ?? default;
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token,
                 novelPresentation?.Token ?? default);
-            await NavigateToNovelAsync(book, lifetime.Token);
+            var frozen = new NovelOpenRequest(card.PrimaryBook, card.Candidates.ToArray(), card.Title);
+            await NavigateToNovelAsync(frozen, lifetime.Token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             DebugLog.Warn(DebugCategories.Search, "search.results", "novel.open.failed",
-                new { query = word, name = book.Name }, error: ex);
+                new { query = word, name = card.Title }, error: ex);
             if (IsCurrentNovel(operation, word, token)) { error = "无法打开书籍"; Changed(nameof(Error)); }
         }
     }
@@ -376,11 +414,11 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private void RefreshTabs()
     {
         foreach (var item in Tabs) item.Select(item.Id == tab);
-        Changed(nameof(SelectedTab)); Changed(nameof(SelectedTarget));
+        Changed(nameof(SelectedTab)); Changed(nameof(SelectedTarget)); Changed(nameof(NovelToolsVisible)); Changed(nameof(FilmToolsOnlyVisible));
     }
     private void RememberScroll()
     {
-        if (tab == "novel") { novelScroll = (view.NovelScroll?.VerticalOffset ?? 0); return; }
+        if (tab == "novel") { if (raw) novelRawScroll = view.NovelScroll?.VerticalOffset ?? 0; else novelAggregateScroll = view.NovelScroll?.VerticalOffset ?? 0; return; }
         if (tab != "film") return;
         if (raw) rawScroll = view.FilmScroll?.VerticalOffset ?? 0; else aggregateScroll = view.FilmScroll?.VerticalOffset ?? 0;
     }
@@ -388,10 +426,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (!active || tab is not ("film" or "novel")) return;
         if (tab == "film") view.RestoreFilmScroll(raw ? rawScroll : aggregateScroll);
-        else if (Math.Abs((view.NovelScroll?.VerticalOffset ?? 0) - novelScroll) >= .5)
-        {
-            view.NovelScroll?.ChangeView(null, novelScroll, null, true);
-        }
+        else view.RestoreNovelScroll(raw ? novelRawScroll : novelAggregateScroll);
     }
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
 }

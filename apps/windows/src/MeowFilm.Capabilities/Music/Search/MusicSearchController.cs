@@ -41,6 +41,7 @@ public sealed class MusicSearchController : MusicContentController
         IsSearchOverview && (SearchSongsLoading || SearchPlaylistsLoading) && OverviewSections.All(section => section.Items.Count == 0));
     public bool ShowSearchLoadingMore => IsActive && ((IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count > 0) ||
         (IsSearchPlaylists && SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) > 0));
+    public bool ShowSearchOverviewLoadingMore => IsActive && IsSearchOverview && (SearchSongsLoading || SearchPlaylistsLoading) && OverviewSections.Any(section => section.Items.Count > 0);
     public bool ShowSearchEmpty => IsActive && ((IsSearchSongs && !SearchSongsLoading && SearchSongsSource.Count == 0) ||
         (IsSearchPlaylists && !SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) == 0) ||
         (IsSearchOverview && !SearchSongsLoading && !SearchPlaylistsLoading && OverviewSections.All(section => section.Items.Count == 0)));
@@ -154,8 +155,8 @@ public sealed class MusicSearchController : MusicContentController
     {
         var songs = snapshots.GetValueOrDefault("songs")?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
         var playlists = snapshots.GetValueOrDefault("playlists")?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
-        ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading),
-            new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading)]);
+        ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: false),
+            new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: false)]);
         ReconcileSections(PlaylistSections, [new("歌单", playlists, "search-playlists", Layout: "playlist-grid")]);
     }
     private MusicCatalogCard Retain(MusicCatalogCard card)

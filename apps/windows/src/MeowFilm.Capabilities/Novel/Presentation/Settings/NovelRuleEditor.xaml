@@ -11,21 +11,21 @@
   </desktop:WrapPanel>
   <StackPanel>
     <StackPanel Margin="0,0,0,14">
-     <TextBlock Text="规则名称" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
-     <TextBox x:Name="NameBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
+     <StackPanel Orientation="Horizontal" Spacing="4"><TextBlock Text="*" Foreground="{ThemeResource MeowFilm.Brush.Error}"/><TextBlock Text="规则名称" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/></StackPanel>
+     <TextBox x:Name="NameBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="规则名称" AutomationProperties.AutomationId="novel.rule.field.name"/>
     </StackPanel>
     <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="分组" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
-     <TextBox x:Name="GroupBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
+     <TextBox x:Name="GroupBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="分组" AutomationProperties.AutomationId="novel.rule.field.group"/>
     </StackPanel>
     <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
-     <TextBlock Text="替换规则" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
+     <StackPanel Orientation="Horizontal" Spacing="4"><TextBlock Text="*" Foreground="{ThemeResource MeowFilm.Brush.Error}"/><TextBlock Text="替换规则" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/></StackPanel>
      <TextBox x:Name="PatternBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="116"
               AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="12,8"
               ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -61,21 +61,21 @@
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="替换范围" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
-     <TextBox x:Name="ScopeBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
+     <TextBox x:Name="ScopeBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="替换范围" AutomationProperties.AutomationId="novel.rule.field.scope"/>
     </StackPanel>
     <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="排除范围" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
-     <TextBox x:Name="ExcludeBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
+     <TextBox x:Name="ExcludeBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="排除范围" AutomationProperties.AutomationId="novel.rule.field.excludeScope"/>
     </StackPanel>
     <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,12">
      <TextBlock Text="超时时间（毫秒）" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
-     <TextBox x:Name="TimeoutBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="40"
+     <TextBox x:Name="TimeoutBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="超时时间（毫秒）" AutomationProperties.AutomationId="novel.rule.field.timeoutMillisecond"/>
     </StackPanel>
   </StackPanel>

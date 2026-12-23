@@ -17,6 +17,7 @@ public static class CardClip
     private static void Changed(DependencyObject owner, DependencyPropertyChangedEventArgs args)
     {
         if (owner is not FrameworkElement element) return;
+        element.Clip = null;
         if (element.GetValue(ClipGeometryProperty) is not CompositionRoundedRectangleGeometry)
         {
             var visual = ElementCompositionPreview.GetElementVisual(element);

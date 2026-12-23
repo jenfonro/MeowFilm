@@ -3,6 +3,7 @@ import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
 import { createSessionRecord, historyPosition } from './session-helpers.js';
+import { isItemBlocked } from './policy.js';
 
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
   const { data, library, rules, sourceRegistry, sessions, sessionsByKey, debug } = runtime;
@@ -134,9 +135,24 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     const admitted = () => runtime.isActive(session, 'init', token);
 
     try {
+      const previousHistory = await library.history(session.identity.targetId);
+      if (!admitted()) return;
+      session.entry.initialHistory = previousHistory ?? null;
+      if (!session.metadata.tmdbSlot && object(previousHistory?.tmdb) &&
+          ['movie', 'tv'].includes(previousHistory.tmdb.kind) &&
+          Number.isSafeInteger(previousHistory.tmdb.id) && previousHistory.tmdb.id > 0) {
+        session.metadata.tmdbSlot = { kind: previousHistory.tmdb.kind, id: previousHistory.tmdb.id };
+        session.identity.kind = previousHistory.tmdb.kind;
+      }
+      if (!session.metadata.doubanSlot && object(previousHistory?.douban) &&
+          ['movie', 'tv'].includes(previousHistory.douban.kind) && text(previousHistory.douban.id)) {
+        session.metadata.doubanSlot = { kind: previousHistory.douban.kind, id: text(previousHistory.douban.id) };
+        if (!session.metadata.tmdbSlot) session.identity.kind = previousHistory.douban.kind;
+      }
       // Step 1: Load / enrich metadata slots according to strict configuration & guest Douban boundaries!
+      let doubanEntry = null;
       if (session.metadata.doubanSlot) {
-        const doubanEntry = await data.targetMetadataEntry({
+        doubanEntry = await data.targetMetadataEntry({
           kind: session.metadata.doubanSlot.kind,
           title: session.identity.fallbackTitle,
           metadataProvider: 'douban',
@@ -150,9 +166,28 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           );
           metadata.acceptMetadataCache(session, row.id, doubanEntry);
         }
+      }
+      if (session.metadata.tmdbSlot) {
+        if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
+          const tmdbEntry = await data.targetMetadataEntry({
+            kind: session.metadata.tmdbSlot.kind,
+            title: session.identity.fallbackTitle,
+            metadataProvider: 'tmdb',
+            metadataId: session.metadata.tmdbSlot.id,
+          }, { rules: session.candidates.rules, canSchedule: admitted });
+          if (!admitted()) return;
+          if (tmdbEntry?.value) {
+            const row = metadata.installMetadataRow(
+              session, 'tmdb', session.metadata.tmdbSlot.kind, session.metadata.tmdbSlot.id,
+              tmdbEntry.value, tmdbEntry.value.seasons,
+            );
+            metadata.acceptMetadataCache(session, row.id, tmdbEntry);
+          }
+        }
+      } else if (session.metadata.doubanSlot) {
         // Only resolve TMDB cross-match if TMDB is actually configured!
         try {
-          if (!session.metadata.tmdbSlot && await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
+          if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
             const resolvedTmdb = await data.tmdbTargetEntry({
               kind: session.metadata.doubanSlot.kind,
               title: doubanEntry?.value?.title ?? session.identity.fallbackTitle,
@@ -170,23 +205,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         } catch (error) {
           if (!admitted()) return;
           recordSupplementalMetadataError(session, error, 'tmdb');
-        }
-      } else if (session.metadata.tmdbSlot) {
-        if (await data.isMetadataConfigured('tmdb', { checkSchedule: admitted })) {
-          const tmdbEntry = await data.targetMetadataEntry({
-            kind: session.metadata.tmdbSlot.kind,
-            title: session.identity.fallbackTitle,
-            metadataProvider: 'tmdb',
-            metadataId: session.metadata.tmdbSlot.id,
-          }, { rules: session.candidates.rules, canSchedule: admitted });
-          if (!admitted()) return;
-          if (tmdbEntry?.value) {
-            const row = metadata.installMetadataRow(
-              session, 'tmdb', session.metadata.tmdbSlot.kind, session.metadata.tmdbSlot.id,
-              tmdbEntry.value, tmdbEntry.value.seasons,
-            );
-            metadata.acceptMetadataCache(session, row.id, tmdbEntry);
-          }
         }
       } else {
         // Pure site card (Search or Site Category): only look up TMDB if configured, or Douban if Cookie configured!
@@ -227,9 +245,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       session.candidates.noSources = computeNoSources(session);
 
       // Step 2: Determine initial playIntent & resumePosition
-      const previousHistory = await library.history(session.identity.targetId);
-      if (!admitted()) return;
-
       if (session.metadata.sources.length > 0) {
         metadata.initializePlayIntentFromMetadata(session, previousHistory);
         const primaryMeta = metadata.playbackMetadataSource(session);
@@ -320,6 +335,27 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
             ?? session.metadata.sources.find(r => r.provider === 'tmdb')
             ?? session.metadata.sources[0];
           await browsing.selectSource(session, chosenMeta.id, { season: session.browsing.season ?? undefined });
+          runtime.publish(session);
+        } else if (previousHistory?.sourceKey && previousHistory?.detailId) {
+          const histSource = session.candidates.sources.find(source => source.key === previousHistory.sourceKey && source.enabled !== false);
+          if (histSource && !isItemBlocked(library.read().blocks, session.identity.targetId, histSource.key, previousHistory.detailId)) {
+            let histResult = session.candidates.results.find(result => result.source.key === histSource.key &&
+              String(result.source.detailId) === String(previousHistory.detailId));
+            if (!histResult) {
+              await candidates.addResults(session, histSource, [{ id: previousHistory.detailId, detailId: previousHistory.detailId,
+                rawTitle: session.identity.fallbackTitle, vod_name: session.identity.fallbackTitle }], { kind: 'linked' });
+              if (!admitted()) return;
+              histResult = session.candidates.results.find(result => result.source.key === histSource.key &&
+                String(result.source.detailId) === String(previousHistory.detailId));
+            }
+            if (histResult && browsing.hasSmartList(session)) {
+              await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined,
+                preferredSmartResultId: histResult.id });
+            } else if (histResult) {
+              if (previousHistory.lineId != null) session.browsing.lineId = previousHistory.lineId;
+              await browsing.selectSource(session, histResult.id);
+            }
+          }
         } else if (browsing.hasSmartList(session)) {
           await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined });
           const { seasonEpisodes } = browsing.smartListSeasons(session);
@@ -357,7 +393,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         return;
       }
 
-      session.playback.stage = 'idle';
+      if (!session.playback.current && !session.playback.activeResolution &&
+          (session.playback.stage === 'loading' || session.playback.stage === 'idle')) {
+        session.playback.stage = 'idle';
+      }
       runtime.publish(session);
 
       if (session.identity.restoreOnly) return;
@@ -585,6 +624,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function stop(session) {
+    session.playback.shortVideo = false;
+    session.playback.shortVideoPrefetchKey = null;
     session.playback.stopped = true;
     session.playback.stage = 'stopped';
     const current = session.playback.current;
@@ -622,6 +663,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function releaseSession(session, input = {}) {
+    session.playback.shortVideo = false;
+    session.playback.shortVideoPrefetchKey = null;
     if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 && session.sse.attachmentId && input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
     if (session.playback.released) return { released: true };
     if (input.forceDestroy || runtime.isClosed()) {

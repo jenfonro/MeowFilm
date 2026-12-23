@@ -67,15 +67,30 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
 
         if (page.SelectedTab == "novel" && page.Novel is { } novel)
         {
-            var rows = novel.Search.Books.Take(maxItems).Select((book, index) => (object)new DebugRow(
-                index, book.SourceIdentity, book.Name, book.Author, State: "novel", Actions: ["open"])).ToArray();
+            var filters = new object[]
+            {
+                new { group = "filter", index = 0, id = "aggregate", title = "聚合列表", selected = !page.RawListMode },
+                new { group = "filter", index = 1, id = "raw", title = "原始列表", selected = page.RawListMode }
+            };
+            var rows = page.NovelCards.Take(maxItems).Select((c, index) => new
+            {
+                index,
+                id = c.DisplayKey,
+                title = c.Title,
+                subtitle = c.Subtitle,
+                badge = c.TextBadge,
+                selected = false,
+                state = "novel",
+                actions = new[] { "open" }
+            }).ToArray();
             return Task.FromResult<object?>(new DebugContent(Target: "search",
                 Kind: "search",
                 Loading: novel.Search.Loading,
                 Error: string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
                 Tabs: tabs,
+                Filters: filters,
                 Rows: rows,
-                HasMore: novel.Search.CanLoadMore).WithExtra(new { query = page.Query, searchTarget = "novel", selectedTab = page.SelectedTab }));
+                HasMore: novel.Search.CanLoadMore).WithExtra(new { query = page.Query, searchTarget = "novel", selectedTab = page.SelectedTab, rawListMode = page.RawListMode, siteProgressText = page.NovelProgressText }));
         }
 
         var musicSections = page.Music.DebugAdapterInstance.ProjectCatalogSections(page.Music.Search.ActiveSections, maxItems, includeRaw);
@@ -113,15 +128,18 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
             }
 
             case "tab.select":
+            case "filter.select":
             {
-                var group = (DebugParams.GetString(parameters, "group") ?? "search-tab").Trim().ToLowerInvariant();
+                var group = action == "filter.select" ? "filter" : (DebugParams.GetString(parameters, "group") ?? "search-tab").Trim().ToLowerInvariant();
                 var id = DebugParams.GetString(parameters, "id");
                 var idx = DebugParams.GetInt(parameters, "index");
-                if (group is "filter" or "mode" && page.SelectedTab == "film")
+                if (group is "filter" or "mode" && page.SelectedTab is "film" or "novel")
                 {
                     bool wantRaw = idx == 1 || string.Equals(id, "raw", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(id, "原始列表", StringComparison.Ordinal);
                     page.RawListMode = wantRaw;
+                    if (page.SelectedTab == "novel" && page.Novel is { } n)
+                        await n.Search.SetRawModeAsync(wantRaw, cancellationToken);
                     return new { group = "filter", selected = wantRaw ? "raw" : "aggregate", rawListMode = page.RawListMode };
                 }
                 if (idx is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.NotFound($"Search tab not found (id='{id}', index={idx}).");
@@ -146,11 +164,11 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 }
                 if (page.SelectedTab == "novel" && page.Novel is { } novel)
                 {
-                    if (novel.Search.Books.Count == 0 && idxParam is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.InvalidState("No novel search results.");
-                    var book = DebugLookup.ResolveItem(novel.Search.Books, parameters, "Novel search item",
-                        (item, key) => string.Equals(item.SourceIdentity, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase), idKeys: ["id"]);
-                    await page.OpenNovelAsync(book);
-                    return new { invoked = true, domain = "novel", title = book.Name };
+                    if (novel.Search.Cards.Count == 0 && idxParam is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.InvalidState("No novel search results.");
+                    var card = DebugLookup.ResolveItem(novel.Search.Cards, parameters, "Novel search item",
+                        (item, key) => string.Equals(item.DisplayKey, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Title, key, StringComparison.OrdinalIgnoreCase), idKeys: ["id"]);
+                    await page.OpenNovelAsync(card);
+                    return new { invoked = true, domain = "novel", title = card.Title };
                 }
                 var search = page.Music.Search;
                 if (search.SearchSongsSource.Count == 0 && idxParam is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.InvalidState("No music search results.");

@@ -63,17 +63,48 @@ internal sealed class FilmSearchCardProjection(JsonElement json, IReadOnlyList<J
     }
     internal void Apply(ObservableCollection<FilmSearchCardItem> items)
     {
-        var keys = Cards.Select(card => card.Id).ToHashSet(StringComparer.Ordinal);
+        var desired = Cards.Select((card, index) => (card, index))
+            .ToDictionary(item => item.card.Id, item => item, StringComparer.Ordinal);
         for (int index = items.Count - 1; index >= 0; index--)
-            if (!keys.Contains(items[index].Id)) items.RemoveAt(index);
-        for (int index = 0; index < Cards.Count; index++)
+            if (!desired.ContainsKey(items[index].Id)) items.RemoveAt(index);
+
+        var retained = items.ToDictionary(card => card.Id, StringComparer.Ordinal);
+        var tails = new List<int>();
+        var predecessors = new int[items.Count];
+        for (int index = 0; index < items.Count; index++)
         {
-            var next = Cards[index];
-            int from = index;
-            while (from < items.Count && items[from].Id != next.Id) from++;
-            if (from == items.Count) items.Insert(index, next);
-            else { if (from != index) items.Move(from, index); items[index].Apply(next); }
+            int target = desired[items[index].Id].index;
+            int low = 0, high = tails.Count;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (desired[items[tails[middle]].Id].index < target) low = middle + 1;
+                else high = middle;
+            }
+            predecessors[index] = low > 0 ? tails[low - 1] : -1;
+            if (low == tails.Count) tails.Add(index);
+            else tails[low] = index;
         }
+        var fixedIds = new HashSet<string>(StringComparer.Ordinal);
+        for (int index = tails.Count > 0 ? tails[^1] : -1; index >= 0; index = predecessors[index])
+            fixedIds.Add(items[index].Id);
+
+        foreach (var existing in items) existing.Apply(desired[existing.Id].card);
+        FilmSearchCardItem? anchor = null;
+        for (int index = Cards.Count - 1; index >= 0; index--)
+        {
+            if (!retained.TryGetValue(Cards[index].Id, out var existing)) continue;
+            if (!fixedIds.Contains(existing.Id))
+            {
+                int from = items.IndexOf(existing);
+                int to = anchor is null ? items.Count - 1 : items.IndexOf(anchor);
+                if (anchor is not null && from < to) to--;
+                if (from != to) items.Move(from, to);
+            }
+            anchor = existing;
+        }
+        for (int index = 0; index < Cards.Count; index++)
+            if (!retained.ContainsKey(Cards[index].Id)) items.Insert(index, Cards[index]);
     }
 }
 

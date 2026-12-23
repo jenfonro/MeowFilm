@@ -66,7 +66,6 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private Button? retry;
     [ThreadStatic] private static Brush? sharedFallback;
     private static Brush FallbackBrush => sharedFallback ??= new SolidColorBrush(Color.FromArgb(255, 105, 105, 105));
-    private static Brush TransparentBrush => DesktopVisual.TransparentBrush;
 
     private SpriteVisual? spriteVisual;
     private CompositionSurfaceBrush? surfaceBrush;
@@ -78,11 +77,11 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private IArtworkLease? lease;
     private ArtworkService? loader;
     private ArtworkItemsScope.Binding? itemsBinding;
-    private readonly RectangleGeometry boundsClip = new();
     private readonly DesktopViewport viewport;
     private string displayedIdentity = "";
     private string displayedAddress = "";
     private CancellationTokenSource? request;
+    private string? requestedAddress, requestedIdentity, requestedSlot;
     private Task? requestTask;
     private PresentationLease? presentation;
     private bool loaded, attempted, canRetry, nativeRecycled;
@@ -99,8 +98,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     public ArtworkImage()
     {
-        Background = TransparentBrush;
-        Clip = boundsClip;
+        Background = null;
         var fallback = FallbackBrush;
         SetValue(RawPaletteBrushProperty, fallback);
         SetValue(PaletteBrushProperty, fallback);
@@ -128,7 +126,6 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         };
         SizeChanged += (_, _) =>
         {
-            boundsClip.Rect = new Rect(0, 0, ActualWidth, ActualHeight);
             if (spriteVisual is not null)
             {
                 RefreshMipLevelSurface();
@@ -143,7 +140,9 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     private void RegisterDeviceLost()
     {
-        var compositor = ElementCompositionPreview.GetElementVisual(surfaceHost).Compositor;
+        var hostVisual = ElementCompositionPreview.GetElementVisual(surfaceHost);
+        hostVisual.Clip = hostVisual.Compositor.CreateInsetClip(0, 0, 0, 0);
+        var compositor = hostVisual.Compositor;
         if (ReferenceEquals(registeredCompositor, compositor)) return;
         UnregisterDeviceLost();
         registeredCompositor = compositor;
@@ -252,11 +251,16 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         if (!force && lease is not null && MatchesCurrentAddress() &&
             string.Equals(displayedAddress, Address, StringComparison.Ordinal))
             return;
+        if (!force && request is { IsCancellationRequested: false } &&
+            string.Equals(requestedAddress, Address, StringComparison.Ordinal) &&
+            string.Equals(requestedIdentity, DisplayIdentity, StringComparison.Ordinal) &&
+            string.Equals(requestedSlot, ResourceSlot, StringComparison.Ordinal))
+            return;
         bool matches = itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false;
         bool retain = lease is not null && (matches
             ? DisplayIdentity.Length > 0 && displayedIdentity == DisplayIdentity && Address.Length > 0
             : itemsBinding?.RetainsIdentity(displayedIdentity, ResourceSlot) == true);
-        viewport.Reset(WantsViewport);
+        if (!retain) viewport.Reset(WantsViewport);
         Retire(force ? false : retain);
         UpdateVisibility();
     }
@@ -296,6 +300,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     {
         var priorRequest = request;
         request = null;
+        requestedAddress = requestedIdentity = requestedSlot = null;
         requestTask = null;
         attempted = canRetry = false;
         lastErrorCode = null;
@@ -358,6 +363,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             {
                 var priorRequest = request;
                 request = null;
+                requestedAddress = requestedIdentity = requestedSlot = null;
                 requestTask = null;
                 attempted = false;
                 if (lease is null) SetDebugState("idle");
@@ -375,6 +381,9 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         if (lease is null) SetDebugState("loading");
         var current = new CancellationTokenSource();
         request = current;
+        requestedAddress = address;
+        requestedIdentity = DisplayIdentity;
+        requestedSlot = ResourceSlot;
         var work = ReadAsync();
         if (ReferenceEquals(request, current)) requestTask = work;
 
@@ -424,6 +433,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                 if (ReferenceEquals(request, current))
                 {
                     request = null;
+                    requestedAddress = requestedIdentity = requestedSlot = null;
                     requestTask = null;
                 }
                 current.Dispose();

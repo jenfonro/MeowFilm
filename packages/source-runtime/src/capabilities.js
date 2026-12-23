@@ -170,16 +170,34 @@ export function base64ToBytes(value) {
   return output;
 }
 
-export async function decodeHttpBody(response, capabilities, encoding = 'utf-8', context = {}) {
+export async function decodeHttpBody(response, capabilities, encoding = '', context = {}) {
+  return (await decodeHttpResponse(response, capabilities, encoding, context)).data;
+}
+
+export async function decodeHttpResponse(response, capabilities, encoding, context) {
   const bytes = response.body;
-  const label = String(encoding || 'utf-8').trim().toLowerCase();
-  try { return new TextDecoder(label, { fatal: false }).decode(bytes); }
+  let label = String(encoding || '').trim().toLowerCase();
+  if (!label) {
+    const prefix = String.fromCharCode(...bytes.slice(0, Math.min(bytes.length, 4096)));
+    const match = /<meta\b[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)/i.exec(prefix);
+    if (match) label = match[1].toLowerCase();
+  }
+  if (!label) {
+    try { return { data: new TextDecoder('utf-8', { fatal: true }).decode(bytes), encoding: 'utf-8' }; }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      label = 'gb18030';
+    }
+  }
+  let data;
+  try { data = new TextDecoder(label, { fatal: false }).decode(bytes); }
   catch (error) {
     if (!(error instanceof RangeError)) throw error;
-    return capabilities.call('encoding.decode', {
-      version: hostApiVersion, encoding: label, body: response.body,
+    data = await capabilities.call('encoding.decode', {
+      version: hostApiVersion, encoding: label, body: bytes,
     }, context);
   }
+  return { data, encoding: label };
 }
 
 export async function encodeText(value, capabilities, encoding = 'utf-8', context = {}) {

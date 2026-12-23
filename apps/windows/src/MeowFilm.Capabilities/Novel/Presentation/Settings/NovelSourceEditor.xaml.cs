@@ -12,11 +12,12 @@ public sealed class NovelSourceFieldItem
     private NovelSourceField Field { get; }
     public string Label => Field.Label;
     public string AutomationId => "novel.source.field." + Field.Path;
+    public Visibility RequiredVisibility => Field.IsRequired ? Visibility.Visible : Visibility.Collapsed;
     public bool IsBool => Field.Kind == NovelSourceFieldKind.Bool;
     public Visibility BoolVisibility => IsBool ? Visibility.Visible : Visibility.Collapsed;
     public Visibility TextVisibility => IsBool ? Visibility.Collapsed : Visibility.Visible;
     public bool IsMultiline => Field.Rows > 1;
-    public double InputHeight => Field.Rows > 1 ? Math.Max(76, Field.Rows * 24) : double.NaN;
+    public double InputHeight => Field.Rows > 1 ? Math.Max(76, Field.Rows * 24) : 34;
     public VerticalAlignment ContentAlignment => Field.Rows > 1 ? VerticalAlignment.Top : VerticalAlignment.Center;
     public ScrollBarVisibility ScrollVisibility => Field.Rows > 1 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
     public Visibility DividerVisibility { get; }
@@ -90,6 +91,13 @@ public sealed partial class NovelSourceEditor : UserControl
     }
 
     internal void ChangeProtocol(string protocol) => Load(protocol, null);
+
+    internal bool ScrollFieldsToRatio(double ratio)
+    {
+        FieldsScroller.UpdateLayout();
+        double target = Math.Clamp(ratio, 0, 1) * FieldsScroller.ScrollableHeight;
+        return FieldsScroller.ChangeView(null, target, null, true);
+    }
 
     private void ContentType_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

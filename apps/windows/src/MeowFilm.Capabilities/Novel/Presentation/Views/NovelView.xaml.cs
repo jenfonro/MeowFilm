@@ -1,9 +1,9 @@
-using System.IO;
+using System.Diagnostics;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
-using Windows.System;
+using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -12,62 +12,48 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private readonly NovelCapability module;
     private readonly NovelSidebarView sidebar;
     private readonly NovelReadingSurface surface;
-    private readonly DispatcherTimer auto;
+    private readonly NovelReaderIntroView intro;
     private readonly NovelOperationLifetime saves = new();
+    private readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly Stopwatch clock = new();
+    private double lastFrame, autoElapsed, lastAutoSave;
     private CatalogBrowseView? browseView;
-    private NovelBookView? bookView;
-    private bool automatic, disposed, hostVisible;
+    private bool automatic, automaticPaused, disposed, hostVisible, suppressSliderSeek;
+    private FrameworkElement? activeReaderModal;
+    private string activeReaderPanelName = "none";
+    internal string DebugActiveReaderPanel => automatic ? (automaticPaused ? "auto_paused" : "auto_read") : activeReaderPanelName;
+    internal bool DebugAutoReading => automatic;
     private Task automaticOperation = Task.CompletedTask;
-    private int autoTicks;
-    private string renderedRoute = "";
-    private string renderedDataKey = "";
+    private string renderedRoute = "", renderedDataKey = "";
     private NovelBookSession? renderedSession;
     private DesktopWindow? attachedWindow;
-    private readonly long visibleToken;
-    private readonly long hostVisibleToken;
+    private readonly long visibleToken, hostVisibleToken;
     private readonly Dictionary<string, double> scrollPositions = [];
 
     public NovelView(NovelCapability module)
     {
-        this.module = module;
-        sidebar = new NovelSidebarView(module);
+        this.module = module; sidebar = new(module);
         surface = new NovelReadingSurface(module.Sources) { ReportError = module.Notify };
-        InitializeComponent();
-        ReaderSurfaceHost.Content = surface;
-        ProgressSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => surface.Seek(ProgressSlider.Value / 100)), true);
-
-        auto = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
-        auto.Tick += AutoTick;
-        surface.PositionChanged += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; module.RunUi(_ => SavePositionAsync()); };
-        surface.LayoutCompleted += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; if (!surface.LastLayoutWasResize) module.RunUi(_ => SavePositionAsync()); };
+        intro = new(module);
+        InitializeComponent(); ReaderSurfaceHost.Content = surface; IntroHost.Content = intro;
+        surface.PositionChanged += (_, _) => { UpdatePosition(); ScheduleSave(); };
+        surface.LayoutCompleted += (_, _) => { UpdatePosition(); if (!surface.LastLayoutWasResize) ScheduleSave(); };
         surface.ControlsRequested += (_, _) => { PauseReading(); ReaderControls.Visibility = ReaderControls.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; };
         surface.UserInteracted += (_, _) => PauseReading();
-        surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic);
+        surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic, fromPage: true);
         surface.RunInteraction = module.RunUi;
-        visibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) =>
-        {
-            if (!DesktopPresentation.GetIsVisible(this)) PauseReading();
-        });
+        saveTimer.Tick += (_, _) => { saveTimer.Stop(); module.RunUi(_ => SavePositionAsync()); };
+        visibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) => { if (!DesktopPresentation.GetIsVisible(this)) PauseReading(); });
         hostVisibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, (_, _) => SyncHostVisible());
-        Loaded += (_, _) => { AttachWindow(); SyncHostVisible(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; hostVisible = false; PauseReading(); module.CancelPresentation(); module.Session?.Cancel(); DetachWindow(); };
+        Loaded += (_, _) => { AttachWindow(); SyncHostVisible(); clock.Restart(); lastFrame = 0; CompositionTarget.Rendering += Rendering; };
+        Unloaded += (_, _) => { if (IsLoaded) return; CompositionTarget.Rendering -= Rendering; clock.Stop(); hostVisible = false; PauseReading(); module.CancelPresentation(); module.Session?.Cancel(); DetachWindow(); };
     }
-
     private void SyncHostVisible()
     {
         bool next = !disposed && IsLoaded && DesktopPresentation.GetIsHostVisible(this);
-        if (next == hostVisible) return;
-        hostVisible = next;
-        if (next) ResumeHost();
+        if (next == hostVisible) return; hostVisible = next;
+        if (next) { Present(); module.Discovery.ResumeDiscoveryIfVisible(); module.RefreshReaderSettings(); }
     }
-
-    private void ResumeHost()
-    {
-        Present();
-        module.Discovery.ResumeDiscoveryIfVisible();
-        module.RefreshReaderSettings();
-    }
-
     internal FrameworkElement SidebarView => sidebar;
 
     public DesktopHeaderContribution Header => new(
@@ -75,7 +61,6 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         {
             NovelCapability.HomeRoute => "小说",
             NovelCapability.DataRoute => "栏目详情",
-            NovelCapability.BookRoute => "书籍详情",
             _ => ""
         },
         SearchVisible: module.Route != NovelCapability.ReaderRoute)
@@ -111,217 +96,187 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private void SaveCurrentScrollPosition()
     {
-        if (string.IsNullOrEmpty(renderedRoute)) return;
-        if (renderedRoute == NovelCapability.HomeRoute && browseView is not null)
-        {
-            scrollPositions[NovelCapability.HomeRoute] = browseView.HomeScrollHost.VerticalOffset;
-        }
-        else if (renderedRoute == NovelCapability.DataRoute && browseView is not null)
-        {
-            string key = string.IsNullOrEmpty(renderedDataKey) ? NovelCapability.DataRoute : renderedDataKey;
-            scrollPositions[key] = browseView.DataScrollHost.VerticalOffset;
-        }
-        else if (renderedRoute == NovelCapability.BookRoute && bookView?.ScrollHost is { } scrollHost)
-        {
-            scrollPositions[renderedRoute] = scrollHost.VerticalOffset;
-        }
+        if (browseView is null) return;
+        if (renderedRoute == NovelCapability.HomeRoute) scrollPositions[NovelCapability.HomeRoute] = browseView.HomeScrollHost.VerticalOffset;
+        else if (renderedRoute == NovelCapability.DataRoute) scrollPositions[renderedDataKey] = browseView.DataScrollHost.VerticalOffset;
     }
-
-    private void RestoreScrollPosition(ScrollViewer scroller, string routeKey)
-    {
-        if (!scrollPositions.TryGetValue(routeKey, out double position)) return;
-        void Apply(object s, RoutedEventArgs e)
-        {
-            scroller.Loaded -= Apply;
-            scroller.ChangeView(null, position, null, true);
-        }
-        if (scroller.IsLoaded) scroller.ChangeView(null, position, null, true);
-        else scroller.Loaded += Apply;
-    }
-
     internal void Present()
     {
-        if (disposed) return;
-        sidebar.Present();
+        if (disposed) return; sidebar.Present();
         bool reading = module.Route == NovelCapability.ReaderRoute && module.Session is not null;
-        bool headerRouteChanged = renderedRoute != module.Route;
-        if (reading)
+        bool changed = renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session);
+        if (changed) SaveCurrentScrollPosition();
+        BrowseHost.Visibility = reading ? Visibility.Collapsed : Visibility.Visible;
+        ReaderSurface.Visibility = reading ? Visibility.Visible : Visibility.Collapsed;
+        if (reading && module.Session is { } session)
         {
-            SaveCurrentScrollPosition();
-            BrowseHost.Visibility = Visibility.Collapsed;
-            BodyHost.Visibility = Visibility.Collapsed;
-            ReaderSurface.Visibility = Visibility.Visible;
-            PurchaseButton.Visibility = module.Session is { Chapter: { IsVip: true, IsPay: false } } session &&
-                module.Sources.Sources.Any(s => s.InstallationId == session.Book.InstallationId && s.Enabled && s.Actions.Contains("payAction")) ? Visibility.Visible : Visibility.Collapsed;
-            surface.Present(module.Session!, module.Library.ReadingAppearance);
-            if (renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session))
-                _ = surface.Focus(FocusState.Programmatic);
-            surface.ResumeImages();
-            PageStatusText.Text = surface.PageStatus;
-            if (renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session))
-            { ReaderControls.Visibility = Visibility.Visible; module.RunUi(SavePositionAfterLayoutAsync); }
+            var value = module.Library.ReadingAppearance;
+            var foreground = new SolidColorBrush(NovelTextStyle.Color(value.Foreground));
+            Stage.Background = new SolidColorBrush(NovelTextStyle.BodyColor(value));
+            Paper.Background = new SolidColorBrush(NovelTextStyle.Color(value.Background)); Paper.MaxWidth = value.ContentWidth;
+            var controlTheme = NovelTextStyle.IsDark(value) ? ElementTheme.Dark : ElementTheme.Light;
+            Paper.RequestedTheme = controlTheme;
+            ReaderControls.RequestedTheme = controlTheme; AutoReadBar.RequestedTheme = controlTheme;
+            var panelBrush = new SolidColorBrush(NovelTextStyle.PanelColor(value));
+            Topbar.Background = BottomBar.Background = AutoReadBar.Background = panelBrush;
+            foreach (var button in RightBar.Children.OfType<Button>()) button.Background = panelBrush;
+            HeaderLeft.Foreground = HeaderCenter.Foreground = HeaderRight.Foreground =
+                FooterLeft.Foreground = FooterCenter.Foreground = FooterRight.Foreground = foreground;
+            Foreground = foreground; BrightnessMask.Opacity = 1 - value.Brightness;
+            HeaderLine.BorderThickness = new(0,0,0,value.HeaderShowDivider ? 1 : 0); FooterLine.BorderThickness = new(0,value.FooterShowDivider ? 1 : 0,0,0);
+            BookTitle.Text = session.Book.Name; ChapterTitle.Text = session.IntroStage ? "" : session.ContentTitle;
+            SourcePill.Content = module.Sources.Sources.FirstOrDefault(s => s.InstallationId == session.Book.InstallationId)?.Name ?? "换源";
+            ShelfAction.Content = session.Entry.OnShelf ? "移出" : "书架"; NightButton.Content = value.Theme >= 6 ? "日间" : "夜间";
+            IntroHost.Visibility = session.IntroStage ? Visibility.Visible : Visibility.Collapsed;
+            ReaderSurfaceHost.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
+            if (session.IntroStage) intro.Present(session);
+            else { surface.Present(session, value); surface.ResumeImages(); }
+            PurchaseButton.Visibility = session.Chapter is { IsVip: true, IsPay: false } && module.Sources.Sources.Any(s => s.InstallationId == session.Book.InstallationId && s.Enabled && s.Actions.Contains("payAction")) ? Visibility.Visible : Visibility.Collapsed;
+            if (changed) ReaderControls.Visibility = Visibility.Visible;
+            UpdatePosition();
         }
         else
         {
             PauseReading();
-            ReaderSurface.Visibility = Visibility.Collapsed;
-            bool isBrowse = module.Route is NovelCapability.HomeRoute or NovelCapability.DataRoute;
-            string currentDataKey = CurrentDataScrollKey;
-            bool routeChanged = renderedRoute != module.Route ||
-                (module.Route == NovelCapability.DataRoute && renderedDataKey != currentDataKey) ||
-                (isBrowse ? BrowseHost.Content is null : BodyHost.Content is null);
-            if (routeChanged)
+            browseView ??= new CatalogBrowseView(module.Discovery); BrowseHost.Content = browseView;
+            string key = module.Route == NovelCapability.DataRoute ? CurrentDataScrollKey : module.Route;
+            if (changed || key != renderedDataKey)
             {
-                SaveCurrentScrollPosition();
-                if (isBrowse)
-                {
-                    BodyHost.Visibility = Visibility.Collapsed;
-                    browseView ??= new CatalogBrowseView(module.Discovery);
-                    if (!ReferenceEquals(BrowseHost.Content, browseView))
-                        BrowseHost.Content = browseView;
-                    BrowseHost.Visibility = Visibility.Visible;
-                    RestoreScrollPosition(
-                        module.Route == NovelCapability.DataRoute ? browseView.DataScrollHost : browseView.HomeScrollHost,
-                        module.Route == NovelCapability.DataRoute ? CurrentDataScrollKey : NovelCapability.HomeRoute);
-                }
-                else
-                {
-                    BrowseHost.Visibility = Visibility.Collapsed;
-                    BodyHost.Visibility = Visibility.Visible;
-                    BodyHost.Margin = module.Route == NovelCapability.BookRoute ? new(40, 20, 24, 20) : new(0);
-                    switch (module.Route)
-                    {
-                        case NovelCapability.BookRoute:
-                            bookView ??= new NovelBookView(module, SwitchSourceAsync, CatalogAsync);
-                            BodyHost.Content = bookView;
-                            if (bookView.ScrollHost is { } scrollHost)
-                                RestoreScrollPosition(scrollHost, module.Route);
-                            break;
-                    }
-                }
+                var scroll = module.Route == NovelCapability.DataRoute ? browseView.DataScrollHost : browseView.HomeScrollHost;
+                if (scrollPositions.TryGetValue(key, out double offset)) scroll.ChangeView(null, offset, null, true);
             }
-
-            if (module.Route == NovelCapability.BookRoute)
-                bookView?.Present(module.Session);
-            renderedDataKey = module.Route == NovelCapability.DataRoute ? currentDataKey : "";
         }
-        renderedRoute = module.Route;
-        renderedSession = module.Session;
-        if (headerRouteChanged)
-            HeaderChanged?.Invoke(this, EventArgs.Empty);
+        renderedRoute = module.Route; renderedDataKey = CurrentDataScrollKey; renderedSession = module.Session;
+        if (changed) HeaderChanged?.Invoke(this, EventArgs.Empty);
     }
-
-    private void BackToBook_Click(object sender, RoutedEventArgs e) => module.Request(NovelCapability.BookRoute);
+    private void UpdatePosition()
+    {
+        if (module.Session is not { } session) return;
+        string status = session.IntroStage ? "导读" : surface.PageStatus;
+        if (ReaderControls.Visibility == Visibility.Visible)
+        {
+            PageStatusText.Text = status; suppressSliderSeek = true;
+            try { ProgressSlider.Value = session.IntroStage ? 0 : surface.CaptureAnchor().Ratio * 100; }
+            finally { suppressSliderSeek = false; }
+        }
+        string Tip(string slot) => slot switch { "book" => session.Book.Name, "chapter" => session.IntroStage ? "" : session.ContentTitle, "time" => DateTime.Now.ToString("HH:mm"), "progress" => session.IntroStage ? "" : surface.CaptureAnchor().Ratio.ToString("P0"), "page" => status, _ => "" };
+        var a = module.Library.ReadingAppearance;
+        HeaderLeft.Text = Tip(a.TipHeaderLeft); HeaderCenter.Text = Tip(a.TipHeaderCenter); HeaderRight.Text = Tip(a.TipHeaderRight);
+        FooterLeft.Text = Tip(a.TipFooterLeft); FooterCenter.Text = Tip(a.TipFooterCenter); FooterRight.Text = Tip(a.TipFooterRight);
+    }
+    private void ScheduleSave()
+    {
+        if (module.Session?.IntroStage != false) return;
+        if (automatic)
+        {
+            if (clock.Elapsed.TotalMilliseconds - lastAutoSave < 2500) return;
+            lastAutoSave = clock.Elapsed.TotalMilliseconds; module.RunUi(_ => SavePositionAsync());
+        }
+        else { saveTimer.Stop(); saveTimer.Start(); }
+    }
+    private void Back_Click(object sender, RoutedEventArgs e) { PauseReading(); module.RunUi(async _ => { await SavePositionAsync(); module.RequestBack(); }); }
     private void Catalog_Click(object sender, RoutedEventArgs e) => module.RunUi(CatalogAsync);
     private void SwitchSource_Click(object sender, RoutedEventArgs e) => module.RunUi(SwitchSourceAsync);
     private void ToggleShelf_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => module.Session!.ShelfAsync(ct));
     private void Appearance_Click(object sender, RoutedEventArgs e) => module.RunUi(AppearanceAsync);
-    private void PreviousChapter_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => ChangeChapterAsync((module.Session?.Chapter?.Index ?? 0) - 1, token: ct));
-    private void PreviousPage_Click(object sender, RoutedEventArgs e) => module.RunUi(async () => { await surface.TurnAsync(-1); });
-    private void NextPage_Click(object sender, RoutedEventArgs e) => module.RunUi(async () => { await surface.TurnAsync(1); });
-    private void NextChapter_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => ChangeChapterAsync((module.Session?.Chapter?.Index ?? 0) + 1, token: ct));
+    private void PreviousChapter_Click(object sender, RoutedEventArgs e)
+    { if (module.Session?.IntroStage == true) return; module.RunUi(ct => ChangeChapterAsync((module.Session?.Chapter?.Index ?? 0) - 1, token: ct)); }
+    private void NextChapter_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => ChangeChapterAsync(module.Session is { IntroStage: true } ? 0 : (module.Session?.Chapter?.Index ?? -1) + 1, token: ct));
+    private void Purchase_Click(object sender, RoutedEventArgs e) => module.RunUi(PurchaseAsync);
+    private void Progress_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    { if (!suppressSliderSeek && module.Session?.IntroStage == false) surface.Seek(e.NewValue / 100); }
+    private void Refresh_Click(object sender, RoutedEventArgs e) => module.RunUi(async ct =>
+    { await SaveAndPauseAsync(); if (module.Session is { } session) { if (session.IntroStage) await session.LoadMetadataAsync(ct); else await session.ReadAsync(session.Chapter!.Index, session.Entry.Anchor, ct); } });
+    private void Night_Click(object sender, RoutedEventArgs e) => module.RunUi(async ct =>
+    {
+        await SaveAndPauseAsync(); var value = module.Library.Appearance; int index = value.Theme >= 6 ? 0 : 6; var theme = NovelAppearance.Themes[index];
+        await module.Library.SaveAppearanceAsync(value with { Theme = index, Background = theme.Background, Foreground = theme.Foreground }, ct);
+    });
+    private void Intro_Click(object sender, RoutedEventArgs e) => module.RunUi(async ct =>
+    {
+        await SaveAndPauseAsync(); if (module.Session is not { } session) return;
+        var content = new Grid { MinWidth = 440, MaxWidth = 660, MaxHeight = 660, Padding = new(20), Background = Paper.Background };
+        content.RequestedTheme = NovelTextStyle.IsDark(module.Library.ReadingAppearance) ? ElementTheme.Dark : ElementTheme.Light;
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); content.RowDefinitions.Add(new RowDefinition());
+        var close = new Button { Content = "\uE711", Style = (Style)Application.Current.Resources["MeowFilm.ModalCloseButton"], HorizontalAlignment = HorizontalAlignment.Right };
+        close.Click += (_, _) => DesktopModalHost.CloseFor(this, content); content.Children.Add(close);
+        var detail = new NovelReaderIntroView(module) { DismissRequested = () => DesktopModalHost.CloseFor(this, content) }; detail.Present(session); Grid.SetRow(detail, 1); content.Children.Add(detail);
+        activeReaderModal = content; activeReaderPanelName = "intro_modal";
+        try { await DesktopModalHost.ShowSurfaceAsync(this, content, cancellationToken: ct); }
+        finally { if (ReferenceEquals(activeReaderModal, content)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
+    });
+    private async Task ChangeChapterAsync(int index, bool keepAutomatic = false, CancellationToken token = default, bool fromPage = false)
+    {
+        if (!keepAutomatic) PauseReading(); if (token == default) token = module.PresentationToken;
+        if (module.Session is not { } session || index < -1 || index >= session.Chapters.Count) return;
+        await SavePositionAsync();
+        if (index == -1) { session.ShowIntro(); return; }
+        bool backwards = fromPage && index < (session.Chapter?.Index ?? 0);
+        await session.ReadAsync(index, token: token);
+        surface.Present(session, module.Library.ReadingAppearance);
+        if (backwards) surface.Seek(1);
+    }
     private void ToggleAutomatic_Click(object sender, RoutedEventArgs e)
     {
-        automatic = !automatic;
-        autoTicks = 0;
-        if (automatic) { ReaderControls.Visibility = Visibility.Collapsed; auto.Start(); }
-        else PauseReading();
+        if (module.Session?.IntroStage != false) return;
+        automatic = !automatic; automaticPaused = false; autoElapsed = 0;
+        AutoReadBar.Visibility = automatic ? Visibility.Visible : Visibility.Collapsed;
+        ReaderControls.Visibility = automatic ? Visibility.Collapsed : Visibility.Visible;
+        SpeedText.Text = module.Library.Appearance.AutoSpeed.ToString("0"); AutoPauseButton.Content = "暂停";
+        if (!automatic) PauseReading();
     }
-    private void Purchase_Click(object sender, RoutedEventArgs e) => module.RunUi(PurchaseAsync);
-    private void HideControls_Click(object sender, RoutedEventArgs e)
+    private void AutoPause_Click(object sender, RoutedEventArgs e)
+    { automaticPaused = !automaticPaused; surface.MaterializeScrollPosition(); module.RunUi(_ => SavePositionAsync()); AutoPauseButton.Content = automaticPaused ? "继续" : "暂停"; }
+    private void ExitAuto_Click(object sender, RoutedEventArgs e) { PauseReading(); ReaderControls.Visibility = Visibility.Visible; }
+    private void Slower_Click(object sender, RoutedEventArgs e) => ChangeSpeed(-1);
+    private void Faster_Click(object sender, RoutedEventArgs e) => ChangeSpeed(1);
+    private void ChangeSpeed(int delta) { double speed = Math.Clamp(module.Library.Appearance.AutoSpeed + delta, 1, 10); module.RunUi(ct => module.Library.SaveAppearanceAsync(module.Library.Appearance with { AutoSpeed = speed }, ct)); SpeedText.Text = speed.ToString("0"); }
+    private void Rendering(object? sender, object e)
     {
-        ReaderControls.Visibility = Visibility.Collapsed;
-        _ = surface.Focus(FocusState.Programmatic);
+        double now = clock.Elapsed.TotalSeconds, dt = Math.Clamp(now - lastFrame, 0, .1); lastFrame = now;
+        if (!automatic || automaticPaused || !automaticOperation.IsCompleted) return;
+        automaticOperation = AdvanceAutomaticAsync(dt);
     }
-    private void ProgressSlider_KeyUp(object sender, KeyRoutedEventArgs e)
+    private async Task AdvanceAutomaticAsync(double dt)
     {
-        if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End)
-            surface.Seek(ProgressSlider.Value / 100);
-    }
-
-    private async Task ChangeChapterAsync(int index, bool keepAutomatic = false, CancellationToken token = default)
-    {
-        if (!keepAutomatic) PauseReading();
-        if (token == default) token = module.PresentationToken;
-        if (module.Session is not { } session || index < 0 || index >= session.Chapters.Count) return;
-        await SavePositionAsync();
-        await session.ReadAsync(index, token: token);
-        await SavePositionAfterLayoutAsync(token);
-    }
-
-    private void AutoTick(object? sender, object e)
-    {
-        if (!automaticOperation.IsCompleted) return;
-        automaticOperation = AdvanceAutomaticAsync();
-    }
-
-    private async Task AdvanceAutomaticAsync()
-    {
-        if (!automatic || !DesktopVisual.IsVisible(this) || attachedWindow?.IsActive != true || module.Route != NovelCapability.ReaderRoute || module.Session?.Loading == true)
-        {
-            if (attachedWindow?.IsActive != true) PauseReading();
-            return;
-        }
+        if (!DesktopVisual.IsVisible(this) || attachedWindow?.IsActive != true || module.Route != NovelCapability.ReaderRoute) { PauseReading(); return; }
+        if (module.Session?.Loading == true) return;
         try
         {
             var settings = module.Library.ReadingAppearance;
-            if (settings.Mode == "scroll")
-            {
-                if (!surface.AdvanceScroll((12 + settings.AutoSpeed * 12) * .05) && !await surface.TurnAsync(1)) PauseReading();
-            }
-            else if (++autoTicks * .05 >= 25 - settings.AutoSpeed * 2)
-            {
-                autoTicks = 0;
-                if (!await surface.TurnAsync(1)) PauseReading();
-            }
+            if (settings.Mode == "scroll") { if (!surface.AdvanceScroll((12 + (settings.AutoSpeed - 1) * 123 / 9) * dt) && !await surface.TurnAsync(1)) PauseReading(); }
+            else { autoElapsed += dt; if (autoElapsed >= 25 - settings.AutoSpeed * 2) { autoElapsed = 0; if (!await surface.TurnAsync(1)) PauseReading(); } }
         }
-        catch { PauseReading(); module.Notify("自动阅读已暂停"); }
+        catch (OperationCanceledException) { PauseReading(); }
+        catch (Exception) { PauseReading(); module.Notify("自动阅读已暂停"); }
     }
-
-    internal void PauseReading() { automatic = false; auto.Stop(); autoTicks = 0; }
-
-    private async Task SavePositionAfterLayoutAsync(CancellationToken token)
+    internal void PauseReading()
     {
-        token.ThrowIfCancellationRequested();
-        if (DesktopVisual.IsVisible(this) && module.Route == NovelCapability.ReaderRoute && !surface.IsLayoutDirty)
-            await SavePositionAsync();
+        bool wasAutomatic = automatic; automatic = false; automaticPaused = false; autoElapsed = 0;
+        surface.MaterializeScrollPosition();
+        if (wasAutomatic) { AutoReadBar.Visibility = Visibility.Collapsed; module.RunUi(_ => SavePositionAsync()); }
     }
-
     private Task SavePositionAsync()
     {
-        if (renderedSession is not { HasContent: true } session || renderedRoute != NovelCapability.ReaderRoute) return Task.CompletedTask;
-        var anchor = surface.CaptureAnchor();
+        saveTimer.Stop();
+        if (renderedSession is not { HasContent: true, IntroStage: false } session || renderedRoute != NovelCapability.ReaderRoute) return Task.CompletedTask;
+        var anchor = surface.MaterializeScrollPosition(); session.MaterializeProgress(anchor);
         return saves.Run(async token => { await session.SaveProgressAsync(anchor, token); return true; });
     }
-
     internal async Task SaveAndPauseAsync() { PauseReading(); await SavePositionAsync(); }
-
     internal async Task<int?> SelectChapterAsync(IReadOnlyList<NovelChapter> chapters, CancellationToken token)
-    {
-        PauseReading();
-        var labels = await module.FormatChaptersForDisplayAsync(chapters, token);
-        return await NovelCatalogDialogView.ShowAsync(this, labels, module.Session?.Chapter?.Index ?? 0, token);
-    }
-
+    { await SaveAndPauseAsync(); var labels = await module.FormatChaptersForDisplayAsync(chapters, token); return await NovelCatalogDialogView.ShowAsync(this, labels, module.Session?.Chapter?.Index ?? 0, token); }
     private async Task CatalogAsync(CancellationToken token)
     {
+        activeReaderPanelName = "catalog";
         if (module.Session is not { } session) return;
         if (session.Chapters.Count == 0) await session.LoadMetadataAsync(token);
-        int? index = await SelectChapterAsync(session.Chapters, token);
-        if (index is null) return;
-        await SavePositionAsync();
-        await session.ReadAsync(index.Value, token: token);
-        module.Request(NovelCapability.ReaderRoute);
+        int? index = await NovelCatalogDialogView.ShowAsync(this, await module.FormatChaptersForDisplayAsync(session.Chapters, token), session.Chapter?.Index ?? 0, token,
+            async ct => { await session.LoadMetadataAsync(ct); return await module.FormatChaptersForDisplayAsync(session.Chapters, ct); });
+        if (index is not null) await ChangeChapterAsync(index.Value, token: token);
     }
-
     private async Task SwitchSourceAsync(CancellationToken token)
-    {
-        PauseReading();
-        if (module.Session is not { } session) return;
-        await SavePositionAsync();
-        await NovelSwitchSourceDialogView.ShowAsync(this, module, session, token);
-    }
-
+    { activeReaderPanelName = "switch_source"; await SaveAndPauseAsync(); try { if (module.Session is { } session) await NovelSwitchSourceDialogView.ShowAsync(this, module, session, token); } finally { if (activeReaderPanelName == "switch_source") activeReaderPanelName = "none"; } }
     private async Task PurchaseAsync(CancellationToken token)
     {
         PauseReading();
@@ -345,34 +300,44 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task AppearanceAsync(CancellationToken token)
     {
-        PauseReading();
-        var editor = new NovelAppearanceEditor(module.Library.Appearance);
-        var request = new DesktopDialogRequest
+        await SaveAndPauseAsync();
+        var sheet = new NovelReaderSettingsSheet(module, token); activeReaderModal = sheet; activeReaderPanelName = "settings";
+        try { await DesktopModalHost.ShowSurfaceAsync(this, sheet, cancellationToken: token); }
+        finally { if (ReferenceEquals(activeReaderModal, sheet)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
+        surface.MaterializeScrollPosition();
+    }
+
+    private async Task ShowTrackedModalAsync(FrameworkElement content, string panel)
+    {
+        try { await DesktopModalHost.ShowSurfaceAsync(this, content, dismissOnOutside: true, cancellationToken: module.PresentationToken); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Novel, "ui.modal", "Reader modal failed", error: ex); }
+        finally { if (ReferenceEquals(activeReaderModal, content)) { activeReaderModal = null; activeReaderPanelName = "none"; } }
+    }
+    internal object DebugSetReaderPanel(string panel)
+    {
+        void CloseOld() { DesktopModalHost.CloseFor(this, activeReaderModal); activeReaderModal = null; activeReaderPanelName = "none"; }
+        switch (panel)
         {
-            Title = "阅读排版",
-            Content = editor,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            MaxWidth = 520,
-            DefaultButton = DesktopDialogDefaultButton.Primary,
-            OnPrimaryAsync = async () =>
-            {
-                try
-                {
-                    await SavePositionAsync();
-                    var next = editor.Read();
-                    await module.Library.SaveAppearanceAsync(next, token);
-                    return true;
-                }
-                catch (OperationCanceledException) { return false; }
-                catch (Exception error)
-                {
-                    editor.ShowError(error is InvalidDataException ? error.Message : "操作失败，请检查输入或重试");
-                    return false;
-                }
-            }
-        };
-        await DesktopModalHost.ShowDialogAsync(this, request, token);
+            case "none": CloseOld(); if (automatic) ExitAuto_Click(this, new RoutedEventArgs()); break;
+            case "catalog": CloseOld(); activeReaderPanelName = panel; module.RunUi(CatalogAsync); break;
+            case "switch_source": CloseOld(); activeReaderPanelName = panel; module.RunUi(SwitchSourceAsync); break;
+            case "intro_modal": CloseOld(); activeReaderPanelName = panel; Intro_Click(this, new RoutedEventArgs()); break;
+            case "settings": case "settings:font": case "settings:spacing": case "settings:tips": case "settings:click":
+                CloseOld(); var sheet = new NovelReaderSettingsSheet(module, module.PresentationToken); if (panel.Contains(':')) sheet.SelectSubPanel(panel[(panel.IndexOf(':') + 1)..]); activeReaderModal = sheet; activeReaderPanelName = panel; _ = ShowTrackedModalAsync(sheet, panel); break;
+            case "click_zones":
+                CloseOld(); var editor = new NovelClickAreaEditorView(module); activeReaderModal = editor; activeReaderPanelName = panel; _ = ShowTrackedModalAsync(editor, panel); break;
+            case "auto_read": ToggleAutomatic_Click(this, new RoutedEventArgs()); break;
+            case "auto_pause": AutoPause_Click(this, new RoutedEventArgs()); break;
+            default: throw DebugApiException.InvalidArgument("Unknown novel reader panel.");
+        }
+        return new { panel, activePanel = DebugActiveReaderPanel, autoReading = automatic };
+    }
+    internal async Task<object> DebugSeekReaderRatioAsync(double ratio)
+    {
+        if (module.Route != NovelCapability.ReaderRoute || module.Session is not { IntroStage: false }) throw DebugApiException.InvalidState("Novel reader is not showing chapter content.");
+        surface.Seek(Math.Clamp(ratio, 0, 1)); await SavePositionAsync(); var anchor = surface.CaptureAnchor();
+        return new { ratio = anchor.Ratio, blockIndex = anchor.BlockIndex, utf16Offset = anchor.Utf16Offset, sublineRatio = anchor.SublineRatio, inTitleZone = anchor.InTitleZone, pageStatus = surface.PageStatus };
     }
 
     private void AttachWindow()
@@ -410,7 +375,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         disposed = true;
         PauseReading();
         DetachWindow();
-        surface.Dispose();
+        CompositionTarget.Rendering -= Rendering; saveTimer.Stop(); surface.Dispose();
         UnregisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, visibleToken);
         UnregisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, hostVisibleToken);
     }

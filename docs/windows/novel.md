@@ -2,7 +2,7 @@
 
 共同业务、共享纯规则与排版位置语义见[小说业务与阅读契约](../common/novel/reading.md)。本端原生书源 owner 直写共享 SQLite，执行使用 `source@0.3.0` / `source.runtime.v2`，RPC 与受信图片见[运行器书源仓库](../runtime/source-library.md)，通用请求与撤权作用域遵循[三层异步模型](../common/design-philosophy.md)。
 
-`NovelCapability` 装配在影视之后，拥有 `novel-home`（首页）、`novel-data`（隐藏栏目详情）、`novel-book`（书籍详情）与 `novel-reader`（原生阅读器）四个路由，不保留独立分类页、书架页或阅读历史子路由；小说的在架收藏与阅读历史与影视统一收口在侧栏顶部分割线上方的公共「历史」页（`HistoryPage`，`小说` 标签下固定 `我的收藏` 与 `历史记录` 两栏，点击书卡统一进入 `novel-book`）；统一搜索显式区分音乐、影视和小说会话。顶部媒体“小说”进入 `novel-home`，该首项不在下方侧栏重复展示；下方侧栏直接承载 `NovelSidebarView`（已启用书源列表与导入入口）。阅读请求 Shell 隐藏侧栏与播放器控件，保留音乐播放 owner；非沉浸页面继续提供原有 Header 契约。设置沿用壳的小说类别，编辑草稿只在当前窗口内存在，配置经独立 owner 保存。
+`NovelCapability` 装配在影视之后，拥有 `novel-home`（首页）、`novel-data`（隐藏栏目详情）与 `novel-reader`（原生阅读器）三个路由，不保留独立分类页、书架页或阅读历史子路由；小说的在架收藏与阅读历史与影视统一收口在侧栏顶部分割线上方的公共「历史」页（`HistoryPage`，`小说` 标签下固定 `我的收藏` 与 `历史记录` 两栏，点击书卡统一进入 `novel-reader`）；统一搜索显式区分音乐、影视和小说会话。顶部媒体“小说”进入 `novel-home`，该首项不在下方侧栏重复展示；下方侧栏直接承载 `NovelSidebarView`（已启用书源列表与导入入口）。阅读器嵌套在 Shell 主内容区，保留侧栏、顶栏与底部音乐播放条；非沉浸页面继续提供原有 Header 契约。设置沿用壳的小说类别，编辑草稿只在当前窗口内存在，配置经独立 owner 保存。
 
 小说呈现体系按 `Novel/Presentation/{Reader,Views,Dialogs,Settings}/` 分层组织，采用编译期 `{x:Bind}` 的声明式 WinUI XAML 构建：`Views/NovelView.xaml` 负责内容视图切换与阅读器工具栏，首页、栏目详情与公共「历史」页的小说标签复用 `Shared/Catalog/CatalogBrowseView.xaml`、`Shared/Catalog/CatalogShelf.xaml` 与 `FilmCard`，小说卡片隐藏视频播放角标；详情、侧栏、设置及各类编辑／导入／目录／换源／分组浮层均以独立 `.xaml` 视图声明。普通文字统一使用系统常规字体，层级只通过字号区分；主题复用公共设置与能力资源。导入预览列表与全选控件使用共享圆形管理复选框，净化规则编辑仍使用方形复选框。
 
@@ -22,7 +22,7 @@
 
 `NovelCapability` 实现 `IDesktopSidebarSource`，保留同一个 `SidebarView`，只投影真实已启用书源；当前源可切换，无发现能力的行不可请求。`Sources.Changed` 更新来源投影，不形成第二书源库。管理图标发出 `SettingsRequested`，Shell 仅为当前 owner 打开既有设置，不增加设置路由或重挂 SettingsView。侧栏导入及空页导入复用现有网络／内容预览和多选确认；HTTP(S) 地址使用 URL 预览，确认后只导入选择定义，不重复下载，也不强制改写源的 enabled 标记。
 
-书籍详情的书头与虚拟化章节列表共享一个纵向滚动位置。阅读入口在无进度锚点时显示“开始阅读”，有锚点时显示“继续阅读”。来源未返回封面地址时，发现页、书籍详情与统一搜索的小说结果保留封面比例并显示中性“暂无封面”状态，不生成或补配其他书籍图片；该状态沿用系统高对比颜色。
+阅读器第一个页面为书籍导读。无历史书籍停留在导读页，预取目录与首章但不写进度；有历史书籍则直接恢复所选来源的章节锚点。来源未返回封面地址时，发现页、书籍详情与统一搜索的小说结果保留封面比例并显示中性“暂无封面”状态，不生成或补配其他书籍图片；该状态沿用系统高对比颜色。
 
 操作通知按事件通过公共 `NoticeOutlet.Post` 发布，页面状态重绘不重发保存或导入结果；保存回执与运行生效失败是独立通知。绿色书源点只表示启用，不证明实际发现取数通过。`WEB_INTERACTION_REQUIRED` 保持失败状态，在页面失败状态与错误通知中显示“书源需要网页验证”并提供重试，不呈现为“暂无书籍”。纯脚本响应与真实空榜的运行器错误边界见[Reader 来源](../runtime/reader-source-runtime.md#兼容边界)。
 
@@ -39,11 +39,11 @@
 
 保存后经 `RuntimeSettingsChange.NovelSources` 发送仅含变化目标的 `POST /v1/settings/changed { block: "novel.sources", sections?, sources? }`。Node 直读共享目录并按需懒解码实际使用的来源；运行器未启动时不为通知启动，通知或初始化失败不回滚保存、不重启整体运行器。调用、图片与 Web 仍按当前源 revision 和真实资源清理约束执行，不能凭离线保存认定书源可用。Cookie／源私有变量仍由运行器单独持有。
 
-设置页“书源管理／替换净化”复用可横向滚动的公共区域导航与滑动指示，保留阅读排版入口。设置页首次加载书源投影后驻留内存；宿主恢复可见时复用当前投影，侧栏导入或真实变更时更新，不因设置大类切换强制重读。页内弹窗不改变宿主显隐。设置页隐藏停止新操作，已在途短请求与本地提交自然结算，关闭等待本 owner 排空。列表圆角、背景和内部虚拟化滚动使用公共管理列表样式。加号菜单中新建直接打开编辑浮窗，标题右侧依次为协议下拉、更多、导入、导出、关闭。仅启用且声明登录动作的书源显示登录入口。导入预览用中性色标示已有项，用强调色标示新增项。
+设置页提供“书源管理／替换净化／搜索净化”；搜索净化规则初始为空，自动换源默认开启。排版设置属于阅读器浮层。设置页首次加载书源投影后驻留内存；宿主恢复可见时复用当前投影，侧栏导入或真实变更时更新，不因设置大类切换强制重读。页内弹窗不改变宿主显隐。设置页隐藏停止新操作，已在途短请求与本地提交自然结算，关闭等待本 owner 排空。列表圆角、背景和内部虚拟化滚动使用公共管理列表样式。加号菜单中新建直接打开编辑浮窗，标题右侧依次为协议下拉、更多、导入、导出、关闭。仅启用且声明登录动作的书源显示登录入口。导入预览用中性色标示已有项，用强调色标示新增项。
 
-编辑浮窗标题与底部操作区固定，不设外层滚动。顶部单行控制条提供类型、启用、发现与 CookieJar，居中下划线标签按协议划分字段，有扩展字段时提供独立标签。控制条和内联字段即时读写同一份草稿，切换标签保留输入。字段区独立纵向滚动，控制条和标签栏在窄窗下可横向滚动。底部有主题分界线。公共遮罩覆盖应用头栏并使用浅灰色；编辑器关闭、取消、Esc、点遮罩、导入及协议切换共用保护流程。初始载入不算输入，用户修改后清空或恢复原值仍算，成功保存重置标记。有输入时提供“保存／丢弃／取消”三选确认，确认位于编辑器内部嵌套层；Escape 或点外部关闭确认等同取消并留在编辑器，保存成功或显式丢弃后继续原动作，保存失败保留编辑器。换协议进入空草稿，已存在源不删除、不做字段转换，新草稿另存。
+编辑浮窗标题与底部操作区固定，不设外层滚动。顶部单行控制条提供类型、启用、发现与 CookieJar，居中下划线标签按协议划分字段，有扩展字段时提供独立标签。控制条和内联字段即时读写同一份草稿，切换标签保留输入。字段区独立纵向滚动，控制条和标签栏在窄窗下可横向滚动。公共遮罩覆盖应用头栏并使用浅灰色；编辑器关闭、取消、Esc、点遮罩、导入及协议切换共用保护流程。初始载入不算输入，用户修改后清空或恢复原值仍算，成功保存重置标记。有输入时提供“保存／丢弃／取消”三选确认，确认位于编辑器内部嵌套层；Escape 或点外部关闭确认等同取消并留在编辑器，保存成功或显式丢弃后继续原动作，保存失败保留编辑器。换协议进入空草稿，已存在源不删除、不做字段转换，新草稿另存。
 
-排版与净化仍归 `NovelLibrary`；保存只依赖本地回执。纯原生排版立即由本端消费，净化／简繁以最新完整输入送入既有规则处理器：活动正文异步更新，隐藏或保留会话在下一次实际使用时重处理。执行失败保留已保存配置及上次成功正文，不增加无意义的规则配置 reload RPC。
+排版、替换净化、搜索净化和首次失败自动换源偏好仍归 `NovelLibrary`；保存只依赖本地回执。纯原生排版立即由本端消费，净化／简繁以最新完整输入送入既有规则处理器：活动正文异步更新，隐藏或保留会话在下一次实际使用时重处理。执行失败保留已保存配置及上次成功正文，不增加无意义的规则配置 reload RPC。
 
 ## 阅读数据与生命周期
 
@@ -73,7 +73,7 @@
 
 已有正文时，显式目录刷新及来源 revision 变化触发的自动重载先准备候选 Book、identity 和目录，完成章节匹配与正文处理后才整体提交章、正文及锚点；失败或取消保留原活动组合。重排目录按旧目标章节匹配，继续跨章使用新索引；首次仅加载 metadata 不记历史。元数据保存保留持久历史的锚点和对应正文签名，进度保存再同步新签名。
 
-`NovelReadingSurface` 是 WinUI `Grid`，由 Win2D／DirectWrite `CanvasTextLayout` 完成段落与 UTF-16 排版；`NovelPageRaster` 将当前页绘制到复用的 `CanvasRenderTarget`，再写入普通树内 `Image` 的 `CanvasImageSource`，翻页快照持有独立表面。排版只在正文或布局输入变化时重算，绘制请求在 UI DispatcherQueue 合并，当前尺寸的 GPU 目标复用；DPI 取 `XamlRoot.RasterizationScale`，尺寸、主题和系统高对比变化触发重排。覆盖与平移动画使用同树图像的 WinUI transform／storyboard，不移动其他窗口。提供无动画分页与上下滚动，保留指针、滚轮、键盘和自动阅读交互。页号不持久化；字号、窗口尺寸和图片尺寸变化重新从正文锚点定位。`ratio` 采用正文 UTF-16 长度、图片固定权重组成的逻辑进度，与 `blockIndex` 配合恢复图片内相对位置，不使用全章布局像素推算长图切片。只保留当前章节显示内容，正文图片首次进入视口才读取；已准入图片在本章内保留请求和像素，滚出再滚回不重载。仅当前可见图片在所需解码宽度增大时重解码，换章节／卸载／来源退休与关闭释放；暂时隐藏停止新准入，保留成功像素，已在途读取自然完成。正文按显示宽度解码，不套用封面 512 像素缩略规则。小说与元数据受信二进制图片统一使用 `IRuntimeImageClient.ReadImageAsync(reference, cancellationToken)` 完整读取；公共HTTP和受信图片读取均不套用编码缓存的单项4MiB配额。原生 byte[] / MemoryStream 表示边界由类型本身处理，不用最大值模拟无限额。自动阅读在手动交互、离页、窗口失焦及末尾暂停。
+`NovelReadingSurface` 是 WinUI `Grid`，由 Win2D／DirectWrite `CanvasTextLayout` 完成段落与 UTF-16 排版；`NovelPageRaster` 将当前页绘制到复用的 `CanvasRenderTarget`，再写入普通树内 `Image` 的 `CanvasImageSource`，翻页快照持有独立表面。排版只在正文或布局输入变化时重算，绘制请求在 UI DispatcherQueue 合并，当前尺寸的 GPU 目标复用；DPI 取 `XamlRoot.RasterizationScale`，尺寸、主题和系统高对比变化触发重排。覆盖与平移动画使用同树图像的 WinUI transform／storyboard，不移动其他窗口。提供无动画分页与上下滚动，保留指针、滚轮、键盘和自动阅读交互。页号不持久化；字号、窗口尺寸和图片尺寸变化重新从正文锚点定位。滚动定位另记录行内比例及标题区域位置到 Windows 专属扩展表，公共阅读进度仍保持非负 block／offset 和 0..1 ratio。`ratio` 采用正文 UTF-16 长度、图片固定权重组成的逻辑进度，与 `blockIndex` 配合恢复图片内相对位置，不使用全章布局像素推算长图切片。只保留当前章节显示内容，正文图片首次进入视口才读取；已准入图片在本章内保留请求和像素，滚出再滚回不重载。仅当前可见图片在所需解码宽度增大时重解码，换章节／卸载／来源退休与关闭释放；暂时隐藏停止新准入，保留成功像素，已在途读取自然完成。正文按显示宽度解码，不套用封面 512 像素缩略规则。小说与元数据受信二进制图片统一使用 `IRuntimeImageClient.ReadImageAsync(reference, cancellationToken)` 完整读取；公共HTTP和受信图片读取均不套用编码缓存的单项4MiB配额。原生 byte[] / MemoryStream 表示边界由类型本身处理，不用最大值模拟无限额。自动阅读在手动交互、离页、窗口失焦及末尾暂停。
 
 布局完成通过 `LayoutCompleted` 刷新页码与章内比例标签，不发送 `PositionChanged` 或启动进度保存计时器。首页、栏目详情及搜索封面同样按实际裁剪祖先和滚动视口取得需求；首屏外不获取，首次进入后由当前挂载页面保留请求、像素和来源引用，滚出再滚回不重取。真正卸载后已在途封面自然完成并写入缓存，迟到请求不覆盖新封面；来源退休或关闭等待实际资源排空。已退役来源不恢复封面准入；替代资源使用新的实际 owner，隐藏／卸载不新取图。真实获取失败不因普通布局通知自动重试。
 
@@ -81,7 +81,7 @@
 
 host-only 与同域 Domain Cookie 互换时，先回传旧 scope 删除、再回传新 scope 写入；避免运行器按归一域／路径／名称写入时误删替代值。Cookie 变更在运行器 owner 与 WebView2 之间保留主域和子域的可见性语义。
 
-章节选择（`NovelCatalogDialogView`）、换源（`NovelSwitchSourceDialogView`）、分组管理（`NovelGroupManagerDialogView`）、购章确认、设置编辑（`NovelSourceEditorDialogView`／`NovelRuleEditor`／`NovelAppearanceEditor`）、导入（`NovelImportInputDialogView`／`NovelImportPreviewDialogView`）及 Web 交互（`NovelWebInteractionView`）统一通过 Shell 内的 `DesktopModalHost` 呈现；未保存确认通过 `DesktopModalHost` 的 `stack: true` 叠层或编辑器内确认完成，不替换正在编辑的父层。浮层实际移除与在途提交／继续动作全部结束后才完成操作回执，一次性解除可见性订阅、取消登记并释放取消源；关闭请求不代替真实排空。设置普通浮层宽度不超过 520 DIP，书源编辑器不超过 760 DIP，阅读交互的普通浮层不超过 640 DIP，并由 `DesktopModalHost` 按实际宿主视口约束。仅书源编辑器接受外点取消，并先完成未保存输入确认；其他浮层保持外点不关闭。仍打开的手工浮层通过统一通知显示错误并允许重试；已关闭浮层的非取消真实写失败交回页面或设置 owner 的现有通知，普通取消不报保存失败。Web 使用 WinUI `WebView2`，先排空初始化及资源请求，`Close` 后等待环境级 `BrowserProcessExited` 确认整个进程组和用户目录资源释放，再删除临时 profile 并返回；不以主 browser PID 退出、固定延时或文件删除重试代替。
+章节选择（`NovelCatalogDialogView`）、换源（`NovelSwitchSourceDialogView`）、分组管理（`NovelGroupManagerDialogView`）、购章确认、设置编辑（`NovelSourceEditorDialogView`／`NovelRuleEditor`／`NovelReaderSettingsSheet`）、导入（`NovelImportInputDialogView`／`NovelImportPreviewDialogView`）及 Web 交互（`NovelWebInteractionView`）统一通过 Shell 内的 `DesktopModalHost` 呈现；未保存确认通过 `DesktopModalHost` 的 `stack: true` 叠层或编辑器内确认完成，不替换正在编辑的父层。浮层实际移除与在途提交／继续动作全部结束后才完成操作回执，一次性解除可见性订阅、取消登记并释放取消源；关闭请求不代替真实排空。设置普通浮层宽度不超过 520 DIP，书源编辑器不超过 760 DIP，阅读交互的普通浮层不超过 640 DIP，并由 `DesktopModalHost` 按实际宿主视口约束。仅书源编辑器接受外点取消，并先完成未保存输入确认；其他浮层保持外点不关闭。仍打开的手工浮层通过统一通知显示错误并允许重试；已关闭浮层的非取消真实写失败交回页面或设置 owner 的现有通知，普通取消不报保存失败。Web 使用 WinUI `WebView2`，先排空初始化及资源请求，`Close` 后等待环境级 `BrowserProcessExited` 确认整个进程组和用户目录资源释放，再删除临时 profile 并返回；不以主 browser PID 退出、固定延时或文件删除重试代替。
 
 Web 交互由 `/v1/source/events/{sessionId}` SSE 快照驱动，以 `web.respond` 返回完成或取消结果；离页、切源或断开立即关闭事件流及呈现，不做定时轮询。领域调试接口见[Debug 模式](debug-mode.md)。
 
@@ -89,4 +89,4 @@ Web 交互由 `/v1/source/events/{sessionId}` SSE 快照驱动，以 `web.respon
 
 管理与导入行为、当前协议字段和净化表单遵循[共同管理契约](../common/novel/reading.md#书源与替换管理)。原生书源表单仅提供 Legado 和 QYSG；独立 Cat 输入不由该表单转换。净化导入只消费当前 `pattern/isEnabled/order` 等字段，旧别名只作为普通扩展保留，不回填或改变当前规则语义。
 
-`NovelSettingsView` 的书源与替换标签使用 Desktop 的 `ManagementList`（虚拟化 `ListView`），行模板绑定强类型数据，行启用控件使用共享 `MeowFilm.Switch` 样式。设置编辑与网络导入统一经 `DesktopModalHost.ShowSurfaceAsync`／`ShowDialogAsync` 居中挂入应用窗口。统一搜索页中的小说来源状态与书籍结果通过声明式模板投影，封面使用同一个全局 `ArtworkService`。书源编辑器使用固定标题／操作区、公共下拉协议选择器和未保存确认；普通导入与规则浮层保留提交、取消及 Escape 语义。文件选择器显式绑定当前 `DesktopWindow.Handle`，剪贴板使用 Windows DataTransfer；这些平台能力不成为来源或配置 owner。二维码图片由 SkiaSharp 解码，再由锁定的 ZXing.Net 0.16.11 本地读取，Apache-2.0 许可随 Windows 清单发布。
+`NovelSettingsView` 的书源与替换标签使用 Desktop 的 `ManagementList`（虚拟化 `ListView`），行模板绑定强类型数据，行启用控件使用共享 `MeowFilm.Switch` 样式。设置编辑与网络导入统一经 `DesktopModalHost.ShowSurfaceAsync`／`ShowDialogAsync` 居中挂入应用窗口。统一搜索页的小说结果复用 FilmCard，展示聚合／来源与最新章节角标，顶部显示来源进度和“原始列表”切换，封面使用同一个全局 `ArtworkService`。书源编辑器使用固定标题／操作区、公共下拉协议选择器和未保存确认；普通导入与规则浮层保留提交、取消及 Escape 语义。文件选择器显式绑定当前 `DesktopWindow.Handle`，剪贴板使用 Windows DataTransfer；这些平台能力不成为来源或配置 owner。二维码图片由 SkiaSharp 解码，再由锁定的 ZXing.Net 0.16.11 本地读取，Apache-2.0 许可随 Windows 清单发布。

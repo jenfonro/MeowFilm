@@ -42,6 +42,9 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
             }, token).WaitAsync(token);
         }
     }
+    public async Task<string> CleanSearchAsync(string text, IReadOnlyList<NovelSearchCleanRule> rules, CancellationToken token = default) =>
+        (await InvokeAsync(new { operation = "cleanSearch", text, rules }, token)).GetProperty("text").GetString()!;
+
     public async Task<string> IdentityAsync(NovelBook book, CancellationToken token = default) =>
         NovelJson.Text(await InvokeAsync(new { operation = "identity", book = book.Json() }, token), "key");
     public async Task<NovelSourceCandidatesResult> SourceCandidatesAsync(

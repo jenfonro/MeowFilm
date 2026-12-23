@@ -25,14 +25,14 @@ public sealed class FilmPlayMark : Grid
     public bool IsPlaying { get => (bool)GetValue(IsPlayingProperty); set => SetValue(IsPlayingProperty, value); }
     public FilmPlayMark()
     {
+        IsHitTestVisible = false;
         Width = Height = 50;
         HorizontalAlignment = HorizontalAlignment.Center;
         VerticalAlignment = VerticalAlignment.Center;
         ring = new Ellipse { Margin = new Thickness(2) };
         glyph = new DesktopIcon { Size = 20, Foreground = DesktopVisual.WhiteBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         Children.Add(ring); Children.Add(glyph);
-        PointerEntered += (_, _) => { hovered = true; Refresh(); };
-        PointerExited += (_, _) => { hovered = false; Refresh(); };
+
         Unloaded += (_, _) => { hovered = false; Refresh(); };
         SizeChanged += (_, _) => glyph.Size = ActualWidth <= 40 ? 15 : 20;
         Refresh();

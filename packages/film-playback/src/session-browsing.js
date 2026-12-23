@@ -445,6 +445,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   function buildDirectorySnapshot(session) {
     const activeCand = session.playback.current?.candidate ?? null;
     const activeIntent = session.playback.playIntent;
+    const initialHistory = session.entry.initialHistory;
     const selectedId = session.browsing.sourceId;
 
     // 1. Metadata Directory (TMDB / Douban)
@@ -691,7 +692,12 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       const displayTitle = text(cand?.fileName) || text(ep.name) || `条目 ${idx + 1}`;
       const isActive = activeCand
         ? Boolean(cand && (activeCand.id === cand.id || activeCand.parentId === cand.id))
-        : Boolean(activeIntent?.mode === 'direct' && cand && activeIntent.candidateId === cand.id);
+        : Boolean(cand && (activeIntent?.mode === 'direct' && activeIntent.candidateId === cand.id ||
+          initialHistory && (initialHistory.candidateId === cand.id ||
+            initialHistory.sourceKey === result.source.key && String(initialHistory.detailId) === String(result.source.detailId) &&
+            String(initialHistory.lineId) === String(line.id) &&
+            (initialHistory.episode?.episode === cand.episode && initialHistory.episode?.season === cand.season)) ||
+          activeIntent?.kind === 'tv' && cand.season === activeIntent.season && cand.episode === activeIntent.episode));
       return {
         id: cand ? `cand:${cand.id}` : `raw:${result.id}:${line.id}:${ep.index}`,
         ...(cand ? {} : { direct: {

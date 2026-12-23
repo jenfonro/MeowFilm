@@ -463,6 +463,11 @@ internal sealed class ShellModuleCoordinator
         {
             if (!ReferenceEquals(_current, currentSession) || !ReferenceEquals(CurrentPage, currentPage) ||
                 !MayNavigate(session, fromPlayer)) return;
+            if (args.IsBack && ReferenceEquals(_current, session) && CurrentPage is null && !_shell.IsClosing)
+            {
+                _shell.RunUiAction(History.CanGoBack ? GoBackAsync : () => NavigateFromUiAsync(session, route));
+                return;
+            }
             if (fromPlayer && !session.Module.Navigation.Any(item => item.Route == route)) return;
             if (activePlan is { } inFlight && ReferenceEquals(inFlight.Session, session) &&
                 inFlight.Destination is { IsSearch: false } destination &&

@@ -430,7 +430,7 @@ const applyTMDBAggregateIntoCards = (tmdbByGroup, groups) => {
     tmdbMatch.aggregateItems = (group && Array.isArray(group.items) ? group.items : []).slice().map((item) => mergeDisplayedSiteItem(item, tmdbMatch));
     tmdbMatch.aggregateKind = 'tmdb';
     tmdbMatch.contentKey = buildDisplayedContentKey(tmdbMatch.title, tmdbMatch.contentKey);
-    if (aggregateRemark) tmdbMatch.textBadge = aggregateRemark;
+    if (aggregateRemark && normalizeTMDBMediaType(tmdbMatch.tmdbType) === 'tv') tmdbMatch.textBadge = aggregateRemark;
   });
 };
 
@@ -912,7 +912,7 @@ const enrichTMDBDetail = ({ item, payload: detail, today }) => {
   };
 };
 
-const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previousOrder, previousRawOrder }) => {
+const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previousOrder, previousRawOrder, previousPosters }) => {
   const seenSite = new Set();
   const sites = (Array.isArray(siteItems) ? siteItems : []).filter((item) => {
     const identity = siteItemIdentity(item);
@@ -930,7 +930,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
   (Array.isArray(siteOrder) ? siteOrder : []).forEach((key, index) => {
     if (!siteOrderMap.has(key)) siteOrderMap.set(key, index);
   });
-  const context = { siteOrderMap, searchCoverSite };
+  const context = { siteOrderMap, searchCoverSite, previousPosters: previousPosters || {} };
   const groups = buildSiteDisplayGroups(sites, { context });
   applyTMDBAggregateIntoCards(tmdbByGroup, groups);
   const siteGroupCounts = new Map();
@@ -947,8 +947,18 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
   });
 
   const siteDisplay = Array.from(groups.entries()).flatMap(([groupKey, group]) => {
+    const previousPoster = normalizeString(context.previousPosters[workDisplayKey(groupKey)]);
+    const locked = previousPoster && group.items.find(item => normalizeString(item.poster) === previousPoster);
+    const preferredSite = normalizeString(searchCoverSite);
+    const preferred = preferredSite && group.items.find(item => item.siteKey === preferredSite && normalizeString(item.poster));
     const representative = group.representative;
     if (!representative) return [];
+    const posterItems = [...group.items].sort((left, right) => {
+      const order = (siteOrderMap.get(left.siteKey) ?? Number.MAX_SAFE_INTEGER) - (siteOrderMap.get(right.siteKey) ?? Number.MAX_SAFE_INTEGER);
+      return order || compareSiteSequence(left, right);
+    });
+    const firstPoster = posterItems.find(item => normalizeString(item.poster));
+    const chosenPoster = normalizeString(preferred?.poster || locked?.poster || firstPoster?.poster || representative.poster);
     const itemCount = group.items.length;
     const tmdbMatch = tmdbByGroup.get(groupKey) || null;
     if (tmdbMatch) return [];
@@ -961,6 +971,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
       return [{
         ...mergeDisplayedSiteItem({
           ...representative,
+          poster: chosenPoster,
           groupKey,
           textBadge: aggregateRemark || representative.textBadge,
           siteLabel: normalizeString(representative.siteLabel) || normalizeString(representative.siteName),
@@ -971,6 +982,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
     return [{
       ...mergeDisplayedSiteItem({
         ...representative,
+        poster: chosenPoster,
         id: `aggregate:${groupKey}`,
         groupKey,
         textBadge: aggregateRemark || representative.textBadge,
