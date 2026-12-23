@@ -142,16 +142,16 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         placeholder.contentMode = .scaleAspectFit
-        placeholder.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 24, weight: .regular)
+        placeholder.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
         posterContainer.addSubview(imageView)
         posterContainer.addSubview(placeholder)
         contentView.addSubview(posterContainer)
 
-        titleLabel.font = .systemFont(ofSize: 13)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .regular)
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
         contentView.addSubview(titleLabel)
-        badge.font = .systemFont(ofSize: 10)
+        badge.font = .systemFont(ofSize: 10, weight: .regular)
         badge.textColor = .white
         badge.textAlignment = .center
         badge.lineBreakMode = .byTruncatingTail
@@ -163,7 +163,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
         badgeContainer.layer.shadowRadius = 8
         badgeContainer.layer.shadowOffset = CGSize(width: 0, height: 8)
         badgeContainer.accessibilityIdentifier = "poster.badge.container"
-        sourceLabel.font = .systemFont(ofSize: 10)
+        sourceLabel.font = .systemFont(ofSize: 10, weight: .regular)
         sourceLabel.textAlignment = .center
         sourceLabel.lineBreakMode = .byTruncatingTail
         sourceLabel.accessibilityIdentifier = "poster.label"

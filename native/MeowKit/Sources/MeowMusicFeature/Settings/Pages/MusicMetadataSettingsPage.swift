@@ -21,6 +21,13 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
         pageTitle = "歌词／封面设置"
     }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        value = preferences.cachedMetadataPreferences
+        loaded = value != nil
+        render()
+    }
+
     override func pageDidBecomeActive() {
         super.pageDidBecomeActive()
         runObservationTask(key: "music.metadata.changes") { [weak self] in

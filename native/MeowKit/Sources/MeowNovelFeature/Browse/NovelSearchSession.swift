@@ -15,7 +15,11 @@ public final class NovelSearchSession: ObservableObject {
     private static let maxConcurrency = 6
 
     public let feature: NovelFeature
-    @Published public private(set) var books: [NovelSearchBook] = []
+    @Published public private(set) var cards: [NovelSearchCard] = []
+    @Published public private(set) var rawMode = false
+    private var lockedPosters: [String: String] = [:]
+    private var consumers = 0
+    private var displayedRules: [NovelSearchPurifyRule] = []
     @Published public private(set) var states: [NovelSearchSourceState] = []
     @Published public private(set) var loading = false
     @Published public var error: String?
@@ -34,10 +38,9 @@ public final class NovelSearchSession: ObservableObject {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var active = false
-    let matchingBook: NovelBook?
     private var sourceObservation: AnyCancellable?
-    public init(feature: NovelFeature, matchingBook: NovelBook? = nil) {
-        self.feature = feature; self.matchingBook = matchingBook
+    public init(feature: NovelFeature) {
+        self.feature = feature
         sourceObservation = feature.$sources.dropFirst().sink { [weak self] sources in
             guard let self, !closed, !query.isEmpty else { return }
             let available = sources.filter { $0.enabled && $0.actions.contains("search") }
@@ -65,21 +68,51 @@ public final class NovelSearchSession: ObservableObject {
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard force || keyword != query || states.isEmpty else {
             if !loading, states.contains(where: { $0.status == .idle || $0.status == .cancelled }) { startWave(onlyPending: true) }
+            if mergeDirty || displayedRules != feature.searchPurifyRules { refreshProjection() }
             return
         }
         configure(keyword, sources: feature.sources.filter { $0.enabled && $0.actions.contains("search") }, start: true)
     }
     private func configure(_ keyword: String, sources: [NovelSource], start: Bool) {
-        cancel(); query = keyword; books = []; raw = []; error = nil
+        cancel(); query = keyword; cards = []; lockedPosters = [:]; raw = []; mergeDirty = false; error = nil
         states = sources.map { .init(source: $0) }
         active = start
         if start { startWave(onlyPending: true) }
+    }
+    func attach() { consumers += 1 }
+    func detach() {
+        consumers -= 1
+        if consumers == 0 { cancel() }
+    }
+    func candidates(for book: NovelBook) async throws -> [NovelBook] {
+        let groups = cards.map { NovelSearchBook(book: $0.primaryBook, candidates: $0.candidates, groupKey: $0.id) }
+        return try await feature.rules.sourceCandidates(groups, for: book).map(\.book)
+    }
+    func waitForResults() async {
+        if loading {
+            for await value in $loading.values where !value { break }
+        }
+    }
+    func setRawMode(_ value: Bool) {
+        guard rawMode != value else { return }
+        rawMode = value
+        refreshProjection()
+    }
+    private func refreshProjection() {
+        guard !raw.isEmpty else { return }
+        mergeDirty = true
+        if activeWaveID != nil { if finishingWaveID == nil { scheduleMerge(immediate: true) } }
+        else {
+            let id = UUID()
+            activeWaveID = id; finishingWaveID = id
+            Task { await finishWave(id) }
+        }
     }
     public func loadMore() {
         startWave(onlyPending: false)
     }
     private func startWave(onlyPending: Bool) {
-        guard !closed, !loading, !query.isEmpty else { return }
+        guard !closed, activeWaveID == nil, !loading, !query.isEmpty else { return }
         feature.web.resume()
         active = true
         error = nil
@@ -93,8 +126,7 @@ public final class NovelSearchSession: ObservableObject {
         loading = true
         DebugRuntime.log(.search, sub: "novel", event: "wave.start", level: .info, data: .object([
             "query": .string(waveKeyword),
-            "sourceCount": .int(requested.count),
-            "matchingBook": .bool(matchingBook != nil)
+            "sourceCount": .int(requested.count)
         ]))
         dispatchNextSources(for: taskID)
     }
@@ -144,7 +176,7 @@ public final class NovelSearchSession: ObservableObject {
         guard !closed, activeWaveID == waveID else { return }
         let failed = states.filter { if case .failed = $0.status { return true }; return false }.count
         let exhausted = states.filter { $0.status == .exhausted }.count
-        DebugRuntime.log(.search, sub: "novel", event: "wave.end", level: .info, data: .object(["query": .string(waveKeyword), "rawCount": .int(raw.count), "booksCount": .int(books.count), "failedCount": .int(failed), "exhaustedCount": .int(exhausted)]))
+        DebugRuntime.log(.search, sub: "novel", event: "wave.end", level: .info, data: .object(["query": .string(waveKeyword), "rawCount": .int(raw.count), "booksCount": .int(cards.count), "failedCount": .int(failed), "exhaustedCount": .int(exhausted)]))
         activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false
     }
     private func scheduleMerge(immediate: Bool) {
@@ -155,7 +187,7 @@ public final class NovelSearchSession: ObservableObject {
             startMerge(for: waveID)
         } else {
             mergeDebounceTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(100))
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 guard let self, !closed, activeWaveID == waveID else { return }
                 mergeDebounceTask = nil
                 startMerge(for: waveID)
@@ -181,16 +213,17 @@ public final class NovelSearchSession: ObservableObject {
             let snapshot = raw
             let activeSources = feature.sources
             do {
-                var merged = try await feature.rules.merge(snapshot, sources: activeSources)
-                if let matchingBook {
-                    merged = try await feature.rules.sourceCandidates(merged, for: matchingBook)
-                }
+                let mode = rawMode, rules = feature.searchPurifyRules
+                let result = try await feature.rules.searchDisplay(query: query, books: snapshot,
+                    sources: activeSources, cleanRules: rules, rawMode: mode,
+                    previousPosters: lockedPosters)
                 guard !closed, activeWaveID == waveID else { return }
-                books = merged
+                lockedPosters = result.lockedPosters
+                if mode != rawMode { continue }
+                displayedRules = rules; cards = result.cards
                 DebugRuntime.log(.search, sub: "novel", event: "merge.flush", level: .debug, data: .object([
                     "rawCount": .int(snapshot.count),
-                    "mergedCount": .int(merged.count),
-                    "matchingBook": .bool(matchingBook != nil)
+                    "mergedCount": .int(cards.count)
                 ]))
             } catch {
                 if !closed, activeWaveID == waveID {
@@ -201,9 +234,10 @@ public final class NovelSearchSession: ObservableObject {
         }
     }
     public func cancel() {
-        feature.web.suspend()
+        if active { feature.web.suspend() }
+        mergeDirty = mergeDirty || activeMergeID != nil || finishingWaveID != nil
         activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; active = false
-        mergeDirty = false; mergePendingSources = 0
+        mergePendingSources = 0
         mergeDebounceTask?.cancel(); mergeDebounceTask = nil
         for index in states.indices { if states[index].status == .loading { states[index].status = .cancelled } }
     }

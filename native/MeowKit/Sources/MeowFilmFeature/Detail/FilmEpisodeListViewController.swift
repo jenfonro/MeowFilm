@@ -7,7 +7,6 @@ import UIKit
 @MainActor
 public final class FilmEpisodeListViewController: PageViewController, FilmPlaybackPage, UITableViewDelegate {
     public let filmPlaybackModel: FilmPlaybackModel?
-    public var onPresentPlayback: (() -> Void)?
 
     public var renderedRowCount: Int { rows.count }
     public var renderedItems: [FilmDirectoryItem] { rows }
@@ -43,12 +42,10 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     public init(
         model: FilmPlaybackModel?,
         images: ArtworkImages,
-        themeProvider: any PageThemeProviding,
-        onPresentPlayback: (() -> Void)? = nil
+        themeProvider: any PageThemeProviding
     ) {
         filmPlaybackModel = model
         self.images = images
-        self.onPresentPlayback = onPresentPlayback
         super.init(themeProvider: themeProvider)
         pageTitle = "选集"
     }
@@ -300,15 +297,15 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         guard table.bounds.height > 0 else { return }
         pendingScrollRow = nil
         table.layoutIfNeeded()
-        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: true)
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: false)
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let row = rows[indexPath.row]
         guard row.isPlayable else { return }
         tableView.deselectRow(at: indexPath, animated: true)
-        filmPlaybackModel?.selectItem(row.id)
-        onPresentPlayback?()
+        filmPlaybackModel?.previewSelectItem(row.id)
+        navigationController?.popViewController(animated: true)
     }
 
     public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -349,10 +346,8 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         playOverlay.translatesAutoresizingMaskIntoConstraints = false
         artwork.addSubview(playOverlay)
         NSLayoutConstraint.activate([
-            playOverlay.leadingAnchor.constraint(equalTo: artwork.leadingAnchor),
-            playOverlay.trailingAnchor.constraint(equalTo: artwork.trailingAnchor),
-            playOverlay.topAnchor.constraint(equalTo: artwork.topAnchor),
-            playOverlay.bottomAnchor.constraint(equalTo: artwork.bottomAnchor),
+            playOverlay.centerXAnchor.constraint(equalTo: artwork.centerXAnchor),
+            playOverlay.centerYAnchor.constraint(equalTo: artwork.centerYAnchor),
         ])
 
         titleLabel.font = .systemFont(ofSize: 15, weight: .regular)
@@ -392,8 +387,6 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         artwork.load(nil)
-        artwork.layer.borderWidth = 0
-        artwork.layer.borderColor = nil
         isActive = false
         isPlaying = false
         playOverlay.configure(active: false, playing: false)
@@ -430,7 +423,7 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         guard self.isActive != isActive || self.isPlaying != isPlaying else { return }
         self.isActive = isActive
         self.isPlaying = isPlaying
-        updateActiveAppearance(theme: theme)
+        updateActiveAppearance()
     }
 
     func applyTheme(_ theme: PageTheme) {
@@ -438,12 +431,10 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         summaryLabel.textColor = UIColor(theme.muted)
         metaLabel.textColor = UIColor(theme.muted).withAlphaComponent(0.75)
         artwork.applyTheme(theme)
-        updateActiveAppearance(theme: theme)
+        updateActiveAppearance()
     }
 
-    private func updateActiveAppearance(theme: PageTheme) {
-        artwork.layer.borderWidth = isActive ? 2 : 0
-        artwork.layer.borderColor = isActive ? UIColor(theme.accent).cgColor : UIColor.clear.cgColor
+    private func updateActiveAppearance() {
         playOverlay.configure(active: isActive, playing: isPlaying)
     }
 }

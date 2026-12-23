@@ -33,7 +33,9 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
 
         allButton.setTitle("  全选", for: .normal)
         allButton.contentHorizontalAlignment = .leading
-        allButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        allButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        allButton.layer.cornerRadius = 10
+        allButton.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
         allButton.titleLabel?.numberOfLines = 0
         allButton.titleLabel?.adjustsFontForContentSizeCategory = true
         allButton.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -113,6 +115,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         let settings = theme.settings
         tintColor = UIColor(settings.accent)
         allButton.setTitleColor(UIColor(settings.ink), for: .normal)
+        allButton.layer.borderColor = UIColor(settings.border).cgColor
         countLabel.textColor = UIColor(settings.muted)
         divider.applyTheme(theme)
         table.separatorColor = UIColor(settings.separator)
@@ -123,7 +126,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         let checked = selected.count == items.count && !items.isEmpty
         let settings = resolvedTheme.settings
         allButton.setImage(
-            UIImage(systemName: checked ? "checkmark.circle.fill" : "circle")?
+            PageIcon.image(checked ? .selectionChecked : .selection, size: 20)
                 .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
             for: .normal
         )
@@ -156,10 +159,8 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         content.secondaryTextProperties.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
         content.secondaryTextProperties.color = UIColor(settings.muted)
         content.secondaryTextProperties.numberOfLines = 0
-        content.image = UIImage(
-            systemName: isSelected ? "checkmark.circle.fill" : "circle",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
-        )?.withTintColor(UIColor(isSelected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
+        content.image = PageIcon.image(isSelected ? .selectionChecked : .selection, size: 20)
+            .withTintColor(UIColor(isSelected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
         content.imageToTextPadding = 10
         content.directionalLayoutMargins = .init(top: 7, leading: 0, bottom: 7, trailing: 8)
         cell.contentConfiguration = content

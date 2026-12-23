@@ -40,7 +40,7 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
                   let item = self.projection[id],
                   item.networkReference != nil else { return nil }
             return PageMenu(items: [
-                PageMenuItem(title: "取消收藏", icon: PageIcon.image(.heart, filled: true, size: 18), isDestructive: true) { [weak self] in
+                PageMenuItem(title: "取消收藏", icon: PageIcon.image(.heart, filled: true, size: 16), isDestructive: true) { [weak self] in
                     guard let self, self.isPageActive, self.projection[id] == item else { return }
                     self.presentPageConfirmation(title: "取消收藏歌单", confirmTitle: "取消收藏", destructive: true, onConfirm: { [weak self] in
                         guard let self, self.projection[id] == item else { return }
@@ -148,19 +148,19 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     }
 
     public func makeHeaderTrailingButtons(host: PageViewController) -> [UIView] {
-        let layout = PageHeaderButton(image: PageIcon.image(.list), accessibilityLabel: "切换为列表") { [weak self] in
+        let layout = PageHeaderButton(image: PageIcon.image(.list, size: 20), accessibilityLabel: "切换为列表") { [weak self] in
             self?.togglePlaylistAppearance()
         }
         layout.accessibilityIdentifier = "music.library.layout"
         let update: (MusicPlaylistAppearance) -> Void = { [weak layout] value in
-            layout?.setImage(PageIcon.image(value == .grid ? .list : .grid).withRenderingMode(.alwaysTemplate), for: .normal)
+            layout?.setImage(PageIcon.image(value == .grid ? .list : .grid, size: 20).withRenderingMode(.alwaysTemplate), for: .normal)
             layout?.accessibilityLabel = value == .grid ? "切换为列表" : "切换为网格"
             layout?.accessibilityValue = value == .grid ? "当前为网格" : "当前为列表"
         }
         update(appearance.preferences.playlistView)
         host.observeDistinct(appearance.$preferences.map(\.playlistView).dropFirst().eraseToAnyPublisher(),
                              whenVisible: true, update: update)
-        let add = PageHeaderButton(image: PageIcon.image(.plus), accessibilityLabel: "新建歌单") { [weak self] in
+        let add = PageHeaderButton(image: PageIcon.image(.plus, size: 20), accessibilityLabel: "新建歌单") { [weak self] in
             self?.requestCreatePlaylist()
         }
         add.accessibilityIdentifier = "app.primary.add"

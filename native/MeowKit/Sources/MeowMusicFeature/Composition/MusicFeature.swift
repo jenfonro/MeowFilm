@@ -52,13 +52,16 @@ public final class MusicFeature {
         artworkImages.bind(songs: services.songs)
     }
 
+    @MainActor public func preloadLocalSettings() async {
+        await searchPreferences.reload()
+    }
+
     public func load() async throws {
         guard !closed else { throw MusicServiceError.closed }
         try await services.prepareStartup()
         try await accounts.load()
         await searchHistory.bind(database: services.songs.dataDatabase)
         try await channelSelection.bind(database: services.songs.dataDatabase)
-        await searchPreferences.reload()
         try await library.load()
         try await queue.load()
         playback.restoreCurrentIfIdle()

@@ -168,18 +168,18 @@ extension MusicBrowseViewController {
               let page, let row = row(at: indexPath), case .track(let track) = row.item.content else { return nil }
         let request = page.actionPageID
         var items: [PageMenuItem] = [
-            PageMenuItem(title: "下一首播放", icon: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) {
+            PageMenuItem(title: "下一首播放", icon: UIImage(systemName: "text.line.first.and.arrowtriangle.forward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))) {
                 [weak self] in
                 guard self?.page?.actionPageID == request else { return }
                 self?.perform(operation: "下一首播放", kind: .queue) {
                     try await self?.queue.insertNext([track])
                 }
             },
-            PageMenuItem(title: "音源", icon: UIImage(systemName: "slider.horizontal.3")) { [weak self] in
+            PageMenuItem(title: "音源", icon: UIImage(systemName: "slider.horizontal.3", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))) { [weak self] in
                 guard self?.page?.actionPageID == request else { return }
                 self?.showSources(track)
             },
-            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: 18)) {
+            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: 16)) {
                 [weak self] in
                 guard self?.page?.actionPageID == request else { return }
                 self?.perform(operation: "添加到播放队列", kind: .queue) {

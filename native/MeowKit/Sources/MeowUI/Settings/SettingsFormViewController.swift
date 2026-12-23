@@ -101,8 +101,10 @@ open class SettingsFormViewController: PageViewController {
         form.applyTheme(theme)
         if !usesFormCardSurface {
             form.fields.backgroundColor = .clear
-            form.fields.layer.cornerRadius = 0
             form.fields.clipsToBounds = false
+            form.fields.layer.borderWidth = 0
+        } else {
+            form.fields.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
         }
         formThemeables.apply(theme)
         mutedLabels.applyColor(UIColor(theme.settings.muted))

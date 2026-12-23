@@ -1,5 +1,5 @@
 import { isItemBlocked, isLineBlocked } from './policy.js';
-import { codeOf, fail, requireValue, text } from './identity.js';
+import { codeOf, fail, identity, isIdentifier, requireValue, text } from './identity.js';
 import { formatQualityBadge, replaceLine } from './session-helpers.js';
 import { qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
@@ -443,9 +443,17 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   }
 
   function buildDirectorySnapshot(session) {
-    const activeCand = session.playback.current?.candidate ?? null;
+    const current = session.playback.current;
     const activeIntent = session.playback.playIntent;
     const initialHistory = session.entry.initialHistory;
+    const activeCand = current?.candidate;
+    const fileActive = (cand, rowId) => {
+      if (activeIntent?.mode === 'direct' && (!current || current.prewarm || activeIntent.itemId)) {
+        return Boolean(cand && activeIntent.candidateId === cand.id || activeIntent.itemId === rowId);
+      }
+      if (activeCand) return Boolean(cand && (activeCand.id === cand.id || activeCand.parentId === cand.id));
+      return null;
+    };
     const selectedId = session.browsing.sourceId;
 
     // 1. Metadata Directory (TMDB / Douban)
@@ -497,9 +505,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           const base = quality ? `${quality} - ${sourceLabel}` : sourceLabel;
           const count = (labelCounts.get(base) ?? 0) + 1;
           labelCounts.set(base, count);
-          const isActive = Boolean(activeCand && (activeCand.id === cand.id || activeCand.parentId === cand.id));
+          const rowId = `cand:${cand.id}`;
           return {
-            id: `cand:${cand.id}`,
+            id: rowId,
             index: idx,
             season: null,
             episode: null,
@@ -513,7 +521,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
             duration: '',
             airDate: '',
             quality,
-            active: isActive,
+            active: fileActive(cand, rowId) ?? false,
           };
         });
         return {
@@ -563,6 +571,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           index: idx,
           season: ep.season,
           episode: ep.episode,
+          globalEpisode: ep.globalEpisode ?? null,
           numberLabel: String(epNum).padStart(2, '0'),
           title,
           fileName: '',
@@ -609,6 +618,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           index: idx,
           season: selectedSeason,
           episode: epNum,
+          globalEpisode: bestCand?.globalEpisode ?? null,
           numberLabel: String(epNum).padStart(2, '0'),
           title: `第${String(epNum).padStart(2, '0')}集`,
           fileName: text(bestCand?.fileName),
@@ -690,22 +700,32 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     const mapFileRow = (ep, idx) => {
       const cand = recognizedByEpId.get(ep.id);
       const displayTitle = text(cand?.fileName) || text(ep.name) || `条目 ${idx + 1}`;
-      const isActive = activeCand
-        ? Boolean(cand && (activeCand.id === cand.id || activeCand.parentId === cand.id))
-        : Boolean(cand && (activeIntent?.mode === 'direct' && activeIntent.candidateId === cand.id ||
-          initialHistory && (initialHistory.candidateId === cand.id ||
-            initialHistory.sourceKey === result.source.key && String(initialHistory.detailId) === String(result.source.detailId) &&
-            String(initialHistory.lineId) === String(line.id) &&
-            (initialHistory.episode?.episode === cand.episode && initialHistory.episode?.season === cand.season)) ||
+      const rowId = cand ? `cand:${cand.id}` : `raw:${result.id}:${line.id}:${ep.index}`;
+      const selectedPlayId = ep.playId ?? ep.id;
+      const directCandidateId = !cand && isIdentifier(selectedPlayId)
+        ? identity('direct', result.source.key, result.source.detailId, line.id,
+          ep.share
+            ? identity('share', ep.share.provider, ep.share.shareId ?? ep.share.id ?? ep.share.url, selectedPlayId)
+            : identity('script', result.source.key, result.source.detailId, line.id, selectedPlayId))
+        : null;
+      const rowCandidateId = cand ? cand.id : directCandidateId;
+      const isActive = fileActive(cand, rowId) ?? Boolean(
+        initialHistory?.candidateId && rowCandidateId && initialHistory.candidateId === rowCandidateId ||
+        cand?.episode > 0 && (
+          initialHistory && initialHistory.sourceKey === result.source.key &&
+            String(initialHistory.detailId) === String(result.source.detailId) && String(initialHistory.lineId) === String(line.id) &&
+            initialHistory.episode?.episode === cand.episode && initialHistory.episode?.season === cand.season ||
           activeIntent?.kind === 'tv' && cand.season === activeIntent.season && cand.episode === activeIntent.episode));
       return {
-        id: cand ? `cand:${cand.id}` : `raw:${result.id}:${line.id}:${ep.index}`,
+        id: rowId,
+        candidateId: rowCandidateId,
+        globalEpisode: cand?.globalEpisode ?? ep.globalEpisode ?? null,
         ...(cand ? {} : { direct: {
           sourceKey: result.source.key,
           detailId: result.source.detailId,
           lineId: line.id,
           playFlag: line.flag ?? line.id,
-          playId: ep.playId ?? ep.id,
+          playId: selectedPlayId,
           ...(typeof (ep.fileName ?? ep.name) === 'string' ? { fileName: ep.fileName ?? ep.name } : {}),
           ...(typeof ep.path === 'string' ? { pathName: ep.path } : {}),
         } }),

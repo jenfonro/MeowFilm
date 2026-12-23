@@ -25,6 +25,7 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
     override func render() {
         let allVideos = snapshot?.videos ?? []
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        manager.setEditing(normalizedQuery.isEmpty && !busy && !detecting, animated: false)
         let videos = normalizedQuery.isEmpty ? allVideos : allVideos.filter {
             [$0.name, $0.key.installationId, $0.key.siteKey]
                 .contains { $0.localizedCaseInsensitiveContains(normalizedQuery) }
@@ -36,32 +37,41 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
             let canDetect = detectable.contains(video.key.installationId)
             let result = video.detection?.result
             let badge: (status: SettingsStatusBadge.Status, text: String)
-            if checking { badge = (.info, "检测中") }
+            if video.isBuiltin { badge = (.neutral, "内置") }
+            else if checking { badge = (.info, "检测中") }
             else if let result { badge = filmSourceStatusBadge(result) }
             else { badge = (.neutral, "未检测") }
             let open = { [weak self] in
                 guard let self, isPageActive, isPageVisible else { return }
-                navigationController?.pushViewController(FilmVideoDetailController(service: service, key: video.key,
+                navigationController?.pushViewController(FilmVideoDetailController(service: service, initialSnapshot: snapshot, key: video.key,
                     themeProvider: themeProvider), animated: true)
             }
             return ManagementListView.Row(id: identifier, title: video.name,
                 detail: video.detection.map { filmSourceDate($0.checkedAt) } ?? "",
                 enabled: video.options.enabled, failed: badge.status == .danger,
-                controlsEnabled: !busy,
+                controlsEnabled: !busy, showsSelection: true,
                 edit: open, open: open, toggle: { [weak self] enabled in
                     guard let self, !busy else { return }
                     var options = video.options; options.enabled = enabled
                     perform({ [service] in try await service.saveVideoOptions(video.key, options: options) })
-                }, menu: PageMenu(items: [
+                }, menu: PageMenu(items: video.isBuiltin ? [] : [
                     PageMenuItem(title: checking ? "取消检测" : "检测",
                                  isEnabled: checking || (!detecting && canDetect)) { [weak self] in
                         guard let self else { return }
                         if detecting { cancelDetection(); render() } else { detect([video.key]) }
                     },
-                ]), statusBadge: badge)
+                ]), statusBadge: badge, selectionEnabled: !video.isBuiltin, canMove: true,
+                move: { [weak self] from, to in
+                    guard let self else { return }
+                    var keys = allVideos.map(\.key)
+                    let key = keys.remove(at: from)
+                    keys.insert(key, at: to)
+                    performMove { [service] in try await service.reorderVideos(keys) }
+                })
         }
-        manager.setRows(rows, total: allVideos.count,
-                        validIDs: Set(allVideos.map { rowID($0.key) }),
+        let selectable = allVideos.filter { !$0.isBuiltin }
+        manager.setRows(rows, total: selectable.count,
+                        validIDs: Set(selectable.map { rowID($0.key) }),
                         emptyMessage: snapshot == nil ? "加载中" :
                             (allVideos.isEmpty ? "暂无视频源" : "没有匹配的视频源"))
         updateFooterMenu()
@@ -146,8 +156,8 @@ final class FilmVideoDetailController: FilmSourcePageController {
     let key: FilmSourceKey
     private(set) var detecting = false
 
-    init(service: FilmSourceService, key: FilmSourceKey, themeProvider: any PageThemeProviding) {
-        self.key = key; super.init(service: service, themeProvider: themeProvider); pageTitle = "视频源"
+    init(service: FilmSourceService, initialSnapshot: FilmSourceSnapshot?, key: FilmSourceKey, themeProvider: any PageThemeProviding) {
+        self.key = key; super.init(service: service, initialSnapshot: initialSnapshot, themeProvider: themeProvider); pageTitle = "视频源"
     }
 
     override func render() {
@@ -158,10 +168,12 @@ final class FilmVideoDetailController: FilmSourcePageController {
         }
         pageTitle = video.name
         let canDetect = snapshot?.cats.first(where: { $0.installationId == key.installationId })?.canDetect == true
-        let options: [(String, String, WritableKeyPath<FilmVideoOptions, Bool>)] = [
+        var options: [(String, String, WritableKeyPath<FilmVideoOptions, Bool>)] = [
             ("启用", "enabled", \.enabled), ("首页显示", "home", \.homeVisible),
-            ("搜索启用", "search", \.searchEnabled), ("聚合图片", "images", \.aggregateImages),
         ]
+        if !video.isBuiltin {
+            options += [("搜索启用", "search", \.searchEnabled), ("聚合图片", "images", \.aggregateImages)]
+        }
         var sections: [SettingsListSection] = [
             SettingsListSection(id: "options", title: "选项", rows: options.map { title, id, path in
                 SettingsListRow(
@@ -181,13 +193,15 @@ final class FilmVideoDetailController: FilmSourcePageController {
                 SettingsListRow(id: "film.video.order", title: "排序", detail: String(video.order),
                                 enabled: !busy, action: { [weak self] in self?.editOrder(video) }),
             ]),
-            SettingsListSection(id: "actions", title: "操作", rows: [
+        ]
+        if !video.isBuiltin {
+            sections.append(SettingsListSection(id: "actions", title: "操作", rows: [
                 SettingsListRow(id: "film.video.detect", title: detecting ? "取消检测" : "检测",
                                 accessory: detecting ? .loading(accessibilityLabel: "检测中") : .none,
                                 enabled: !busy && (canDetect || detecting),
                                 action: { [weak self] in self?.detect() }),
-            ]),
-        ]
+            ]))
+        }
         if let result = video.detection {
             sections.append(SettingsListSection(id: "detection", title: "检测结果", rows: [
                 SettingsListRow(id: "film.video.result", title: filmSourceState(result.result), detail: filmSourceDate(result.checkedAt)),

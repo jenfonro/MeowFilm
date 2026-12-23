@@ -5,6 +5,12 @@ import MeowStorage
 import Synchronization
 
 public final class MusicExclusionService: Sendable {
+    private struct State {
+        var sourceExclusions: [MusicSourceExclusion]?
+    }
+    private let state = Mutex(State())
+    public var cachedSourceExclusions: [MusicSourceExclusion]? { state.withLock { $0.sourceExclusions } }
+
     private let changeObservers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
     private let dataDatabase: SQLiteDatabase
     private let songs: MusicSongService
@@ -40,7 +46,9 @@ public final class MusicExclusionService: Sendable {
     }
 
     private func readSourceExclusions(_ db: SQLiteConnection) throws -> [MusicSourceExclusion] {
-        try Self.read(db, scope: scope)
+        let value = try Self.read(db, scope: scope)
+        state.withLock { $0.sourceExclusions = value }
+        return value
     }
 
     static func read(_ db: SQLiteConnection, scope: String) throws -> [MusicSourceExclusion] {
@@ -85,18 +93,21 @@ public final class MusicExclusionService: Sendable {
         try await dataDatabase.transaction { [self] db in
             try insertAndRevise(db, song: song, provider: MusicSourceExclusion.providerID(provider, platform: platform), platform: platform, sourceKey: nil)
         }
+        _ = try await sourceExclusions()
         publishChange()
     }
 
     public func excludeRecordingSource(songID: String, sourceKey: String) async throws {
         let song = try await songs.readSong(songID)
         try await dataDatabase.transaction { [self] db in try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true) }
+        _ = try await sourceExclusions()
         publishChange()
     }
 
     func excludeRecordingSourceSync(songID: String, sourceKey: String) throws {
         let song = try songs.readSongSync(songID)
         try dataDatabase.transactionSync { db in try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true) }
+        _ = try sourceExclusionsSync()
         publishChange()
     }
 
@@ -120,6 +131,7 @@ public final class MusicExclusionService: Sendable {
 
     public func restoreSourceExclusion(id: String) async throws {
         try await dataDatabase.transaction { [self] db in try restore(db, id: id) }
+        _ = try await sourceExclusions()
         publishChange()
     }
 
@@ -153,6 +165,7 @@ public final class MusicExclusionService: Sendable {
     public func importSourceExclusionsTransferFields(_ rows: [Any]) async throws {
         let parsed = Self.parseTransferFields(rows)
         try await dataDatabase.transaction { [self] db in try importFields(db, rows: parsed) }
+        _ = try await sourceExclusions()
         publishChange()
     }
 

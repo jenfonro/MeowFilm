@@ -49,7 +49,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
                 edit: { [weak self] in self?.edit(cat) },
                 open: { [weak self] in
                     guard let self, isPageActive, isPageVisible else { return }
-                    navigationController?.pushViewController(FilmCatDetailController(service: service,
+                    navigationController?.pushViewController(FilmCatDetailController(service: service, initialSnapshot: snapshot,
                         installationId: cat.installationId, themeProvider: themeProvider), animated: true)
                 }, toggle: { [weak self] enabled in
                     guard let self, !busy else { return }
@@ -231,8 +231,8 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
 @MainActor
 final class FilmCatDetailController: FilmSourcePageController {
     let installationId: String
-    init(service: FilmSourceService, installationId: String, themeProvider: any PageThemeProviding) {
-        self.installationId = installationId; super.init(service: service, themeProvider: themeProvider)
+    init(service: FilmSourceService, initialSnapshot: FilmSourceSnapshot?, installationId: String, themeProvider: any PageThemeProviding) {
+        self.installationId = installationId; super.init(service: service, initialSnapshot: initialSnapshot, themeProvider: themeProvider)
         pageTitle = "猫源"
     }
     override func render() {

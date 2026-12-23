@@ -13,7 +13,7 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 
 iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由共享 schema 生成器合并并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
 
-- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（114 张 `STRICT` 表、53 个索引）
+- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（119 张 `STRICT` 表、53 个索引）
 - `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（28 张 `STRICT` 表、13 个索引）
 
 两份产物均不包含 `windows_*` 表。原生仓储以手写强类型 SQL 映射 Swift 模型，通过位置式 `SQLiteCursor` 解码；仅第三方开放定义和扩展使用 `SQLiteValueTree`，共同的数据模型边界见共享存储契约。
@@ -51,6 +51,12 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 `FilmSettingsRepository` 以具体 `RuntimeSettingsChange` 通知 `RuntimeSession`，后者对当前已连接或正在启动的会话发送 `POST /v1/settings/changed`；不为离线通知新建运行器。共享的七块 owner key 与关系映射见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)，iOS 同样使用 `film.video-sources`。猫源管理等待一次通知发布后再同步状态；纯客户端偏好和测速结果不产生运行器通知。
 
 `NovelSourceConfiguration` 保存后使用 `RuntimeSettingsChange.novelSources` 发送 `{block:"novel.sources",sections?,sources?}`，只携带变化范围。Node 更新目录及退休变化实例，实际执行时读取所选定义；运行器暂不可用或通知失败不撤销 SQLite 提交。
+
+### 小说端侧扩展与设置交换
+
+永久库中，`ios_novel_preferences` 保存首次打开失败自动换源偏好，`ios_novel_search_purify_rules` 保存有序搜索净化规则，`ios_novel_reading_extras` 保存亮度、配色、上下边距、动画时长、自动阅读和点击区域模式，`ios_novel_click_area_actions` 按模式与区域记录动作。`ios_novel_progress_extras` 以书籍身份关联共享进度，保存行内偏移比例与标题区标记，随进度删除。
+
+整机设置通过 `ios.novelExtras` 交换阅读扩展、点击区域动作、`autoSwitchSource` 与 `searchPurifyRules`，不把阅读进度作为偏好导出。导入时，范围在 100 至 900 的 `fontWeight` 优先于 `novel.reading.bold`；仅含端侧扩展的文件也可更新对应设置。导入后按涉及的领域刷新本地模型。
 
 ## 事务、性能与生命周期
 

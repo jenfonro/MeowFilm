@@ -39,7 +39,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
         super.init(frame: frame)
         title.font = .systemFont(ofSize: 16)
         title.numberOfLines = 1
-        play.setImage(PageIcon.image(.play), for: .normal)
+        play.setImage(PageIcon.image(.play, size: 18), for: .normal)
         play.accessibilityLabel = "播放全部"
         play.addAction(UIAction { [weak self] _ in self?.playAction?() }, for: .touchUpInside)
         choices.setImage(PageIcon.image(.down, size: 13), for: .normal)
@@ -127,7 +127,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
 
     func setPlaying(_ playing: Bool) {
         isPlaying = playing
-        play.setImage(PageIcon.image(playing ? .pause : .play), for: .normal)
+        play.setImage(PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
         play.accessibilityLabel = playing ? "暂停" : "播放全部"
     }
 

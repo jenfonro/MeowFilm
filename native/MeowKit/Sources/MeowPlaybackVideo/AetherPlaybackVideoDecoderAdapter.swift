@@ -15,6 +15,8 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
     var bufferedPosition: Double { session.bufferedPosition }
     var isBuffering: Bool { session.isBuffering }
     var videoSize: CGSize { session.videoSize }
+    var videoFPS: Double { session.videoFPS }
+    var engineVersion: String { "AetherEngine 7.68.0 · FFmpeg 8.1.3" }
     var duration: Double? { session.duration }
     var seekable: Bool { session.seekable }
     var chapters: [PlaybackVideoChapter] {
@@ -33,10 +35,14 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
     }
     var diagnostics: PlaybackVideoDiagnostics? {
         let d = session.diagnostics
-        let isDV = d.dolbyVisionProfile != nil
+        let normalized = d.videoFormat.uppercased()
+        let isDV = d.dolbyVisionProfile != nil || normalized.contains("DOLBY") || normalized.contains("DOVI") || normalized == "DV"
+        let isHLG = normalized.contains("HLG") || normalized.contains("ARIB_STD_B67")
+        let isPQ = normalized.contains("HDR") || normalized.contains("PQ") || normalized.contains("SMPTE2084")
+        let isHDR = isDV || isHLG || isPQ
         return PlaybackVideoDiagnostics(
             hardwareDecoding: d.hardwareDecoding,
-            isHDR: isDV,
+            isHDR: isHDR,
             dolbyVision: isDV,
             dolbyVisionProfile: d.dolbyVisionProfile,
             videoFormat: d.videoFormat,

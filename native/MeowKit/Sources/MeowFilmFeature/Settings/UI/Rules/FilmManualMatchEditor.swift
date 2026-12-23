@@ -51,31 +51,26 @@ final class FilmManualMatchEditor: SettingsListViewController {
         let editable = task == nil
         saveButton.isEnabled = editable
         saveButton.isBusy = !editable
-        func input(_ title: String, _ field: SettingsTextField) -> SettingsListSection {
-            field.isEnabled = editable
-            return SettingsListSection(id: field.accessibilityIdentifier!, title: title,
-                rows: [SettingsListRow(id: field.accessibilityIdentifier! + ".row", embeddedContent: field)])
-        }
         func action(_ id: String, _ title: String, _ detail: String? = nil, _ perform: @escaping () -> Void) -> SettingsListRow {
             SettingsListRow(id: id, title: title, detail: detail, enabled: editable, action: perform)
         }
         var sections = [SettingsListSection(id: "kind", rows: [action("film.manual.kind", "类型", kind == "site" ? "站点" : "分享") { [weak self] in self?.chooseKind() }]),
-            input("影片身份", target), input("名称", name)]
+            filmInputSection(target, enabled: editable), filmInputSection(name, enabled: editable)]
         if owner.playbackSnapshot?() != nil || owner.library?.history.isEmpty == false {
             sections.append(SettingsListSection(id: "target-choice", rows: [action("film.manual.choose-target", "选择影片") { [weak self] in self?.chooseTarget() }]))
         }
         if kind == "site" {
-            sections.append(input("来源身份", sourceKey))
+            sections.append(filmInputSection(sourceKey, enabled: editable))
             if owner.playbackSnapshot?()?.sourceMenu.options.contains(where: { $0.kind == "site" }) == true {
                 sections.append(SettingsListSection(id: "source-choice", rows: [action("film.manual.choose-source", "选择站点详情") { [weak self] in self?.chooseSource() }]))
             }
-            sections.append(input("站点详情 ID", detailID))
+            sections.append(filmInputSection(detailID, enabled: editable))
             sections.append(SettingsListSection(id: "detail-type", rows: [action("film.manual.detail-type", "详情 ID 类型", numericDetailID ? "数字" : "文本") { [weak self] in self?.chooseDetailType() }]))
         } else {
             sections.append(SettingsListSection(id: "provider", rows: [action("film.manual.provider", "网盘", provider?.title ?? "未选择") { [weak self] in self?.chooseProvider() }]))
-            sections += [input("分享地址", share), input("提取码", password)]
+            sections += [filmInputSection(share, enabled: editable), filmInputSection(password, enabled: editable)]
         }
-        sections.append(input("季线索", season))
+        sections.append(filmInputSection(season, enabled: editable))
         sections.append(SettingsListSection(id: "options", rows: [
             SettingsListRow(id: "film.manual.enabled", title: "启用", accessory: .toggle(isOn: enabled, enabled: editable) { [weak self] in self?.enabled = $0 }, enabled: editable),
             SettingsListRow(id: "film.manual.auto-disable", title: "连续失败自动停用", accessory: .toggle(isOn: autoDisable, enabled: editable) { [weak self] in self?.autoDisable = $0 }, enabled: editable),

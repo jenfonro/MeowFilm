@@ -19,11 +19,24 @@ public struct NovelLibrarySnapshot: Codable, Equatable, Sendable {
     public var entries: [NovelLibraryEntry] = []
     public var settings = NovelReadingSettings()
     public var rules: [NovelRule] = []
+    public var preferences = NovelPreferences()
+    public var searchPurifyRules: [NovelSearchPurifyRule] = []
     public init() {}
+
+    mutating func updateProgress(_ entry: NovelLibraryEntry) {
+        if let index = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[index].book = entry.book
+            entries[index].identity = entry.identity
+            entries[index].readAt = entry.readAt
+            entries[index].anchor = entry.anchor
+        } else {
+            entries.append(entry)
+        }
+    }
 }
 
 /// Books, memberships and reading positions share one native transaction owner.
-/// A position update touches only its progress row.
+/// A position update for the same source touches only its two progress rows.
 public actor NovelLibrary {
     private let database: SQLiteDatabase
     private var cachedRules: [NovelRule]?
@@ -74,8 +87,9 @@ public actor NovelLibrary {
     @discardableResult
     public func record(_ book: NovelBook, identity: String, anchor: NovelAnchor) async throws -> String {
         try checkOpen()
-        guard !anchor.chapterUrl.isEmpty, anchor.chapterIndex >= 0, anchor.blockIndex >= 0,
-              anchor.utf16Offset >= 0, anchor.ratio.isFinite, (0...1).contains(anchor.ratio) else { throw NovelError.noChapter }
+        guard !anchor.chapterUrl.isEmpty, anchor.chapterIndex >= 0, (0...1).contains(anchor.sublineRatio),
+              anchor.inTitleZone || (anchor.blockIndex >= 0 && anchor.utf16Offset >= 0 && (0...1).contains(anchor.ratio))
+        else { throw NovelError.noChapter }
         guard !book.installationId.isEmpty, !book.bookUrl.isEmpty else {
             throw NovelError.invalidInput("书籍数据无效")
         }
@@ -88,6 +102,18 @@ public actor NovelLibrary {
         guard Self.validSettings(settings) else { throw NovelError.invalidInput("阅读排版设置无效") }
         try await database.transaction { db in
             try NovelLibraryRepository.saveSettings(settings, db)
+        }
+    }
+    public func savePreferences(_ value: NovelPreferences) async throws {
+        try checkOpen()
+        try await database.transaction { db in
+            try NovelLibraryRepository.savePreferences(value, db)
+        }
+    }
+    public func saveSearchPurifyRules(_ rules: [NovelSearchPurifyRule]) async throws {
+        try checkOpen()
+        try await database.transaction { db in
+            try NovelLibraryRepository.saveSearchPurifyRules(rules, db)
         }
     }
     public func saveRules(_ rules: [NovelRule]) async throws {
@@ -129,6 +155,8 @@ public actor NovelLibrary {
         result.entries = try raw.entries.map(projectEntry)
         result.settings = raw.settings
         result.rules = raw.rules
+        result.preferences = raw.preferences
+        result.searchPurifyRules = raw.searchPurifyRules
         return result
     }
 
@@ -189,9 +217,12 @@ public actor NovelLibrary {
         func color(_ text: String) -> Bool {
             text.isEmpty || text.count == 7 && text.first == "#" && UInt64(text.dropFirst(), radix: 16) != nil
         }
-        return settings.fontSize.isFinite && settings.fontSize > 0 &&
-            [0, 0.35].contains(settings.fontWeight) &&
-            [settings.lineSpacing, settings.paragraphSpacing, settings.margin].allSatisfy({ $0.isFinite && $0 >= 0 }) &&
+        return settings.fontSize.isFinite && (8.0...48.0).contains(settings.fontSize) &&
+            settings.fontWeight.isFinite && (100.0...900.0).contains(settings.fontWeight) &&
+            (30...100).contains(settings.brightness) && (0...500).contains(settings.animateDurationMs) &&
+            settings.threeZoneActions.count == 3 && settings.nineGridActions.count == 9 &&
+            color(settings.bodyColor) && color(settings.popupColor) &&
+            [settings.lineSpacing, settings.paragraphSpacing, settings.margin, settings.topMargin, settings.bottomMargin].allSatisfy({ $0.isFinite && $0 >= 0 }) &&
             settings.contentWidth.isFinite && settings.contentWidth > 0 &&
             settings.automaticSpeed.isFinite && (1...10).contains(settings.automaticSpeed) &&
             NovelReadingSettings.themes.indices.contains(settings.theme) &&
@@ -234,7 +265,7 @@ extension NovelLibrary {
         return ["reading": [
                     "mode": readingMode,
                     "fontSize": novelReading.fontSize,
-                    "bold": novelReading.fontWeight > 0,
+                    "bold": novelReading.fontWeight >= 600,
                     "fontFamily": novelReading.fontName,
                     "lineSpacing": novelReading.lineSpacing,
                     "paragraphSpacing": novelReading.paragraphSpacing,
@@ -248,12 +279,53 @@ extension NovelLibrary {
                     "autoSpeed": novelReading.automaticSpeed,
                 ], "rules": novelRulesJSON]
     }
-    public func importTransferFields(_ block: JSONObject.Fields) async throws {
+    public func exportIOSNovelExtras() async throws -> [String: Any] {
+        let value = try await snapshot()
+        let settings = value.settings
+        let rules: [[String: Any]] = value.searchPurifyRules.map {
+            ["id": $0.id, "name": $0.name, "pattern": $0.pattern, "replacement": $0.replacement,
+             "isRegex": $0.isRegex, "isEnabled": $0.isEnabled, "order": $0.order]
+        }
+        return [
+            "fontWeight": settings.fontWeight, "brightness": settings.brightness,
+            "bodyColor": settings.bodyColor, "popupColor": settings.popupColor,
+            "topMargin": settings.topMargin, "bottomMargin": settings.bottomMargin,
+            "animateDurationMs": settings.animateDurationMs, "autoReadMode": settings.autoReadMode.rawValue,
+            "clickAreaMode": settings.clickAreaMode.rawValue,
+            "threeZoneActions": settings.threeZoneActions.map(\.rawValue),
+            "nineGridActions": settings.nineGridActions.map(\.rawValue),
+            "autoSwitchSource": value.preferences.autoSwitchSource, "searchPurifyRules": rules,
+        ]
+    }
+
+    public func importIOSNovelExtras(_ fields: JSONObject.Fields) async throws {
+        try await importTransferFields(JSONObject.Fields(), iosNovelExtras: fields)
+    }
+
+    private static func applyExtras(_ fields: JSONObject.Fields, to next: inout NovelReadingSettings) throws {
+        if let weight = fields.double("fontWeight"), (100.0...900.0).contains(weight) { next.fontWeight = weight }
+        if let brightness = fields.int("brightness") { next.brightness = brightness }
+        if let color = fields.string("bodyColor") { next.bodyColor = color }
+        if let color = fields.string("popupColor") { next.popupColor = color }
+        if let margin = fields.double("topMargin") { next.topMargin = margin }
+        if let margin = fields.double("bottomMargin") { next.bottomMargin = margin }
+        if let duration = fields.int("animateDurationMs") { next.animateDurationMs = duration }
+        if let mode = fields.string("autoReadMode").flatMap(NovelAutoReadMode.init(rawValue:)) { next.autoReadMode = mode }
+        if let mode = fields.string("clickAreaMode").flatMap(NovelClickAreaMode.init(rawValue:)) { next.clickAreaMode = mode }
+        func actions(_ raw: Any) throws -> [NovelClickZoneAction] {
+            try JSONDecoder().decode([NovelClickZoneAction].self, from: JSONObject.encode(raw))
+        }
+        if let zones = fields["threeZoneActions"] { next.threeZoneActions = try actions(zones) }
+        if let zones = fields["nineGridActions"] { next.nineGridActions = try actions(zones) }
+    }
+
+    public func importTransferFields(_ block: JSONObject.Fields, iosNovelExtras: JSONObject.Fields? = nil) async throws {
         let currentSnap = try await snapshot()
 
-        if let readObj = JSONObject.dict(block["reading"]) {
-            let cur = currentSnap.settings
-            var next = cur
+        let cur = currentSnap.settings
+        var next = cur
+        let reading = JSONObject.dict(block["reading"])
+        if let readObj = reading {
             if let m = JSONObject.str(readObj["mode"]) {
                 switch m {
                 case "cover": next.mode = .cover
@@ -263,11 +335,11 @@ extension NovelLibrary {
                 default: break
                 }
             }
-            if let fs = JSONObject.double(readObj["fontSize"]), (12...48).contains(fs) {
+            if let fs = JSONObject.double(readObj["fontSize"]), (8...48).contains(fs) {
                 next.fontSize = fs
             }
             if let b = JSONObject.bool(readObj["bold"]) {
-                next.fontWeight = b ? 0.35 : 0
+                next.fontWeight = b ? max(600, cur.fontWeight) : 400
             }
             if let ff = JSONObject.str(readObj["fontFamily"]), !ff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 next.fontName = ff
@@ -313,7 +385,16 @@ extension NovelLibrary {
             if let spd = JSONObject.double(readObj["autoSpeed"]), (1.0...10.0).contains(spd) {
                 next.automaticSpeed = spd
             }
-            try await saveSettings(next)
+        }
+        if let iosNovelExtras { try Self.applyExtras(iosNovelExtras, to: &next) }
+        if reading != nil || iosNovelExtras != nil { try await saveSettings(next) }
+        if let autoSwitch = iosNovelExtras?.bool("autoSwitchSource") {
+            var value = currentSnap.preferences
+            value.autoSwitchSource = autoSwitch
+            try await savePreferences(value)
+        }
+        if let rules = iosNovelExtras?["searchPurifyRules"] {
+            try await saveSearchPurifyRules(JSONDecoder().decode([NovelSearchPurifyRule].self, from: JSONObject.encode(rules)))
         }
 
         if let rulesArr = block["rules"] as? [Any] {

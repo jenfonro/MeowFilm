@@ -134,12 +134,12 @@ public final class MusicPlayerViewController: MusicPageViewController {
         var items: [PageMenuItem] = [PageMenuItem(title: "播放倍速", submenu: PageMenu(title: "播放倍速", items: rateItems))]
         let sourceAttempt = presentation.playback.activeNativeAttemptID
         if presentation.sourceSession.canRejectCurrentSource {
-            items.append(PageMenuItem(title: "音源错误", isDestructive: true) { [weak self] in
+            items.append(PageMenuItem(title: "错源", isDestructive: true) { [weak self] in
                 self?.runPageTask(key: "rejectSource") { [weak self] in
                     guard let self, self.presentation.queue.current?.id == occurrence,
                           self.presentation.playback.activeNativeAttemptID == sourceAttempt,
                           !self.presentation.playback.isClosed else { return }
-                    try await self.presentation.sourceSession.rejectCurrentSource()
+                    do { try await self.presentation.sourceSession.rejectCurrentSource() } catch {}
                 }
             })
         }

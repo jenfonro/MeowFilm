@@ -192,6 +192,10 @@ public final class AetherVideoSession {
         let w = Int(engine.sourceVideoWidth), h = Int(engine.sourceVideoHeight)
         return w > 0 && h > 0 ? CGSize(width: w, height: h) : .zero
     }
+    public var videoFPS: Double {
+        guard let v = engine.sourceVideoFrameRate, v.isFinite, v > 0 else { return 0 }
+        return v
+    }
     public var seekable: Bool {
         !cancelled && failure == nil && engine.canSeek
     }
@@ -217,8 +221,9 @@ public final class AetherVideoSession {
         }
     }
     public var diagnostics: AetherVideoDiagnostics {
-        AetherVideoDiagnostics(
-            videoFormat: String(describing: engine.videoFormat),
+        let format = engine.sourceVideoFormat != .sdr ? engine.sourceVideoFormat : engine.videoFormat
+        return AetherVideoDiagnostics(
+            videoFormat: String(describing: format),
             dolbyVisionProfile: engine.sourceDVProfile,
             bufferedSeconds: bufferedPosition,
             isBuffering: isBuffering,

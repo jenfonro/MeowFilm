@@ -8,7 +8,10 @@ final class FilmEpisodePlaybackOverlayView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        backgroundColor = UIColor(white: 1.0, alpha: 0x52/255.0)
+        layer.cornerRadius = 16
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(white: 1.0, alpha: 0xA6/255.0).cgColor
         isUserInteractionEnabled = false
         isHidden = true
         icon.contentMode = .scaleAspectFit
@@ -16,6 +19,8 @@ final class FilmEpisodePlaybackOverlayView: UIView {
         icon.translatesAutoresizingMaskIntoConstraints = false
         addSubview(icon)
         NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 32),
+            heightAnchor.constraint(equalToConstant: 32),
             icon.centerXAnchor.constraint(equalTo: centerXAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 14),
@@ -53,7 +58,22 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
     private var heightConstraint: NSLayoutConstraint!
     private var needsScrollToActive = false
 
-    init(accessibilityPrefix: String) {
+    private let horizontalInset: CGFloat
+    private let managesVisibility: Bool
+    var hasRanges: Bool { !buckets.isEmpty }
+    var rangeTitles: [String] { buckets.map(\.title) }
+    var preferredWidth: CGFloat {
+        buttons.reduce(horizontalInset * 2) { $0 + $1.intrinsicContentSize.width } +
+            CGFloat(max(0, buttons.count - 1)) * stack.spacing
+    }
+
+    func selectRange(matching title: String) {
+        if let bucket = buckets.first(where: { $0.title == title }) { onSelect?(bucket.firstItemID) }
+    }
+
+    init(accessibilityPrefix: String, horizontalInset: CGFloat = 16, managesVisibility: Bool = true) {
+        self.horizontalInset = horizontalInset
+        self.managesVisibility = managesVisibility
         prefix = accessibilityPrefix
         super.init(frame: .zero)
         isHidden = true
@@ -73,8 +93,8 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: horizontalInset),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -horizontalInset),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
@@ -125,14 +145,14 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
                 stack.addArrangedSubview(button)
                 buttons.append(button)
             }
-            isHidden = nextBuckets.isEmpty
+            if managesVisibility { isHidden = nextBuckets.isEmpty }
             heightConstraint.constant = nextBuckets.isEmpty ? 0 : 28
         }
 
         applyTheme(theme)
 
         if activeBucket != nil, (bucketsChanged || activeChanged) {
-            scrollActiveIntoView(animated: !bucketsChanged)
+            scrollToActiveRange(animated: !bucketsChanged)
         }
     }
 
@@ -153,11 +173,11 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
     override func layoutSubviews() {
         super.layoutSubviews()
         if needsScrollToActive, bounds.width > 0 {
-            scrollActiveIntoView(animated: false)
+            scrollToActiveRange(animated: false)
         }
     }
 
-    private func scrollActiveIntoView(animated: Bool) {
+    func scrollToActiveRange(animated: Bool) {
         guard bounds.width > 0,
               let activeBucket,
               let index = buckets.firstIndex(where: { $0.bucket == activeBucket }),
@@ -172,7 +192,7 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
             needsScrollToActive = true
             return
         }
-        scroll.scrollRectToVisible(button.frame.insetBy(dx: -16, dy: 0), animated: animated)
+        scroll.scrollRectToVisible(button.convert(button.bounds, to: scroll).insetBy(dx: -horizontalInset, dy: 0), animated: animated)
     }
 
     private static func makeBuckets(items: [FilmDirectoryItem], mode: String) -> [EpisodeRangeBucket] {

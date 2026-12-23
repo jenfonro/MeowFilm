@@ -34,6 +34,9 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
             }
         }
     }
+    public var usesSettingsPalette: Bool = false {
+        didSet { updateAppearance() }
+    }
     public var expandsHitArea = false {
         didSet {
             for button in buttons {
@@ -103,12 +106,14 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
     }
 
     private func updateAppearance() {
-        indicator.backgroundColor = UIColor(indicatorTone == .ink ? theme.ink : theme.accent)
+        let paletteInk = usesSettingsPalette ? theme.settings.ink : theme.ink
+        let paletteMuted = usesSettingsPalette ? theme.settings.muted : theme.muted
+        indicator.backgroundColor = UIColor(indicatorTone == .ink ? paletteInk : theme.accent)
         guard !buttons.isEmpty else { return }
         let activeIndex = min(buttons.count - 1, max(0, Int(position.rounded())))
         for (index, button) in buttons.enumerated() {
             let amount = PagePagingTabTransition.selectionAmount(position: position, index: index)
-            let color = UIColor(theme.muted.mixed(with: theme.ink, ratio: Double(amount)))
+            let color = UIColor(paletteMuted.mixed(with: paletteInk, ratio: Double(amount)))
             button.setTitleColor(color, for: .normal)
             button.accessibilityTraits = (index == activeIndex) ? [.button, .selected] : .button
         }

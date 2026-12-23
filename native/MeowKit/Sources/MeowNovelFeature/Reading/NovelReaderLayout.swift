@@ -11,29 +11,42 @@ public struct NovelReaderElement {
     let chapterStart: Double
     let chapterWeight: Double
     let chapterTotal: Double
-    let ctFrame: CTFrame?
+    let line: CTLine?
+    let ascent: CGFloat
 }
+
 public struct NovelReaderPage {
     public var elements: [NovelReaderElement]
     public var height: CGFloat
+
+    // Lines, paragraph gaps and images occupy ordered non-overlapping vertical intervals.
+    func lowerBound(_ predicate: (NovelReaderElement) -> Bool) -> Int {
+        var low = 0, high = elements.count
+        while low < high {
+            let middle = (low + high) / 2
+            if predicate(elements[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+    func slice(_ top: CGFloat, _ bottom: CGFloat) -> ArraySlice<NovelReaderElement> {
+        let start = lowerBound { $0.frame.maxY > top }
+        let end = lowerBound { $0.frame.minY >= bottom }
+        return elements[start..<end]
+    }
+    var titleHeight: CGFloat {
+        let firstBody = lowerBound { $0.blockIndex >= 0 }
+        return firstBody == 0 ? 0 : elements[firstBody - 1].frame.maxY
+    }
 }
 
-/// Page geometry is disposable. UTF-16 text positions and image-relative
-/// positions are the durable anchors across fonts, Safe Area and image arrival.
 public enum NovelReaderLayout {
     public static func pages(content: NovelContent, settings: NovelReadingSettings, size: CGSize,
                              imageSizes: [Int: CGSize] = [:]) -> [NovelReaderPage] {
-        let margin = CGFloat(settings.margin)
-        let width = max(1, min(size.width - margin * 2, CGFloat(settings.contentWidth)))
+        let width = max(1, min(size.width - CGFloat(settings.margin) * 2, CGFloat(settings.contentWidth)))
         let left = (size.width - width) / 2
         let height = max(1, size.height)
         let scrolling = settings.mode == .scroll
-        let palette = NovelReadingSettings.themes[min(max(0, settings.theme), 7)]
-        let color = UIColor(novelHex: settings.foreground.isEmpty ? palette.foreground : settings.foreground)
-        let font = font(settings: settings)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = settings.lineSpacing; paragraph.paragraphSpacing = settings.paragraphSpacing
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        let body = font(settings: settings)
         var pages: [NovelReaderPage] = [], elements: [NovelReaderElement] = [], y: CGFloat = 0
         let weights = content.blocks.map { Double($0.type == "image" ? 1 : max(1, ($0.text ?? "").utf16.count)) }
         let total = max(1, weights.reduce(0, +))
@@ -42,150 +55,142 @@ public enum NovelReaderLayout {
             pages.append(.init(elements: elements, height: scrolling ? max(1, y) : height))
             elements = []; y = 0
         }
-        for (blockIndex, block) in content.blocks.enumerated() {
-            let startWeight = consumed, weight = weights[blockIndex]
-            consumed += weight
-            if block.type == "image" {
-                let natural = imageSizes[blockIndex] ?? CGSize(width: width, height: width)
-                let fullHeight = max(1, width * natural.height / max(1, natural.width))
-                var offset: CGFloat = 0
-                while offset < fullHeight {
-                    if !scrolling, height - y < 1 { finish() }
-                    let part = scrolling ? fullHeight : min(fullHeight - offset, height - y)
-                    elements.append(.init(blockIndex: blockIndex, range: nil,
-                        frame: CGRect(x: left, y: y, width: width, height: part), imageOffset: offset,
-                        imageHeight: fullHeight, chapterStart: startWeight, chapterWeight: weight, chapterTotal: total, ctFrame: nil))
-                    y += part; offset += part
-                    if !scrolling, offset < fullHeight { finish() }
-                }
-                y += settings.paragraphSpacing
-                continue
-            }
-            let value = NSAttributedString(string: block.text ?? "", attributes: attributes)
-            let length = value.length
-            guard length > 0 else { continue }
-            let setter = CTFramesetterCreateWithAttributedString(value)
+        func appendText(_ text: String, index: Int, font: UIFont, weight: Double) {
+            let value = NSAttributedString(string: text, attributes: [
+                .font: font, NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+            ])
+            let setter = CTTypesetterCreateWithAttributedString(value)
             var start = 0
-            while start < length {
-                if !scrolling, height - y < font.lineHeight + CGFloat(settings.lineSpacing) { finish() }
-                let available = scrolling ? CGFloat.greatestFiniteMagnitude : height - y
-                let remaining = CFRange(location: start, length: length - start)
-                let suggested = CTFramesetterSuggestFrameSizeWithConstraints(setter, remaining, nil,
-                    CGSize(width: width, height: available), nil)
-                let frameHeight = min(available, max(font.lineHeight, ceil(suggested.height) + 1))
-                let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: frameHeight), transform: nil)
-                let frame = CTFramesetterCreateFrame(setter, remaining, path, nil)
-                let visible = CTFrameGetVisibleStringRange(frame).length
-                guard visible > 0 else {
-                    // An unusually large font still gets a visible line on one page.
-                    let composed = (value.string as NSString).rangeOfComposedCharacterSequence(at: start)
-                    let count = composed.length
-                    let fallbackText = value.attributedSubstring(from: NSRange(location: start, length: count))
-                    let fallbackFrame = CTFramesetterCreateFrame(
-                        CTFramesetterCreateWithAttributedString(fallbackText), CFRange(), path, nil
-                    )
-                    elements.append(.init(blockIndex: blockIndex, range: NSRange(location: start, length: count),
-                        frame: CGRect(x: left, y: y, width: width, height: frameHeight), imageOffset: 0, imageHeight: 0,
-                        chapterStart: startWeight, chapterWeight: weight, chapterTotal: total,
-                        ctFrame: fallbackFrame))
-                    start += count; y += frameHeight
-                    if !scrolling { finish() }; continue
-                }
-                elements.append(.init(blockIndex: blockIndex, range: NSRange(location: start, length: visible),
-                    frame: CGRect(x: left, y: y, width: width, height: frameHeight), imageOffset: 0, imageHeight: 0,
-                    chapterStart: startWeight, chapterWeight: weight, chapterTotal: total,
-                    ctFrame: frame))
-                start += visible; y += frameHeight
-                if !scrolling, start < length { finish() }
+            while start < value.length {
+                let suggested = CTTypesetterSuggestLineBreak(setter, start, Double(width))
+                let length = suggested > 0 ? suggested : (text as NSString).rangeOfComposedCharacterSequence(at: start).length
+                let line = CTTypesetterCreateLine(setter, CFRange(location: start, length: length))
+                var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+                let ink = ceil(max(font.lineHeight, ascent + descent + leading))
+                if !scrolling, !elements.isEmpty, y + ink > height { finish() }
+                let gap = start + length == value.length ? settings.paragraphSpacing : settings.lineSpacing
+                let frame = CGRect(x: left, y: y, width: width, height: ink + CGFloat(gap))
+                elements.append(.init(blockIndex: index, range: NSRange(location: start, length: length), frame: frame,
+                    imageOffset: 0, imageHeight: 0, chapterStart: consumed, chapterWeight: weight,
+                    chapterTotal: total, line: line, ascent: ascent))
+                start += length; y = frame.maxY
             }
-            y += settings.paragraphSpacing
+        }
+        appendText(content.title, index: -1, font: .systemFont(ofSize: CGFloat(settings.fontSize) + 4), weight: 0)
+        for (index, block) in content.blocks.enumerated() {
+            let weight = weights[index]
+            if block.type == "image" {
+                let natural = imageSizes[index] ?? CGSize(width: width, height: width)
+                let full = max(1, width * natural.height / max(1, natural.width))
+                var offset: CGFloat = 0
+                while offset < full {
+                    if !scrolling, height - y < 1 { finish() }
+                    let part = scrolling ? full : min(full - offset, height - y)
+                    elements.append(.init(blockIndex: index, range: nil,
+                        frame: CGRect(x: left, y: y, width: width, height: part), imageOffset: offset,
+                        imageHeight: full, chapterStart: consumed, chapterWeight: weight, chapterTotal: total,
+                        line: nil, ascent: 0))
+                    y += part; offset += part
+                    if !scrolling, offset < full { finish() }
+                }
+            } else {
+                appendText(block.text ?? "", index: index, font: body, weight: weight)
+            }
+            consumed += weight
         }
         if !elements.isEmpty || pages.isEmpty { finish() }
         return pages
     }
     static func font(settings: NovelReadingSettings) -> UIFont {
+        let weights: [UIFont.Weight] = [.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black]
+        let step = settings.fontWeight / 100 - 1
+        let lower = Int(step), upper = min(lower + 1, weights.count - 1)
+        let value = weights[lower].rawValue + CGFloat(step - Double(lower)) * (weights[upper].rawValue - weights[lower].rawValue)
         guard !settings.fontName.isEmpty, let selected = UIFont(name: settings.fontName, size: settings.fontSize) else {
-            return UIFont.systemFont(ofSize: settings.fontSize, weight: .init(rawValue: settings.fontWeight))
+            return UIFont.systemFont(ofSize: settings.fontSize, weight: .init(rawValue: value))
         }
         let descriptor = UIFontDescriptor(fontAttributes: [.family: selected.familyName,
-            .traits: [UIFontDescriptor.TraitKey.weight: settings.fontWeight]])
+            .traits: [UIFontDescriptor.TraitKey.weight: value]])
         return UIFont(descriptor: descriptor, size: settings.fontSize)
     }
+
     public static func page(for anchor: NovelAnchor, pages: [NovelReaderPage]) -> Int {
+        if anchor.inTitleZone { return 0 }
         for (index, page) in pages.enumerated() {
-            for element in page.elements where element.blockIndex == anchor.blockIndex {
-                if let range = element.range, anchor.utf16Offset >= range.location, anchor.utf16Offset < NSMaxRange(range) { return index }
-                if element.range == nil {
-                    let position = CGFloat(imageRatio(anchor, element: element)) * element.imageHeight
-                    if position >= element.imageOffset, position < element.imageOffset + element.frame.height { return index }
-                }
-            }
+            let i = page.lowerBound { follows($0, anchor) }
+            if i < page.elements.count { return index }
         }
-        return min(max(0, Int(anchor.ratio * Double(max(0, pages.count - 1)))), max(0, pages.count - 1))
+        return max(0, pages.count - 1)
+    }
+    private static func follows(_ item: NovelReaderElement, _ anchor: NovelAnchor) -> Bool {
+        if item.blockIndex != anchor.blockIndex { return item.blockIndex > anchor.blockIndex }
+        if let range = item.range { return NSMaxRange(range) > anchor.utf16Offset }
+        return imageY(anchor, item) < item.imageOffset + item.frame.height
+    }
+    private static func imageY(_ anchor: NovelAnchor, _ item: NovelReaderElement) -> CGFloat {
+        CGFloat(min(1, max(0, (anchor.ratio * item.chapterTotal - item.chapterStart) / item.chapterWeight))) * item.imageHeight
     }
     static func anchor(at y: CGFloat, page: NovelReaderPage, chapter: NovelChapter) -> NovelAnchor {
-        let item = page.elements.first { $0.frame.maxY > y } ?? page.elements.last
-        guard let item else { return .init(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: chapter.index) }
-        var offset = item.range?.location ?? 0
-        if let frame = item.ctFrame, let range = item.range {
-            let lines = CTFrameGetLines(frame) as! [CTLine]
-            var origins = Array(repeating: CGPoint.zero, count: lines.count)
-            CTFrameGetLineOrigins(frame, CFRange(), &origins)
-            let localY = max(0, y - item.frame.minY)
-            let frameBase = CTFrameGetStringRange(frame).location
-            if let index = origins.indices.first(where: {
-                var descent: CGFloat = 0, leading: CGFloat = 0
-                CTLineGetTypographicBounds(lines[$0], nil, &descent, &leading)
-                return item.frame.height - origins[$0].y + descent + leading > localY
-            }) ?? origins.indices.last {
-                offset = range.location + (CTLineGetStringRange(lines[index]).location - frameBase)
-            }
+        var anchor = NovelAnchor(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: chapter.index)
+        guard !page.elements.isEmpty else { return anchor }
+        let index = min(page.elements.count - 1, page.lowerBound { $0.frame.maxY > y })
+        let item = page.elements[index]
+        if item.blockIndex < 0 {
+            anchor.inTitleZone = true
+            anchor.sublineRatio = Double(min(1, max(0, y / page.titleHeight)))
+            return anchor
         }
-        return .init(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: chapter.index,
-            blockIndex: item.blockIndex, utf16Offset: offset,
-            ratio: min(1, max(0, (item.chapterStart + (item.range == nil ?
-                Double(min(1, max(0, (item.imageOffset + y - item.frame.minY) / max(1, item.imageHeight)))) * item.chapterWeight :
-                Double(offset))) / item.chapterTotal)))
+        anchor.blockIndex = item.blockIndex
+        let local = min(item.frame.height, max(0, y - item.frame.minY))
+        anchor.sublineRatio = Double(local / item.frame.height)
+        let offset: Double
+        if let range = item.range {
+            anchor.utf16Offset = range.location
+            offset = Double(range.location) + Double(range.length) * anchor.sublineRatio
+        } else {
+            offset = Double((item.imageOffset + local) / item.imageHeight) * item.chapterWeight
+        }
+        anchor.ratio = min(1, max(0, (item.chapterStart + offset) / item.chapterTotal))
+        return anchor
     }
     static func y(for anchor: NovelAnchor, page: NovelReaderPage) -> CGFloat {
-        for item in page.elements where item.blockIndex == anchor.blockIndex {
-            if item.range == nil { return item.frame.minY + CGFloat(imageRatio(anchor, element: item)) * item.imageHeight - item.imageOffset }
-            guard let range = item.range, anchor.utf16Offset >= range.location, anchor.utf16Offset <= NSMaxRange(range), let frame = item.ctFrame else { continue }
-            let lines = CTFrameGetLines(frame) as! [CTLine]
-            var origins = Array(repeating: CGPoint.zero, count: lines.count); CTFrameGetLineOrigins(frame, CFRange(), &origins)
-            let frameBase = CTFrameGetStringRange(frame).location
-            for (index, line) in lines.enumerated() {
-                let lineRange = CTLineGetStringRange(line)
-                if anchor.utf16Offset - range.location < (lineRange.location - frameBase) + lineRange.length {
-                    var ascent: CGFloat = 0
-                    CTLineGetTypographicBounds(line, &ascent, nil, nil)
-                    return max(0, item.frame.minY + item.frame.height - origins[index].y - ascent)
-                }
-            }
-            return item.frame.minY
-        }
-        return 0
-    }
-    private static func imageRatio(_ anchor: NovelAnchor, element: NovelReaderElement) -> Double {
-        min(1, max(0, (anchor.ratio * element.chapterTotal - element.chapterStart) / element.chapterWeight))
+        if anchor.inTitleZone { return page.titleHeight * CGFloat(anchor.sublineRatio) }
+        let i = page.lowerBound { follows($0, anchor) }
+        guard i < page.elements.count else { return page.height }
+        let item = page.elements[i]
+        if item.range == nil { return item.frame.minY + imageY(anchor, item) - item.imageOffset }
+        return item.frame.minY + item.frame.height * CGFloat(anchor.sublineRatio)
     }
 }
 
 @MainActor
-final class NovelReaderCanvas: UIView {
-    var page = NovelReaderPage(elements: [], height: 1) { didSet { setNeedsDisplay() } }
-    var viewportY: CGFloat = 0 { didSet { setNeedsDisplay() } }
-    var images: [Int: UIImage] = [:] { didSet { setNeedsDisplay() } }
+final class NovelReaderTileView: UIView {
+    static let tileHeight: CGFloat = 384
+    private var page = NovelReaderPage(elements: [], height: 0)
+    private var images: [Int: UIImage] = [:]
+    private var originY: CGFloat = 0
+    private var ink = UIColor.label
+
+    func clear() {
+        isHidden = true
+        page = NovelReaderPage(elements: [], height: 0); images = [:]
+    }
+    func configure(page: NovelReaderPage, originY: CGFloat, images: [Int: UIImage], ink: UIColor) {
+        self.page = page; self.originY = originY; self.images = images; self.ink = ink
+        setNeedsDisplay()
+    }
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        context.translateBy(x: 0, y: -viewportY)
-        let visible = rect.offsetBy(dx: 0, dy: viewportY)
-        for item in page.elements where item.frame.intersects(visible) {
-            if let frame = item.ctFrame {
+        context.translateBy(x: 0, y: -originY)
+        context.setFillColor(ink.cgColor)
+        for item in page.slice(rect.minY + originY, rect.maxY + originY) {
+            if let line = item.line {
                 context.saveGState()
-                context.translateBy(x: item.frame.minX, y: item.frame.maxY)
-                context.scaleBy(x: 1, y: -1); context.textMatrix = .identity
-                CTFrameDraw(frame, context)
+                context.translateBy(x: item.frame.minX, y: item.frame.minY + item.ascent)
+                context.scaleBy(x: 1, y: -1)
+                context.textMatrix = .identity; context.textPosition = .zero
+                CTLineDraw(line, context)
                 context.restoreGState()
             } else if let image = images[item.blockIndex] {
                 context.saveGState(); context.clip(to: item.frame)
@@ -195,6 +200,7 @@ final class NovelReaderCanvas: UIView {
         }
     }
 }
+
 extension UIColor {
     convenience init(novelHex: String) {
         let text = novelHex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))

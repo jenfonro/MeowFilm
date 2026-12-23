@@ -109,6 +109,39 @@ public actor NovelRuleProcessor {
         }
         return flattened
     }
+    public func cleanSearch(text: String, rules: [NovelSearchPurifyRule]) async throws -> String {
+        let output = try await invoke(["operation": .string("cleanSearch"), "text": .string(text),
+                                       "rules": try .encoding(rules)])
+        guard let cleaned = output["text"].string else { throw NovelError.invalidResponse }
+        return cleaned
+    }
+
+    public func searchDisplay(query: String, books: [NovelBook], sources: [NovelSource],
+                              cleanRules: [NovelSearchPurifyRule], rawMode: Bool, previousPosters: [String: String])
+        async throws -> (cards: [NovelSearchCard], lockedPosters: [String: String]) {
+        let output = try await invoke([
+            "operation": .string("searchDisplay"), "query": .string(query), "books": .array(books.map(\.wire)),
+            "sources": try .encoding(sources), "cleanRules": try .encoding(cleanRules),
+            "rawMode": .bool(rawMode), "previousPosters": try .encoding(previousPosters)
+        ])
+        guard let values = output["cards"].array else { throw NovelError.invalidResponse }
+        func book(_ item: RuntimeValue) throws -> NovelBook {
+            guard let source = sources.first(where: { $0.id == item["installationId"].string }) else { throw NovelError.invalidResponse }
+            return try NovelBook.parse(item, source: source)
+        }
+        let cards = try values.map { value -> NovelSearchCard in
+            guard let key = value["displayKey"].string, let title = value["title"].string,
+                  let author = value["author"].string, let poster = value["poster"].string,
+                  let badge = value["badge"].string, let subtitle = value["subtitle"].string,
+                  let count = value["sourceCount"].number.flatMap(Int.init(exactly:)),
+                  let candidates = value["candidates"].array else { throw NovelError.invalidResponse }
+            return try .init(displayKey: key, title: title, author: author, poster: poster, badge: badge,
+                             subtitle: subtitle, sourceCount: count, primaryBook: book(value["primaryBook"]),
+                             candidates: candidates.map(book))
+        }
+        return (cards, try output["lockedPosters"].decoding([String: String].self))
+    }
+
     public func merge(_ books: [NovelBook], sources: [NovelSource]) async throws -> [NovelSearchBook] {
         let output = try await invoke(["operation": .string("merge"), "books": .array(books.map(\.wire))])
         guard let values = output["books"].array else { throw NovelError.invalidResponse }

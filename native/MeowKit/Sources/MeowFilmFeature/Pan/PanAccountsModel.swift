@@ -27,7 +27,7 @@ public final class PanAccountsModel: ObservableObject {
     private let accountOperations = PanAccountOperations()
     private var providers: [PanProvider] = []
     private var accounts: [PanProviderID: PanAccount] = [:]
-    private enum Operation { case refresh, logout, login }
+    private enum Operation { case refresh, logout }
     private var pending: [PanProviderID: Operation] = [:]
     private var operations: [PanProviderID: Task<Void, Never>] = [:]
     private var verifyingProviders: Set<PanProviderID> = []
@@ -49,6 +49,22 @@ public final class PanAccountsModel: ObservableObject {
     }
     private var loggingOutProviders: Set<PanProviderID> {
         Set(pending.compactMap { $0.value == .logout ? $0.key : nil })
+    }
+
+    public func preloadLocal() async {
+        providers = service.providers()
+        do {
+            let current = try await service.accounts()
+            loadAccounts(current)
+        } catch {
+            if !panCancelled(error) { notice = PanAccountNotice(error) }
+        }
+        publish()
+    }
+
+    private func loadAccounts(_ current: [PanAccount]) {
+        accounts = Dictionary(uniqueKeysWithValues: current.map { ($0.provider, $0) })
+        loaded = true
     }
 
     /// Entry and foreground read the native owner off the main thread. They neither
@@ -80,8 +96,7 @@ public final class PanAccountsModel: ObservableObject {
             do {
                 let current = try await service.accounts()
                 guard let self, self.loadID == id, active && !Task.isCancelled else { return }
-                accounts = Dictionary(uniqueKeysWithValues: current.map { ($0.provider, $0) })
-                loaded = true
+                loadAccounts(current)
             } catch {
                 guard let self, self.loadID == id, active && !Task.isCancelled else { return }
                 accounts.removeAll()
@@ -200,7 +215,7 @@ public final class PanAccountsModel: ObservableObject {
         guard active, login == nil, pending[provider] == nil,
               accounts[provider]?.status != nil,
               let definition = providers.first(where: { $0.id == provider }) else { return nil }
-        begin(provider, .login)
+        notice = nil
         let model = PanLoginModel(provider: definition, service: service, operations: accountOperations, manual: manual) { [weak self] account in
             guard let self else { return }
             accept(account)
@@ -212,11 +227,9 @@ public final class PanAccountsModel: ObservableObject {
 
     public func closeLogin() {
         guard let login else { return }
-        let provider = login.provider.id
         let notice = login.saved ? login.notice : nil
         login.close(); self.login = nil
         closing = accountOperations.drainAll()
-        pending[provider] = nil
         if let notice { self.notice = notice }
         publish()
     }

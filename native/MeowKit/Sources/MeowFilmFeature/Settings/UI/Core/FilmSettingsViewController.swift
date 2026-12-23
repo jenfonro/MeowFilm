@@ -48,15 +48,15 @@ public final class FilmSettingsViewController: SettingsListViewController {
         case .matching:
             page = FilmSmartMatchingViewController(model: model, themeProvider: themeProvider)
         case .cats:
-            page = FilmCatSourcesViewController(service: model.sources, themeProvider: themeProvider)
+            page = FilmCatSourcesViewController(service: model.sources, initialSnapshot: model.snapshot, themeProvider: themeProvider)
         case .videos:
-            page = FilmVideoSourcesViewController(service: model.sources, themeProvider: themeProvider)
+            page = FilmVideoSourcesViewController(service: model.sources, initialSnapshot: model.snapshot, themeProvider: themeProvider)
         case .dataSources:
-            page = FilmDataSourceSettingsViewController(tmdb: model.tmdb, douban: model.douban, onTMDBChanged: model.onTMDBChanged, themeProvider: themeProvider)
+            page = FilmDataSourceSettingsViewController(model: model, themeProvider: themeProvider)
         case .pan:
             page = PanAccountsViewController(model: model.pan, themeProvider: themeProvider)
         case .panInterception:
-            page = FilmPanInterceptionViewController(service: model.sources, themeProvider: themeProvider)
+            page = FilmPanInterceptionViewController(model: model, themeProvider: themeProvider)
         case .preferences:
             guard let playback = model.playback else { enqueueError("播放设置暂不可用"); return }
             page = FilmSmartPlaybackSettingsController(owner: playback, themeProvider: themeProvider)
@@ -97,12 +97,12 @@ private enum FilmSettingsDestination: String, CaseIterable {
 @MainActor
 final class FilmPanInterceptionViewController: SettingsListViewController {
     override var avoidsKeyboard: Bool { false }
-    private let service: FilmSourceService
-    private var saved: [PanProviderID: Bool]?
+    private let model: FilmSettingsModel
+    private var saved: [PanProviderID: Bool]? { model.cachedPanInterception }
     private var busy = false
 
-    init(service: FilmSourceService, themeProvider: any PageThemeProviding) {
-        self.service = service
+    init(model: FilmSettingsModel, themeProvider: any PageThemeProviding) {
+        self.model = model
         super.init(themeProvider: themeProvider)
         pageTitle = "内置网盘接管"
     }
@@ -125,9 +125,9 @@ final class FilmPanInterceptionViewController: SettingsListViewController {
                 self.busy = false
                 self.update()
             }
-        ) { [weak self, service] in
-            let value = try await service.readPanInterception()
-            self?.saved = value
+        ) { [model] in
+            let value = try await model.sources.readPanInterception()
+            model.cachedPanInterception = value
         }
     }
 
@@ -135,14 +135,14 @@ final class FilmPanInterceptionViewController: SettingsListViewController {
         guard isPageActive, !busy else { return }
         busy = true; update()
         // An admitted write completes even if navigation pops the page.
-        Task { [weak self, service] in
+        Task { [weak self, model] in
             defer {
                 self?.busy = false
                 self?.update()
             }
             do {
-                let value = try await service.savePanInterception(provider, enabled: enabled)
-                self?.saved = value
+                let value = try await model.sources.savePanInterception(provider, enabled: enabled)
+                model.cachedPanInterception = value
             } catch is CancellationError {
             } catch {
                 if let self, self.isPageActive, !FilmPlaybackError.isCancelled(error) {

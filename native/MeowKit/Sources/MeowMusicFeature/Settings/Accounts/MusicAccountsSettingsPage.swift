@@ -115,10 +115,10 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             self?.render()
         }
         observeDistinct(accounts.$isBusy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(accounts.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showFailure() }
+        observeDistinct(accounts.$error.eraseToAnyPublisher()) { [weak self] _ in self?.showFailure() }
         observeDistinct(sync.$state.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(sync.$busy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(sync.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showFailure() }
+        observeDistinct(sync.$error.eraseToAnyPublisher()) { [weak self] _ in self?.showFailure() }
         render()
     }
 
@@ -246,10 +246,8 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         guard controller === filePicker else { return }
         filePicker = nil
         if exportingFile {
-            cleanupExport()
-            transferBusy = false
-            transferRow = nil
-            render()
+            selectionCancelled()
+            enqueueNotice(title: "已导出平台账号")
             return
         }
         guard isPageActive, let file = urls.first else {
@@ -388,7 +386,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     private func showFailure() {
-        guard detail == nil else { return }
+        guard isPageVisible || detail != nil else { return }
         syncErrorSource("accounts", message: accounts.error ?? sync.error)
     }
 
@@ -467,12 +465,18 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             do {
                 let payload = try await model.services.accountTransfers.exportAccountDocument()
                 guard isPageActive, transferTask == task, model.accounts.snapshots == access else { return }
-                let directory = tempRoot.appendingPathComponent("music-account-export-" + UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                    attributes: [.protectionKey: FileProtectionType.complete])
-                stagingDirectory = directory
+                let directory = tempRoot.appendingPathComponent("music-accounts-export-" + UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let file = directory.appendingPathComponent("meowfilm-music-accounts.json")
-                try payload.write(to: file, options: [.atomic, .completeFileProtection])
+                do {
+                    try payload.write(to: file, options: .atomic)
+                    try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o644))],
+                                                          ofItemAtPath: file.path)
+                } catch {
+                    try? FileManager.default.removeItem(at: directory)
+                    throw error
+                }
+                stagingDirectory = directory
                 saveFile(file)
             } catch { transferFailed(error) }
         }

@@ -5,12 +5,12 @@ public enum SettingsVisualMetrics {
     public static let cardCornerRadius: CGFloat = 10
     public static let cardBorderWidth: CGFloat = 0.7
     public static let cardHorizontalInset: CGFloat = 16
-    public static let rowHeight: CGFloat = 44
-    public static let rowHorizontalPadding: CGFloat = 20
-    public static let rowVerticalPadding: CGFloat = 12
+    public static let rowHeight: CGFloat = 42
+    public static let rowHorizontalPadding: CGFloat = 16
+    public static let rowVerticalPadding: CGFloat = 10.5
     public static let separatorHeight: CGFloat = 0.5
-    public static let sectionSpacing: CGFloat = 20
-    public static let contentTopSpacing: CGFloat = 20
+    public static let sectionSpacing: CGFloat = 16
+    public static let contentTopSpacing: CGFloat = 14
 }
 
 #if os(iOS)

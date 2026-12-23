@@ -55,9 +55,9 @@ public final class MusicFMSettingsViewController: PageViewController {
         pageHeader.titleFont = .systemFont(ofSize: 15)
         pageHeader.background.isHidden = true
         transition.installEdgeDismissal(on: self)
-        pageHeader.setLeading(PageHeaderButton(
-            image: PageIcon.image(.close, size: 18), accessibilityLabel: "关闭"
-        ) { [weak self] in self?.close() })
+        pageHeader.setTrailing([PageHeaderButton(
+            image: PageIcon.image(.close, size: 20), accessibilityLabel: "关闭"
+        ) { [weak self] in self?.close() }])
 
         scrollView.backgroundColor = .clear
         scrollView.alwaysBounceVertical = true

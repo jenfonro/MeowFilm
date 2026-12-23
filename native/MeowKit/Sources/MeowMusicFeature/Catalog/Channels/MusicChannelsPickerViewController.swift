@@ -67,7 +67,7 @@ final class MusicChannelsPickerViewController: PageViewController, UICollectionV
         view.clipsToBounds = true
         view.accessibilityIdentifier = "music.channels.picker"
 
-        closeButton.setImage(PageIcon.image(.close, size: 16), for: .normal)
+        closeButton.setImage(PageIcon.image(.close, size: 20), for: .normal)
         closeButton.accessibilityLabel = "关闭"
         closeButton.accessibilityIdentifier = "music.channels.picker.close"
         closeButton.addAction(UIAction { [weak self] _ in self?.dismissSelf(animated: true) }, for: .touchUpInside)
@@ -111,13 +111,13 @@ final class MusicChannelsPickerViewController: PageViewController, UICollectionV
             header.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             header.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             header.heightAnchor.constraint(equalToConstant: 44),
-            closeButton.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            closeButton.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: 44),
             closeButton.heightAnchor.constraint(equalToConstant: 44),
             titleLabel.centerXAnchor.constraint(equalTo: header.centerXAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: closeButton.trailingAnchor, constant: 8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
             collectionContainer.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
             collectionContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             collectionContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),

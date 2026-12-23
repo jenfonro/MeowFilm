@@ -38,9 +38,9 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
             state.selected = manager.selected
         }
         manager.onDelete = { [weak self] in self?.confirmRemoveSelected() }
-        let add = PageHeaderButton(image: PageIcon.image(.plus), accessibilityLabel: "添加音源", pageMenu: PageMenu(items: [
-            PageMenuItem(title: "本地导入", icon: UIImage(systemName: "doc")) { [weak self] in self?.openFiles() },
-            PageMenuItem(title: "网络导入", icon: UIImage(systemName: "link")) { [weak self] in self?.openURL() }
+        let add = PageHeaderButton(image: PageIcon.image(.plus, size: 20), accessibilityLabel: "添加音源", pageMenu: PageMenu(items: [
+            PageMenuItem(title: "本地导入", icon: UIImage(systemName: "doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))) { [weak self] in self?.openFiles() },
+            PageMenuItem(title: "网络导入", icon: UIImage(systemName: "link", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))) { [weak self] in self?.openURL() }
         ]))
         add.accessibilityIdentifier = "music.sources.add"
         setManagementActions([add])

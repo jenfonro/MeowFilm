@@ -29,7 +29,7 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
         background.isUserInteractionEnabled = false
         addSubview(background)
         play.accessibilityIdentifier = "music.collection.playAll"
-        edit.setImage(PageIcon.image(.multiSelect), for: .normal)
+        edit.setImage(PageIcon.image(.multiSelect, size: 18), for: .normal)
         edit.accessibilityLabel = "多选"
         edit.accessibilityIdentifier = "music.collection.edit"
         searchField.placeholder = "歌单内搜索"
@@ -122,7 +122,7 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
             label.isAccessibilityElement = false
             information.addSubview(label)
         }
-        save.setImage(PageIcon.image(.heart, size: 22), for: .normal)
+        save.setImage(PageIcon.image(.heart, size: 18), for: .normal)
         save.accessibilityLabel = "收藏歌单"
         save.accessibilityIdentifier = "music.collection.save"
         save.addAction(UIAction { [weak self] _ in self?.onSave?() }, for: .touchUpInside)
@@ -176,7 +176,7 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
         if showsRename {
             actionBar.edit.setPageLongPressMenu { [weak self] _ in
                 PageMenu(items: [
-                    PageMenuItem(title: "重命名", icon: UIImage(systemName: "pencil"), isEnabled: canRename) {
+                    PageMenuItem(title: "重命名", icon: PageIcon.image(.edit, size: 16), isEnabled: canRename) {
                         [weak self] in self?.onRename?()
                     }
                 ])

@@ -145,6 +145,7 @@ public final class MusicSearchResultsModel: ObservableObject {
     public func more(_ section: MusicSearchSection, automatic: Bool = false) {
         guard !automatic || !automaticPaginationHeld else { return }
         guard !(section == .songs ? songsCancelled : playlistsCancelled) else { return }
+        holdPagination()
         load(section, mode: .more)
     }
 

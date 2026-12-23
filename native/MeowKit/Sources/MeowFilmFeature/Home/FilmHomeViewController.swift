@@ -28,6 +28,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        observeDistinct(model.$hasLoadedSources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$selectedSourceID.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$homeVideos.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$sections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -43,11 +44,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
     }
 
     public func presentSourceMenu(from anchor: UIView) {
-        let doubanID = "douban"
-        var items = [PageReorderableMenuItem(
-            id: doubanID, title: "豆瓣", isSelected: model.selectedSourceID == doubanID,
-            isReorderable: false, accessibilityIdentifier: "film.source.douban"
-        )]
+        var items: [PageReorderableMenuItem] = []
         for video in model.homeVideos {
             let id = FilmHomeModel.sourceID(for: video.key)
             items.append(PageReorderableMenuItem(
@@ -75,7 +72,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
 
     public override func didRequestRefresh() {
         clearErrorSource("home")
-        model.refresh()
+        if model.refresh() == nil { render() }
     }
 
     public override func retryIfInitialNetworkFailed() {
@@ -138,7 +135,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
             sections: projected,
             isLoading: model.isLoading,
             hasError: model.error != nil,
-            emptyText: "暂无影片"
+            emptyText: model.hasLoadedSources ? "暂无影片" : ""
         )
         syncErrorSource(
             "home",

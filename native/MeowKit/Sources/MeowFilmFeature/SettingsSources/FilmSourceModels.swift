@@ -117,6 +117,14 @@ public struct FilmSourceDetection: Codable, Equatable, Sendable {
 }
 
 public struct FilmVideoSource: Codable, Equatable, Sendable {
+    public static let builtinDoubanKey = FilmSourceKey(installationId: "builtin", siteKey: "douban")
+    public var isBuiltin: Bool { key == Self.builtinDoubanKey }
+
+    public static func builtinDouban() -> Self {
+        .init(key: builtinDoubanKey, name: "豆瓣首页", api: "builtin:douban",
+              actions: ["home", "category"], methods: [:], options: .init(searchEnabled: false))
+    }
+
     public let key: FilmSourceKey
     public var name: String
     public var api: String

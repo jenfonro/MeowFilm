@@ -113,7 +113,7 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 Windows 的 `PanAccounts(IRuntimeClient runtime, IStorageDatabase store, OwnerDispatcher dispatcher)` 由 App 独立装配，负责账号、导入导出及关闭，并注入影视设置。表格直接读取原生设置，不自动请求 refresh，手动提交与退出等待原生 CAS 回执；二维码及显式验证仍调用运行器。`PanAccountLoginDialogView` 经 `DesktopModalHost` 呈现，异步 `PanLoginSession` 持有二维码轮询与取消排空。迟到结果按实际登录会话及账号身份接纳，关闭浮层不清除已保存账号；保护与回写见[原生设置](../common/settings-storage.md#owner-与并发写入)。
 
-iOS 的 `PanAccountService(settingsRepository:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。`PanLoginViewController` 复用 `MeowUI/Settings` 的 `SettingsBadgeView`、`SettingsActionButton` 与公共输入组件。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
+iOS 的 `PanAccountService(settingsRepository:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。iOS 账号行只显示紧凑的「登录」或「管理」按钮。未配置时「登录」打开登录浮层；已配置时点行或「管理」打开管理弹窗，实时展示账号状态，复用扫码、Cookie 或平台凭据输入，并提供「刷新」与「退出登录」。`PanLoginViewController` 复用 `MeowUI/Settings` 的 `SettingsBadgeView`、`SettingsActionButton` 与公共输入组件。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
 
 未采用原生存储的消费者继续使用 内部 `pan.port` 的 `settings.get`、`list`、`play`，不能把 Node HTTP 写入当作本地同步事务。页面及单行操作都须隔离迟到结果，已经接纳的持久化按真实回执结算；在线登录关闭、离页及后台取消轮询，但已 confirmed 的账号不因关闭浮层退出。端侧接线分别见平台文档。
 

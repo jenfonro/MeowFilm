@@ -1,108 +1,69 @@
 #if os(iOS)
 import UIKit
 
-/// Native `UISwitch` aligned to the ordinary text line with a 44pt touch target.
 @MainActor
-public final class SettingsSwitch: UISwitch, PageThemeable {
+public class SettingsSwitch: UIView, PageThemeable {
+    private let control = UISwitch()
+    fileprivate let switchScale: CGFloat
     public var changed: ((Bool) -> Void)?
+    public var isOn: Bool { get { control.isOn } set { control.isOn = newValue } }
+    public var isEnabled: Bool { get { control.isEnabled } set { control.isEnabled = newValue } }
 
-    public override init(frame: CGRect) {
+    public override convenience init(frame: CGRect) {
+        self.init(frame: frame, switchScale: 0.78)
+    }
+
+    fileprivate init(frame: CGRect, switchScale: CGFloat) {
+        self.switchScale = switchScale
         super.init(frame: frame)
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.changed?(self.isOn)
-        }, for: .valueChanged)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    public override var alignmentRectInsets: UIEdgeInsets {
-        UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
-    }
-
-    public func applyTheme(_ theme: PageTheme) {
-        onTintColor = UIColor(theme.settings.accent)
-    }
-
-    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(
-            dx: -max(0, (44 - bounds.width) / 2),
-            dy: -max(0, (44 - bounds.height) / 2)
-        ).contains(point)
-    }
-}
-
-/// Compact host for a scaled native `SettingsSwitch`. Reports an accurate
-/// compact intrinsic size while keeping the 44×44 centered touch target.
-@MainActor
-public final class CompactSettingsSwitch: UIView, PageThemeable {
-    private static let scale: CGFloat = 0.74
-    private let control = SettingsSwitch()
-
-    public var changed: ((Bool) -> Void)? {
-        get { control.changed }
-        set { control.changed = newValue }
-    }
-
-    public var isOn: Bool {
-        get { control.isOn }
-        set { control.isOn = newValue }
-    }
-
-    public override init(frame: CGRect) {
-        super.init(frame: frame)
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.transform = CGAffineTransform(scaleX: Self.scale, y: Self.scale)
-        addSubview(control)
-        NSLayoutConstraint.activate([
-            control.centerXAnchor.constraint(equalTo: centerXAnchor),
-            control.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
         isAccessibilityElement = false
+        control.translatesAutoresizingMaskIntoConstraints = true
+        addSubview(control)
+        control.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            changed?(control.isOn)
+        }, for: .valueChanged)
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public convenience init() { self.init(frame: .zero) }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override var intrinsicContentSize: CGSize {
-        let size = control.intrinsicContentSize
-        return CGSize(width: ceil(size.width * Self.scale), height: ceil(size.height * Self.scale))
+        let natural = control.intrinsicContentSize
+        return CGSize(width: ceil(natural.width * switchScale), height: ceil(natural.height * switchScale))
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let natural = control.intrinsicContentSize
+        control.transform = .identity
+        control.bounds = CGRect(origin: .zero, size: natural)
+        control.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        control.transform = CGAffineTransform(scaleX: switchScale, y: switchScale)
     }
 
     public override var accessibilityIdentifier: String? {
-        get { control.accessibilityIdentifier }
+        get { nil }
         set { control.accessibilityIdentifier = newValue }
     }
-
-    public override var accessibilityLabel: String? {
-        get { control.accessibilityLabel }
-        set { control.accessibilityLabel = newValue }
-    }
-
-    public func setOn(_ on: Bool, animated: Bool) {
-        control.setOn(on, animated: animated)
-    }
-
-    public func applyTheme(_ theme: PageTheme) {
-        control.applyTheme(theme)
-    }
-
+    public override var accessibilityLabel: String? { get { control.accessibilityLabel } set { control.accessibilityLabel = newValue } }
+    public func setOn(_ on: Bool, animated: Bool) { control.setOn(on, animated: animated) }
+    public func applyTheme(_ theme: PageTheme) { control.onTintColor = UIColor(theme.settings.accent) }
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(
-            dx: -max(0, (44 - bounds.width) / 2),
-            dy: -max(0, (44 - bounds.height) / 2)
-        ).contains(point)
+        bounds.insetBy(dx: -max(0, (44 - bounds.width) / 2), dy: -max(0, (44 - bounds.height) / 2)).contains(point)
+    }
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else { return nil }; return control
+    }
+}
+
+@MainActor
+public final class CompactSettingsSwitch: SettingsSwitch {
+    public init(frame: CGRect) {
+        super.init(frame: frame, switchScale: 0.72)
     }
 
-    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
-              self.point(inside: point, with: event) else { return nil }
-        return control
-    }
+    public convenience init() { self.init(frame: .zero) }
 }
 #endif

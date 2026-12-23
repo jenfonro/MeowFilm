@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import Combine
+import MeowDebug
 import MeowUI
 
 @MainActor
@@ -8,22 +9,39 @@ public protocol FilmPlaybackPage: AnyObject {
     var filmPlaybackModel: FilmPlaybackModel? { get }
 }
 
+extension FilmPlaybackModel {
+    public func makeVideoView() -> UIView? { sessionID.map { media.makeVideoView(sessionID: $0) } }
+}
+
 /// Passive controls over the App's one native video surface.
 @MainActor
 public final class FilmPlayerViewController: PageViewController, FilmPlaybackPage, UIGestureRecognizerDelegate {
     private let presentationOwner = UUID()
     public var filmPlaybackModel: FilmPlaybackModel? { model }
-    public var debugActivePanel: String { isViewLoaded && !settingsPanel.isHidden ? "settings" : isViewLoaded && !infoPanel.isHidden ? "info" : "none" }
+    public var debugActivePanel: String {
+        guard isViewLoaded else { return "none" }
+        if !settingsPanel.isHidden { return "settings" }
+        if !infoPanel.isHidden { return "info" }
+        if shortVideoRateButton.isSelected { return "rate" }
+        if pan.isSelected { return "pan" }
+        if quality.isSelected { return "quality" }
+        return "none"
+    }
+    public var debugSeekPreview: DebugJSONValue {
+        guard let target = previewTarget else { return .null }
+        return .object(["target": .number(target), "duration": .number(model.mediaState.duration),
+                        "cancelling": .bool(isCancellingSeek)])
+    }
     public var debugControlsVisible: Bool { isViewLoaded && top.alpha > 0.01 && !top.isHidden }
     public var debugPanOptionTitles: [String] { pan.optionValues.map(\.1) }
     public var debugQualityOptionTitles: [String] { quality.optionValues.map(\.1) }
     public func debugSetPanel(_ panel: String, open: Bool?) -> Bool {
         guard isViewLoaded else { return false }
-        if open == false {
+        if open == false || panel == "none" || (open == nil && debugActivePanel == panel) {
+            PagePopupMenu.dismissActive(animated: false)
             settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; infoButton.isSelected = false; showControls(); return true
         }
         switch panel {
-        case "none": settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; infoButton.isSelected = false; showControls(); return true
         case "settings":
             let wantOpen = open ?? settingsPanel.isHidden
             settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen
@@ -36,11 +54,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if wantOpen { settingsPanel.isHidden = true; settings.isSelected = false }
             infoButton.isSelected = wantOpen
             updateInfoPanel(); showControls(); return true
-        case "pan", "quality":
-            let button = panel == "pan" ? pan : quality
-            let options = panel == "pan" ? debugPanOptionTitles : debugQualityOptionTitles
-            guard button.isEnabled, !options.isEmpty else { return false }
-            settingsPanel.isHidden = true; settings.isSelected = false; showControls(); return true
+        case "pan", "quality", "rate":
+            let button = panel == "pan" ? pan : panel == "quality" ? quality : shortVideoRateButton
+            guard button.isEnabled, !button.isHidden, !button.optionValues.isEmpty,
+                  (panel == "rate") == isShortVideo else { return false }
+            settingsPanel.isHidden = true; settings.isSelected = false
+            infoPanel.isHidden = true; infoButton.isSelected = false
+            showControls()
+            button.sendActions(for: .touchUpInside)
+            return true
         default: return false
         }
     }
@@ -66,14 +88,24 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let bottomGradientLayer = CAGradientLayer()
     private let transport = UIStackView(), sourceControls = UIStackView(), controlGroups = UIStackView()
     private let titleLabel = UILabel(), sourceLabel = UILabel(), stateLabel = UILabel()
-    private let activity = UIActivityIndicatorView(style: .medium)
+    private let activity = FilmBufferRingView()
+    private let centerPlayButton = UIButton(type: .system)
+    private let holdBadge = FilmHoldSpeedBadgeView()
+    private let seekPreview = FilmSeekPreviewCardView()
+    private var previewTarget: Double?
+    var hasExitedCancelZone = false
+    private(set) var isCancellingSeek = false
+    private let backButton = FilmPlayerButton(type: .system)
+    private let exitShortVideoButton = FilmPlayerButton(type: .system)
+    private let shortVideoRateButton = FilmPlayerMenuButton(type: .system)
+    private let seekRow = UIStackView()
+    private var displayedShortMode: Bool?
+    var isShortVideo: Bool { model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true }
+    private var requiredGroupWidth: CGFloat = 0
+    private var measuredButtonTitles: [String?] = []
     private let centralStatus = UIStackView()
     private let play = FilmPlayerButton(type: .system), previous = FilmPlayerButton(type: .system), nextButton = FilmPlayerButton(type: .system)
     private let seek = FilmProgressSlider(), volume = UISlider()
-    private let seekTrack = UIView(), bufferedTrackFill = UIView(), seekFill = UIView()
-    private let seekThumb = UIView()
-    private var seekFillWidth: NSLayoutConstraint!, bufferedFillWidth: NSLayoutConstraint!
-    private var seekThumbCenter: NSLayoutConstraint!
     private let position = UILabel(), duration = UILabel()
     private let pip = FilmPlayerButton(type: .system), settings = FilmPlayerButton(type: .system), shortVideo = FilmPlayerButton(type: .system)
     private let sound = FilmPlayerButton(type: .system)
@@ -88,7 +120,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     let settingsPanel = UIScrollView()
     let infoPanel = UIView()
     private let infoRows = UIStackView()
-    private var displayedInfo: [(String, String)] = []
+    private var statValues: [UILabel] = []
+    private let videoAddress = FilmVideoAddressView()
     private var videoView: UIView?
     private var videoSession: UUID?
     var scrubbing = false
@@ -128,6 +161,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public init(model: FilmPlaybackModel, themeProvider: any PageThemeProviding) {
         self.model = model
+        orientationPreference = model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true ? .portrait : .landscape
         super.init(themeProvider: themeProvider)
         modalPresentationStyle = .fullScreen
         pageTitle = "播放"
@@ -146,7 +180,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         return orientationPreference == .portrait ? .portrait : .landscape
     }
     var isInteractionLocked: Bool { isScreenLocked }
-    public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
+    public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { orientationPreference == .portrait ? .portrait : .landscapeRight }
     public override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     public override var prefersStatusBarHidden: Bool { true }
     public override var prefersHomeIndicatorAutoHidden: Bool { top.alpha == 0 }
@@ -178,12 +212,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         openMenus.removeAll()
     }
 
-    public override func applyTheme() {
-        super.applyTheme()
-        guard isViewLoaded else { return }
-        seek.minimumTrackTintColor = .clear
-    }
-
     public override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
@@ -192,7 +220,26 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         video.backgroundColor = .black
         video.accessibilityIdentifier = "film.player.video"
         view.addSubview(video); video.pinEdges(to: view)
-        activity.color = .white
+        centerPlayButton.backgroundColor = UIColor(red: 0x14/255.0, green: 0x14/255.0, blue: 0x14/255.0, alpha: 0x7A/255.0)
+        centerPlayButton.layer.borderWidth = 1
+        centerPlayButton.layer.borderColor = UIColor(white: 1.0, alpha: 0x2E/255.0).cgColor
+        centerPlayButton.tintColor = .white
+        centerPlayButton.layer.cornerRadius = 31
+        centerPlayButton.setImage(PageIcon.image(.play, size: 26), for: .normal)
+        centerPlayButton.accessibilityLabel = "播放"
+        centerPlayButton.addAction(UIAction { [weak model] _ in model?.pauseOrResume() }, for: .touchUpInside)
+        for overlay in [centerPlayButton, holdBadge, seekPreview] as [UIView] {
+            overlay.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(overlay)
+            overlay.centerXAnchor.constraint(equalTo: view.centerXAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            centerPlayButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            centerPlayButton.widthAnchor.constraint(equalToConstant: 62),
+            centerPlayButton.heightAnchor.constraint(equalToConstant: 62),
+            holdBadge.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            seekPreview.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
         stateLabel.font = .systemFont(ofSize: 15, weight: .regular)
         stateLabel.textColor = UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
         stateLabel.textAlignment = .center; stateLabel.numberOfLines = 0
@@ -215,6 +262,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureSideButtons()
         configureGradients()
         configureVideoGestures()
+        view.bringSubviewToFront(seekPreview)
+        observeDistinct(model.$switchingStatusTitle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$requestedShortVideoMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -234,8 +284,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func configureTop() {
-        let close = FilmPlayerButton(type: .system)
-        configure(close, title: "返回", id: "close", image: PageIcon.image(.back, size: 18)) { [weak self] in self?.dismissPlayer() }
+        configure(backButton, title: "返回", id: "close", image: PageIcon.image(.back, size: 18)) { [weak self] in self?.dismissPlayer() }
         titleLabel.font = .systemFont(ofSize: 17, weight: .regular)
         titleLabel.textColor = .white; titleLabel.numberOfLines = 1
         titleLabel.accessibilityIdentifier = "film.player.title"
@@ -243,9 +292,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         sourceLabel.numberOfLines = 1; sourceLabel.accessibilityIdentifier = "film.player.source"
         let titles = UIStackView(arrangedSubviews: [titleLabel, sourceLabel])
         titles.axis = .vertical; titles.spacing = 3
-        for child in [close, titles] { top.addArrangedSubview(child) }
-        configure(infoButton, title: "详细信息", id: "info", symbol: "info.circle") { [weak self] in self?.debugSetPanel("info", open: nil) }
+        for child in [backButton, titles] { top.addArrangedSubview(child) }
+        configure(infoButton, title: "统计信息", id: "info", symbol: "info.circle") { [weak self] in self?.debugSetPanel("info", open: nil) }
         top.addArrangedSubview(infoButton)
+        configure(exitShortVideoButton, title: "退出短视频", id: "exit-short-video",
+                  image: PageIcon.image(.shortVideoExit, size: 18)) { [weak model] in
+            model?.requestedShortVideoMode = false
+            model?.command("shortvideo", parameters: ["enabled": .bool(false)])
+        }
+        top.addArrangedSubview(exitShortVideoButton)
         configureCapsule(top)
         top.spacing = 8
         top.accessibilityIdentifier = "film.player.top-controls"
@@ -327,16 +382,19 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let cornerClearance: CGFloat = 18
         edgeLeading = landscape ? cornerClearance : 16
         edgeTrailing = landscape ? cornerClearance : 16
-        topLeading.constant = edgeLeading; bottomLeading.constant = edgeLeading
-        topTrailing.constant = -edgeTrailing; bottomTrailing.constant = -edgeTrailing
-        topTop.constant = max(8, inset.top)
-        bottomBottom.constant = -(landscape ? max(10, inset.bottom - 8) : max(12, inset.bottom))
+        func update(_ c: NSLayoutConstraint, _ next: CGFloat) {
+            if abs(c.constant - next) > 0.5 { c.constant = next }
+        }
+        update(topLeading, edgeLeading); update(bottomLeading, edgeLeading)
+        update(topTrailing, -edgeTrailing); update(bottomTrailing, -edgeTrailing)
+        update(topTop, max(8, inset.top))
+        update(bottomBottom, -(landscape ? max(10, inset.bottom - 8) : max(12, inset.bottom)))
         if rotateLeading != nil {
             let orientation = view.window?.windowScene?.interfaceOrientation
             let leftCutout = landscape && orientation == .landscapeRight
             let rightCutout = landscape && orientation == .landscapeLeft
-            rotateLeading.constant = leftCutout ? max(cornerClearance, inset.left) : edgeLeading
-            lockTrailing.constant = -(rightCutout ? max(cornerClearance, inset.right) : edgeTrailing)
+            update(rotateLeading, leftCutout ? max(cornerClearance, inset.left) : edgeLeading)
+            update(lockTrailing, -(rightCutout ? max(cornerClearance, inset.right) : edgeTrailing))
         }
     }
 
@@ -365,6 +423,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         lastControlsVisible = nil
         if isScreenLocked {
             lockedOrientationMask = currentOrientationMask()
+            centerPlayButton.isHidden = true
             settingsPanel.isHidden = true; infoPanel.isHidden = true
             settings.isSelected = false; infoButton.isSelected = false
             PagePopupMenu.dismissActive(animated: false); openMenus.removeAll()
@@ -384,7 +443,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func updateLockButton() {
         let symbol = isScreenLocked ? "lock.fill" : "lock.open"
-        lockButton.configuration?.image = UIImage(systemName: symbol)
+        lockButton.configuration?.image = UIImage(systemName: symbol, withConfiguration: Self.standardSymbolConfiguration)
         lockButton.accessibilityLabel = isScreenLocked ? "解锁屏幕" : "锁定屏幕"
     }
 
@@ -457,86 +516,46 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func configureBottom() {
         seek.accessibilityIdentifier = "film.player.seek"; seek.accessibilityLabel = "播放进度"
-        seek.minimumValue = 0; seek.maximumValue = 1; seek.isContinuous = true
         seek.isAccessibilityElement = true; seek.accessibilityTraits = .adjustable
-        seek.translatesAutoresizingMaskIntoConstraints = false
-        seek.minimumTrackTintColor = .clear; seek.maximumTrackTintColor = .clear
-        seek.setThumbImage(UIImage(), for: .normal); seek.setThumbImage(UIImage(), for: .highlighted)
-        bufferedTrackFill.backgroundColor = UIColor.white.withAlphaComponent(0.60)
-        bufferedTrackFill.layer.cornerRadius = 2
-        bufferedTrackFill.isUserInteractionEnabled = false
-        seekTrack.backgroundColor = UIColor.white.withAlphaComponent(0.25)
-        seekTrack.layer.cornerRadius = 2; seekTrack.clipsToBounds = true
-        seekTrack.isUserInteractionEnabled = false
-        seekFill.backgroundColor = UIColor(red: 255/255, green: 0, blue: 51/255, alpha: 1)
-        seekFill.layer.cornerRadius = 2
-        seekFill.isUserInteractionEnabled = false
-        for child in [seekTrack, seekThumb] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            bottom.addSubview(child)
-        }
-        seekTrack.addSubview(bufferedTrackFill)
-        bufferedTrackFill.translatesAutoresizingMaskIntoConstraints = false
-        seekTrack.addSubview(seekFill); seekFill.translatesAutoresizingMaskIntoConstraints = false
-        seekThumb.backgroundColor = UIColor(red: 255/255, green: 0, blue: 51/255, alpha: 1)
-        seekThumb.layer.cornerRadius = 6
-        seekThumb.isUserInteractionEnabled = false
-        seekFillWidth = seekFill.widthAnchor.constraint(equalToConstant: 0)
-        bufferedFillWidth = bufferedTrackFill.widthAnchor.constraint(equalToConstant: 0)
-        seekThumbCenter = seekThumb.centerXAnchor.constraint(equalTo: seek.leadingAnchor)
-        bottom.addArrangedSubview(seek)
-        NSLayoutConstraint.activate([
-            seek.heightAnchor.constraint(equalToConstant: 24),
-            bufferedTrackFill.leadingAnchor.constraint(equalTo: seekTrack.leadingAnchor),
-            bufferedTrackFill.topAnchor.constraint(equalTo: seekTrack.topAnchor),
-            bufferedTrackFill.bottomAnchor.constraint(equalTo: seekTrack.bottomAnchor),
-            bufferedFillWidth,
-            seekTrack.leadingAnchor.constraint(equalTo: seek.leadingAnchor),
-            seekTrack.trailingAnchor.constraint(equalTo: seek.trailingAnchor),
-            seekTrack.centerYAnchor.constraint(equalTo: seek.centerYAnchor),
-            seekTrack.heightAnchor.constraint(equalToConstant: 4),
-            seekFill.leadingAnchor.constraint(equalTo: seekTrack.leadingAnchor),
-            seekFill.topAnchor.constraint(equalTo: seekTrack.topAnchor),
-            seekFill.bottomAnchor.constraint(equalTo: seekTrack.bottomAnchor),
-            seekFillWidth,
-            seekThumb.widthAnchor.constraint(equalToConstant: 12),
-            seekThumb.heightAnchor.constraint(equalToConstant: 12),
-            seekThumb.centerYAnchor.constraint(equalTo: seek.centerYAnchor),
-            seekThumbCenter,
-        ])
-        seek.addAction(UIAction { [weak self] _ in
+        configure(shortVideoRateButton, title: "倍速", id: "short-rate") {}
+        applyOptionMenu(shortVideoRateButton, title: "倍速", command: "rate", parameter: "rate")
+        seekRow.alignment = .center; seekRow.spacing = 8
+        seekRow.addArrangedSubview(shortVideoRateButton)
+        seekRow.addArrangedSubview(seek)
+        bottom.addArrangedSubview(seekRow)
+        seek.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        seek.onBegin = { [weak self] in
             guard let self else { return }
             sliderIdentity = model.controlIdentity
-            scrubbing = sliderIdentity != nil; showControls()
-        }, for: .touchDown)
-        seek.addAction(UIAction { [weak self] _ in
-            guard let self, scrubbing else { return }
-            let fraction = CGFloat(seek.value)
-            updateSeekVisuals(fraction: fraction)
-            position.text = time(Double(seek.value) * model.mediaState.duration)
+            scrubbing = sliderIdentity != nil
             showControls()
-        }, for: .valueChanged)
-        seek.addAction(UIAction { [weak self] _ in
+        }
+        seek.onMove = { [weak self] target, point in
+            guard let self, scrubbing else { return }
+            updatePreview(target, cancelling: isInsidePreview(seek.convert(point, to: view)))
+            position.text = model.playbackTime(target)
+        }
+        seek.onFinish = { [weak self] target in
             guard let self else { return }
-            scrubbing = false
-            if sliderIdentity == model.controlIdentity, sliderIdentity != nil {
-                model.seek(to: Double(seek.value) * model.mediaState.duration)
+            if let target, !isCancellingSeek, let sliderIdentity, sliderIdentity == model.controlIdentity {
+                model.seek(to: target)
             }
-            sliderIdentity = nil; showControls()
-        }, for: [.touchUpInside, .touchUpOutside])
-        seek.addAction(UIAction { [weak self] _ in
-            self?.sliderIdentity = nil; self?.scrubbing = false; self?.showControls()
-        }, for: .touchCancel)
+            sliderIdentity = nil; scrubbing = false
+            clearSeekPreview()
+            render()
+            showControls()
+        }
+        seek.onStep = { [weak model] in model?.seekByStep(forward: $0) }
         configure(pan, title: "网盘", id: "pan", symbol: nil) {}
         pan.widthAnchor.constraint(lessThanOrEqualToConstant: 110).isActive = true
         pan.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        applyOptionMenu(pan, title: "网盘", values: FilmPanProvider.allCases.map { ($0.rawValue, $0.title) }, command: "pan", parameter: "provider")
+        applyOptionMenu(pan, title: "网盘", command: "pan", parameter: "provider")
         configure(quality, title: "画质", id: "quality", symbol: nil) {}
         quality.widthAnchor.constraint(lessThanOrEqualToConstant: 74).isActive = true
         quality.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        applyOptionMenu(quality, title: "画质", values: FilmResourceQuality.allCases.map { ($0.rawValue, $0.title) }, command: "quality", parameter: "quality")
+        applyOptionMenu(quality, title: "画质", command: "quality", parameter: "quality")
         configure(change, title: "换源", id: "switch", symbol: nil) { [weak model] in model?.send("switch") }
-        configure(block, title: "片源错误", id: "block", symbol: nil) { [weak self] in self?.confirmBlock() }
+        configure(block, title: "错源", id: "block", symbol: nil) { [weak self] in self?.confirmBlock() }
         configure(skipChapter, title: "跳过片头", id: "skip-chapter", symbol: nil) { [weak model] in model?.skipChapter() }
         skipChapter.isHidden = true
         configure(pip, title: "画中画", id: "pip", symbol: "pip") { [weak model] in
@@ -585,12 +604,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let width = transport.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width +
-            sourceControls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 12
         updateEdgeInsets()
+        let columnAxis: NSLayoutConstraint.Axis = view.bounds.width > view.bounds.height ? .horizontal : .vertical
+        if infoRows.axis != columnAxis {
+            infoRows.axis = columnAxis
+            infoRows.distribution = columnAxis == .horizontal ? .fillEqually : .fill
+            infoRows.alignment = columnAxis == .horizontal ? .top : .fill
+        }
         let available = view.bounds.width - edgeLeading - edgeTrailing -
             bottom.layoutMargins.left - bottom.layoutMargins.right
-        let axis: NSLayoutConstraint.Axis = width <= available ? .horizontal : .vertical
+        let axis: NSLayoutConstraint.Axis = requiredGroupWidth <= available ? .horizontal : .vertical
         guard controlGroups.axis != axis else { return }
         controlGroups.axis = axis
         controlGroups.alignment = axis == .horizontal ? .center : .trailing
@@ -607,10 +630,20 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         super.viewDidLayoutSubviews()
         topGradientLayer.frame = topGradientView.bounds
         bottomGradientLayer.frame = bottomGradientView.bounds
-        let fraction = CGFloat(seek.value)
-        updateSeekVisuals(fraction: fraction)
-        bufferedFillWidth.constant = seek.bounds.width * CGFloat(model.mediaState.duration > 0
-            ? min(1, model.mediaState.bufferedPosition / model.mediaState.duration) : 0)
+    }
+
+    private func measureControlGroups() {
+        let buttons = [previous, play, nextButton, sound, pan, quality, change, block, pip, settings]
+        let titles: [String?] = buttons.map { $0.isHidden ? nil : ($0.configuration?.title ?? "") }
+        guard titles != measuredButtonTitles else { return }
+        measuredButtonTitles = titles
+        let visible = buttons.filter { !$0.isHidden }
+        let buttonWidth = visible.reduce(CGFloat.zero) { result, button in
+            result + max(44, button.intrinsicContentSize.width)
+        }
+        let clock = ("00:00:00 / 00:00:00" as NSString).size(withAttributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]).width
+        requiredGroupWidth = buttonWidth + clock + 12 + 24 + 12 + CGFloat(visible.count - 1) * 4
+        view.setNeedsLayout()
     }
 
     private func configureSettings() {
@@ -690,7 +723,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func configureInfoPanel() {
         let heading = UILabel()
-        heading.text = "详细信息"; heading.font = .systemFont(ofSize: 16, weight: .regular); heading.textColor = .white
+        heading.text = "统计信息"; heading.font = .systemFont(ofSize: 16, weight: .regular); heading.textColor = .white
         let close = UIButton(type: .system)
         close.setImage(PageIcon.image(.close, size: 13), for: .normal)
         close.tintColor = .white
@@ -701,8 +734,36 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             self?.infoPanel.isHidden = true; self?.infoButton.isSelected = false; self?.showControls()
         }, for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [heading, UIView(), close]); header.axis = .horizontal
-        infoRows.axis = .vertical; infoRows.spacing = 10
-        let content = UIStackView(arrangedSubviews: [header, infoRows]); content.axis = .vertical; content.spacing = 12
+        let scroll = UIScrollView()
+        infoRows.spacing = 16
+        infoRows.alignment = .top
+        infoRows.distribution = .fillEqually
+        infoRows.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(infoRows)
+        let technical = UIStackView(), business = UIStackView()
+        for column in [technical, business] {
+            column.axis = .vertical; column.spacing = 10
+            infoRows.addArrangedSubview(column)
+        }
+        func addRow(_ name: String, value: UIView, to column: UIStackView) {
+            let label = UILabel()
+            label.text = name
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .lightGray
+            column.addArrangedSubview(label)
+            column.setCustomSpacing(3, after: label)
+            column.addArrangedSubview(value)
+        }
+        for (index, entry) in model.statsRows.enumerated() {
+            let value = UILabel()
+            value.font = .systemFont(ofSize: 15)
+            value.textColor = .white
+            value.numberOfLines = 0
+            statValues.append(value)
+            addRow(entry.name, value: value, to: index < 5 ? technical : business)
+            if index == 0 { addRow("Video url", value: videoAddress, to: technical) }
+        }
+        let content = UIStackView(arrangedSubviews: [header, scroll]); content.axis = .vertical; content.spacing = 12
         content.translatesAutoresizingMaskIntoConstraints = false
         infoPanel.backgroundColor = UIColor(red: 18/255, green: 18/255, blue: 18/255, alpha: 0.92)
         infoPanel.layer.cornerRadius = 14; infoPanel.layer.borderWidth = 1
@@ -714,62 +775,47 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             content.leadingAnchor.constraint(equalTo: infoPanel.leadingAnchor, constant: 12), content.trailingAnchor.constraint(equalTo: infoPanel.trailingAnchor, constant: -12),
             content.topAnchor.constraint(equalTo: infoPanel.topAnchor, constant: 8), content.bottomAnchor.constraint(equalTo: infoPanel.bottomAnchor, constant: -8),
             infoPanel.trailingAnchor.constraint(equalTo: bottom.trailingAnchor), infoPanel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -4),
-            infoPanel.topAnchor.constraint(greaterThanOrEqualTo: top.bottomAnchor, constant: 8), infoPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 340), infoPanel.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            infoPanel.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
+            infoPanel.widthAnchor.constraint(equalTo: bottom.widthAnchor, multiplier: 0.9),
+            infoRows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            infoRows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            infoRows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            infoRows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            infoRows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
-        updateInfoPanel()
     }
 
     private func updateInfoPanel() {
-        let snapshot = model.snapshot
-        let current = snapshot?.current
-        let workTitle = snapshot?.work.title ?? ""
-        let titleText = workTitle.isEmpty ? (current?.title ?? "") : workTitle
-        let candidates: [(String, String)] = [
-            ("名称", titleText),
-            ("站源", current?.siteLabel ?? ""),
-            ("网盘", current?.lineLabel ?? ""),
-            ("路径", current?.path ?? ""),
-            ("文件", current?.fileName ?? ""),
-        ]
-        let values = candidates.filter { !$0.1.isEmpty }
-        if values.count == displayedInfo.count {
-            var identical = true
-            for index in values.indices {
-                if values[index].0 != displayedInfo[index].0 || values[index].1 != displayedInfo[index].1 {
-                    identical = false
-                    break
-                }
-            }
-            if identical { return }
+        guard !infoPanel.isHidden else {
+            videoAddress.address = nil
+            return
         }
-        displayedInfo = values
-        infoRows.arrangedSubviews.forEach { infoRows.removeArrangedSubview($0); $0.removeFromSuperview() }
-        for (name, value) in values {
-            let label = UILabel()
-            label.text = name
-            label.font = .systemFont(ofSize: 12, weight: .regular)
-            label.textColor = .lightGray
-            let text = UITextView()
-            text.text = value
-            text.font = .systemFont(ofSize: 15, weight: .regular)
-            text.textColor = .white
-            text.backgroundColor = .clear
-            text.isEditable = false
-            text.isSelectable = true
-            text.isScrollEnabled = false
-            text.textContainerInset = .zero
-            text.textContainer.lineFragmentPadding = 0
-            let row = UIStackView(arrangedSubviews: [label, text])
-            row.axis = .vertical
-            row.spacing = 3
-            infoRows.addArrangedSubview(row)
+        for (label, entry) in zip(statValues, model.statsRows) where label.text != entry.value {
+            label.text = entry.value
         }
+        videoAddress.address = model.mediaState.activeURL?.absoluteString ?? "-"
     }
+
+    func isInsidePreview(_ point: CGPoint) -> Bool { seekPreview.frame.contains(point) }
+
+    func updatePreview(_ target: Double, cancelling: Bool) {
+        previewTarget = target
+        isCancellingSeek = cancelling
+        seekPreview.show(time: model.playbackTime(target) + " / " + model.playbackTime(model.mediaState.duration), cancelling: cancelling)
+        centerPlayButton.isHidden = true
+    }
+
+    func clearSeekPreview() {
+        previewTarget = nil
+        isCancellingSeek = false
+        seekPreview.isHidden = true
+    }
+
     private func confirmBlock() {
         guard let snapshot = model.snapshot,
               let occurrenceID = snapshot.current?.occurrenceID else { return }
         let alert = presentPageConfirmation(
-            title: "片源错误",
+            title: "错源",
             message: snapshot.work.title,
             confirmTitle: "屏蔽并换源",
             destructive: true,
@@ -799,7 +845,30 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         let state = model.mediaState, snapshot = model.snapshot
         let kind = snapshot?.work.kind
-        let nextTitle = model.presentation?.work.title ?? snapshot?.work.title
+        let short = isShortVideo
+        if displayedShortMode != short {
+            displayedShortMode = short
+            resetScreenLock()
+            orientationPreference = short ? .portrait : .landscape
+            requestOrientationUpdate()
+            sourceLabel.isHidden = short; infoButton.isHidden = short
+            exitShortVideoButton.isHidden = !short
+            shortVideoRateButton.isHidden = !short
+            rotateButton.isHidden = short; lockButton.isHidden = short
+            controlGroups.isHidden = short
+            for button in [backButton, exitShortVideoButton] {
+                button.configuration?.background.strokeWidth = short ? 0 : 1
+                button.setNeedsUpdateConfiguration()
+            }
+            top.backgroundColor = short ? .clear : UIColor(white: 20.0 / 255, alpha: 0.45)
+            bottom.backgroundColor = top.backgroundColor
+            settingsPanel.isHidden = true; settings.isSelected = false
+            infoPanel.isHidden = true; infoButton.isSelected = false
+            PagePopupMenu.dismissActive(animated: false)
+        }
+        let title = model.presentation?.work.title ?? snapshot?.work.title ?? ""
+        let episode = snapshot?.player.activeEpisodeLabel ?? ""
+        let nextTitle = short && !episode.isEmpty ? title + " · " + episode : title
         if titleLabel.text != nextTitle { titleLabel.text = nextTitle }
         let activeSource = model.executionStage == nil ? nil : snapshot?.current
         let nextSource: String? = if let snap = snapshot, model.executionStage != nil {
@@ -814,18 +883,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let paused = !playing || state.paused
         setImage(paused ? Self.playIcon : Self.pauseIcon, on: play)
         play.accessibilityLabel = paused ? "播放" : "暂停"
-        let maxSeek = Float(state.duration)
-        seek.maximumValue = 1
-        if let preview = panInteraction?.previewPosition {
-            let previewValue = Float(state.duration > 0 ? preview / state.duration : 0)
-            if seek.value != previewValue { seek.value = previewValue }
-            updateSeekVisuals(fraction: CGFloat(previewValue))
-        } else if !scrubbing {
-            let positionValue = Float(state.duration > 0 ? state.position / state.duration : 0)
-            if seek.value != positionValue { seek.value = positionValue }
-            updateSeekVisuals(fraction: CGFloat(positionValue))
-        }
-        bufferedFillWidth.constant = seek.bounds.width * CGFloat(maxSeek > 0 ? min(1, state.bufferedPosition / state.duration) : 0)
+        seek.duration = state.duration
+        seek.buffered = state.bufferedPosition
+        if !scrubbing { seek.value = panInteraction?.previewPosition ?? state.position }
+        seek.accessibilityValue = model.playbackTime(seek.value) + " / " + model.playbackTime(state.duration)
         let seekEnabled = playing && state.duration > 0
         if seek.isEnabled != seekEnabled {
             seek.isEnabled = seekEnabled
@@ -834,9 +895,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 sliderIdentity = nil
             }
         }
-        let positionText = time(panInteraction?.previewPosition ?? (scrubbing ? Double(seek.value) * state.duration : state.position))
+        let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : state.position))
         if position.text != positionText { position.text = positionText }
-        let durationText = time(state.duration)
+        let durationText = model.playbackTime(state.duration)
         if duration.text != durationText { duration.text = durationText }
         let volumeValue = Float(state.volume)
         if volume.value != volumeValue { volume.value = volumeValue }
@@ -862,46 +923,54 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             skipChapter.isHidden = false
         } else { skipChapter.isHidden = true }
         let playable = model.hasPlayableResolution
-        pan.isEnabled = playable; quality.isEnabled = playable
+        pan.optionValues = snapshot?.player.availablePans.map {
+            ($0.key, FilmPanProvider(rawValue: $0.key)?.shortTitle ?? $0.label)
+        } ?? []
+        quality.optionValues = snapshot?.player.availableQualities.map {
+            ($0.key, FilmResourceQuality(rawValue: $0.key)?.title ?? $0.label)
+        } ?? []
+        shortVideoRateButton.optionValues = model.availableRates.map { (String($0), rateTitle(for: $0)) }
+        shortVideoRateButton.selectedValue = String(state.rate)
+        setTitle(rateTitle(for: state.rate), on: shortVideoRateButton)
+        let provider = activeSource?.provider ?? snapshot?.player.activePan
+        pan.isHidden = provider?.isEmpty != false
+        pan.isEnabled = playable && !pan.optionValues.isEmpty
+        quality.isEnabled = playable && !quality.optionValues.isEmpty
         change.isEnabled = playable && snapshot?.player.canSwitchSource == true
         block.isEnabled = playable && snapshot?.player.canBlockSource == true
-        let panTitle = (snapshot?.player.activePan).flatMap(FilmPanProvider.init(rawValue:))?.title ??
-            activeSource?.provider.flatMap(FilmPanProvider.init(rawValue:))?.title ?? "网盘"
-        let qualityTitle = (snapshot?.player.activeQuality).flatMap(FilmResourceQuality.init(rawValue:))?.title ??
-            (activeSource?.quality.isEmpty == false ? activeSource!.quality : "画质")
+        let panTitle = provider.flatMap(FilmPanProvider.init(rawValue:))?.shortTitle ?? "网盘"
+        let selectedQuality = snapshot?.player.availableQualities.first(where: { $0.active })?.key
+            ?? snapshot?.player.activeQuality
+        let qualityTitle = state.qualityBadge ?? selectedQuality.flatMap(FilmResourceQuality.init(rawValue:))?.title ?? "画质"
         setTitle(panTitle, on: pan)
         setTitle(qualityTitle, on: quality)
         pan.accessibilityValue = panTitle; quality.accessibilityValue = qualityTitle
-        selectMenu(pan, value: snapshot?.player.activePan.isEmpty == false ? snapshot?.player.activePan : activeSource?.provider)
-        selectMenu(quality, value: snapshot?.player.activeQuality)
-        if let errorMessage = model.playerErrorMessage {
-            activity.stopAnimating()
-            activity.isHidden = true
-            centralStatus.isHidden = false
-            if stateLabel.text != errorMessage { stateLabel.text = errorMessage }
-            stateLabel.isHidden = false
-            stateLabel.textColor = UIColor(red: 254/255, green: 226/255, blue: 226/255, alpha: 250/255)
-        } else if let stageTitle = model.playerStatusTitle {
-            activity.isHidden = false
-            activity.startAnimating()
-            centralStatus.isHidden = false
-            if stateLabel.text != stageTitle { stateLabel.text = stageTitle }
-            stateLabel.isHidden = false
-            stateLabel.textColor = UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
-        } else {
-            activity.stopAnimating()
-            activity.isHidden = true
-            centralStatus.isHidden = true
-            if stateLabel.text != nil { stateLabel.text = nil }
-            stateLabel.isHidden = true
+        selectMenu(pan, value: snapshot?.player.availablePans.first(where: { $0.active })?.key ?? provider)
+        selectMenu(quality, value: selectedQuality?.isEmpty == false ? selectedQuality : state.decodedQuality?.rawValue)
+        measureControlGroups()
+        let notice = model.playerErrorMessage == nil ? model.currentErrorNotice : nil
+        syncErrorSource("film.player.notice", message: notice?.message, token: notice?.token) { [weak model] in
+            if let notice { model?.acknowledgeError(token: notice.token) }
         }
+        holdBadge.setActive(holdToken != nil)
+        let error = model.playerErrorMessage
+        let message = error ?? model.playerStatusTitle
+        let buffering = model.hasVideoOutput && state.buffering && model.switchingStatusTitle == nil && error == nil
+        centralStatus.isHidden = !buffering && message == nil
+        activity.isHidden = !buffering
+        if buffering { activity.startAnimating() } else { activity.stopAnimating() }
+        if stateLabel.text != message { stateLabel.text = message }
+        stateLabel.isHidden = message == nil
+        stateLabel.textColor = error == nil
+            ? UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
+            : UIColor(red: 254/255, green: 226/255, blue: 226/255, alpha: 250/255)
         if keepsControlsVisible && !controlsHiddenByTap { controlsRequested = true }
         updateControls()
     }
 
     private var keepsControlsVisible: Bool {
         model.mediaState.paused || activity.isAnimating || model.mediaState.occurrenceID == nil ||
-            scrubbing || panInteraction != nil || holdToken != nil ||
+            scrubbing || panInteraction != nil ||
             hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
             model.playerErrorMessage != nil ||
             UIAccessibility.isVoiceOverRunning
@@ -915,8 +984,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func updateControls() {
-        let visible = !isScreenLocked && !controlsHiddenByTap && (controlsRequested || keepsControlsVisible)
-        skipChapter.isHidden = model.skipSegment == nil || hasOpenOverlayPanel
+        centerPlayButton.isHidden = isScreenLocked || !model.hasVideoOutput || !model.mediaState.paused ||
+            !centralStatus.isHidden || hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
+            previewTarget != nil || holdToken != nil
+        let visible = holdToken == nil && !isScreenLocked && !controlsHiddenByTap && (controlsRequested || keepsControlsVisible)
+        skipChapter.isHidden = isShortVideo || model.skipSegment == nil || hasOpenOverlayPanel
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
             UIView.animate(withDuration: 0.22) {
@@ -966,9 +1038,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
     }
 
-    private func applyOptionMenu(_ button: FilmPlayerMenuButton, title: String, values: [(String, String)], command: String, parameter: String) {
+    private func applyOptionMenu(_ button: FilmPlayerMenuButton, title: String, command: String, parameter: String) {
         button.menuTitle = title
-        button.optionValues = values
         button.setPageMenu(options: { [weak self, weak button] in
             PagePopupMenu.PresentationOptions(
                 preferredAnchorEdge: .above,
@@ -990,9 +1061,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             )
         }) { [weak model, weak button] in
             let current = button?.selectedValue
-            return PageMenu(title: title, items: values.map { value, label in
+            return PageMenu(title: title, items: (button?.optionValues ?? []).map { value, label in
                 PageMenuItem(title: label, id: value, isSelected: current == value) {
-                    model?.command(command, parameters: [parameter: .string(value)])
+                    if command == "rate", let rate = Double(value) { model?.setRate(rate) }
+                    else { model?.command(command, parameters: [parameter: .string(value)]) }
                 }
             })
         }
@@ -1069,13 +1141,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         guard button.isSelected != selected else { return }
         button.isSelected = selected
         button.setNeedsUpdateConfiguration()
-    }
-
-    private func updateSeekVisuals(fraction: CGFloat) {
-        let width = seek.bounds.width
-        let thumbCenter = 6 + max(0, width - 12) * fraction
-        seekThumbCenter.constant = thumbCenter
-        seekFillWidth.constant = fraction <= 0 ? 0 : (fraction >= 1 ? width : thumbCenter)
     }
 
     private func rateTitle(for value: Double) -> String {
@@ -1159,12 +1224,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         onDismiss?()
     }
 
-    private func time(_ value: Double) -> String {
-        let seconds = value.isFinite && value >= 0 ? Int(min(value, Double(Int32.max))) : 0
-        return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) :
-            String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-
     private func row(_ children: [UIView], equal: Bool = false) -> UIStackView {
         let stack = UIStackView(arrangedSubviews: children)
         stack.axis = .horizontal; stack.alignment = .center; stack.spacing = 8
@@ -1223,13 +1282,17 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if let image {
             configuration.image = image
-            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            let width = button.widthAnchor.constraint(equalToConstant: 44)
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
         } else if let symbol {
             configuration.image = UIImage(systemName: symbol)
             configuration.preferredSymbolConfigurationForImage = Self.wideSymbols.contains(symbol)
                 ? Self.wideSymbolConfiguration
                 : Self.standardSymbolConfiguration
-            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            let width = button.widthAnchor.constraint(equalToConstant: 44)
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
         } else { configuration.title = title }
         button.configuration = configuration
         button.configurationUpdateHandler = { button in
@@ -1245,11 +1308,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             configuration.background.strokeColor = selected
                 ? UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.80)
                 : UIColor.white.withAlphaComponent(emphasized ? 0.28 : (isIconOnly ? 0.08 : 0.12))
+            if configuration.background.strokeWidth == 0 {
+                configuration.background.backgroundColor = .clear
+            }
             button.configuration = configuration
         }
         button.accessibilityIdentifier = "film.player.\(id)"; button.accessibilityLabel = title
-        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        let height = button.heightAnchor.constraint(equalToConstant: 44)
+        let width = button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        height.priority = .defaultHigh; width.priority = .defaultHigh
+        NSLayoutConstraint.activate([height, width])
         button.addAction(UIAction { [weak self] _ in
             action(); self?.showControls()
         }, for: .touchUpInside)
@@ -1263,78 +1331,198 @@ private class FilmPlayerButton: UIButton {
 }
 
 @MainActor
-private final class FilmProgressSlider: UISlider {
-    private var suspendedRecognizers: [UIGestureRecognizer]?
-    private var followingTrackTouch: Bool { suspendedRecognizers != nil }
+private final class FilmProgressSlider: UIControl {
+    private let track = UIView(), buffer = UIView(), fill = UIView(), thumb = UIView()
+    private var start: CGPoint?
+    private var dragging = false
+    var onBegin: (() -> Void)?
+    var onMove: ((Double, CGPoint) -> Void)?
+    var onFinish: ((Double?) -> Void)?
+    var onStep: ((Bool) -> Void)?
+    var duration: Double = 0 { didSet { if duration != oldValue { setNeedsLayout() } } }
+    var value: Double = 0 { didSet { if value != oldValue { setNeedsLayout() } } }
+    var buffered: Double = 0 { didSet { if buffered != oldValue { setNeedsLayout() } } }
 
-    override var isEnabled: Bool {
-        didSet {
-            if !isEnabled { cancelTrackTouch() }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        for part in [track, buffer, fill, thumb] {
+            part.isUserInteractionEnabled = false
+            part.layer.cornerRadius = part === thumb ? 6 : 2
+            addSubview(part)
         }
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.25)
+        buffer.backgroundColor = UIColor.white.withAlphaComponent(0.60)
+        fill.backgroundColor = UIColor(red: 1, green: 0, blue: 0.2, alpha: 1)
+        thumb.backgroundColor = fill.backgroundColor
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        let played = duration > 0 ? CGFloat(min(1, max(0, value / duration))) : 0
+        let cached = duration > 0 ? CGFloat(min(1, max(0, buffered / duration))) : 0
+        track.frame = CGRect(x: 0, y: bounds.midY - 2, width: width, height: 4)
+        buffer.frame = CGRect(x: 0, y: bounds.midY - 2, width: width * cached, height: 4)
+        fill.frame = CGRect(x: 0, y: bounds.midY - 2, width: width * played, height: 4)
+        thumb.frame = CGRect(x: max(0, width - 12) * played, y: bounds.midY - 6, width: 12, height: 12)
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        CGRect(x: -8, y: -8, width: bounds.width + 16, height: bounds.height + 8).contains(point)
-    }
+    override func accessibilityIncrement() { onStep?(true) }
+    override func accessibilityDecrement() { onStep?(false) }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        if !isTracking, let touch = touches.first { beginTrackTouch(at: touch.location(in: self)) }
+        guard isEnabled, let touch = touches.first else { return }
+        start = touch.location(in: self)
+        dragging = false
+        onBegin?()
+    }
+
+    private func move(_ point: CGPoint) {
+        guard let start else { return }
+        value = Double(min(1, max(0, (point.x - 6) / max(1, bounds.width - 12)))) * duration
+        if hypot(point.x - start.x, point.y - start.y) >= 4 { dragging = true }
+        if dragging { onMove?(value, point) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesMoved(touches, with: event)
-        if let touch = touches.first { moveTrackTouch(to: touch.location(in: self)) }
+        if let touch = touches.first { move(touch.location(in: self)) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        if let touch = touches.first { endTrackTouch(at: touch.location(in: self)) }
+        guard start != nil, let touch = touches.first else { return }
+        move(touch.location(in: self))
+        start = nil
+        onFinish?(value)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        cancelTrackTouch()
+        start = nil
+        onFinish?(nil)
     }
+}
 
-    private func beginTrackTouch(at point: CGPoint) {
-        guard isEnabled, !followingTrackTouch else { return }
-        let recognizers = (gestureRecognizers ?? []).filter(\.isEnabled)
-        recognizers.forEach { $0.isEnabled = false }
-        suspendedRecognizers = recognizers
-        sendActions(for: .touchDown)
-        moveTrackTouch(to: point)
+private final class FilmSeekPreviewCardView: UIView {
+    private let hint = UILabel(), clock = UILabel()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true; isUserInteractionEnabled = false
+        layer.cornerRadius = 16; backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        hint.font = .systemFont(ofSize: 14)
+        clock.font = .monospacedDigitSystemFont(ofSize: 18, weight: .regular)
+        for label in [hint, clock] { label.textColor = .white; label.textAlignment = .center }
+        let stack = UIStackView(arrangedSubviews: [hint, clock])
+        stack.axis = .vertical; stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 216), heightAnchor.constraint(equalToConstant: 88),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor), stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
-
-    private func moveTrackTouch(to point: CGPoint) {
-        guard followingTrackTouch else { return }
-        let target = value(at: point.x)
-        guard target != value else { return }
-        value = target
-        sendActions(for: .valueChanged)
+    required init?(coder: NSCoder) { fatalError() }
+    func show(time: String, cancelling: Bool) {
+        isHidden = false
+        hint.text = cancelling ? "松手取消" : "松手跳转"
+        clock.text = time
     }
+}
 
-    private func endTrackTouch(at point: CGPoint) {
-        guard followingTrackTouch else { return }
-        moveTrackTouch(to: point)
-        stopFollowing()
-        sendActions(for: bounds.contains(point) ? .touchUpInside : .touchUpOutside)
+private final class FilmHoldSpeedBadgeView: UIView {
+    private let arrows = [CAShapeLayer(), CAShapeLayer()]
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true; isUserInteractionEnabled = false
+        backgroundColor = UIColor.black.withAlphaComponent(0.62); layer.cornerRadius = 17
+        let label = UILabel(frame: CGRect(x: 42, y: 0, width: 50, height: 34))
+        label.textColor = .white; label.font = .systemFont(ofSize: 14); label.text = "倍速中"
+        addSubview(label)
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 98), heightAnchor.constraint(equalToConstant: 34)])
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: 0, y: 0)); path.addLine(to: CGPoint(x: 8, y: 5))
+        path.addLine(to: CGPoint(x: 0, y: 10)); path.close()
+        for (index, arrow) in arrows.enumerated() {
+            arrow.frame = CGRect(x: CGFloat(14 + index * 11), y: 12, width: 8, height: 10)
+            arrow.path = path.cgPath; arrow.fillColor = UIColor.white.cgColor
+            arrow.strokeColor = UIColor.white.cgColor; arrow.lineJoin = .round; arrow.lineWidth = 2
+            layer.addSublayer(arrow)
+        }
     }
-
-    private func cancelTrackTouch() {
-        guard followingTrackTouch else { return }
-        stopFollowing()
-        sendActions(for: .touchCancel)
+    required init?(coder: NSCoder) { fatalError() }
+    func setActive(_ active: Bool) {
+        guard active == isHidden else { return }
+        isHidden = !active
+        for (index, arrow) in arrows.enumerated() {
+            guard active else { arrow.removeAnimation(forKey: "wave"); continue }
+            let wave = CAKeyframeAnimation(keyPath: "opacity")
+            wave.values = [0.35, 1, 0.35]; wave.duration = 0.76; wave.repeatCount = .infinity
+            wave.beginTime = CACurrentMediaTime() + Double(index) * 0.16
+            arrow.add(wave, forKey: "wave")
+        }
     }
+}
 
-    private func stopFollowing() {
-        suspendedRecognizers?.forEach { $0.isEnabled = true }
-        suspendedRecognizers = nil
+private final class FilmBufferRingView: UIView {
+    var isAnimating: Bool { layer.animation(forKey: "spin") != nil }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let height = heightAnchor.constraint(equalToConstant: 62)
+        height.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 62), height])
+        let gradient = CAGradientLayer()
+        gradient.type = .conic
+        gradient.frame = CGRect(x: 0, y: 0, width: 62, height: 62)
+        gradient.startPoint = CGPoint(x: 0.5, y: 0.5); gradient.endPoint = CGPoint(x: 0.5, y: 0)
+        gradient.colors = [UIColor(white: 1, alpha: 0).cgColor, UIColor(white: 1.0, alpha: 0xB3/255.0).cgColor]
+        let mask = CAShapeLayer()
+        mask.frame = gradient.bounds
+        mask.path = UIBezierPath(ovalIn: gradient.bounds.insetBy(dx: 1.5, dy: 1.5)).cgPath
+        mask.fillColor = nil; mask.strokeColor = UIColor.white.cgColor; mask.lineWidth = 3
+        gradient.mask = mask
+        layer.addSublayer(gradient)
     }
+    required init?(coder: NSCoder) { fatalError() }
+    func startAnimating() {
+        guard !isAnimating else { return }
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.toValue = 2 * Double.pi; spin.duration = 0.9; spin.repeatCount = .infinity
+        layer.add(spin, forKey: "spin")
+    }
+    func stopAnimating() { layer.removeAnimation(forKey: "spin") }
+}
 
-    private func value(at x: CGFloat) -> Float {
-        let fraction = Float(min(1, max(0, (x - 6) / max(1, bounds.width - 12))))
-        return minimumValue + fraction * (maximumValue - minimumValue)
+/// Draw directly: ordinary text controls are exported by debug view inspection.
+private final class FilmVideoAddressView: UIView {
+    var address: String? {
+        didSet {
+            guard address != oldValue else { return }
+            invalidateIntrinsicContentSize()
+            setNeedsDisplay()
+        }
+    }
+    private var measuredWidth: CGFloat = 0
+    private var text: NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byCharWrapping
+        return NSAttributedString(string: address ?? "—", attributes: [
+            .font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.white, .paragraphStyle: style,
+        ])
+    }
+    override var intrinsicContentSize: CGSize {
+        let size = CGSize(width: max(1, measuredWidth), height: .greatestFiniteMagnitude)
+        let height = text.boundingRect(with: size, options: .usesLineFragmentOrigin, context: nil).height
+        return CGSize(width: UIView.noIntrinsicMetric, height: ceil(height))
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if measuredWidth != bounds.width {
+            measuredWidth = bounds.width
+            invalidateIntrinsicContentSize()
+            setNeedsDisplay()
+        }
+    }
+    override func draw(_ rect: CGRect) {
+        text.draw(with: bounds, options: .usesLineFragmentOrigin, context: nil)
     }
 }
 

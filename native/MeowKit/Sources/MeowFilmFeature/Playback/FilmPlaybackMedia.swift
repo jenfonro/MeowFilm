@@ -24,6 +24,25 @@ public struct FilmMediaState: Equatable, Sendable {
     public var position: Double = 0
     public var duration: Double = 0
     public var bufferedPosition: Double = 0
+    public var activeURL: URL? = nil
+    public var videoFPS: Double = 0
+    public var engineVersion: String = ""
+    public var decodedQuality: FilmResourceQuality? {
+        switch max(videoWidth, videoHeight) {
+        case 7000...: return .uhd8K
+        case 3000...:
+            if diagnostics?.isHDR == true || diagnostics?.dolbyVision == true { return .hdr }
+            return videoFPS >= 59 ? .highFrameRate : .uhd
+        case 2400...: return .qhd
+        case 1800...: return .fullHD
+        case 1200...: return .hd
+        default: return nil
+        }
+    }
+    public var qualityBadge: String? {
+        guard min(videoWidth, videoHeight) > 0 else { return nil }
+        return decodedQuality?.title ?? "\(min(videoWidth, videoHeight))P"
+    }
     public var videoWidth: Int = 0
     public var videoHeight: Int = 0
     public var canSeek = false
@@ -139,6 +158,7 @@ public final class FilmPlaybackMedia {
             let media = try PlaybackVideoMediaLease(attemptID: identity, input: input) {}
             let record = Media(sessionID: sessionID, occurrenceID: resolution.occurrenceID,
                                playIdentity: identity, model: model, receive: receive)
+            record.state.activeURL = input.url
             pending = record
             do {
                 let attempt = try await lease.play(media, paused: paused,
@@ -169,6 +189,8 @@ public final class FilmPlaybackMedia {
         record.state.buffering = event.isBuffering || event.snapshot.phase == .preparing || event.snapshot.phase == .buffering
         record.state.engine = event.engine; record.state.chapters = event.chapters; record.state.tracks = event.tracks
         record.state.diagnostics = event.diagnostics
+        record.state.videoFPS = event.videoFPS
+        record.state.engineVersion = event.engineVersion
         record.state.rate = playback.effectiveRate; record.state.volume = playback.volume
         record.state.pictureInPictureState = event.pictureInPicture.rawValue
         record.state.pictureInPicture = event.pictureInPicture == .active

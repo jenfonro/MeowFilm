@@ -180,7 +180,8 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         cards: [PosterCatalogCard],
         isLoading: Bool,
         hasMore: Bool,
-        hasError: Bool
+        hasError: Bool,
+        errorText: String? = nil
     ) {
         guard isViewLoaded, dataSource != nil else { return }
         renderedFilterRows = filterRows
@@ -194,7 +195,8 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
             dataSource.applyIfNeeded(update, animatingDifferences: false)
             if reset { collection.setContentOffset(.zero, animated: false) }
         }
-        empty.isHidden = !cards.isEmpty || isLoading || hasError
+        empty.text = hasError ? errorText : configuration.emptyText
+        empty.isHidden = !cards.isEmpty || isLoading || (hasError && errorText == nil)
         if !isLoading { collection.refreshControl?.endRefreshing() }
         updateVisibleFooters()
     }

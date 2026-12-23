@@ -72,17 +72,14 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
     }
 
     public override func didSelectFilter(rowID: String, value: String) {
-        clearErrorSource("novel.category")
         model.selectOption(value)
     }
 
     public override func didRequestRefresh() {
-        clearErrorSource("novel.category")
         model.refresh()
     }
 
     public override func didRequestLoadMore() {
-        clearErrorSource("novel.category")
         model.loadMore()
     }
 
@@ -107,18 +104,14 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
             cards: cards,
             isLoading: model.isLoading,
             hasMore: model.hasMore,
-            hasError: model.error != nil
+            hasError: model.error != nil,
+            errorText: model.error
         )
         presentErrors()
     }
 
     private func presentErrors() {
         guard isPageVisible else { return }
-        syncErrorSource(
-            "novel.category",
-            message: model.error,
-            token: model.error.map { AnyHashable($0) }
-        )
         if let error = feature.error {
             feature.error = nil
             enqueueError(error)
