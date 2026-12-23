@@ -8,6 +8,11 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
     public let fields = UIStackView()
     weak var interactiveBackOwner: PageViewController?
     private lazy var fieldsTop = fields.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 14)
+    private lazy var fieldsBottom = fields.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -12)
+    private lazy var fieldsLeading = fields.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 16)
+    private lazy var fieldsTrailing = fields.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -16)
+    private lazy var fieldsWidth = fields.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -32)
+    private var embeddedInCard = false
     private var themeables = ThemeableRegistry()
     private var checkRows: [(row: UIStackView, spacer: UIView)] = []
 
@@ -25,10 +30,7 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         fields.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             fieldsTop,
-            fields.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -12),
-            fields.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 16),
-            fields.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -16),
-            fields.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -32),
+            fieldsBottom, fieldsLeading, fieldsTrailing, fieldsWidth,
         ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (form: ManagementFormView, _: UITraitCollection) in
             form.updateCheckRows()
@@ -167,10 +169,19 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
 
     public func applyTheme(_ theme: PageTheme) {
         let settings = theme.settings
-        fields.backgroundColor = UIColor(settings.surface)
+        fields.backgroundColor = embeddedInCard ? .clear : UIColor(settings.surface)
+        fields.layer.borderWidth = embeddedInCard ? 0 : SettingsVisualMetrics.cardBorderWidth
         fields.layer.borderColor = UIColor(theme.settings.border).cgColor
         tintColor = UIColor(settings.accent)
         themeables.apply(theme)
+    }
+
+    public func configureEmbeddedInCard() {
+        embeddedInCard = true
+        fieldsTop.constant = 0; fieldsBottom.constant = 0
+        fieldsLeading.constant = 0; fieldsTrailing.constant = 0; fieldsWidth.constant = 0
+        fields.layer.cornerRadius = 0; fields.layer.borderWidth = 0
+        fields.clipsToBounds = false; fields.backgroundColor = .clear
     }
 }
 

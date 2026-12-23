@@ -22,6 +22,17 @@ private final class PageUnderlineTabButton: UIButton {
 }
 
 @MainActor
+private final class PageUnderlineTabScrollView: UIScrollView {
+    var expandsHitArea = false
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard expandsHitArea else { return super.point(inside: point, with: event) }
+        let vertical = max(0, (44 - bounds.height) / 2)
+        return bounds.insetBy(dx: 0, dy: -vertical).contains(point)
+    }
+}
+
+@MainActor
 public final class PageUnderlineTabsView: UIView, PageThemeable {
     public enum IndicatorTone: Sendable, Equatable { case ink, accent }
     public var titles: [String] = [] { didSet { rebuild() } }
@@ -39,28 +50,39 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
     }
     public var expandsHitArea = false {
         didSet {
+            scrollView.expandsHitArea = expandsHitArea
             for button in buttons {
                 button.expandsHitArea = expandsHitArea
             }
         }
     }
     private let fontSize: CGFloat, indicatorTone: IndicatorTone, indicatorBottomInset: CGFloat, defaultSpacing: CGFloat, minSpacing: CGFloat
+    private let allowsHorizontalScrolling: Bool, contentInsetX: CGFloat
     private let onSelect: (Int) -> Void
     private var theme = PageTheme()
     private var buttons: [PageUnderlineTabButton] = []
     private let indicator = UIView()
+    private let scrollView = PageUnderlineTabScrollView()
     private var position: CGFloat = 0
+    private var pendingScrollToActive = false
 
-    public init(fontSize: CGFloat = 17, indicatorTone: IndicatorTone = .ink, indicatorBottomInset: CGFloat = 4, defaultSpacing: CGFloat = 20, minSpacing: CGFloat = 10, onSelect: @escaping (Int) -> Void) {
+    public init(fontSize: CGFloat = 17, indicatorTone: IndicatorTone = .ink, indicatorBottomInset: CGFloat = 4, defaultSpacing: CGFloat = 20, minSpacing: CGFloat = 10, allowsHorizontalScrolling: Bool = false, contentInsetX: CGFloat = 0, onSelect: @escaping (Int) -> Void) {
         self.fontSize = fontSize
         self.indicatorTone = indicatorTone
         self.indicatorBottomInset = indicatorBottomInset
         self.defaultSpacing = defaultSpacing
         self.minSpacing = minSpacing
+        self.allowsHorizontalScrolling = allowsHorizontalScrolling
+        self.contentInsetX = contentInsetX
         self.onSelect = onSelect
         super.init(frame: .zero)
+        scrollView.showsHorizontalScrollIndicator = false; scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false; scrollView.alwaysBounceHorizontal = false
+        scrollView.bounces = allowsHorizontalScrolling; scrollView.isScrollEnabled = allowsHorizontalScrolling
+        scrollView.contentInsetAdjustmentBehavior = .never
+        addSubview(scrollView)
         indicator.layer.cornerRadius = 1.5
-        addSubview(indicator)
+        scrollView.addSubview(indicator)
     }
 
     @available(*, unavailable)
@@ -68,6 +90,7 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
 
     public func setPosition(_ position: CGFloat) {
         self.position = position
+        if allowsHorizontalScrolling { pendingScrollToActive = true }
         updateAppearance()
         setNeedsLayout()
     }
@@ -91,7 +114,7 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
             button.setTitle(title, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
             button.addAction(UIAction { [weak self] _ in self?.onSelect(index) }, for: .touchUpInside)
-            addSubview(button)
+            scrollView.addSubview(button)
             return button
         }
         updateAccessibilityIdentifiers()
@@ -121,24 +144,32 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        guard !buttons.isEmpty else { indicator.frame = .zero; return }
+        scrollView.frame = bounds
+        guard !buttons.isEmpty else { indicator.frame = .zero; scrollView.contentSize = .zero; return }
         let widths = buttons.map { ceil($0.titleLabel?.intrinsicContentSize.width ?? 0) }
         let natural = widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * defaultSpacing
-        let spacing = natural <= bounds.width
-            ? defaultSpacing
-            : max(minSpacing, (bounds.width - widths.reduce(0, +)) / CGFloat(max(1, widths.count - 1)))
-        var x: CGFloat = 0
+        let spacing = allowsHorizontalScrolling ? defaultSpacing : (natural <= bounds.width ? defaultSpacing : max(minSpacing, (bounds.width - widths.reduce(0, +)) / CGFloat(max(1, widths.count - 1))))
+        var x: CGFloat = allowsHorizontalScrolling ? contentInsetX : 0
         for (i, button) in buttons.enumerated() {
             button.frame = CGRect(x: x, y: 0, width: widths[i], height: bounds.height)
             x += widths[i] + spacing
         }
+        scrollView.contentSize = allowsHorizontalScrolling ? CGSize(width: max(bounds.width, (buttons.last?.frame.maxX ?? 0) + contentInsetX), height: bounds.height) : bounds.size
         guard let interval = PagePagingTabTransition.interval(position: position, count: buttons.count) else { return }
         let a = buttons[interval.lower].frame
         let b = buttons[interval.upper].frame
         let left = PagePagingTabTransition.interpolate(a.minX, b.minX, progress: interval.progress)
         let width = PagePagingTabTransition.interpolate(a.width, b.width, progress: interval.progress)
         indicator.frame = CGRect(x: left, y: bounds.height - indicatorBottomInset - 3, width: width, height: 3)
-        bringSubviewToFront(indicator)
+        scrollView.bringSubviewToFront(indicator)
+        if allowsHorizontalScrolling, pendingScrollToActive, bounds.width > 0 {
+            pendingScrollToActive = false
+            let activeIndex = min(buttons.count - 1, max(0, Int(position.rounded())))
+            let targetRect = buttons[activeIndex].frame.insetBy(dx: -max(16, contentInsetX), dy: 0)
+            let clampedX = min(max(0, targetRect.minX), max(0, scrollView.contentSize.width - bounds.width))
+            if targetRect.minX < scrollView.contentOffset.x { scrollView.setContentOffset(CGPoint(x: clampedX, y: 0), animated: window != nil) }
+            else if targetRect.maxX > scrollView.contentOffset.x + bounds.width { scrollView.setContentOffset(CGPoint(x: min(max(0, scrollView.contentSize.width - bounds.width), targetRect.maxX - bounds.width), y: 0), animated: window != nil) }
+        }
     }
 }
 #endif

@@ -278,7 +278,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
 
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
-        kinds.first == selected
+        guard super.shouldBeginInteractiveBack(at: point, in: view) else { return false }
+        return kinds.first == selected || self.view.convert(point, from: view).x <= 28
     }
 
     private func syncSearchTarget(_ id: String) {

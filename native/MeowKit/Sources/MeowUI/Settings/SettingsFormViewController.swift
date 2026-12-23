@@ -10,6 +10,9 @@ open class SettingsFormViewController: PageViewController {
     open var formHeader: UIView? { nil }
     open var formFooter: UIView? { nil }
     open var usesFormCardSurface: Bool { true }
+    open var mergesHeaderIntoFormCard: Bool { false }
+    private let cardContainer = UIView()
+    private let headerDivider = SettingsDividerView()
     private let headerHost = UIView()
     private weak var activeField: UIView?
     private var formThemeables = ThemeableRegistry()
@@ -25,6 +28,24 @@ open class SettingsFormViewController: PageViewController {
         form.interactiveBackOwner = self
         form.translatesAutoresizingMaskIntoConstraints = false
         form.keyboardDismissMode = .interactive
+        if mergesHeaderIntoFormCard, let header = formHeader, formFooter == nil {
+            cardContainer.translatesAutoresizingMaskIntoConstraints = false
+            cardContainer.layer.cornerRadius = 12; cardContainer.layer.cornerCurve = .continuous
+            cardContainer.clipsToBounds = true; cardContainer.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+            form.configureEmbeddedInCard()
+            view.addSubview(cardContainer)
+            header.translatesAutoresizingMaskIntoConstraints = false; headerDivider.translatesAutoresizingMaskIntoConstraints = false
+            cardContainer.addSubview(header); cardContainer.addSubview(headerDivider); cardContainer.addSubview(form)
+            NSLayoutConstraint.activate([
+                cardContainer.topAnchor.constraint(equalTo: contentTopAnchor, constant: 12),
+                cardContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+                cardContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+                cardContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+                header.topAnchor.constraint(equalTo: cardContainer.topAnchor), header.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor), header.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+                headerDivider.topAnchor.constraint(equalTo: header.bottomAnchor), headerDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor), headerDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+                form.topAnchor.constraint(equalTo: headerDivider.bottomAnchor), form.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor), form.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor), form.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor)
+            ])
+        } else {
         view.addSubview(form)
         var constraints = [
             form.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -61,6 +82,7 @@ open class SettingsFormViewController: PageViewController {
             constraints.append(form.topAnchor.constraint(equalTo: contentTopAnchor))
         }
         NSLayoutConstraint.activate(constraints)
+        }
         let center = NotificationCenter.default
         focusObservers = [
             center.addObserver(forName: UITextView.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] note in
@@ -99,11 +121,18 @@ open class SettingsFormViewController: PageViewController {
         guard isViewLoaded else { return }
         form.backgroundColor = .clear
         form.applyTheme(theme)
-        if !usesFormCardSurface {
+        if mergesHeaderIntoFormCard {
+            cardContainer.backgroundColor = UIColor(theme.settings.surface)
+            cardContainer.layer.borderColor = UIColor(theme.settings.border).cgColor
+            headerDivider.applyTheme(theme)
+        }
+        if mergesHeaderIntoFormCard {
+            form.fields.layer.borderWidth = 0
+        } else if !usesFormCardSurface {
             form.fields.backgroundColor = .clear
             form.fields.clipsToBounds = false
             form.fields.layer.borderWidth = 0
-        } else {
+        } else if !mergesHeaderIntoFormCard {
             form.fields.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
         }
         formThemeables.apply(theme)

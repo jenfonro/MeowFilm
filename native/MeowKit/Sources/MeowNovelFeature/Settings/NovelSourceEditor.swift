@@ -8,8 +8,8 @@ final class NovelSourceEditor: SettingsFormViewController {
     private var source: NovelSource?
     private var draft: NovelSourceDraft
     private let tempRoot: URL
-    private let controls = UIStackView(), divider = UIView()
-    private lazy var tabs = PageUnderlineTabsView(fontSize: 14, defaultSpacing: 20, minSpacing: 4) { [weak self] index in
+    private let controls = UIStackView(), controlsScroll = UIScrollView(), divider = UIView()
+    private lazy var tabs = PageUnderlineTabsView(fontSize: 14, indicatorTone: .accent, indicatorBottomInset: 0, defaultSpacing: 28, allowsHorizontalScrolling: true, contentInsetX: 16) { [weak self] index in
         guard let self, activeTab != index else { return }
         view.endEditing(true); activeTab = index; render()
     }
@@ -23,6 +23,7 @@ final class NovelSourceEditor: SettingsFormViewController {
         super.init(themeProvider: themeProvider); pageTitle = "编辑\(`protocol`.title)"
     }
     override var formHeader: UIView? { panel }
+    override var mergesHeaderIntoFormCard: Bool { true }
     override func requestsBackConfirmationForNavigationPop() -> Bool { draft.hasChanges }
     override func requestBackConfirmationForNavigationPop() {
         presentPageConfirmation(title: "放弃未保存的修改？", confirmTitle: "放弃", cancelTitle: "继续编辑", destructive: true) { [weak self] in self?.navigationController?.popViewController(animated: true) }
@@ -33,7 +34,7 @@ final class NovelSourceEditor: SettingsFormViewController {
         let more = PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [
             PageMenuItem(title: "复制书源") { [weak self] in self?.copy() }, PageMenuItem(title: "导出书源") { [weak self] in self?.export() }]))
         pageHeader.setTrailing([saveButton, more])
-        controls.alignment = .center; controls.spacing = 8; controls.distribution = .fill
+        controls.alignment = .center; controls.spacing = 10; controls.distribution = .fill
         typeLabel.text = "类型"; typeLabel.adjustsFontForContentSizeCategory = true; controls.addArrangedSubview(typeLabel)
         let names = ["文本", "音频", "图片", "文件"]
         let current: Int
@@ -71,28 +72,28 @@ final class NovelSourceEditor: SettingsFormViewController {
             optionChecks.append(check)
             controls.addArrangedSubview(check)
         }
-        let controlsSpacer = UIView()
-        controlsSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        controlsSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        controls.addArrangedSubview(controlsSpacer)
-        panel.layer.cornerRadius = 12; panel.layer.borderWidth = 0.5
+        controlsScroll.showsHorizontalScrollIndicator = false; controlsScroll.showsVerticalScrollIndicator = false
+        controlsScroll.alwaysBounceHorizontal = false; controlsScroll.contentInsetAdjustmentBehavior = .never
+        controlsScroll.addSubview(controls); controls.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([controls.leadingAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.leadingAnchor, constant: 12), controls.trailingAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.trailingAnchor, constant: -12), controls.topAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.topAnchor), controls.bottomAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.bottomAnchor), controls.heightAnchor.constraint(equalTo: controlsScroll.frameLayoutGuide.heightAnchor)])
+        registerInteractiveBackExclusion(tabs); registerInteractiveBackExclusion(controlsScroll)
         tabs.usesSettingsPalette = true
         let titles: [String]
         do { titles = draft.tabs.map(\.title) + ((try draft.extensionFields).isEmpty ? [] : ["扩展字段"]) }
         catch { enqueueError(error.localizedDescription); return }
         tabs.titles = titles
         tabs.itemAccessibilityIdentifiers = titles.indices.map { "novel.source.tab.\($0)" }
-        for child in [controls, divider, tabs] {
+        for child in [controlsScroll, divider, tabs] {
             panel.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 8),
-                child.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -8)
+                child.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: panel.trailingAnchor)
             ])
         }
         NSLayoutConstraint.activate([
             controls.topAnchor.constraint(equalTo: panel.topAnchor),
-            controls.heightAnchor.constraint(equalToConstant: 44),
-            divider.topAnchor.constraint(equalTo: controls.bottomAnchor),
+            controlsScroll.heightAnchor.constraint(equalToConstant: 46),
+            divider.topAnchor.constraint(equalTo: controlsScroll.bottomAnchor),
             divider.heightAnchor.constraint(equalToConstant: 0.5),
             tabs.topAnchor.constraint(equalTo: divider.bottomAnchor),
             tabs.heightAnchor.constraint(equalToConstant: 42),
@@ -115,11 +116,10 @@ final class NovelSourceEditor: SettingsFormViewController {
         super.applyTheme()
         guard isViewLoaded else { return }
         let settings = theme.settings
-        panel.backgroundColor = UIColor(settings.surface); typeLabel.textColor = UIColor(settings.muted)
+        panel.backgroundColor = .clear; typeLabel.textColor = UIColor(settings.muted)
         typeButton.configuration?.baseForegroundColor = UIColor(settings.ink)
         typeButton.configuration?.background.backgroundColor = UIColor(settings.input)
         for check in optionChecks { (check as? any PageThemeable)?.applyTheme(theme) }
-        panel.layer.borderColor = UIColor(settings.border).cgColor
         divider.backgroundColor = UIColor(settings.border)
         typeButton.configuration?.background.strokeColor = UIColor(settings.border)
         tabs.applyTheme(theme)
