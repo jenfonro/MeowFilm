@@ -133,7 +133,7 @@ final class NovelReaderSettingsSheet: NovelReaderSheet {
         item.setPageMenu { [weak self, weak item] in
             guard let self else { return nil }
             return PageMenu(items: values.map { value in
-                PageMenuItem(title: title(value), isSelected: value == draft[keyPath: key]) { [weak self, weak item] in
+                PageMenuItem(title: title(value), isSelected: value == self.draft[keyPath: key]) { [weak self, weak item] in
                     item?.setTitle(label + " · " + title(value), for: .normal)
                     self?.update { $0[keyPath: key] = value }
                 }
