@@ -24,7 +24,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private let titleLabel = UILabel(), position = UILabel(), progress = UISlider()
     private let shelf = UIButton(type: .system), web = UIButton(type: .system), spinner = UIActivityIndicatorView(style: .medium)
     private let purchase = UIButton(type: .system), retryImages = UIButton(type: .system)
-    private let previous = UIButton(type: .system), next = UIButton(type: .system)
+    private let previousButton = UIButton(type: .system), nextButton = UIButton(type: .system)
     private let auto = UIButton(type: .system), night = UIButton(type: .system)
     private let scrim = UIControl()
     private(set) var sheet: NovelReaderSheet?
@@ -163,14 +163,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         })
         let chapter = UIStackView()
         chapter.spacing = 12
-        chapter.addArrangedSubview(button(previous, "上一章", nil, "previous") { [weak self] in self?.changeChapter(-1) })
+        chapter.addArrangedSubview(button(previousButton, "上一章", nil, "previous") { [weak self] in self?.changeChapter(-1) })
         progress.accessibilityIdentifier = "novel.reader.progress"
         progress.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             seek(Double(progress.value))
         }, for: .valueChanged)
         chapter.addArrangedSubview(progress)
-        chapter.addArrangedSubview(button(next, "下一章", nil, "next") { [weak self] in self?.changeChapter(1) })
+        chapter.addArrangedSubview(button(nextButton, "下一章", nil, "next") { [weak self] in self?.changeChapter(1) })
         bottom.addArrangedSubview(chapter)
         let tabs = UIStackView()
         tabs.distribution = .fillEqually
@@ -237,8 +237,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         shelf.setImage(icon(session.shelfRetained ? "bookmark.fill" : "bookmark"), for: .normal)
         shelf.accessibilityLabel = session.shelfRetained ? "已在书架" : "放入书架"
         night.configuration?.image = icon(settings.theme == 7 ? "sun.max" : "moon")
-        next.isEnabled = session.chapterIndex + 1 < session.chapters.count
-        previous.isEnabled = session.chapterIndex >= 0
+        nextButton.isEnabled = session.chapterIndex + 1 < session.chapters.count
+        previousButton.isEnabled = session.chapterIndex >= 0
         purchase.isHidden = session.purchasableChapter == nil
         retryImages.isHidden = imageFailures.isEmpty
         for row in [top, bottom, quick] { row.backgroundColor = surface; row.tintColor = ink }
