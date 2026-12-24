@@ -6,7 +6,7 @@ import MeowContracts
 public struct MusicPlaybackPreferences: Equatable, Sendable {
     public var revision: Int = 0
     public var mode: MusicPlaybackMode = .loop
-    public var requestQuality: String = "auto"
+    public var requestQuality: String = "flac"
     public var qualityOrder: [String] = MusicQualityPolicy.groups
     public var qualityEnabled: [String] = MusicQualityPolicy.groups
     public var spatialOrder: [String] = MusicQualityPolicy.spatialTypes
@@ -126,6 +126,7 @@ public enum MusicQualityLabel {
         "master": "MASTER", "spatial": "SPATIAL", "enhanced": "HQ+"
     ]
     private static let names = [
+        "auto": "自动",
         "128k": "标准", "192k": "较高", "320k": "高品质", "flac": "无损", "flac24bit": "Hi-Res",
         "standard": "标准", "high": "高品质", "lossless": "无损", "hires": "Hi-Res",
         "master": "母带", "spatial": "空间音频", "enhanced": "臻品", "jyeffect": "高清环绕声",
@@ -334,7 +335,7 @@ public struct MusicChorusPoint: Codable, Sendable, Equatable {
 public enum MusicSourceFailureClassifier {
     public static func mayTryAnother(_ failure: MusicServiceError) -> Bool {
         switch failure {
-        case .sourceUnavailable, .unsupported, .upstreamFailed, .upstreamInvalid,
+        case .qualityUnavailable, .sourceUnavailable, .unsupported, .upstreamFailed, .upstreamInvalid,
              .invalidMediaCandidate, .resolutionFailed, .resolutionTimeout, .timeout,
              .connectionFailed, .networkOffline, .scriptFailed, .scriptRuntimeUnavailable,
              .rateLimited, .busy, .requestRejected:

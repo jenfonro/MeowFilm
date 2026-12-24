@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import PhotosUI
 import Combine
 import MeowContracts
 import ObjectiveC
@@ -10,10 +11,34 @@ import ObjectiveC
 open class PageViewController: UIViewController {
     private final class DocumentPickerDismissBridge: NSObject, UIDocumentPickerDelegate {
         weak var host: PageViewController?
-        init(host: PageViewController) { self.host = host }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { host?.dismissPageModal(controller) }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { host?.dismissPageModal(controller) }
+        private let cleanupURL: URL?
+
+        init(host: PageViewController, cleanupURL: URL? = nil) {
+            self.host = host
+            self.cleanupURL = cleanupURL
+        }
+
+        nonisolated private func cleanup() {
+            if let cleanupURL { try? FileManager.default.removeItem(at: cleanupURL) }
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            cleanup()
+            host?.dismissPageModal(controller)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            cleanup()
+            host?.dismissPageModal(controller)
+        }
+
+        deinit { cleanup() }
     }
+
+    private static func usesSystemDelayedPresentation(_ controller: UIViewController) -> Bool {
+        controller is UIDocumentPickerViewController || controller is PHPickerViewController || controller is UIActivityViewController
+    }
+
     private static var documentPickerBridgeKey: UInt8 = 0
     private final class ModalPresentationObserver: NSObject, UIAdaptivePresentationControllerDelegate {
         func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
@@ -59,8 +84,9 @@ open class PageViewController: UIViewController {
     private var contentVisible = false
     private var foreground = false
     private var modalCovered = false
-    private var invalidated = false
+    private var isPageInvalidated = false
     private weak var completedAppearanceTransition: (any UIViewControllerTransitionCoordinator)?
+    private weak var pendingPageModal: UIViewController?
     private weak var presentedPageModal: UIViewController?
     private weak var departingContainer: UIViewController?
     private var pendingObservations: [Int] = []
@@ -98,7 +124,7 @@ open class PageViewController: UIViewController {
 
     open override func viewDidLoad() {
         super.viewDidLoad()
-        guard !invalidated else { return }
+        guard !isPageInvalidated else { return }
         navigationItem.title = nil
         if usesPageHeader, !embedsInParentHeader {
             hasOwnHeader = true
@@ -126,14 +152,14 @@ open class PageViewController: UIViewController {
 
     open override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if lifetimeOwner?.invalidated == true {
+        if lifetimeOwner?.isPageInvalidated == true {
             Self.invalidatePages(in: self)
             return
         }
         departingContainer = nil
         completedAppearanceTransition = nil
         contentVisible = true
-        if !isPageActive, !invalidated {
+        if !isPageActive, !isPageInvalidated {
             isPageActive = true
             subscriptions = observationFactories.map { $0() }
             observationFactories.removeAll()
@@ -166,16 +192,43 @@ open class PageViewController: UIViewController {
             objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, bridge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
         if !(viewControllerToPresent is UIAlertController),
+           !Self.usesSystemDelayedPresentation(viewControllerToPresent),
            viewControllerToPresent.presentationController?.delegate == nil {
             viewControllerToPresent.presentationController?.delegate = modalPresentationObserver
         }
+        pendingPageModal = viewControllerToPresent
         super.present(viewControllerToPresent, animated: flag) { [weak self, weak viewControllerToPresent] in
-            if let self, let viewControllerToPresent,
-               viewControllerToPresent.presentingViewController != nil || presentedViewController === viewControllerToPresent {
-                presentedPageModal = viewControllerToPresent
+            guard let target = viewControllerToPresent else {
+                completion?()
+                return
             }
-            if let self { Self.reconcileWindowModalCoverage(from: self) }
+            guard let self else {
+                if let presenter = target.presentingViewController {
+                    presenter.dismiss(animated: false, completion: completion)
+                } else {
+                    completion?()
+                }
+                return
+            }
+            let wasExpectedPending = self.pendingPageModal === target
+            if wasExpectedPending { self.pendingPageModal = nil }
+            let mounted = target.presentingViewController != nil || self.presentedViewController === target
+            if !wasExpectedPending || self.isPageInvalidated {
+                if mounted {
+                    (target.presentingViewController ?? self).dismiss(animated: false, completion: completion)
+                } else {
+                    completion?()
+                }
+                return
+            }
+            if mounted { presentedPageModal = target }
+            Self.reconcileWindowModalCoverage(from: self)
             completion?()
+        }
+        if viewControllerToPresent.presentingViewController == nil,
+           presentedViewController !== viewControllerToPresent,
+           !Self.usesSystemDelayedPresentation(viewControllerToPresent) {
+            pendingPageModal = nil
         }
         if viewControllerToPresent.presentingViewController != nil || presentedViewController === viewControllerToPresent {
             presentedPageModal = viewControllerToPresent
@@ -245,7 +298,7 @@ open class PageViewController: UIViewController {
     open override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
         if parent == nil {
-            if lifetimeOwner?.invalidated == false {
+            if lifetimeOwner?.isPageInvalidated == false {
                 contentVisible = false
                 updateVisibility()
             } else {
@@ -349,7 +402,7 @@ open class PageViewController: UIViewController {
     }
 
     public func setNeedsThemeUpdate() {
-        guard isViewLoaded, !invalidated else { return }
+        guard isViewLoaded, !isPageInvalidated else { return }
         if isPageVisible || isMountedInWindow {
             applyThemeIfNeeded(force: true)
         } else {
@@ -358,7 +411,7 @@ open class PageViewController: UIViewController {
     }
 
     private func applyThemeIfNeeded(force: Bool = false) {
-        guard isViewLoaded, !invalidated else { return }
+        guard isViewLoaded, !isPageInvalidated else { return }
         let current = theme
         guard force || isPageVisible || isMountedInWindow || appliedTheme == nil else {
             if appliedTheme != current { themeNeedsUpdate = true }
@@ -386,7 +439,7 @@ open class PageViewController: UIViewController {
         whenVisible: Bool = false,
         update: @escaping @MainActor (Value) -> Void
     ) {
-        guard !invalidated else { return }
+        guard !isPageInvalidated else { return }
         let id = nextObservationID
         nextObservationID += 1
         let deliver: @MainActor (Value) -> Void = { [weak self] value in
@@ -536,7 +589,7 @@ open class PageViewController: UIViewController {
 
     public var canPresentPageAlert: Bool {
         guard isPageVisible, view.window != nil,
-              presentedViewController == nil,
+              presentedViewController == nil, pendingPageModal == nil,
               !isBeingPresented, !isBeingDismissed,
               !isMovingToParent, !isMovingFromParent else { return false }
         if let transition = transitionCoordinator,
@@ -607,7 +660,12 @@ open class PageViewController: UIViewController {
         collect(source)
         guard !targets.isEmpty else { return }
         for page in targets {
-            if page.presentedPageModal != nil && page.presentedViewController !== page.presentedPageModal && page.presentedPageModal?.presentingViewController == nil { page.presentedPageModal = nil }
+            if page.presentedPageModal != nil,
+               page.presentedPageModal !== page.pendingPageModal,
+               page.presentedViewController !== page.presentedPageModal,
+               page.presentedPageModal?.presentingViewController == nil {
+                page.presentedPageModal = nil
+            }
             let modal = page.presentedViewController ?? page.navigationController?.presentedViewController
             let covered = modal != nil && !(modal is UIAlertController) &&
                 modal?.isBeingPresented == false && modal?.isBeingDismissed == false
@@ -631,12 +689,26 @@ open class PageViewController: UIViewController {
         guard canPresentPageAlert else { return false }
         (modal as? PageNavigationController)?.noticeHost = noticeHost
         (modal as? PageViewController)?.noticeHost = noticeHost
+        (modal as? FloatingCardDialogController)?.noticeHost = noticeHost
         presentedPageModal = modal
         present(modal, animated: animated) { [weak self] in
             Self.postLifecycleEvent(.modalChanged)
             self?.finishAppearance(completion: completion)
         }
-        return modal.presentingViewController != nil || presentedViewController === modal
+        return modal.presentingViewController != nil || presentedViewController === modal || pendingPageModal === modal
+    }
+
+    @discardableResult
+    public func presentExportDocumentPicker(fileURL: URL, cleanupDirectoryURL: URL, animated: Bool = true) -> Bool {
+        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+        let bridge = DocumentPickerDismissBridge(host: self, cleanupURL: cleanupDirectoryURL)
+        picker.delegate = bridge
+        objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, bridge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        guard presentPageModal(picker, animated: animated) else {
+            try? FileManager.default.removeItem(at: cleanupDirectoryURL)
+            return false
+        }
+        return true
     }
 
     /// Present a page inside the unified navigation sheet container.
@@ -668,7 +740,9 @@ open class PageViewController: UIViewController {
             cb?()
             reconcile()
         }
-        guard presentedViewController === modal || presentedPageModal === modal else {
+        let wasPending = pendingPageModal === modal
+        if wasPending { pendingPageModal = nil }
+        guard wasPending || presentedViewController === modal || presentedPageModal === modal else {
             fireOnce()
             return
         }
@@ -746,7 +820,7 @@ open class PageViewController: UIViewController {
                                   completion: (() -> Void)? = nil) {
         if let transition { completedAppearanceTransition = transition }
         completion?()
-        guard !invalidated else { return }
+        guard !isPageInvalidated else { return }
         if canPresentPageAlert {
             pageDidFinishAppearing()
         }
@@ -768,7 +842,7 @@ open class PageViewController: UIViewController {
     }
 
     private func leavingContainer() -> UIViewController? {
-        if let owner = lifetimeOwner { return owner.invalidated ? self : nil }
+        if let owner = lifetimeOwner { return owner.isPageInvalidated ? self : nil }
         var container: UIViewController? = self
         var leaving: UIViewController?
         while let current = container {
@@ -785,13 +859,14 @@ open class PageViewController: UIViewController {
     }
 
     private func invalidatePage() {
-        guard !invalidated else { return }
-        invalidated = true
+        guard !isPageInvalidated else { return }
+        isPageInvalidated = true
         feedbackQueue.clear()
         pendingObservations.removeAll()
         visibleObservationHandlers.removeAll()
         themeNeedsUpdate = false
         completedAppearanceTransition = nil
+        pendingPageModal = nil
         presentedPageModal = nil
         let wasActive = isPageActive
         isPageActive = false

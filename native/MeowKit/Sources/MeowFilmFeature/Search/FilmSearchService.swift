@@ -45,10 +45,10 @@ public final class FilmSearchService {
         snapshot.videos
             .sorted { $0.order < $1.order }
             .compactMap { source -> String? in
-                guard source.options.enabled, source.options.searchEnabled, source.actions.contains("search"),
+                guard !source.isBuiltin, source.options.enabled, source.options.searchEnabled, source.actions.contains("search"),
                       let cat = snapshot.cats.first(where: { $0.installationId == source.key.installationId }),
                       cat.enabled else { return nil }
-                return "\(cat.installationId):\(cat.generation):\(source.key.siteKey):\(source.order)"
+                return "\(cat.installationId):\(cat.generation):\(source.key.siteKey):\(source.order):\(source.options.aggregateImages)"
             }
             .joined(separator: "|")
     }

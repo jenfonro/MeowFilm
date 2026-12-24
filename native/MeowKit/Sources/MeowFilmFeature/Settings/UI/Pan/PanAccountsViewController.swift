@@ -39,7 +39,7 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
         table.accessibilityIdentifier = "pan.accounts.table"
         table.delegate = self
         table.rowHeight = UITableView.automaticDimension
-        table.estimatedRowHeight = 110
+        table.estimatedRowHeight = 54
         table.register(PanAccountTableCell.self, forCellReuseIdentifier: PanAccountTableCell.reuseIdentifier)
         table.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(table)
@@ -110,8 +110,8 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
                 first: first,
                 last: last,
                 accessibilityLayout: accessibilityLayout
-            ) { [weak self] action in
-                self?.perform(action, provider: row.id)
+            ) { [weak self] in
+                self?.openAccount(row)
             }
         }
     }
@@ -132,22 +132,26 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
         table.viewForHeader(in: section, title: nil, theme: theme)
     }
 
-    func perform(_ action: PanAccountAction, provider: PanProviderID) {
-        switch action {
-        case .refresh: model.refresh(provider)
-        case .logout:
-            presentPageConfirmation(title: "退出登录？", confirmTitle: "退出", destructive: true) { [weak self] in
-                self?.model.logout(provider)
-            }
-        case .login, .replaceCredentials:
-            guard canPresentPageAlert, let login = model.openLogin(provider, manual: action == .replaceCredentials) else { return }
-            let card = PanLoginViewController(model: login, themeProvider: themeProvider) { [weak self] in self?.closeLogin() }
-            loginCard = card
-            if !presentPageModal(card) {
-                loginCard = nil
-                model.closeLogin()
-            }
+    public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: false)
+        guard let id = dataSource.itemIdentifier(for: indexPath), case .account(let row, _) = projection[id] else { return }
+        openAccount(row)
+    }
+
+    @discardableResult
+    func openAccount(_ row: PanAccountRow) -> Bool {
+        guard canPresentPageAlert, !row.busy,
+              let login = model.openLogin(row.id, manual: row.isConfigured) else { return false }
+        let card = PanLoginViewController(model: login, accounts: model, themeProvider: themeProvider) { [weak self] in
+            self?.closeLogin()
         }
+        loginCard = card
+        guard presentPageModal(card) else {
+            loginCard = nil
+            model.closeLogin()
+            return false
+        }
+        return true
     }
 
     private func closeLogin() {
@@ -165,13 +169,14 @@ private final class PanAccountTableCell: UITableViewCell {
     private let background = SettingsRowBackgroundView(selected: false)
     private let columns = PanAccountColumns()
     private let headerLabels: [UILabel]
-    private let platformIcon = UIImageView(image: UIImage(systemName: "externaldrive"))
+    private let platformIcon = UIImageView(image: UIImage(systemName: "externaldrive", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)))
     private let platformTitle = UILabel()
     private let platformStack: UIStackView
     private let statusBadge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
-    private var actionButtons: [SettingsActionButton] = []
-    private var boundActions: [PanAccountAction] = []
-    private var onAction: (@MainActor (PanAccountAction) -> Void)?
+    private var onAction: (@MainActor () -> Void)?
+    private lazy var actionButton = SettingsActionButton(title: "", size: .compactCapsule) { [weak self] in
+        self?.onAction?()
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         headerLabels = ["平台", "状态", "操作"].enumerated().map { index, text in
@@ -203,7 +208,6 @@ private final class PanAccountTableCell: UITableViewCell {
             column.addArrangedSubview(label)
         }
 
-        platformIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
         platformIcon.setContentHuggingPriority(.required, for: .horizontal)
         platformIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
         platformTitle.numberOfLines = 0
@@ -218,6 +222,8 @@ private final class PanAccountTableCell: UITableViewCell {
         statusBadge.accessibilityIdentifier = "pan.accounts.status"
         statusBadge.isHidden = true
         columns.columns[1].addArrangedSubview(statusBadge)
+        columns.columns[2].alignment = .trailing
+        columns.columns[2].addArrangedSubview(actionButton)
     }
 
     @available(*, unavailable)
@@ -225,29 +231,8 @@ private final class PanAccountTableCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        for button in actionButtons { button.isBusy = false }
         onAction = nil
-        boundActions.removeAll()
         accessibilityIdentifier = nil
-    }
-
-    private func invokeAction(at index: Int) {
-        guard boundActions.indices.contains(index) else { return }
-        onAction?(boundActions[index])
-    }
-
-    private func ensureActionButtons(count: Int) {
-        while actionButtons.count < count {
-            let index = actionButtons.count
-            let button = SettingsActionButton(title: "", style: .primary, size: .compactCapsule)
-            button.addAction(UIAction { [weak self] _ in
-                self?.invokeAction(at: index)
-            }, for: .touchUpInside)
-            button.contentHorizontalAlignment = .center
-            button.isHidden = true
-            columns.columns[2].addArrangedSubview(button)
-            actionButtons.append(button)
-        }
     }
 
     func configureHeader(theme: PageTheme, first: Bool, last: Bool, accessibilityLayout: Bool) {
@@ -256,7 +241,6 @@ private final class PanAccountTableCell: UITableViewCell {
         columns.setAccessibilityLayout(accessibilityLayout)
         columns.columns[1].alignment = .fill
         onAction = nil
-        boundActions.removeAll()
 
         let headerFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
         let mutedColor = UIColor(theme.settings.muted)
@@ -267,11 +251,8 @@ private final class PanAccountTableCell: UITableViewCell {
         }
         platformStack.isHidden = true
         statusBadge.isHidden = true
-        for button in actionButtons {
-            button.isHidden = true
-            button.accessibilityIdentifier = nil
-            button.isBusy = false
-        }
+        actionButton.isHidden = true
+        actionButton.accessibilityIdentifier = nil
     }
 
     func configureAccount(
@@ -280,13 +261,12 @@ private final class PanAccountTableCell: UITableViewCell {
         first: Bool,
         last: Bool,
         accessibilityLayout: Bool,
-        onAction: @escaping @MainActor (PanAccountAction) -> Void
+        onAction: @escaping @MainActor () -> Void
     ) {
         background.update(theme: theme, first: first, last: last, selected: false, settings: true)
         accessibilityIdentifier = "pan.accounts.row.\(row.id.rawValue)"
         columns.setAccessibilityLayout(accessibilityLayout)
         self.onAction = onAction
-        boundActions = row.actions
 
         for label in headerLabels { label.isHidden = true }
 
@@ -297,66 +277,39 @@ private final class PanAccountTableCell: UITableViewCell {
         platformTitle.textColor = UIColor(theme.settings.ink)
         platformStack.isHidden = false
 
+        columns.columns[1].alignment = accessibilityLayout ? .fill : .leading
+        row.updateStatusBadge(statusBadge, theme: theme)
+        statusBadge.isHidden = false
+
+        let title = row.isConfigured ? "管理" : "登录"
+        actionButton.buttonStyle = row.isConfigured ? .secondary : .primary
+        actionButton.setButtonTitle(title)
+        actionButton.applyTheme(theme)
+        actionButton.accessibilityLabel = title
+        actionButton.accessibilityIdentifier = "pan.accounts.\(row.id.rawValue).\(row.isConfigured ? "manage" : "login")"
+        actionButton.isEnabled = !row.busy && row.account?.status != nil
+        actionButton.isHidden = false
+    }
+}
+
+extension PanAccountRow {
+    var isConfigured: Bool { account?.configured == true }
+
+    @MainActor
+    func updateStatusBadge(_ badge: SettingsStatusBadge, theme: PageTheme) {
         let status: SettingsStatusBadge.Status
-        let statusText: String
-        if row.isVerifying {
+        if isVerifying || isRefreshing {
             status = .info
-            statusText = "验证中"
         } else {
-            statusText = row.statusTitle
-            switch row.account?.status {
+            switch account?.status {
             case .signedIn: status = .success
             case .expired: status = .danger
             case .unverified: status = .warning
             case .signedOut: status = .neutral
-            case nil: status = row.account?.errorCode == .corruptStorage ? .danger : .neutral
+            case nil: status = account?.errorCode == .corruptStorage ? .danger : .neutral
             }
         }
-        columns.columns[1].alignment = accessibilityLayout ? .fill : .leading
-        statusBadge.update(status: status, text: statusText, theme: theme)
-        statusBadge.isHidden = false
-
-        ensureActionButtons(count: row.actions.count)
-        for (index, button) in actionButtons.enumerated() {
-            guard row.actions.indices.contains(index) else {
-                button.isHidden = true
-                button.accessibilityIdentifier = nil
-                button.isBusy = false
-                continue
-            }
-            let action = row.actions[index]
-            let labelText: String, suffix: String, style: SettingsActionButton.Style
-            switch action {
-            case .login:
-                labelText = row.account?.status == .expired ? "重新登录" : "登录"
-                suffix = "login"
-                style = .primary
-            case .replaceCredentials:
-                labelText = "编辑"
-                suffix = "replaceCredentials"
-                style = .secondary
-            case .refresh:
-                labelText = "刷新"
-                suffix = "refresh"
-                style = .tintedPrimary
-            case .logout:
-                labelText = "退出登录"
-                suffix = "logout"
-                style = .tintedDestructive
-            }
-            let spinning = (action == .refresh && row.isRefreshing) || (action == .logout && row.isLoggingOut)
-            button.buttonStyle = style
-            button.setButtonTitle(labelText)
-            button.applyTheme(theme)
-            button.titleLabel?.numberOfLines = 0
-            button.titleLabel?.textAlignment = .center
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.accessibilityLabel = labelText
-            button.accessibilityIdentifier = "pan.accounts.\(row.id.rawValue).\(suffix)"
-            button.isBusy = spinning
-            button.isEnabled = !row.busy
-            button.isHidden = false
-        }
+        badge.update(status: status, text: isVerifying || isRefreshing ? "验证中" : statusTitle, theme: theme)
     }
 }
 

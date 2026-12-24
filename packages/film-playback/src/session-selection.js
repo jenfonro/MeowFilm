@@ -4,7 +4,7 @@ import { compareCandidates } from './policy.js';
 import { providerFamily, qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
-import { manualIdentity, replaceLine, samePlayIntent } from './session-helpers.js';
+import { historyPosition, manualIdentity, replaceLine, samePlayIntent } from './session-helpers.js';
 import { mapWithConcurrency } from './concurrency.js';
 
 const STAGE3_SEARCH_CONCURRENCY = 5;
@@ -130,6 +130,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       descriptor,
       play,
       token,
+      prewarm: Boolean(token.prewarm && paused),
       release: cleaned.release,
       explicit,
       intent: clone(session.playback.playIntent),
@@ -225,6 +226,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       session.playback.explicitCandidateId = null;
       if (!candidate) return false;
       if (!runtime.currentSource(session, candidate.source)) {
+        if (explicit && session.playback.playIntent.mode === 'direct') return false;
         attempted.add(candidate.id);
         continue;
       }
@@ -261,6 +263,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         session.playback.selectionError = codeOf(error);
         runtime.publish(session);
       }
+      if (explicit && session.playback.playIntent.mode === 'direct') return false;
     }
     return false;
   }
@@ -672,6 +675,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     explicitCandidateId = null,
     feedbackFailure = null,
     paused,
+    prewarm = false,
     refresh = false,
     preserveCurrentOnFailure = false,
   } = {}) {
@@ -680,6 +684,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         (explicitCandidateId === null || explicitCandidateId === active.candidate.id) &&
         samePlayIntent(session.playback.activePlayIntent, session.playback.playIntent) &&
         !refresh && constraint.action === 'default') {
+      session.playback.activeResolution = active.token;
+      active.prewarm = false;
       active.paused = false;
       session.playback.paused = false;
       active.position = session.playback.position;
@@ -687,9 +693,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       runtime.publish(session);
       return Promise.resolve();
     }
-    const requestKey = identity(session.playback.playIntent, constraint, explicitCandidateId, paused, refresh);
+    const requestKey = identity(session.playback.playIntent, constraint, explicitCandidateId, paused, prewarm, refresh);
     if (session.playback.resolutionWork?.key === requestKey && runtime.isActive(session, 'playback', session.playback.activeResolution)) return session.playback.resolutionWork.promise;
-    const token = {};
+    const token = { prewarm };
     session.playback.activeResolution = token;
     session.playback.explicitCandidateId = explicitCandidateId;
     session.playback.requestedPaused = paused;
@@ -823,68 +829,54 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     })());
   }
 
-  async function selectItem(session, itemId) {
-    requireValue(typeof itemId === 'string' && itemId.length > 0);
-    session.playback.userSelected = true;
+  function matchesHistory(history, intent, row, globalEpisode) {
+    if (!history) return false;
+    const rowCandidateId = intent.candidateId ?? row.candidateId ?? null;
+    const saved = history.episode;
+    const hasGlobal = globalEpisode > 0 && saved?.globalEpisode > 0;
+    const hasEpisode = row.season != null && row.episode > 0 && saved?.season != null && saved.episode > 0;
+    if (hasGlobal && globalEpisode !== saved.globalEpisode) return false;
+    if (hasEpisode && (row.season !== saved.season || row.episode !== saved.episode)) return false;
+    return Boolean((rowCandidateId && rowCandidateId === history.candidateId) || hasGlobal || hasEpisode);
+  }
 
-    if (itemId.startsWith('ep:')) {
-      const parts = itemId.slice(3).split(':').map(Number);
-      const [season, episode, globalEpisode] = parts;
-      requireValue(Number.isSafeInteger(season) && Number.isSafeInteger(episode) && episode > 0);
-      const nextIntent = {
-        mode: 'smart',
-        kind: 'tv',
-        season,
-        episode,
-        ...(Number.isSafeInteger(globalEpisode) && globalEpisode > 0 ? { globalEpisode } : {}),
-      };
-      if (!samePlayIntent(session.playback.playIntent, nextIntent)) {
+  function selectItem(session, itemId) {
+    requireValue(text(itemId));
+    const directory = browsing.buildDirectorySnapshot(session);
+    const row = directory.items.find(item => item.id === itemId) ?? directory.rawItems.find(item => item.id === itemId);
+    requireValue(row, 'NOT_FOUND');
+    const { playback } = session;
+    const history = session.entry.initialHistory;
+    const candidateId = itemId.startsWith('cand:') ? itemId.slice(5) : null;
+    const candidate = candidateId ? session.candidates.items.get(candidateId) : null;
+    const globalEpisode = itemId.startsWith('ep:') ? Number(itemId.split(':')[3]) : (candidate?.globalEpisode ?? row.globalEpisode);
+    const nextIntent = candidateId || row.direct
+      ? { mode: 'direct', kind: session.identity.kind, itemId,
+        ...(candidateId ? { candidateId } : {}), ...(row.direct ? { direct: row.direct } : {}) }
+      : { mode: 'smart', kind: 'tv', season: row.season, episode: row.episode,
+        ...(globalEpisode > 0 ? { globalEpisode } : {}) };
+
+    const matches = intent => nextIntent.mode === 'direct' && !candidateId
+      ? intent?.itemId === itemId : samePlayIntent(intent, nextIntent);
+    const stalePrewarm = playback.current?.prewarm && !matches(playback.current.intent);
+    if (stalePrewarm || !matches(playback.playIntent)) {
+      if (!playback.current || stalePrewarm) releaseCurrentForSwitch(session);
+      else {
+        playback.resolvingCandidate = null;
+        playback.lastFailed = null;
         session.candidates.excluded.clear();
-        session.playback.resumePosition = 0;
-        session.playback.resumeCandidateId = null;
       }
-      session.playback.playIntent = nextIntent;
-      session.browsing.season = season;
-      await start(session);
-      return;
+      playback.activeResolution = playback.current?.token ?? null;
+      playback.error = null;
+      playback.stage = playback.current ? 'playing' : 'idle';
     }
-
-    if (itemId.startsWith('smart:')) {
-      const parts = itemId.slice(6).split(':').map(Number);
-      const [season, episode] = parts;
-      requireValue(Number.isSafeInteger(season) && season > 0 && Number.isSafeInteger(episode) && episode > 0);
-      const nextIntent = { mode: 'smart', kind: 'tv', season, episode };
-      if (!samePlayIntent(session.playback.playIntent, nextIntent)) {
-        session.candidates.excluded.clear();
-        session.playback.resumePosition = 0;
-        session.playback.resumeCandidateId = null;
-      }
-      session.playback.playIntent = nextIntent;
-      session.browsing.season = season;
-      await start(session);
-      return;
-    }
-
-    if (itemId.startsWith('cand:')) {
-      const candidateId = itemId.slice(5);
-      const candidate = session.candidates.items.get(candidateId);
-      requireValue(candidate, 'NOT_FOUND');
-      session.candidates.excluded.clear();
-      session.playback.resumePosition = 0;
-      session.playback.resumeCandidateId = null;
-      session.playback.playIntent = {
-        mode: 'direct',
-        kind: session.identity.kind,
-        candidateId: candidate.id,
-        ...(candidate.season ? { season: candidate.season } : {}),
-        ...(candidate.episode ? { episode: candidate.episode } : {}),
-        ...(candidate.globalEpisode ? { globalEpisode: candidate.globalEpisode } : {}),
-      };
-      await start(session, { explicitCandidateId: candidate.id });
-      return;
-    }
-
-    throw fail('INVALID_REQUEST');
+    playback.userSelected = true;
+    playback.playIntent = nextIntent;
+    if (nextIntent.mode === 'smart') session.browsing.season = row.season;
+    const matched = matchesHistory(history, nextIntent, row, globalEpisode);
+    const rowCandidateId = nextIntent.candidateId ?? row.candidateId ?? null;
+    playback.resumePosition = matched ? historyPosition(history) : 0;
+    playback.resumeCandidateId = matched ? rowCandidateId ?? history.candidateId ?? null : null;
   }
 
   async function moveEpisode(session, direction) {
@@ -915,11 +907,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
 
   async function retireCurrentForSwitch(session) {
     const previous = session.playback.current;
-    if (previous) {
-      await runtime.onReplacingCurrent(session, previous);
-      previous.release?.();
-      session.playback.current = null;
-    }
+    if (previous) await runtime.onReplacingCurrent(session, previous);
+    releaseCurrentForSwitch(session, previous);
+  }
+
+  function releaseCurrentForSwitch(session, previous = session.playback.current) {
+    previous?.release?.();
+    session.playback.current = null;
     session.playback.resolvingCandidate = null;
     session.playback.preserveCurrentOnFailure = false;
     session.playback.activePlayIntent = null;
@@ -989,23 +983,28 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       try {
-        const action = input.action ?? (input.mode === 'direct' || input.direct || input.itemId ? 'direct' : 'play');
+        requireValue(input.prewarm === undefined || typeof input.prewarm === 'boolean', 'INVALID_REQUEST');
+        requireValue(input.paused === undefined || typeof input.paused === 'boolean', 'INVALID_REQUEST');
+        const action = input.action === 'prepare' ? 'play' : input.action ??
+          (input.mode === 'direct' || input.direct || input.itemId ? 'direct' : 'play');
         requireValue(input.mode === undefined || ['direct', 'smart'].includes(input.mode), 'INVALID_REQUEST');
-        requireValue(input.action === undefined || ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
+        requireValue(input.action === undefined || ['play', 'prepare', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
           'reset_skip', 'direct'].includes(input.action), 'INVALID_REQUEST');
         let resultMode = action === 'direct' ? 'direct' : 'smart';
         let resolutionToken;
         const invokeStart = options => {
-          const promise = start(session, options);
+          const promise = start(session, { ...options, prewarm: input.prewarm });
           resolutionToken = session.playback.activeResolution;
           holder.token = resolutionToken;
           if (signal?.aborted) onAbort();
           return promise;
         };
-        if (action === 'direct') {
-          const direct = input.direct;
-          const itemId = input.itemId;
-          requireValue(input.paused === undefined || typeof input.paused === 'boolean', 'INVALID_REQUEST');
+        const intent = session.playback.playIntent;
+        const selectedDirect = action === 'play' && intent.mode === 'direct' &&
+          input.season === undefined && input.episode === undefined && input.mode !== 'smart';
+        if (action === 'direct' || selectedDirect && !intent.candidateId) {
+          const direct = selectedDirect ? intent.direct : input.direct;
+          const itemId = selectedDirect ? intent.itemId : input.itemId;
           requireValue(direct === undefined || object(direct), 'INVALID_REQUEST');
           if (direct) {
             requireValue(text(direct.sourceKey) && isIdentifier(direct.detailId) && isIdentifier(direct.lineId) &&
@@ -1032,7 +1031,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             session.playback.activeResolution = preToken;
             holder.token = preToken;
             const token = session.playback.activeResolution;
-            const detail = result.detail ?? await candidates.loadDetail(session, result, token, false, false);
+            let detail = result.detail ?? await candidates.loadDetail(session, result, token, false, false);
             requireValue(detail, runtime.selectionError(session, 'NOT_FOUND'));
             const panSettings = await data.interceptionSettings({ signal });
             for (let index = 0; index < detail.lines.length; index++) {
@@ -1049,10 +1048,11 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
                 const expanded = await data.expand(result.source, line, {
                   canSchedule: () => runtime.isActive(session, 'playback', token), panSettings,
                 });
-                replaceLine(result, detail, index, expanded);
+                detail = replaceLine(result, detail, index, expanded);
               }
             }
             await candidates.ensureRecognized(session, result, 'playback');
+            requireValue(runtime.isActive(session, 'playback', token), 'CANCELLED');
           const rawReference = itemId?.startsWith(`raw:${result.id}:`) ? itemId.slice(`raw:${result.id}:`.length) : null;
           const rawLine = rawReference === null ? null : [...detail.lines]
             .sort((left, right) => String(right.id).length - String(left.id).length)
@@ -1112,10 +1112,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           resultMode = 'direct';
           const previousIntent = clone(session.playback.playIntent);
           session.playback.playIntent = { mode: 'direct', kind: session.identity.kind, candidateId: candidate.id,
+            ...(itemId ? { itemId } : {}),
             ...(candidate.season ? { season: candidate.season } : {}),
             ...(candidate.episode ? { episode: candidate.episode } : {}),
             ...(candidate.globalEpisode ? { globalEpisode: candidate.globalEpisode } : {}) };
-          if (!samePlayIntent(previousIntent, session.playback.playIntent)) {
+          if (selectedDirect) {
+            if (session.playback.resumeCandidateId) session.playback.resumeCandidateId = candidate.id;
+          } else if (!samePlayIntent(previousIntent, session.playback.playIntent)) {
             await retireCurrentForSwitch(session);
           }
           await invokeStart({ explicitCandidateId: candidate.id, paused: input.paused ?? false });
@@ -1129,17 +1132,18 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             paused: input.paused ?? session.playback.paused,
             refresh: true,
           });
-        } else if (action === 'play' && session.playback.playIntent.mode === 'direct' &&
-            input.season === undefined && input.episode === undefined && input.mode !== 'smart') {
-          const candidate = session.candidates.items.get(session.playback.playIntent.candidateId);
+        } else if (selectedDirect) {
+          const candidate = session.candidates.items.get(intent.candidateId);
           requireValue(candidate, 'NOT_FOUND');
           resultMode = 'direct';
-          await invokeStart({ explicitCandidateId: candidate.id, paused: input.paused, refresh: true });
+          await invokeStart({
+            explicitCandidateId: candidate.id, paused: input.paused ?? false,
+            refresh: !session.playback.current?.prewarm,
+          });
         } else {
           requireValue(input.mode !== 'direct' && ['smart', 'play'].includes(input.mode ?? 'smart') &&
             ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous', 'reset_skip'].includes(action),
           'INVALID_REQUEST');
-          requireValue(input.paused === undefined || typeof input.paused === 'boolean', 'INVALID_REQUEST');
           requireValue(input.globalEpisode === undefined ||
             Number.isSafeInteger(input.globalEpisode) && input.globalEpisode > 0, 'INVALID_REQUEST');
           requireValue((input.season === undefined && input.episode === undefined) ||

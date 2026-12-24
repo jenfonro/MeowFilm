@@ -17,15 +17,15 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
         case "rules":
             page = FilmSmartMatchingViewController(model: model, themeProvider: themeProvider)
         case "cats":
-            page = FilmCatSourcesViewController(service: model.sources, themeProvider: themeProvider)
+            page = FilmCatSourcesViewController(service: model.sources, initialSnapshot: model.snapshot, themeProvider: themeProvider)
         case "videos":
-            page = FilmVideoSourcesViewController(service: model.sources, themeProvider: themeProvider)
+            page = FilmVideoSourcesViewController(service: model.sources, initialSnapshot: model.snapshot, themeProvider: themeProvider)
         case "metadata":
-            page = FilmDataSourceSettingsViewController(tmdb: model.tmdb, douban: model.douban, onTMDBChanged: model.onTMDBChanged, themeProvider: themeProvider)
+            page = FilmDataSourceSettingsViewController(model: model, themeProvider: themeProvider)
         case "pan":
             page = PanAccountsViewController(model: model.pan, themeProvider: themeProvider)
         case "pan-routing":
-            page = FilmPanInterceptionViewController(service: model.sources, themeProvider: themeProvider)
+            page = FilmPanInterceptionViewController(model: model, themeProvider: themeProvider)
         case "preferences":
             guard let playback = model.playback else {
                 throw DebugAPIError.invalidState("Film smart playback settings unavailable")
@@ -261,7 +261,7 @@ extension FilmCatSourcesViewController: DebugManagementPageConfigurable {
                 cat = cats[idx]
             }
             navigationController?.pushViewController(
-                FilmCatDetailController(service: service, installationId: cat.installationId, themeProvider: themeProvider),
+                FilmCatDetailController(service: service, initialSnapshot: snapshot, installationId: cat.installationId, themeProvider: themeProvider),
                 animated: false
             )
             return .object(["openedCatId": .string(cat.installationId), "name": .string(cat.name)])
@@ -277,10 +277,13 @@ extension FilmVideoSourcesViewController: DebugManagementPageConfigurable {
     public var debugErrorText: String? { nil }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let builtin = FilmVideoSource.builtinDoubanKey
         let rows = debugManagementRows(maxItems: maxItems).map { row in
-            DebugContentRow(index: row.index, id: row.id, title: row.title, subtitle: row.subtitle,
+            let isBuiltin = row.id == "film.video.\(builtin.installationId).\(builtin.siteKey)"
+            return DebugContentRow(index: row.index, id: row.id, title: row.title, subtitle: isBuiltin ? "内置" : row.subtitle,
                 selected: row.selected, state: row.state,
-                actions: !busy && !detecting ? row.actions + ["delete"] : row.actions, meta: row.meta)
+                actions: !isBuiltin && !busy && !detecting ? row.actions + ["delete"] : row.actions,
+                meta: ["isBuiltin": .bool(isBuiltin)])
         }
         return DebugContentSnapshot(target: "settings.film", kind: "settings", loading: busy || detecting, rows: rows, settings: .object(["domain": .string("film"), "section": .string("videos")]))
     }
@@ -314,6 +317,7 @@ extension FilmVideoSourcesViewController: DebugManagementPageConfigurable {
             } else {
                 throw DebugAPIError.invalidArgument("Specify 'installationId' and 'siteKey', 'id', or 'index' for video deletion")
             }
+            guard !video.isBuiltin else { throw DebugAPIError.invalidArgument("Cannot delete a built-in source") }
             try await service.deleteVideo(video.key)
             return .object([
                 "id": .string("film.video.\(video.key.installationId).\(video.key.siteKey)"),
@@ -341,21 +345,14 @@ extension PanAccountsViewController: DebugPageInspectable, DebugPageActionable {
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let rows = model.rows.prefix(maxItems).enumerated().map { idx, row in
-            let actionNames = row.actions.map { action -> String in
-                switch action {
-                case .login: return "login"
-                case .replaceCredentials: return "replaceCredentials"
-                case .refresh: return "refresh"
-                case .logout: return "logout"
-                }
-            }
+            let available = !row.busy && row.account?.status != nil
             return DebugContentRow(
                 index: idx,
                 id: row.id.rawValue,
                 title: row.id.title,
                 subtitle: row.statusTitle,
-                actions: actionNames.isEmpty ? ["login"] : actionNames,
-                meta: ["loggedIn": .bool(row.actions.contains(.logout)), "busy": .bool(row.busy)]
+                actions: available ? [row.isConfigured ? "manage" : "login"] : [],
+                meta: ["loggedIn": .bool(row.account?.status == .signedIn), "configured": .bool(row.isConfigured), "busy": .bool(row.busy)]
             )
         }
         return DebugContentSnapshot(
@@ -380,14 +377,11 @@ extension PanAccountsViewController: DebugPageInspectable, DebugPageActionable {
             }
             row = model.rows[idx]
         }
-        let op = request.params["action"]?.stringValue ?? "login"
-        switch op {
-        case "login": perform(.login, provider: row.id)
-        case "replaceCredentials": perform(.replaceCredentials, provider: row.id)
-        case "refresh": perform(.refresh, provider: row.id)
-        case "logout": perform(.logout, provider: row.id)
-        default: throw DebugAPIError.invalidArgument("Unsupported pan account action: \(op)")
+        let op = row.isConfigured ? "manage" : "login"
+        if let action = request.params["action"]?.stringValue, action != op {
+            throw DebugAPIError.invalidArgument("Unsupported pan account action: \(action)")
         }
+        guard openAccount(row) else { throw DebugAPIError.invalidState("Pan account unavailable") }
         return .object(["provider": .string(row.id.rawValue), "operation": .string(op)])
     }
 }

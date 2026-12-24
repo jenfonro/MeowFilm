@@ -115,6 +115,9 @@ public actor MusicNativeApplication {
         preferences.setHomeSourceInvalidation { [weak catalog] in try await catalog?.clearCachedHome() }
         try await feedback.prepare()
         _ = try preferences.homeSourceSelectionSync()
+        _ = try preferences.metadataPreferencesSync()
+        _ = try preferences.playbackPreferencesSync()
+        _ = try exclusions.sourceExclusionsSync()
         _ = try await catalog.restoredHome()
         started = true
     }

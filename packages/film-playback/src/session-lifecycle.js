@@ -571,7 +571,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function saveHistory(session, selected = session.playback.current, ended = false) {
-    if (!selected) return;
+    if (!selected || selected.prewarm) return;
     const candidate = selected.candidate;
     const work = metadata.buildWorkInfo(session);
     const share = candidate.share
@@ -581,7 +581,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         ...(candidate.share.password ? { password: candidate.share.password } : {}),
       }
       : undefined;
-    await library.saveHistory({
+    const history = {
       targetId: session.identity.targetId,
       keyword: session.identity.keyword,
       title: work.title || session.identity.fallbackTitle,
@@ -603,11 +603,13 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       paused: session.playback.paused,
       ended,
       updatedAt: Date.now(),
-    });
+    };
+    await library.saveHistory(history);
+    session.entry.initialHistory = history;
   }
 
   function report(session, event, selected = session.playback.current, force = false) {
-    if (!selected || selected.play?.watchReport !== true) return;
+    if (!selected || selected.prewarm || selected.play?.watchReport !== true) return;
     const payload = {
       sessionId: session.identity.id,
       occurrenceId: selected.occurrenceId,

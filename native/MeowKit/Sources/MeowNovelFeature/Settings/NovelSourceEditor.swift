@@ -8,38 +8,42 @@ final class NovelSourceEditor: SettingsFormViewController {
     private var source: NovelSource?
     private var draft: NovelSourceDraft
     private let tempRoot: URL
-    private let tabs = UIStackView(), controls = UIStackView()
-    private let options = UIScrollView(), tabScroll = UIScrollView()
-    private lazy var optionsHeight = options.heightAnchor.constraint(equalToConstant: 64)
-    private lazy var tabsHeight = tabScroll.heightAnchor.constraint(equalToConstant: 46)
+    private let controls = UIStackView(), controlsScroll = UIScrollView(), divider = UIView()
+    private lazy var tabs = PageUnderlineTabsView(fontSize: 14, indicatorTone: .accent, indicatorBottomInset: 0, defaultSpacing: 28, allowsHorizontalScrolling: true, contentInsetX: 16) { [weak self] index in
+        guard let self, activeTab != index else { return }
+        view.endEditing(true); activeTab = index; render()
+    }
     private let panel = UIView()
     private let typeLabel = UILabel(), typeButton = UIButton(type: .system)
     private var optionChecks: [UIButton] = []
-    private var tabButtons: [UIButton] = [], indicators: [UIView] = []
-    private let saveButton = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") {}
+    private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
     private var activeTab = 0
     init(source: NovelSource?, protocol: NovelSourceProtocol, definition: String?, feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) throws {
         self.source = source; self.feature = feature; self.tempRoot = tempRoot; draft = try NovelSourceDraft(protocol: `protocol`, definition: definition)
         super.init(themeProvider: themeProvider); pageTitle = "编辑\(`protocol`.title)"
     }
     override var formHeader: UIView? { panel }
+    override var mergesHeaderIntoFormCard: Bool { true }
     override func requestsBackConfirmationForNavigationPop() -> Bool { draft.hasChanges }
     override func requestBackConfirmationForNavigationPop() {
         presentPageConfirmation(title: "放弃未保存的修改？", confirmTitle: "放弃", cancelTitle: "继续编辑", destructive: true) { [weak self] in self?.navigationController?.popViewController(animated: true) }
     }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.source.editor"
-        saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside); saveButton.accessibilityIdentifier = "novel.source.save"
+        saveButton.accessibilityIdentifier = "novel.source.save"
         let more = PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [
             PageMenuItem(title: "复制书源") { [weak self] in self?.copy() }, PageMenuItem(title: "导出书源") { [weak self] in self?.export() }]))
         pageHeader.setTrailing([saveButton, more])
-        controls.alignment = .center; controls.spacing = 10
+        controls.alignment = .center; controls.spacing = 10; controls.distribution = .fill
         typeLabel.text = "类型"; typeLabel.adjustsFontForContentSizeCategory = true; controls.addArrangedSubview(typeLabel)
         let names = ["文本", "音频", "图片", "文件"]
         let current: Int
         do { current = Int(try draft.text(.init(path: "bookSourceType", label: ""))) ?? 0 }
         catch { enqueueError(error.localizedDescription); return }
-        var style = UIButton.Configuration.plain(); style.title = names.indices.contains(current) ? names[current] : "文本"; style.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9)); style.imagePlacement = .trailing; style.imagePadding = 8; style.background.cornerRadius = 10; style.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
+        var style = UIButton.Configuration.plain(); style.title = names.indices.contains(current) ? names[current] : "文本"; style.image = PageIcon.image(.down, size: 12)
+        style.imagePlacement = .trailing; style.imagePadding = 4
+        style.background.strokeWidth = 0.5; style.cornerStyle = .capsule
+        style.contentInsets = .init(top: 5, leading: 7, bottom: 5, trailing: 7)
         typeButton.configuration = style; typeButton.titleLabel?.adjustsFontForContentSizeCategory = true; typeButton.accessibilityLabel = "内容类型"
         for item in [typeLabel, typeButton] {
             item.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -63,32 +67,38 @@ final class NovelSourceEditor: SettingsFormViewController {
             let check = ManagementFormView.check(label, value: checked) { [weak self] value in
                 do { try self?.draft.setBool(key, value) } catch { self?.enqueueError(error.localizedDescription) }
             }
+            check.setContentHuggingPriority(.required, for: .horizontal)
+            check.setContentCompressionResistancePriority(.required, for: .horizontal)
             optionChecks.append(check)
             controls.addArrangedSubview(check)
         }
-        options.showsHorizontalScrollIndicator = false; options.addSubview(controls); controls.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([controls.leadingAnchor.constraint(equalTo: options.contentLayoutGuide.leadingAnchor, constant: 16), controls.trailingAnchor.constraint(equalTo: options.contentLayoutGuide.trailingAnchor, constant: -16), controls.topAnchor.constraint(equalTo: options.contentLayoutGuide.topAnchor, constant: 12), controls.bottomAnchor.constraint(equalTo: options.contentLayoutGuide.bottomAnchor, constant: -12), controls.heightAnchor.constraint(equalTo: options.frameLayoutGuide.heightAnchor, constant: -24)])
-        tabScroll.showsHorizontalScrollIndicator = false; tabScroll.addSubview(tabs); tabs.translatesAutoresizingMaskIntoConstraints = false; tabs.spacing = 6
-        NSLayoutConstraint.activate([tabs.leadingAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.leadingAnchor, constant: 12), tabs.trailingAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.trailingAnchor, constant: -12), tabs.topAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.topAnchor), tabs.bottomAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.bottomAnchor), tabs.heightAnchor.constraint(equalTo: tabScroll.frameLayoutGuide.heightAnchor)])
+        controlsScroll.showsHorizontalScrollIndicator = false; controlsScroll.showsVerticalScrollIndicator = false
+        controlsScroll.alwaysBounceHorizontal = false; controlsScroll.contentInsetAdjustmentBehavior = .never
+        controlsScroll.addSubview(controls); controls.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([controls.leadingAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.leadingAnchor, constant: 12), controls.trailingAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.trailingAnchor, constant: -12), controls.topAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.topAnchor), controls.bottomAnchor.constraint(equalTo: controlsScroll.contentLayoutGuide.bottomAnchor), controls.heightAnchor.constraint(equalTo: controlsScroll.frameLayoutGuide.heightAnchor)])
+        registerInteractiveBackExclusion(tabs); registerInteractiveBackExclusion(controlsScroll)
+        tabs.usesSettingsPalette = true
         let titles: [String]
         do { titles = draft.tabs.map(\.title) + ((try draft.extensionFields).isEmpty ? [] : ["扩展字段"]) }
         catch { enqueueError(error.localizedDescription); return }
-        for (index, title) in titles.enumerated() {
-            let button = UIButton(type: .system)
-            var tabConfig = UIButton.Configuration.plain()
-            tabConfig.title = title
-            tabConfig.contentInsets = .init(top: 12, leading: 14, bottom: 12, trailing: 14)
-            button.configuration = tabConfig
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.setContentCompressionResistancePriority(.required, for: .horizontal); button.setContentCompressionResistancePriority(.required, for: .vertical)
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true; button.accessibilityIdentifier = "novel.source.tab.\(index)"
-            let indicator = UIView(); indicator.layer.cornerRadius = 1.5; button.addSubview(indicator); indicator.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([indicator.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 14), indicator.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -14), indicator.bottomAnchor.constraint(equalTo: button.bottomAnchor), indicator.heightAnchor.constraint(equalToConstant: 3)]); indicators.append(indicator)
-            button.addAction(UIAction { [weak self] _ in self?.view.endEditing(true); self?.activeTab = index; self?.render() }, for: .touchUpInside)
-            tabButtons.append(button); tabs.addArrangedSubview(button)
+        tabs.titles = titles
+        tabs.itemAccessibilityIdentifiers = titles.indices.map { "novel.source.tab.\($0)" }
+        for child in [controlsScroll, divider, tabs] {
+            panel.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: panel.trailingAnchor)
+            ])
         }
-        for child in [options, tabScroll] { panel.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
-        NSLayoutConstraint.activate([options.topAnchor.constraint(equalTo: panel.topAnchor), options.leadingAnchor.constraint(equalTo: panel.leadingAnchor), options.trailingAnchor.constraint(equalTo: panel.trailingAnchor), optionsHeight, tabScroll.topAnchor.constraint(equalTo: options.bottomAnchor), tabScroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor), tabScroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor), tabsHeight, tabScroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor)])
+        NSLayoutConstraint.activate([
+            controls.topAnchor.constraint(equalTo: panel.topAnchor),
+            controlsScroll.heightAnchor.constraint(equalToConstant: 46),
+            divider.topAnchor.constraint(equalTo: controlsScroll.bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
+            tabs.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            tabs.heightAnchor.constraint(equalToConstant: 42),
+            tabs.bottomAnchor.constraint(equalTo: panel.bottomAnchor)
+        ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (editor: NovelSourceEditor, _: UITraitCollection) in editor.updateFonts() }
         updateFonts(); render(); applyTheme()
     }
@@ -101,37 +111,23 @@ final class NovelSourceEditor: SettingsFormViewController {
         typeButton.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var attributes = attributes; attributes.font = font; return attributes
         }
-        let tabFont = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
-        for button in tabButtons {
-            button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-                var attributes = attributes; attributes.font = tabFont; return attributes
-            }
-        }
-        optionsHeight.constant = max(64, ceil(font.lineHeight) + 10 + 24)
-        tabsHeight.constant = max(46, ceil(tabFont.lineHeight) + 24)
-    }
-    private func updateTabAppearance() {
-        let settings = theme.settings
-        for (index, button) in tabButtons.enumerated() {
-            button.configuration?.baseForegroundColor = UIColor(index == activeTab ? settings.ink : settings.muted)
-            indicators[index].backgroundColor = UIColor(settings.accent)
-            indicators[index].isHidden = index != activeTab
-        }
     }
     override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
         let settings = theme.settings
-        panel.backgroundColor = UIColor(settings.surface); typeLabel.textColor = UIColor(settings.muted)
+        panel.backgroundColor = .clear; typeLabel.textColor = UIColor(settings.muted)
         typeButton.configuration?.baseForegroundColor = UIColor(settings.ink)
         typeButton.configuration?.background.backgroundColor = UIColor(settings.input)
         for check in optionChecks { (check as? any PageThemeable)?.applyTheme(theme) }
-        updateTabAppearance()
+        divider.backgroundColor = UIColor(settings.border)
+        typeButton.configuration?.background.strokeColor = UIColor(settings.border)
+        tabs.applyTheme(theme)
         form.applyTheme(theme)
     }
     private func render() {
         form.clear()
-        updateTabAppearance()
+        tabs.setPosition(CGFloat(activeTab))
         do {
             let fields = activeTab < draft.tabs.count ? draft.tabs[activeTab].fields : (try draft.extensionFields)
             for field in fields {
@@ -141,7 +137,8 @@ final class NovelSourceEditor: SettingsFormViewController {
                     }
                     form.addSection(button)
                 } else {
-                    form.text(field.label, value: try draft.text(field), rows: field.rows, id: "novel.source.field.\(field.path)") { [weak self] value in
+                    form.text(field.label, value: try draft.text(field), rows: field.rows, id: "novel.source.field.\(field.path)",
+                              isRequiredTitle: ["bookSourceUrl", "bookSourceName"].contains(field.path)) { [weak self] value in
                         self?.edit(field, text: value)
                     }
                 }

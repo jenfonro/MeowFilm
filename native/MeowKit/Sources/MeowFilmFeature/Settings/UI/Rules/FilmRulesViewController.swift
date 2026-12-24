@@ -26,7 +26,6 @@ final class FilmRuleTestView: NSObject, UITextViewDelegate, PageThemeable {
         input.smartQuotesType = .no; query.smartQuotesType = .no
         input.smartDashesType = .no; query.smartDashesType = .no
         input.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
-        query.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         query.isHidden = group != .search; querySection.isHidden = query.isHidden
         input.delegate = self
         query.addAction(UIAction { [weak self] _ in self?.change?() }, for: .editingChanged)
@@ -500,7 +499,6 @@ final class FilmRuleEditorView: UIStackView, PageThemeable {
         field.smartQuotesType = .no
         field.smartDashesType = .no
         field.adjustsFontForContentSizeCategory = true
-        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
         field.setContentCompressionResistancePriority(.required, for: .vertical)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.accessibilityIdentifier = id

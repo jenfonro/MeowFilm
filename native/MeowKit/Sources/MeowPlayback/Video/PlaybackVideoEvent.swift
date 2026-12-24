@@ -52,6 +52,8 @@ public struct PlaybackVideoEvent {
     public let bufferedPosition: Double
     public let isBuffering: Bool
     public let videoSize: CGSize
+    public let videoFPS: Double
+    public let engineVersion: String
     public let canSeek: Bool
     public let diagnostics: PlaybackVideoDiagnostics?
 }

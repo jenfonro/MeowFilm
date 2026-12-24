@@ -144,7 +144,7 @@ final class MusicPlaybackControlsView: UIView {
             (previous, .previous, "上一首"), (nextButton, .next, "下一首"),
             (favorite, .heart, "收藏"), (more, .more, "更多")
         ] {
-            button.setImage(PageIcon.image(kind), for: .normal)
+            button.setImage(PageIcon.image(kind, size: 18), for: .normal)
             button.accessibilityLabel = label
         }
         mode.accessibilityLabel = "播放模式"
@@ -509,7 +509,7 @@ final class MusicPlaybackControlsView: UIView {
                 ) { [weak self] in
                     self?.perform { presentation in
                         guard presentation.queue.current?.id == occurrence else { return }
-                        try await presentation.sourceSession.switchQuality(value)
+                        do { try await presentation.sourceSession.switchQuality(value) } catch {}
                     }
                 }
             }
@@ -517,7 +517,7 @@ final class MusicPlaybackControlsView: UIView {
             let regular = enabled.filter { MusicQualityPolicy.group($0) != "spatial" }.map(qualityItem)
             var sections: [PageMenuSection] = [
                 PageMenuSection(items: [
-                    PageMenuItem(title: "查看更多", icon: UIImage(systemName: "list.bullet"), id: "quality.more") { [weak self] in self?.onSources?() }
+                    PageMenuItem(title: "查看更多", icon: PageIcon.image(.list, size: 16), id: "quality.more") { [weak self] in self?.onSources?() }
                 ]),
                 PageMenuSection(items: regular)
             ]
@@ -579,7 +579,7 @@ final class MusicPlaybackControlsView: UIView {
         if state.canReturn {
             items.append(PageMenuItem(
                 title: state.heartbeat ? "退出心动模式" : "退出推荐模式",
-                icon: UIImage(systemName: "arrow.uturn.backward"),
+                icon: UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)),
                 id: "mode.exit"
             ) { [weak self] in
                 self?.performModeAction(state: state) { try await $0.queue.exitSimilarMode() }

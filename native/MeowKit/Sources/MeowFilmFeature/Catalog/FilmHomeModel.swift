@@ -6,11 +6,12 @@ import MeowRuntime
 @MainActor
 public final class FilmHomeModel: ObservableObject {
     public var sources: [FilmSourceDescriptor] {
-        doubanSources.map(\.descriptor) + homeVideos.map {
+        homeVideos.map {
             FilmSourceDescriptor(id: Self.sourceID(for: $0.key), title: $0.name)
         }
     }
     @Published public private(set) var homeVideos: [FilmVideoSource] = []
+    @Published public private(set) var hasLoadedSources = false
     @Published public private(set) var selectedSourceID: String?
     @Published public private(set) var sections: [FilmHomeSection] = []
     @Published public private(set) var isLoading = false
@@ -39,11 +40,12 @@ public final class FilmHomeModel: ObservableObject {
 
     public init(sources: [DoubanFilmSource]) {
         doubanSources = sources
-        selectedSourceID = sources.first?.descriptor.id
+        selectedSourceID = nil
     }
 
     static func sourceID(for key: FilmSourceKey) -> String {
-        "cat:\(key.installationId):\(key.siteKey)"
+        if key == FilmVideoSource.builtinDoubanKey { return "builtin:douban" }
+        return "cat:\(key.installationId):\(key.siteKey)"
     }
 
     public func attach(sourceService: FilmSourceService,
@@ -52,26 +54,33 @@ public final class FilmHomeModel: ObservableObject {
         self.sourceService = sourceService
         catHomeSource = CatFilmHomeSource(connection: connection)
         observation = Task { [weak self] in
-            // The stream yields the current snapshot when registering the observer.
+            do {
+                try await sourceService.initialize()
+            } catch {
+                guard let self, !self.isClosed else { return }
+                self.error = FilmHomeError.from(error)
+                return
+            }
             for await snapshot in await sourceService.snapshots() {
                 guard let self, !self.isClosed else { return }
+                guard !snapshot.videos.isEmpty else { continue }
                 self.apply(snapshot)
             }
         }
     }
 
     public func reorderVideos(_ orderedKeys: [FilmSourceKey]) async throws {
-        try await sourceService?.reorderVideos(orderedKeys)
+        try await sourceService?.reorderHomeVideos(orderedKeys)
     }
 
     private func source(for video: FilmVideoSource) -> Source {
+        if video.isBuiltin { return .douban(video.key.siteKey) }
         let cat = catsByID[video.key.installationId]
         return .cat(video.key, generation: cat?.generation ?? 0, api: video.api, ready: cat?.canDetect == true)
     }
 
     private var selectedSource: Source? {
         guard let selectedSourceID else { return nil }
-        if doubanSources.contains(where: { $0.descriptor.id == selectedSourceID }) { return .douban(selectedSourceID) }
         return homeVideos.first { Self.sourceID(for: $0.key).utf8.elementsEqual(selectedSourceID.utf8) }.map(source(for:))
     }
 
@@ -85,6 +94,8 @@ public final class FilmHomeModel: ObservableObject {
             if case .douban = key { return true }
             return available.contains(key)
         }
+        if selectedSource == nil { selectedSourceID = sources.first?.id }
+        if !hasLoadedSources { hasLoadedSources = true }
         if previous == selectedSource {
             if let source = selectedSource,
                case .cat(let key, _, _, _) = source,
@@ -102,7 +113,6 @@ public final class FilmHomeModel: ObservableObject {
             }
             return
         }
-        if selectedSource == nil { selectedSourceID = doubanSources.first?.descriptor.id }
         restoreSnapshot()
         if isPageVisible() { loadIfNeeded() }
     }
@@ -113,7 +123,8 @@ public final class FilmHomeModel: ObservableObject {
     }
 
     public func categoryModel(sectionID: String) -> FilmCategoryModel? {
-        if let source = doubanSources.first(where: { $0.descriptor.id == selectedSourceID }),
+        if case .douban(let id) = selectedSource,
+           let source = doubanSources.first(where: { $0.descriptor.id == id }),
            let category = source.categories.first(where: { $0.rawValue == sectionID }) {
             return FilmCategoryModel(category: category, source: source)
         }
@@ -122,7 +133,8 @@ public final class FilmHomeModel: ObservableObject {
     }
 
     func supportsCategory(sectionID: String) -> Bool {
-        if let source = doubanSources.first(where: { $0.descriptor.id == selectedSourceID }) {
+        if case .douban(let id) = selectedSource,
+           let source = doubanSources.first(where: { $0.descriptor.id == id }) {
             return source.categories.contains { $0.rawValue == sectionID }
         }
         return catCategory(sectionID: sectionID) != nil

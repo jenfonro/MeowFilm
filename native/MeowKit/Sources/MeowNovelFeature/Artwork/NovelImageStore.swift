@@ -56,7 +56,7 @@ public final class NovelImageStore {
     public func read(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> UIImage {
         let key = Key(source: source, bookUrl: book.bookUrl, url: url, kind: kind)
         let resourceKey = key.resourceKey
-        let maxPixelSize: Int? = kind == "cover" ? 360 : nil
+        let maxPixelSize: Int? = kind == "cover" ? 360 : 4096
         let client = sourcesClient
         let byteCache = self.byteCache
         let revision = byteCache?.revision

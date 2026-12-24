@@ -103,6 +103,9 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 return try await page.result(from: presenter())
             }
         }.store(in: &observations)
+        assembly.$runtimeStartupError.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.showPendingError()
+        }.store(in: &observations)
         assembly.$startupFailed.receive(on: RunLoop.main).sink { [weak self] failed in
             guard let self, failed, self.main == nil else { return }
             (self.navigation.viewControllers.first as? MeowfilmLaunchViewController)?.isLoading = false
@@ -326,13 +329,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     func showNovel(_ book: NovelBook, animated: Bool = true) {
         guard let novel = assembly.novel else { return }
-        let page = NovelDetailViewController(book: book, feature: novel, themeProvider: assembly.pageAppearance)
-        page.onRead = { [weak self, weak novel] book in
-            guard let self, let novel else { return }
-            let session = novel.makeReader(book: book)
-            pushPage(makeNovelReaderViewController(session: session), animated: true)
-        }
-        pushPage(page, animated: animated)
+        pushPage(makeNovelReaderViewController(session: novel.makeReader(book: book)), animated: animated)
     }
 
     func showFilmPersonalSection(_ sectionKind: PersonalLibrarySectionKind, animated: Bool = true) {

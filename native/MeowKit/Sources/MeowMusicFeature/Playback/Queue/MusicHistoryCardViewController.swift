@@ -68,7 +68,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         heading.lineBreakMode = .byTruncatingTail
         source.font = .systemFont(ofSize: 11)
         count.font = .systemFont(ofSize: 12)
-        remove.setImage(PageIcon.image(.remove), for: .normal)
+        remove.setImage(PageIcon.image(.remove, size: 18), for: .normal)
         remove.accessibilityLabel = "删除这份已播歌单"
         resume.addAction(UIAction { [weak self] _ in self?.continuePlaying() }, for: .touchUpInside)
         remove.addAction(UIAction { [weak self] _ in self?.confirmRemoval() }, for: .touchUpInside)

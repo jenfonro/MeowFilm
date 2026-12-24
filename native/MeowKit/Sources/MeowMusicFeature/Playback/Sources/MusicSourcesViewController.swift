@@ -3,7 +3,6 @@ import Combine
 import MeowContracts
 import MeowMusicNativeService
 import MeowMusicPlatform
-import MeowPlayback
 import MeowUI
 import UIKit
 
@@ -41,8 +40,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private var loading = false
     private var changing = false
     private var ownsInspection = false
-    private var readError: String?
-    private var actionError: String?
     private var isDialogActive = false
     private var hasStartedInspection = false
     private var observations: Set<AnyCancellable> = []
@@ -165,10 +162,11 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         guard isDialogActive, !admitted else { return }
         requestDismiss()
     }
-    private func startInspection() {
+    private func startInspection(onReady: (@MainActor (MusicSourceSession) -> Void)? = nil) {
         guard admitted, session == nil,
               let song = tracks.first(where: { $0.songID == queue.current?.songID }) ?? tracks.first else { return }
         let revision = queue.queueState.revision
+        loading = true
         runDialogTask(key: "inspect") { [weak self] in
             guard let self else { return }
             do {
@@ -180,7 +178,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
                 guard self.admitted else { if owns { await value.close() }; return }
                 self.session = value; self.ownsInspection = owns
                 let updates = await value.updates()
-                self.loadMore()
                 self.observationTask = Task { [weak self] in
                     guard let self else { return }
                     do {
@@ -190,20 +187,31 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
                         }
                     } catch {
                         guard self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled else { return }
-                        self.readError = MusicServiceError.sanitized(error).localizedDescription; self.render()
+                        self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
                     }
                 }
+                self.loading = false
+                onReady?(value)
             } catch {
+                self.loading = false
+                self.refresh.endRefreshing()
+                self.render()
                 guard self.admitted, MusicServiceError.sanitized(error) != .cancelled else { return }
-                self.readError = MusicServiceError.sanitized(error).localizedDescription; self.render()
+                self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
             }
         }
     }
     @objc private func refreshSources() { loadMore() }
     private func loadMore() {
         guard admitted, !loading, !changing else { return }
-        guard let session else { startInspection(); return }
-        loading = true; readError = nil; actionError = nil; render()
+        guard let session else {
+            startInspection { [weak self] session in self?.loadMore(from: session) }
+            return
+        }
+        loadMore(from: session)
+    }
+    private func loadMore(from session: MusicSourceSession) {
+        loading = true; render()
         runDialogTask(key: "load-more") { [weak self] in
             guard let self else { return }
             defer { self.loading = false; self.refresh.endRefreshing(); self.render() }
@@ -212,34 +220,20 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
                 guard self.admitted, !Task.isCancelled else { return }
                 self.snapshot = value
             } catch {
-                if self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.readError = MusicServiceError.sanitized(error).localizedDescription }
+                if self.admitted, !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
             }
         }
-    }
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard readError == nil, !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
-              scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 120 else { return }
-        loadMore()
-    }
-    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard readError == nil, !rowProjection.items.isEmpty, snapshot?.hasMore == true, !loading,
-              indexPath.row >= max(0, tableView.numberOfRows(inSection: 0) - 3) else { return }
-        loadMore()
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         guard admitted, canSelect, !changing, let session, let id = dataSource.itemIdentifier(for: indexPath) else { return }
         changing = true
-        actionError = nil
         runDialogTask(key: "choose") { [weak self] in
             guard let self else { return }
             defer { self.changing = false; self.render() }
             do { try await self.sourceSession.choose(sourceID: id, from: session); if self.admitted { self.requestDismiss() } }
-            catch {
-                guard MusicServiceError.sanitized(error) != .cancelled else { return }
-                self.actionError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
-            }
+            catch {}
         }
     }
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
@@ -249,17 +243,21 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         let action = UIContextualAction(style: .destructive, title: "不是这首歌") { [weak self] _, _, finish in
             guard let self, self.admitted else { finish(false); return }
             self.changing = true
-            self.actionError = nil
             self.runDialogTask(key: "exclude") { [weak self] in
                 guard let self else { return }
                 defer { self.changing = false; self.render() }
-                do {
-                    if self.canSelect { try await self.sourceSession.excludeRecording(source) }
-                    else {
+                if self.canSelect {
+                    do { try await self.sourceSession.excludeRecording(source) } catch {}
+                } else {
+                    do {
                         try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
                         try await session.reject(sourceKey: source.selection.sourceKey)
+                    } catch {
+                        if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled {
+                            self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
+                        }
                     }
-                } catch { if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled { self.actionError = MusicServiceError.sanitized(error).localizedDescription } }
+                }
             }
             finish(true)
         }
@@ -344,7 +342,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
             theme: theme
         )
         table.backgroundColor = .clear
-        setErrorMessage(admitted ? actionError ?? readError : nil)
         applyTheme()
     }
 }

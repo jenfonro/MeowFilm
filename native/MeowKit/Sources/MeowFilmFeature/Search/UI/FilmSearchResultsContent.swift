@@ -31,7 +31,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private let rawSwitch: CompactSettingsSwitch
     private let rawLabel: UILabel
     private let emptyIndicator = UIActivityIndicatorView(style: .medium)
-    private let footerIndicator = UIActivityIndicatorView(style: .medium)
+    private var footerLoading = false
+    private var paginationHeld = true
     private let empty = UILabel()
     private let accessoryStack: UIStackView
     public var trailingAccessoryView: UIView? { accessoryStack }
@@ -69,6 +70,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         super.init(nibName: nil, bundle: nil)
         rawSwitch.changed = { [weak self] isOn in
             guard let self else { return }
+            self.paginationHeld = true
             self.offsets[self.raw] = self.collection.contentOffset
             self.raw = isOn
             self.render(restoringOffset: self.offsets[self.raw] ?? .zero)
@@ -100,6 +102,14 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             (cell as? PosterCatalogCell)?.configure(card: card, theme: self.theme)
             return cell
         }
+        collection.register(FilmSearchFooterView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
+                            withReuseIdentifier: FilmSearchFooterView.reuseIdentifier)
+        dataSource.supplementaryViewProvider = { [weak self] collection, kind, indexPath in
+            let footer = collection.dequeueReusableSupplementaryView(ofKind: kind,
+                withReuseIdentifier: FilmSearchFooterView.reuseIdentifier, for: indexPath) as! FilmSearchFooterView
+            if let self { footer.configure(loading: self.footerLoading, theme: self.theme) }
+            return footer
+        }
         var initialBuilder = DiffableSnapshotBuilder<Int, Data>()
         initialBuilder.appendSection(0)
         dataSource.apply(initialBuilder.build(), animatingDifferences: false)
@@ -107,17 +117,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         empty.textAlignment = .center
         collection.backgroundView = empty
         emptyIndicator.hidesWhenStopped = true
-        footerIndicator.isHidden = true
-        for child in [collection, footerIndicator] {
-            view.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false
-        }
+        view.addSubview(collection)
+        collection.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             collection.topAnchor.constraint(equalTo: view.topAnchor),
             collection.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            footerIndicator.centerXAnchor.constraint(equalTo: collection.centerXAnchor),
-            footerIndicator.bottomAnchor.constraint(equalTo: collection.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
         applyTheme(theme)
         render()
@@ -128,6 +134,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             "query": .string(query)
         ]))
         do {
+            paginationHeld = true
             let next = try service.session(for: query, reusing: session)
             guard session !== next || observation == nil else { return }
             let changed = session !== next
@@ -156,6 +163,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     func debugSetRawListMode(_ isOn: Bool) {
         guard raw != isOn else { return }
+        paginationHeld = true
         if isViewLoaded { offsets[raw] = collection.contentOffset }
         raw = isOn
         rawSwitch.setOn(isOn, animated: false)
@@ -163,6 +171,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     }
 
     public func cancel() {
+        paginationHeld = true
         session?.cancel()
     }
     public func close() {
@@ -182,7 +191,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         guard isViewLoaded, dataSource != nil else { return }
         empty.textColor = UIColor(theme.muted)
         emptyIndicator.color = UIColor(theme.muted)
-        footerIndicator.color = UIColor(theme.muted)
+        configureVisibleFooters()
         guard changed else { return }
         for cell in collection.visibleCells {
             (cell as? PosterCatalogCell)?.applyTheme(theme)
@@ -197,6 +206,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
+        paginationHeld = true
         session?.setPresentationVisible(false)
         super.viewWillDisappear(animated)
     }
@@ -205,13 +215,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         guard isViewLoaded, dataSource != nil, let session else { return }
         let state = session.snapshot
         let visible = raw ? state.rawCards : state.cards
-        if state.loading, let total = state.sitesTotal, total > 0, let completed = state.sitesCompleted {
-            progressLabel.text = "\(min(completed, total))/\(total)"
-            progressLabel.isHidden = false
-        } else {
-            progressLabel.text = nil
-            progressLabel.isHidden = true
-        }
+        if state.loading { paginationHeld = true }
         if lastInputCards != visible {
             lastInputCards = visible
             let entries = visible.map { card -> CardEntry in
@@ -239,27 +243,21 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     private func restoreOffset(_ offset: CGPoint?) {
         guard let offset else { return }
+        paginationHeld = true
         collection.setContentOffset(offset, animated: false)
     }
 
     private func renderStatus() {
         guard isViewLoaded, let state = session?.snapshot else { return }
         let visible = raw ? state.rawCards : state.cards
-        if state.loading, let total = state.sitesTotal, total > 0, let completed = state.sitesCompleted {
-            progressLabel.text = "\(min(completed, total))/\(total)"
-            progressLabel.isHidden = false
-        } else {
-            progressLabel.text = nil
-            progressLabel.isHidden = true
-        }
+        if state.loading { paginationHeld = true }
         let cancelled = state.siteState == .cancelled || state.metadataState == .cancelled
         empty.text = state.failed || session?.error != nil ? (session?.error?.localizedDescription ?? "搜索失败") : cancelled ? "已取消" : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
         let loadingMore = !visible.isEmpty && state.loading
-        footerIndicator.isHidden = !loadingMore
-        if loadingMore {
-            footerIndicator.startAnimating()
-        } else {
-            footerIndicator.stopAnimating()
+        if footerLoading != loadingMore {
+            footerLoading = loadingMore
+            configureVisibleFooters()
+            collection.collectionViewLayout.invalidateLayout()
         }
         if visible.isEmpty, state.loading {
             empty.isHidden = true
@@ -308,8 +306,14 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         ancestorPage?.enqueueError(message)
     }
 
+    private func configureVisibleFooters() {
+        for case let footer as FilmSearchFooterView in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionFooter) {
+            footer.configure(loading: footerLoading, theme: theme)
+        }
+    }
+
     private func makeLayout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { _, environment in
+        UICollectionViewCompositionalLayout { [weak self] _, environment in
             let width = max(1, (environment.container.effectiveContentSize.width - 32 - 20) / 3)
             let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(width), heightDimension: .fractionalHeight(1)))
             let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(widthDimension: .fractionalWidth(1),
@@ -318,6 +322,12 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             let section = NSCollectionLayoutSection(group: group)
             section.interGroupSpacing = 16
             section.contentInsets = .init(top: 4, leading: PosterCatalogMetrics.inset, bottom: 16, trailing: PosterCatalogMetrics.inset)
+            section.boundarySupplementaryItems = [
+                NSCollectionLayoutBoundarySupplementaryItem(
+                    layoutSize: .init(widthDimension: .fractionalWidth(1),
+                                      heightDimension: .absolute(self?.footerLoading == true ? 44 : 0.1)),
+                    elementKind: UICollectionView.elementKindSectionFooter, alignment: .bottom)
+            ]
             return section
         }
     }
@@ -331,20 +341,48 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                                forItemAt indexPath: IndexPath) {
         (cell as? PosterCatalogCell)?.resumePendingLoad()
-        guard let session, indexPath.item >= max(0, collectionView.numberOfItems(inSection: 0) - 4),
-              session.snapshot.hasMore, !session.snapshot.loading else { return }
-        session.loadMore()
     }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard let session, !lastInputCards.isEmpty, scrollView.contentSize.height > 0, scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 240,
-              session.snapshot.hasMore, !session.snapshot.loading else { return }
+        guard !paginationHeld, ancestorPage?.isPageVisible == true, viewIfLoaded?.window != nil,
+              scrollView.isDragging || scrollView.isDecelerating, scrollView.contentOffset.y > 0,
+              let session, !lastInputCards.isEmpty, !session.snapshot.loading, session.snapshot.hasMore,
+              scrollView.contentSize.height > 0,
+              scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 240 else { return }
+        paginationHeld = true
         session.loadMore()
     }
+
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        paginationHeld = false
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resetPressFeedback() }
     }
     private func resumeVisibleArtworks() {
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resumePendingLoad() }
+    }
+}
+
+@MainActor
+private final class FilmSearchFooterView: UICollectionReusableView {
+    static let reuseIdentifier = "film.search.footer"
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(loading: Bool, theme: PageTheme) {
+        spinner.color = UIColor(theme.muted)
+        if loading { spinner.startAnimating() } else { spinner.stopAnimating() }
     }
 }
 #endif

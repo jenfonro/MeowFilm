@@ -109,15 +109,28 @@ public final class MusicSourceSessionController: ObservableObject {
     public func switchQuality(_ quality: String) async throws { try await select(.quality(quality)) }
     public func choose(sourceID: String) async throws { try await select(.candidate(sourceID)) }
 
+    private func preflight<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
+        do { return try await operation() }
+        catch {
+            playback?.report(error)
+            throw error
+        }
+    }
+
     func choose(sourceID: String, from inspection: MusicSourceSession) async throws {
-        let value = try await currentSession()
-        if value !== inspection { try await value.include(sourceID: sourceID, from: inspection) }
+        try await preflight {
+            let value = try await currentSession()
+            if value !== inspection { try await value.include(sourceID: sourceID, from: inspection) }
+        }
         try await choose(sourceID: sourceID)
     }
 
     public func select(_ requested: Intent = .automatic, recovering: Bool = false,
                         position: Double? = nil, autoplay: Bool = true) async throws {
-        guard !closed, let playback, let occurrence = queue.current?.id else { throw MusicServiceError.closed }
+        guard !closed, let playback, let occurrence = queue.current?.id else {
+            if !recovering { playback?.report(MusicServiceError.closed) }
+            throw MusicServiceError.closed
+        }
         let own = accounts?.snapshots
         let oldNative = playback.nativeAttempt
         let oldCandidate = playback.candidate
@@ -235,9 +248,12 @@ public final class MusicSourceSessionController: ObservableObject {
             if !permission.isActive { throw MusicServiceError.cancelled }
             if selection === permission {
                 lastError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
+                if recovering { throw error }
                 if oldNative == nil || pendingFailure != nil {
                     if case .automatic = requested { playback.sourceFailed(error, automatic: true) }
                     else { playback.sourceFailed(error, automatic: false) }
+                } else {
+                    playback.report(error)
                 }
             }
             throw error
@@ -249,31 +265,37 @@ public final class MusicSourceSessionController: ObservableObject {
     }
 
     public func rejectCurrentSource() async throws {
-        guard let playback, let candidate = playback.candidate, let current = queue.current else {
-            throw MusicServiceError.notFound
+        let (quality, position, playing) = try await preflight {
+            guard let playback, let candidate = playback.candidate, let current = queue.current else {
+                throw MusicServiceError.notFound
+            }
+            let quality = candidate.delivery?.quality ?? candidate.resolvedSelection.quality
+            let position = playback.clock.position
+            let playing = playback.wantsPlayback
+            playback.retireSelection(reason: .interrupt, rejecting: true)
+            try await services.exclusions.excludeSource(songID: current.songID,
+                provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId)
+            try await services.playbackSession.cancel(attemptID: candidate.attemptId)
+            return (quality, position, playing)
         }
-        let quality = candidate.delivery?.quality ?? candidate.resolvedSelection.quality
-        let position = playback.clock.position
-        let playing = playback.wantsPlayback
-        playback.retireSelection(reason: .interrupt, rejecting: true)
-        try await services.exclusions.excludeSource(songID: current.songID,
-            provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId)
-        try await services.playbackSession.cancel(attemptID: candidate.attemptId)
         try await select(.quality(quality), position: position, autoplay: playing)
     }
 
     public func excludeRecording(_ source: MusicResolvedSource) async throws {
-        guard let current = queue.current else { throw MusicServiceError.notFound }
-        try await services.exclusions.excludeRecordingSource(songID: current.songID, sourceKey: source.selection.sourceKey)
-        if let value = try? await currentSession() {
+        let replacement: (Double, Bool)? = try await preflight {
+            guard let current = queue.current else { throw MusicServiceError.notFound }
+            try await services.exclusions.excludeRecordingSource(songID: current.songID, sourceKey: source.selection.sourceKey)
+            let value = try await currentSession()
             try await value.reject(sourceKey: source.selection.sourceKey)
+            guard let playback, let candidate = playback.candidate,
+                  source.selection.sourceKey == candidate.resolvedSelection.sourceKey else { return nil }
+            let position = playback.clock.position
+            let playing = playback.wantsPlayback
+            playback.retireSelection(reason: .interrupt, rejecting: true)
+            try await services.playbackSession.cancel(attemptID: candidate.attemptId)
+            return (position, playing)
         }
-        if source.selection.sourceKey == playback?.candidate?.resolvedSelection.sourceKey {
-            let position = playback?.clock.position ?? 0
-            let playing = playback?.wantsPlayback ?? false
-            let attempt = playback?.candidate?.attemptId
-            playback?.retireSelection(reason: .interrupt, rejecting: true)
-            if let attempt { try await services.playbackSession.cancel(attemptID: attempt) }
+        if let (position, playing) = replacement {
             try await select(.automatic, position: position, autoplay: playing)
         }
     }

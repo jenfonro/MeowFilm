@@ -6,6 +6,13 @@ import MeowDebug
 /// Unified pure UIKit centered floating-card dialog base controller.
 @MainActor
 open class FloatingCardDialogController: UIViewController, DebugDialogControllable {
+    open weak var noticeHost: (any PageNoticeHost)?
+
+    public func enqueueError(_ message: String?) {
+        guard let text = message?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        noticeHost?.enqueueNotice(PageNoticeItem(key: "e:\(text)", text: text))
+    }
+
     public let themeProvider: any PageThemeProviding
     public let backdropView = UIView()
     public let cardView = UIView()
@@ -139,7 +146,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.accessibilityTraits.insert(.header)
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.init(1), for: .horizontal)
         headerStack.addArrangedSubview(titleLabel)
 
         closeButton.setImage(PageIcon.image(.close, size: 13), for: .normal)
@@ -254,7 +261,10 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         }
         if let view {
             leadingHeaderView = view
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
             headerStack.insertArrangedSubview(view, at: 0)
+            headerStack.setCustomSpacing(2, after: view)
             if let themeable = view as? any PageThemeable { registerThemeable(themeable) }
         }
     }
@@ -267,8 +277,11 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         }
         if let view {
             trailingHeaderView = view
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
             let index = max(0, headerStack.arrangedSubviews.count - 1)
             headerStack.insertArrangedSubview(view, at: index)
+            headerStack.setCustomSpacing(2, after: view)
             if let themeable = view as? any PageThemeable { registerThemeable(themeable) }
         }
     }

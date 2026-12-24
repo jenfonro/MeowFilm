@@ -190,6 +190,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     public var videoSize: CGSize {
         player?.naturalSize ?? .zero
     }
+    public var videoFPS: Double {
+        guard let player else { return 0 }
+        let value = Double(player.nominalFrameRate)
+        return value.isFinite && value > 0 ? value : 0
+    }
+    public var engineVersion: String { "KSPlayer · FFmpeg 8.1.2" }
     public var duration: Double? {
         guard let value = player?.duration, value.isFinite, value > 0 else { return nil }
         return value
@@ -204,10 +210,22 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard let player else { return nil }
         let d = player.dynamicInfo
         let buffered = max(0, bufferedPosition - position)
+        let videoTrack = player.tracks(mediaType: .video).first { $0.isEnabled } ?? player.tracks(mediaType: .video).first
+        let format = videoTrack?.formatDescription
+        let codecType = format?.codecType
+        let isDolbyVision = videoTrack?.dovi != nil || codecType == kCMVideoCodecType_DolbyVisionHEVC || codecType == FourCharCode(0x64766865)
+        let transfer = format?.transferFunction
+        let isHLG = transfer == kCVImageBufferTransferFunction_ITU_R_2100_HLG as String
+        let isPQ = transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+        // 10-bit pixel depth alone does not imply HDR; require an HDR transfer
+        // function or Dolby Vision metadata to avoid SDR false positives.
         return PlaybackVideoDiagnostics(
             droppedFrames: UInt64(d?.droppedVideoFrameCount ?? 0),
             avSyncDiffSeconds: d?.audioVideoSyncDiff ?? 0,
-            hardwareDecoding: true,
+            hardwareDecoding: options?.hardwareDecode ?? true,
+            isHDR: isDolbyVision || isPQ || isHLG,
+            dolbyVision: isDolbyVision,
+            videoFormat: videoTrack?.description,
             bufferedSeconds: buffered
         )
     }

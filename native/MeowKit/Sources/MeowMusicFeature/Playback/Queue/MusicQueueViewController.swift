@@ -115,7 +115,7 @@ public final class MusicQueueViewController: MusicPageViewController,
                                                                history: self.queue.playedPlaylists.map(\.id)))
             }, for: .touchUpInside)
         }
-        clear.setImage(PageIcon.image(.remove), for: .normal)
+        clear.setImage(PageIcon.image(.remove, size: 18), for: .normal)
         clear.accessibilityIdentifier = "music.queue.clear"
         clear.addAction(UIAction { [weak self] _ in self?.clearSelectedHistory() }, for: .touchUpInside)
         dots.addAction(UIAction { [weak self] _ in
@@ -202,7 +202,11 @@ public final class MusicQueueViewController: MusicPageViewController,
         observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
         }
-        observeDistinct(queue.$lastError.eraseToAnyPublisher(), whenVisible: true) { [weak self] value in self?.enqueueError(value) }
+        observeDistinct(queue.$lastError.eraseToAnyPublisher(), whenVisible: true) { [weak self, weak queue] value in
+            self?.syncErrorSource("queue", message: value, acknowledged: {
+                if let value { queue?.dismissError(value) }
+            })
+        }
         observeDistinct(queue.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }
         observeDistinct(queue.$similarMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }
         observeDistinct(queue.$queueRecommendations.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }

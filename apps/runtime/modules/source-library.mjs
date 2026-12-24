@@ -11,6 +11,10 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const emptyPrivate = () => ({ cookies: [], storage: [] });
 const profile = (id, generation) => `source:${id}:${generation}:`;
 const hash = value => createHash('sha256').update(value).digest('hex');
+const MAX_IDLE_ENGINES = 16;
+const LIBRARY_LOCK = Symbol('library');
+const STORAGE_LOCK = Symbol('library:storage');
+const EVICTION_LOCK = Symbol('library:eviction');
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const isCorruptStorage = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
 
@@ -23,6 +27,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   const operations = new InstallationOperations();
   const memoryReaderValues = disk ? null : new Map();
   let privateRecords = new Map();
+  let usageClock = 0, pendingWakeSlots = 0;
   let readFailure, imageBytes = 0;
 
   const require = (value, code = 'INVALID_REQUEST') => { if (!value) throw fail(code); };
@@ -34,7 +39,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     return item;
   }
   function persist(next = records, removed = [], basePrivate = undefined) {
-    return operations.run('library:storage', () => persistPrivate(next, removed, basePrivate ?? privateRecords));
+    return operations.run(STORAGE_LOCK, () => persistPrivate(next, removed, basePrivate ?? privateRecords));
   }
   async function persistPrivate(next, removed, basePrivate) {
     if (readFailure) throw readFailure;
@@ -114,6 +119,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   function stage(item) {
     retire(item.installationId);
     const state = { controller: new AbortController(), accepting: false, trial: true,
+      revision: item.revision, hibernated: false, waking: false, activeCalls: 0, lastUsedAt: ++usageClock,
       generation: undefined, private: item.private === undefined ? undefined : cloneJSONValue(item.private) };
     states.set(item.installationId, state);
     return state;
@@ -169,7 +175,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   ready.catch(() => {});
   async function access(signal) { assertOpen(signal); await ready; assertOpen(signal); }
   function manage(signal, body) {
-    return operations.run('library', async () => { await access(signal); return body(); });
+    return operations.run(LIBRARY_LOCK, async () => { await access(signal); return body(); });
   }
   async function refreshCatalog() {
     if (!disk) return;
@@ -190,7 +196,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     }
     const removed = [...privateRecords.keys()].filter(id => !next.has(id));
     for (const id of removed) {
-      await operations.run('library:storage', () => disk.removeInstallationState(id));
+      await operations.run(STORAGE_LOCK, () => disk.removeInstallationState(id));
       privateRecords.delete(id);
       memoryReaderValues?.delete(id);
     }
@@ -202,51 +208,170 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       } else records.set(id, { ...input, private: privateRecords.get(id) ?? emptyPrivate() });
     }
   }
-  async function admitted(id, revision, signal) {
-    await manage(signal, refreshCatalog);
+  async function hibernate(id) {
     return operations.run(`library:${id}`, async () => {
-      await access(signal);
-      const item = record(id, revision);
-      require(item.enabled, 'SOURCE_DISABLED');
-      let state = states.get(id);
-      if (!state) {
-        state = stage(item);
+      const state = states.get(id), item = records.get(id);
+      if (!state || !item || !state.accepting || state.hibernated || state.trial || state.waking ||
+          state.activeCalls > 0 || state.controller.signal.aborted || lifetime.signal.aborted) return false;
+      const current = live(id);
+      if (current) {
+        if (current.resources.invocations > 0 || current.resources.networkRequests > 0 ||
+            current.resources.pendingAdapterTasks > 0) return false;
+        const prevGeneration = state.generation;
         try {
-          await operations.run('library:storage', () => disk?.ensureReader(id));
-          await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
-          require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
-          await release(id, state.generation);
-          await persist();
-          require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
-          state.trial = false;
-          state.accepting = true;
+          await host.uninstall(id);
+          if (records.get(id) !== item || states.get(id) !== state || state.controller.signal.aborted) return false;
+          if (prevGeneration !== undefined) {
+            item.private = { ...item.private, ...owner.snapshotProfiles(profile(id, prevGeneration)) };
+            state.private = cloneJSONValue(item.private);
+            await persist();
+          }
+          await owner.releaseProfiles(`source:${id}:`);
+          cleanup(id);
         } catch (error) {
-          retire(id);
-          state.trial = false;
           const code = errorCode(error);
-          state.errorCode = ['INVALID_REQUEST', 'INVALID_RESPONSE', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_RULE', 'SOURCE_FAILURE'].includes(code)
-            ? 'CORRUPT_STORAGE' : code;
+          if (records.get(id) === item && states.get(id) === state) {
+            retire(id);
+            state.hibernated = false;
+            state.generation = undefined;
+            state.errorCode = code;
+          }
           if (live(id)) await host.uninstall(id);
           await release(id);
-          throw fail(state.errorCode);
+          throw fail(code);
         }
       }
-      const current = live(id);
-      require(state?.accepting && current?.state === 'ready' &&
-        state.generation === current.generation, state?.errorCode ?? 'STALE_SOURCE');
-      return { item, state, generation: current.generation,
-        signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
+      state.generation = undefined;
+      state.hibernated = true;
+      return true;
     });
   }
+  async function evictIdleEnginesUnlocked(excludeId = '', limit = MAX_IDLE_ENGINES) {
+    const idle = () => [...states.entries()].filter(([id, s]) => id !== excludeId && s.accepting &&
+      !s.hibernated && !s.trial && !s.waking && s.activeCalls === 0 && !s.controller.signal.aborted);
+    const candidates = idle();
+    if (candidates.length <= limit) return;
+    candidates.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+    for (const [victimId] of candidates) {
+      if (idle().length <= limit) break;
+      await hibernate(victimId);
+    }
+  }
+  function evictIdleEngines(excludeId = '', targetMax = MAX_IDLE_ENGINES) {
+    if (lifetime.signal.aborted) return Promise.resolve();
+    return operations.run(EVICTION_LOCK, () =>
+      evictIdleEnginesUnlocked(excludeId, Math.max(0, targetMax - pendingWakeSlots)));
+  }
+  async function admitted(id, revision, signal) {
+    await manage(signal, refreshCatalog);
+    let reservedWakeSlot = false;
+    await operations.run(EVICTION_LOCK, async () => {
+      if (lifetime.signal.aborted) return;
+      const existing = states.get(id);
+      if (existing && !existing.hibernated) return;
+      reservedWakeSlot = true;
+      pendingWakeSlots += 1;
+      try {
+        await evictIdleEnginesUnlocked(id, Math.max(0, MAX_IDLE_ENGINES - pendingWakeSlots));
+      } catch (error) {
+        pendingWakeSlots = Math.max(0, pendingWakeSlots - 1);
+        reservedWakeSlot = false;
+        throw error;
+      }
+    });
+    try {
+      return await operations.run(`library:${id}`, async () => {
+        await access(signal);
+        const item = record(id, revision);
+        require(item.enabled, 'SOURCE_DISABLED');
+        let state = states.get(id);
+        if (!state) {
+          state = stage(item);
+          try {
+            await operations.run(STORAGE_LOCK, () => disk?.ensureReader(id));
+            await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
+            require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
+            await release(id, state.generation);
+            await persist();
+            require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+            state.trial = false;
+            state.accepting = true;
+            state.hibernated = false;
+            state.waking = false;
+          } catch (error) {
+            retire(id);
+            state.trial = false;
+            const code = errorCode(error);
+            state.errorCode = ['INVALID_REQUEST', 'INVALID_RESPONSE', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_RULE', 'SOURCE_FAILURE'].includes(code)
+              ? 'CORRUPT_STORAGE' : code;
+            if (live(id)) await host.uninstall(id);
+            await release(id);
+            throw fail(state.errorCode);
+          }
+        } else if (state.hibernated) {
+          require(state.accepting && !state.controller.signal.aborted, state.errorCode ?? 'STALE_SOURCE');
+          state.waking = true;
+          state.generation = undefined;
+          state.private = item.private === undefined ? emptyPrivate() : cloneJSONValue(item.private);
+          try {
+            await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
+            require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+            await owner.releaseProfiles(`source:${id}:`, `source:${id}:${state.generation}`);
+            await persist();
+            require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+            state.waking = false;
+            state.hibernated = false;
+          } catch (error) {
+            retire(id);
+            state.waking = false;
+            state.hibernated = false;
+            const code = errorCode(error);
+            state.errorCode = ['INVALID_REQUEST', 'INVALID_RESPONSE', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_RULE', 'SOURCE_FAILURE'].includes(code)
+              ? 'CORRUPT_STORAGE' : code;
+            if (live(id)) await host.uninstall(id);
+            await release(id);
+            throw fail(state.errorCode);
+          }
+        }
+        const current = live(id);
+        require(state?.accepting && !state.hibernated && current?.state === 'ready' &&
+          state.generation === current.generation, state?.errorCode ?? 'STALE_SOURCE');
+        state.activeCalls += 1;
+        state.lastUsedAt = ++usageClock;
+        let released = false;
+        const releaseCall = async () => {
+          if (released) return;
+          released = true;
+          state.activeCalls = Math.max(0, state.activeCalls - 1);
+          state.lastUsedAt = ++usageClock;
+          if (!lifetime.signal.aborted) await evictIdleEngines('', MAX_IDLE_ENGINES);
+        };
+        return { item, state, generation: current.generation, releaseCall,
+          signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
+      });
+    } finally {
+      if (reservedWakeSlot) {
+        await operations.run(EVICTION_LOCK, async () => {
+          pendingWakeSlots = Math.max(0, pendingWakeSlots - 1);
+          if (!lifetime.signal.aborted) {
+            await evictIdleEnginesUnlocked('', Math.max(0, MAX_IDLE_ENGINES - pendingWakeSlots));
+          }
+        });
+      }
+    }
+  }
   async function invoke(params, signal, admittedCall = undefined) {
-    admittedCall ??= await admitted(params.installationId, params.revision, signal);
-    const { item, state, generation, signal: active } = admittedCall;
-    const value = await host.invoke({ installationId: item.installationId, generation,
-      siteId: 'source', operation: params.action, payload: params.payload }, { signal: active });
-    guard(active);
-    require(records.get(item.installationId) === item && states.get(item.installationId) === state &&
-      state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');
-    return value ?? null;
+    const ownsCall = admittedCall === undefined;
+    const call = admittedCall ?? await admitted(params.installationId, params.revision, signal);
+    try {
+      const { item, state, generation, signal: active } = call;
+      const value = await host.invoke({ installationId: item.installationId, generation,
+        siteId: 'source', operation: params.action, payload: params.payload }, { signal: active });
+      guard(active);
+      require(records.get(item.installationId) === item && states.get(item.installationId) === state &&
+        state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');
+      return value ?? null;
+    } finally { if (ownsCall) await call.releaseCall(); }
   }
   const methods = {
     'library.exportCookies': (_params, signal) => manage(signal, async () => {
@@ -366,27 +491,29 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     'library.invoke': invoke,
     async 'library.image'(params, signal) {
       const call = await admitted(params.installationId, params.revision, signal);
-      const value = await invoke({ ...params, action: 'image',
-        payload: { url: params.url, bookUrl: params.bookUrl, kind: params.kind } }, call.signal, call);
-      let body = value?.body;
-      if (typeof body === 'string') {
-        const data = /^data:(image\/[A-Za-z0-9.+-]+);base64,([\s\S]*)$/.exec(body);
-        if (data) body = Buffer.from(data[2], 'base64');
-        else if (/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body)) {
-          body = Buffer.from(body, 'base64');
+      try {
+        const value = await invoke({ ...params, action: 'image',
+          payload: { url: params.url, bookUrl: params.bookUrl, kind: params.kind } }, call.signal, call);
+        let body = value?.body;
+        if (typeof body === 'string') {
+          const data = /^data:(image\/[A-Za-z0-9.+-]+);base64,([\s\S]*)$/.exec(body);
+          if (data) body = Buffer.from(data[2], 'base64');
+          else if (/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body)) {
+            body = Buffer.from(body, 'base64');
+          }
+          else throw fail('INVALID_RESPONSE');
         }
-        else throw fail('INVALID_RESPONSE');
-      }
-      require(body instanceof Uint8Array && body.byteLength > 0, 'INVALID_RESPONSE');
-      const bytes = Buffer.from(body);
-      const type = imageContentType(bytes);
-      require(type, 'INVALID_RESPONSE');
-      guard(call.signal);
-      const reference = `/v1/source/images/${randomUUID()}`;
-      images.set(reference, { installationId: params.installationId,
-        generation: call.generation, body: bytes, type, controller: new AbortController() });
-      imageBytes += bytes.byteLength;
-      return { reference };
+        require(body instanceof Uint8Array && body.byteLength > 0, 'INVALID_RESPONSE');
+        const bytes = Buffer.from(body);
+        const type = imageContentType(bytes);
+        require(type, 'INVALID_RESPONSE');
+        guard(call.signal);
+        const reference = `/v1/source/images/${randomUUID()}`;
+        images.set(reference, { installationId: params.installationId,
+          state: call.state, body: bytes, type, controller: new AbortController() });
+        imageBytes += bytes.byteLength;
+        return { reference };
+      } finally { await call.releaseCall(); }
     },
     async 'library.releaseImage'(params) {
       dropImage(params.reference);
@@ -411,7 +538,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       if (disk) {
         try {
           return reading ? await disk.readReader(id)
-            : await operations.run('library:storage', () => disk.applyReader(id, input, signal));
+            : await operations.run(STORAGE_LOCK, () => disk.applyReader(id, input, signal));
         }
         catch (error) {
           throw new ScriptHostError(error?.code === 'CANCELLED' ? 'CANCELLED'
@@ -440,7 +567,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       const generation = context.scope.generation;
       require(!context.signal?.aborted && !lifetime.signal.aborted, 'CANCELLED');
       require(state.trial || state.accepting, 'STALE_SOURCE');
-      if (state.generation === undefined && state.trial) seed(id, generation, state);
+      if (state.generation === undefined && (state.trial || state.waking)) seed(id, generation, state);
       require(state.generation === generation, 'STALE_SOURCE');
       const allowedPrefix = profile(id, generation);
       if (input.profile !== undefined) {
@@ -457,7 +584,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       require(state.generation === Number(match[2]) && (state.trial || state.accepting) &&
         !lifetime.signal.aborted, 'STALE_SOURCE');
       if (state.trial) return;
-      await operations.run('library:storage', async () => {
+      await operations.run(STORAGE_LOCK, async () => {
         require(states.get(match[1]) === state && state.accepting && !lifetime.signal.aborted, 'STALE_SOURCE');
         const item = record(match[1]);
         const nextItem = { ...item, private: { ...item.private, ...owner.snapshotProfiles(prefix) } };
@@ -472,7 +599,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       const item = images.get(reference);
       require(item, 'SOURCE_NOT_FOUND');
       const state = states.get(item.installationId);
-      require(state?.accepting && state.generation === item.generation, 'STALE_SOURCE');
+      require(state === item.state && state.accepting && !state.controller.signal.aborted, 'STALE_SOURCE');
       images.delete(reference);
       images.set(reference, item);
       const body = Readable.from([item.body]);
@@ -499,6 +626,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       return {
         records: records.size,
         activeStates: states.size,
+        hibernatedStates: [...states.values()].filter(s => s.hibernated).length,
         cachedImages: images.size,
         cachedImageBytes: imageBytes,
         activeImageStreams: streams.size,
@@ -517,7 +645,12 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       return { clearedImages, freedBytes, remainingImages: images.size };
     },
     async close() {
-      await Promise.allSettled([ready, operations.drain()]);
+      await Promise.allSettled([ready]);
+      while (operations.has(LIBRARY_LOCK) || operations.has(STORAGE_LOCK) || operations.has(EVICTION_LOCK) ||
+        [...records.keys(), ...states.keys()].some(id => operations.has(`library:${id}`))) {
+        await operations.drain();
+      }
+      await operations.drain();
       await Promise.allSettled([...streams].map(stream => stream.dispose()));
       const results = await Promise.allSettled([...states.keys()].map(id => release(id)));
       await disk?.close();

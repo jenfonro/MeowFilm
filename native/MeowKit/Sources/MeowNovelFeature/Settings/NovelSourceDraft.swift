@@ -15,7 +15,7 @@ struct NovelSourceDraft {
             else if `protocol` == .qysg, let html = value.string { base = ["html": .string(html)] }
             else { throw NovelError.invalidResponse }
         } else {
-            base = ["bookSourceType": .number(0), "enabled": .bool(true), "enabledCookieJar": .bool(true),
+            base = ["bookSourceName": .string("新建书源"), "bookSourceType": .number(0), "enabled": .bool(true), "enabledCookieJar": .bool(true),
                     "enabledExplore": .bool(true)]
             switch `protocol` {
             case .legado: base["ruleSearch"] = .object([:])

@@ -30,11 +30,17 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
         pageTitle = "错源管理"
     }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        if let cached = exclusions.cachedSourceExclusions { applyLocal(cached) }
+    }
+
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        loadScriptsInBackground()
         if !loaded || dirty {
             dirty = false
-            perform { try await self.reload() }
+            perform { try await self.reloadLocal() }
         }
     }
 
@@ -45,16 +51,27 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
             for await _ in exclusions.changes() {
                 if isPageVisible {
                     if busy { dirty = true }
-                    else { perform { try await self.reload() } }
+                    else { perform { try await self.reloadLocal() } }
                 }
                 else { dirty = true }
             }
         }
     }
 
-    func reload() async throws {
-        rows = try await exclusions.sourceExclusions()
-        scripts = try await scriptService.scriptSources()
+    private func loadScriptsInBackground() {
+        runPageTask(key: "music.exclusions.scripts") { [weak self] in
+            guard let self, let items = try? await self.scriptService.scriptSources() else { return }
+            self.scripts = items
+            self.render()
+        }
+    }
+
+    private func reloadLocal() async throws {
+        applyLocal(try await exclusions.sourceExclusions())
+    }
+
+    private func applyLocal(_ exclusions: [MusicSourceExclusion]) {
+        rows = exclusions
         songs = queue.entries.map { queue.song(for: $0) }
         loaded = true
         dirty = false
@@ -71,7 +88,7 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
             self.busy = false
             if self.dirty, self.isPageVisible {
                 self.dirty = false
-                self.perform { try await self.reload() }
+                self.perform { try await self.reloadLocal() }
             }
             self.render()
         }) { try await work() }

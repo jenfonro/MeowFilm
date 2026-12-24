@@ -18,6 +18,8 @@ public final class NovelFeature: ObservableObject {
     public private(set) var closed = false
     private var startup: Task<Void, Never>?
     private var sessions: [UUID: NovelReadingSession] = [:]
+    private var searchSessions: [String: NovelSearchSession] = [:]
+    private var progressSave: Task<Void, Never>?
     private var closing: Task<Void, Never>?
     public init(library: NovelLibrary, sources: NovelSourceConfiguration, rules: NovelRuleProcessor, runtime: NovelRuntime) {
         self.library = library; self.sourcesConfig = sources; self.rules = rules
@@ -27,18 +29,31 @@ public final class NovelFeature: ObservableObject {
         discovery.attach(feature: self)
         web.onError = { [weak self] in self?.error = $0 }
     }
+    public func preloadLocal() async {
+        do { try await reloadLocal() } catch { self.error = error.localizedDescription }
+        do { try await refreshSources() } catch { self.error = error.localizedDescription }
+    }
     public func start() {
         guard startup == nil, !closed else { return }
         startup = Task { [weak self] in
             guard let self else { return }
             await web.start()
-            do { try await reloadLocal() } catch { self.error = error.localizedDescription }
-            do { try await refreshSources() } catch { self.error = error.localizedDescription }
         }
     }
     public func reloadLocal() async throws {
-        let value = try await library.snapshot()
-        guard !closed, !Task.isCancelled else { return }; local = value
+        let pending = progressSave
+        let before = local.entries
+        await pending?.value
+        var value = try await library.snapshot()
+        guard !closed, !Task.isCancelled else { return }
+        // A reader may have advanced while the SQLite snapshot was in flight.
+        if pending != progressSave {
+            let previous = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+            for entry in local.entries where entry.readAt != previous[entry.id]?.readAt {
+                value.updateProgress(entry)
+            }
+        }
+        local = value
     }
     public func refreshSources() async throws {
         let value = try await sourcesConfig.resolvedSources()
@@ -60,6 +75,7 @@ public final class NovelFeature: ObservableObject {
         !closed && sources.contains { $0.id == source.id && $0.revision == source.revision && $0.enabled }
     }
     public func setShelf(_ book: NovelBook, present: Bool) async throws {
+        await progressSave?.value
         let entries = try await library.snapshot().entries
         try Task.checkCancellation(); guard !closed else { throw NovelError.closed }
         if let existing = NovelLibrary.find(in: entries, book: book, identity: "") {
@@ -80,6 +96,7 @@ public final class NovelFeature: ObservableObject {
         }
     }
     public func clearHistory() async throws {
+        await progressSave?.value
         try await library.clearHistory()
         try await reloadLocal()
     }
@@ -94,12 +111,60 @@ public final class NovelFeature: ObservableObject {
         try await library.saveRules(value); try await reloadLocal()
         for session in sessions.values { session.reprocess() }
     }
+    public var preferences: NovelPreferences { local.preferences }
+    public var searchPurifyRules: [NovelSearchPurifyRule] { local.searchPurifyRules }
+
+    public func savePreferences(_ value: NovelPreferences) async throws {
+        try await library.savePreferences(value)
+        local.preferences = value
+    }
+    public func saveSearchPurifyRules(_ rules: [NovelSearchPurifyRule]) async throws {
+        try await library.saveSearchPurifyRules(rules)
+        local.searchPurifyRules = rules
+    }
+
+    public func searchSession(forQuery query: String) async throws -> NovelSearchSession {
+        let key = try await rules.cleanSearch(text: query, rules: searchPurifyRules)
+        try Task.checkCancellation()
+        guard !closed else { throw NovelError.closed }
+        let session = searchSessions[key] ?? NovelSearchSession(feature: self)
+        searchSessions[key] = session
+        session.submit(key)
+        return session
+    }
+    public func clearSearchSession(_ session: NovelSearchSession) async {
+        guard let key = searchSessions.first(where: { $0.value === session })?.key else { return }
+        searchSessions[key] = nil
+        await session.close()
+    }
+
+    @discardableResult
+    public func recordProgressInMemoryAndEnqueueSave(_ book: NovelBook, identity: String, anchor: NovelAnchor) -> String {
+        let existing = NovelLibrary.find(in: local.entries, book: book, identity: identity)
+        var resolved = book
+        if let existing { resolved.id = existing.id }
+        else if UUID(uuidString: book.id) == nil { resolved.id = UUID().uuidString.lowercased() }
+        let now = Date()
+        local.updateProgress(.init(book: resolved, identity: identity, onShelf: false, pinnedAt: nil,
+                                   addedAt: now, readAt: now, anchor: anchor))
+        let previous = progressSave
+        progressSave = Task { [weak self, library, resolved] in
+            await previous?.value
+            do { try await library.record(resolved, identity: identity, anchor: anchor) }
+            catch { self?.error = "阅读进度保存失败：" + error.localizedDescription }
+        }
+        return resolved.id
+    }
+
     public func makeReader(book: NovelBook) -> NovelReadingSession {
         let session = NovelReadingSession(feature: self, book: book)
         sessions[session.id] = session; return session
     }
     func releaseReader(_ session: NovelReadingSession) { sessions[session.id] = nil }
-    public func flush() async { for session in sessions.values { await session.flush() } }
+    public func flush() async {
+        for session in sessions.values { await session.flush() }
+        await progressSave?.value
+    }
     public func suspend() { web.suspend(); for session in sessions.values { session.suspend() } }
     public func close() async {
         if let closing { await closing.value; return }
@@ -112,6 +177,9 @@ public final class NovelFeature: ObservableObject {
             await web.close()
             await self.discovery.close()
             for session in readers { await session.close() }
+            await self.progressSave?.value
+            for session in self.searchSessions.values { await session.close() }
+            self.searchSessions.removeAll()
             await startup?.value
             #if os(iOS)
             await imageStore.close()

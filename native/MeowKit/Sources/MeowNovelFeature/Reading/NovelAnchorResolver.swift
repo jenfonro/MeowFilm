@@ -6,12 +6,25 @@ import Foundation
 public enum NovelAnchorResolver {
     public static func resolveWithStrategy(_ anchor: NovelAnchor?, previous: NovelContent?, next: NovelContent) -> (anchor: NovelAnchor, strategy: String)? {
         guard var anchor else { return nil }
+        if anchor.inTitleZone {
+            anchor.blockIndex = 0; anchor.utf16Offset = 0; anchor.ratio = 0
+            return (anchor, "title")
+        }
+        if previous == nil, next.blocks.indices.contains(anchor.blockIndex) {
+            let text = next.blocks[anchor.blockIndex].text ?? ""
+            if anchor.utf16Offset <= text.utf16.count {
+                anchor.utf16Offset = composedOffset(anchor.utf16Offset, text: text)
+                return (anchor, "restored")
+            }
+        }
         guard let previous, previous.blocks.indices.contains(anchor.blockIndex), !next.blocks.isEmpty else {
             return (ratioAnchor(anchor, blocks: next.blocks), "ratio")
         }
         let block = previous.blocks[anchor.blockIndex]
         if next.blocks.indices.contains(anchor.blockIndex), next.blocks[anchor.blockIndex] == block {
-            anchor.ratio = relocatedRatio(anchor, previous: previous.blocks, next: next.blocks, nextIndex: anchor.blockIndex)
+            if previous.blocks != next.blocks {
+                anchor.ratio = relocatedRatio(anchor, previous: previous.blocks, next: next.blocks, nextIndex: anchor.blockIndex)
+            }
             anchor.utf16Offset = composedOffset(anchor.utf16Offset, text: block.text ?? ""); return (anchor, "exact")
         }
         let matches = next.blocks.indices.filter { next.blocks[$0] == block }
@@ -33,6 +46,7 @@ public enum NovelAnchorResolver {
     }
     private static func ratioAnchor(_ anchor: NovelAnchor, blocks: [NovelBlock]) -> NovelAnchor {
         var anchor = anchor
+        anchor.sublineRatio = 0
         let clamped = anchor.ratio.isFinite ? min(1, max(0, anchor.ratio)) : 0
         anchor.ratio = clamped
         guard !blocks.isEmpty else { anchor.blockIndex = 0; anchor.utf16Offset = 0; return anchor }

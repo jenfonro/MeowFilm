@@ -126,6 +126,7 @@ export function createPlaybackService({
   const snapshot = createSessionSnapshot({ runtime, metadata, browsing, selection });
   const lifecycle = createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot });
   onReplacingCurrent = (session, previous) => {
+    if (previous.prewarm) return;
     lifecycle.report(session, 'stopped', previous, true);
     return lifecycle.saveHistory(session, previous);
   };
@@ -188,13 +189,22 @@ export function createPlaybackService({
       requireValue(object(input) && ['history', 'blocks'].includes(input.kind));
       if (input.kind === 'history') {
         requireValue(input.id == null || text(input.id));
-        return library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+        const removed = await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+        for (const session of sessions.values()) {
+          if (input.id != null && session.identity.targetId !== input.id) continue;
+          session.entry.initialHistory = null;
+          session.playback.resumePosition = 0;
+          session.playback.resumeCandidateId = null;
+          if (session.playback.current == null) {
+            session.playback.activePlayIntent = null;
+            session.playback.position = 0;
+            session.playback.duration = 0;
+          }
+          runtime.publish(session);
+        }
+        return removed;
       }
       requireValue((input.id == null || text(input.id)) && (input.block == null || object(input.block)));
-      const blockId = input.id != null ? text(input.id) : (text(input.block?.id) || null);
-      const target = input.block != null && !blockId
-        ? fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId'])
-        : null;
       await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
       return library.read();
     },

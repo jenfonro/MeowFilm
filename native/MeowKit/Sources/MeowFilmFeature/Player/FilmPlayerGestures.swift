@@ -26,7 +26,7 @@ extension FilmPlayerViewController {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard canUseVideoGestures else { return false }
         let point = touch.location(in: video)
-        let horizontalInset = max(20, max(video.safeAreaInsets.left, video.safeAreaInsets.right))
+        let horizontalInset = isShortVideo ? 0 : max(20, max(video.safeAreaInsets.left, video.safeAreaInsets.right))
         guard point.x > horizontalInset, point.x < video.bounds.width - horizontalInset,
               point.y > 20, point.y < video.bounds.height - 20 else { return false }
         if let hit = view.hitTest(touch.location(in: view), with: nil) {
@@ -52,7 +52,7 @@ extension FilmPlayerViewController {
         if gestureRecognizer === videoPan {
             let preferences = model.playerPreferences
             return preferences.swipeSeek || preferences.swipeBrightness || preferences.swipeVolume ||
-                preferences.swipeEpisodes && model.snapshot?.player.shortVideo == true
+                preferences.swipeEpisodes && isShortVideo
         }
         return true
     }
@@ -93,7 +93,7 @@ extension FilmPlayerViewController {
             guard canUseVideoGestures, !hasOpenOverlayPanel else { return }
             holdToken = model.beginTemporaryRate()
             if holdToken != nil, model.playerPreferences.hapticHold { feedback.selectionChanged() }
-            showControls()
+            render()
         case .ended, .cancelled, .failed:
             if let holdToken { model.endTemporaryRate(holdToken) }
             holdToken = nil
@@ -109,9 +109,11 @@ extension FilmPlayerViewController {
             guard canUseVideoGestures, !hasOpenOverlayPanel, let identity = model.controlIdentity,
                   let screen = view.window?.screen else { return }
             let state = model.mediaState
+            let point = gesture.location(in: view)
+            hasExitedCancelZone = !isInsidePreview(CGPoint(x: point.x - translation.x, y: point.y - translation.y))
             panInteraction = FilmPlayerPanInteraction(identity: identity, preferences: model.playerPreferences,
                 region: .init(x: Double(gesture.location(in: video).x - translation.x), width: Double(video.bounds.width)),
-                shortVideo: model.snapshot?.player.shortVideo == true,
+                shortVideo: isShortVideo,
                 initialPosition: state.position, duration: state.duration,
                 initialVolume: state.volume, initialBrightness: Double(screen.brightness))
             updatePan(translation: translation)
@@ -125,17 +127,24 @@ extension FilmPlayerViewController {
             updatePan(translation: translation)
             guard var interaction = panInteraction else { return }
             panInteraction = nil
-            switch interaction.finish(cancelled: !canUseVideoGestures || hasOpenOverlayPanel, current: model.controlIdentity) {
+            let cancelled = isCancellingSeek || !canUseVideoGestures || hasOpenOverlayPanel
+            clearSeekPreview()
+            switch interaction.finish(cancelled: cancelled, current: model.controlIdentity) {
             case .seek(let position): model.seek(to: position)
             case .episode(let next):
-                if model.snapshot?.player.shortVideo == true, model.playerPreferences.swipeEpisodes {
-                    model.send(next ? "next" : "previous")
+                if isShortVideo, model.playerPreferences.swipeEpisodes {
+                    if (next ? model.snapshot?.player.canNext : model.snapshot?.player.canPrevious) == true {
+                        model.send(next ? "next" : "previous")
+                    } else {
+                        enqueueNotice(title: next ? "已是最后一集" : "已是第一集")
+                    }
                 }
             case nil: break
             }
             render()
         case .cancelled, .failed:
             panInteraction = nil
+            clearSeekPreview()
             render()
         default: break
         }
@@ -159,7 +168,10 @@ extension FilmPlayerViewController {
             if haptic { feedback.selectionChanged() }
         }
         switch change {
-        case .seek:
+        case .seek(let target):
+            let point = videoPan.location(in: view)
+            if !isInsidePreview(point) { hasExitedCancelZone = true }
+            updatePreview(target, cancelling: hasExitedCancelZone && isInsidePreview(point))
             render()
         case .volume(let volume):
             model.setVolume(volume)
@@ -180,6 +192,7 @@ extension FilmPlayerViewController {
         cancellingVideoGestures = true
         defer { cancellingVideoGestures = false }
         holdToken = nil; panInteraction = nil; sliderIdentity = nil; scrubbing = false
+        clearSeekPreview()
         model.cancelTemporaryRate()
         for gesture in [singleTap, doubleTap, videoPan, hold] as [UIGestureRecognizer?] {
             guard let gesture else { continue }
@@ -250,18 +263,20 @@ struct FilmPlayerPanInteraction {
             guard x != 0 || y != 0 else { return nil }
             if abs(x) >= abs(y) {
                 mode = preferences.swipeSeek && duration > 0 ? .seek : Mode.none
+            } else if shortVideo {
+                mode = preferences.swipeEpisodes ? .episodes : Mode.none
             } else {
                 switch region {
                 case .left: mode = preferences.swipeBrightness ? .brightness : Mode.none
                 case .right: mode = preferences.swipeVolume ? .volume : Mode.none
-                case .center: mode = preferences.swipeEpisodes && shortVideo ? .episodes : Mode.none
+                case .center: mode = Mode.none
                 }
             }
         }
         verticalTranslation = y; self.height = height
         switch mode {
         case .seek:
-            let position = min(duration, max(0, initialPosition + x / width * duration))
+            let position = min(duration, max(0, initialPosition + x / width * min(180.0, duration)))
             previewPosition = position
             return .seek(position)
         case .brightness: return .brightness(min(1, max(0, initialBrightness - y / height)))

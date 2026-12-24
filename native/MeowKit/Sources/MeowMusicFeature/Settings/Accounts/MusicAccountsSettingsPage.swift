@@ -80,7 +80,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     private var committingImport = false
     private var transferRow: TransferRow?
     private let appearance: MusicAppearancePreferencesStore
-    private weak var filePicker: UIDocumentPickerViewController?
+    private var filePicker: UIDocumentPickerViewController?
     private var exportingFile = false
     private weak var router: (any MusicUIRouting)?
     weak var detail: MusicAccountDetailViewController?
@@ -115,10 +115,10 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             self?.render()
         }
         observeDistinct(accounts.$isBusy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(accounts.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showFailure() }
+        observeDistinct(accounts.$error.eraseToAnyPublisher()) { [weak self] _ in self?.showFailure() }
         observeDistinct(sync.$state.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(sync.$busy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(sync.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showFailure() }
+        observeDistinct(sync.$error.eraseToAnyPublisher()) { [weak self] _ in self?.showFailure() }
         render()
     }
 
@@ -132,7 +132,13 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        reconcileDismissedPicker()
         showFailure()
+    }
+
+    override func pageDidFinishAppearing() {
+        super.pageDidFinishAppearing()
+        reconcileDismissedPicker()
     }
 
     override func pageDidBecomeInactive() {
@@ -242,14 +248,12 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        dismissPageModal(controller)
-        guard controller === filePicker else { return }
+        guard controller === filePicker else { dismissPageModal(controller); return }
         filePicker = nil
+        dismissPageModal(controller)
         if exportingFile {
-            cleanupExport()
-            transferBusy = false
-            transferRow = nil
-            render()
+            selectionCancelled()
+            enqueueNotice(title: "已导出平台账号")
             return
         }
         guard isPageActive, let file = urls.first else {
@@ -260,8 +264,14 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        guard controller === filePicker else { dismissPageModal(controller); return }
+        filePicker = nil
         dismissPageModal(controller)
-        guard controller === filePicker else { return }
+        selectionCancelled()
+    }
+
+    private func reconcileDismissedPicker() {
+        guard let picker = filePicker, canPresentPageAlert, picker.presentingViewController == nil else { return }
         filePicker = nil
         selectionCancelled()
     }
@@ -388,7 +398,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     private func showFailure() {
-        guard detail == nil else { return }
+        guard isPageVisible || detail != nil else { return }
         syncErrorSource("accounts", message: accounts.error ?? sync.error)
     }
 
@@ -467,12 +477,18 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             do {
                 let payload = try await model.services.accountTransfers.exportAccountDocument()
                 guard isPageActive, transferTask == task, model.accounts.snapshots == access else { return }
-                let directory = tempRoot.appendingPathComponent("music-account-export-" + UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                    attributes: [.protectionKey: FileProtectionType.complete])
-                stagingDirectory = directory
+                let directory = tempRoot.appendingPathComponent("music-accounts-export-" + UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let file = directory.appendingPathComponent("meowfilm-music-accounts.json")
-                try payload.write(to: file, options: [.atomic, .completeFileProtection])
+                do {
+                    try payload.write(to: file, options: .atomic)
+                    try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o644))],
+                                                          ofItemAtPath: file.path)
+                } catch {
+                    try? FileManager.default.removeItem(at: directory)
+                    throw error
+                }
+                stagingDirectory = directory
                 saveFile(file)
             } catch { transferFailed(error) }
         }

@@ -11,16 +11,7 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
     private let owner: FilmPlaybackSettingsModel
     let area: Area
     private var saving: Task<Void, Never>?
-    private let keywords: SettingsTextField = filmTextField(
-        "关键字匹配规则", id: "film.preferences.keywords", appearance: .underline
-    )
-    private lazy var keywordSection: SettingsInputSection = {
-        let section = SettingsInputSection(title: "关键字匹配规则", input: keywords)
-        section.titleLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
-        section.isLayoutMarginsRelativeArrangement = true
-        section.layoutMargins = .zero
-        return section
-    }()
+    private let keywords = filmTextField("关键字匹配规则", id: "film.preferences.keywords")
 
     override var avoidsKeyboard: Bool { true }
     override var allowsRowReordering: Bool { area == .preferences }
@@ -39,8 +30,6 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
         super.viewDidLoad()
         table.accessibilityIdentifier = "film.preferences.list"
         pageHeader.setTrailing([PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }])
-        keywords.placeholder = nil
-        keywords.smartDashesType = .no; keywords.smartQuotesType = .no
         keywords.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let values = (keywords.text ?? "").split(whereSeparator: { $0 == "," || $0 == "，" })
@@ -118,7 +107,7 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
                     rows: [
                         SettingsListRow(
                             id: "film.preferences.keywords.row",
-                            embeddedContent: keywordSection,
+                            embeddedContent: keywords,
                             enabled: !owner.preferencesBusy
                         ),
                     ]
@@ -132,7 +121,7 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
                     rows: [
                         SettingsListRow(
                             id: "film.preferences.keywords.row",
-                            embeddedContent: keywordSection,
+                            embeddedContent: keywords,
                             enabled: !owner.preferencesBusy
                         ),
                         restoreRow("恢复默认关键词", group: .siteClean),

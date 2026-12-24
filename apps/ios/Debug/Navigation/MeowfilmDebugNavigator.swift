@@ -387,7 +387,7 @@ extension MeowfilmDebugHost {
 
         case "novel.book":
             let coordinator = try requireCoordinator()
-            if params["bookId"] == nil, activeBusinessController() is NovelDetailViewController {
+            if params["bookId"] == nil, activeBusinessController() is NovelReaderViewController {
                 break
             }
             guard let bookId = params["bookId"]?.stringValue, !bookId.isEmpty else {
@@ -413,18 +413,13 @@ extension MeowfilmDebugHost {
                     throw DebugAPIError.notFound("Novel book not found: \(bookId)")
                 }
                 book = found
-            } else if let detailVC = activeBusinessController() as? NovelDetailViewController {
-                book = detailVC.debugBook
             } else if let latest = novel.local.entries.first?.book {
                 book = latest
             } else {
                 throw DebugAPIError.invalidState("No book available for novel.reader; provide 'bookId'")
             }
             await dismissAllModals()
-            let session = novel.makeReader(book: book)
-            coordinator.navigation.pushViewController(
-                coordinator.makeNovelReaderViewController(session: session), animated: false
-            )
+            coordinator.showNovel(book, animated: false)
 
         // --- Search ---
         case "search":

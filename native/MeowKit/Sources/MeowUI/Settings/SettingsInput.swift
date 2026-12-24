@@ -27,7 +27,13 @@ public final class SettingsTextField: UITextField, PageThemeable {
 
     public override var intrinsicContentSize: CGSize {
         let size = super.intrinsicContentSize
-        return CGSize(width: size.width, height: max(36, (font?.lineHeight ?? 20) + 16))
+        let height: CGFloat
+        switch inputAppearance {
+        case .plain: height = ceil(font?.lineHeight ?? 20)
+        case .outlined: height = 40
+        case .underline: height = max(36, ceil((font?.lineHeight ?? 18) + 14))
+        }
+        return CGSize(width: size.width, height: height)
     }
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -36,11 +42,11 @@ public final class SettingsTextField: UITextField, PageThemeable {
     }
 
     public override func textRect(forBounds bounds: CGRect) -> CGRect {
-        super.textRect(forBounds: bounds).insetBy(dx: inputAppearance == .outlined ? 12 : 0, dy: 0)
+        super.textRect(forBounds: bounds).insetBy(dx: inputAppearance == .outlined ? 10 : 0, dy: 0)
     }
 
     public override func editingRect(forBounds bounds: CGRect) -> CGRect {
-        super.editingRect(forBounds: bounds).insetBy(dx: inputAppearance == .outlined ? 12 : 0, dy: 0)
+        super.editingRect(forBounds: bounds).insetBy(dx: inputAppearance == .outlined ? 10 : 0, dy: 0)
     }
 
     public override func layoutSubviews() {
@@ -62,9 +68,10 @@ public final class SettingsTextField: UITextField, PageThemeable {
             theme: inputTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark).settings,
             underline: underline,
             in: self,
-            pillCorner: cornerRadiusOverride == nil
+            pillCorner: false
         )
-        if let radius = cornerRadiusOverride { layer.cornerRadius = radius; layer.cornerCurve = .continuous }
+        layer.cornerRadius = cornerRadiusOverride ?? (inputAppearance == .outlined ? 10 : 0)
+        layer.cornerCurve = .continuous
     }
 }
 
@@ -134,7 +141,7 @@ public final class SettingsTextView: UITextView, PageThemeable {
 
     private func updateTextInsets() {
         let vertical = max(10, (font?.lineHeight ?? 20) / 2)
-        let horizontal: CGFloat = inputAppearance == .outlined ? 12 : 0
+        let horizontal: CGFloat = inputAppearance == .outlined ? 10 : 0
         let inset = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
         if textContainerInset != inset { textContainerInset = inset }
         textContainer.lineFragmentPadding = 0
@@ -201,15 +208,18 @@ private func applySettingsInputChrome(
 public final class SettingsInputSection: UIStackView, PageThemeable {
     public let titleLabel = UILabel()
     public let input: UIView
+    private let isRequiredTitle: Bool
 
-    public init(title: String, input: UIView) {
+    public init(title: String, input: UIView, isRequiredTitle: Bool = false) {
+        self.isRequiredTitle = isRequiredTitle
         self.input = input
         super.init(frame: .zero)
         axis = .vertical; spacing = 5
         titleLabel.text = title; titleLabel.numberOfLines = 0
         titleLabel.font = .preferredFont(forTextStyle: .subheadline)
         titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.textColor = UIColor(PageTheme(dark: traitCollection.userInterfaceStyle == .dark).settings.muted)
+        let initialTheme = PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
+        titleLabel.textColor = UIColor(isRequiredTitle ? initialTheme.settings.danger : initialTheme.settings.muted)
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         input.setContentCompressionResistancePriority(.required, for: .vertical)
         addArrangedSubview(titleLabel); addArrangedSubview(input)
@@ -224,7 +234,7 @@ public final class SettingsInputSection: UIStackView, PageThemeable {
     }
 
     public func applyTheme(_ theme: PageTheme) {
-        titleLabel.textColor = UIColor(theme.settings.muted)
+        titleLabel.textColor = UIColor(isRequiredTitle ? theme.settings.danger : theme.settings.muted)
         if let field = input as? UITextField { theme.settings.apply(to: field) }
         if let field = input as? UITextView { theme.settings.apply(to: field) }
     }

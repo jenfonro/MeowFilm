@@ -55,7 +55,10 @@ public final class MusicQueueController: ObservableObject {
         tracksByID = ids.isEmpty ? [:] : try await services.songs.readSongs(ids)
     }
 
-    public init(services: MusicNativeApplication) { self.services = services }
+    public init(services: MusicNativeApplication) {
+        self.services = services
+        if let cached = services.preferences.cachedPlaybackPreferences { preferences = cached }
+    }
 
     func bind(playback: MusicPlaybackController, accounts: MusicAccountAccessStore) {
         self.playback = playback
@@ -142,7 +145,15 @@ public final class MusicQueueController: ObservableObject {
         similarMode = similar
         fmPlayback = fm
         queueRecommendations = fm == nil && similar?.active != true && batch?.currentEntryID == current?.id ? batch : nil
-        if let failure = similar?.error ?? batch?.error ?? fm?.error, MusicServiceError.sanitized(failure) != .cancelled { lastError = failure.localizedDescription }
+        if let failure = similar?.error ?? batch?.error ?? fm?.error, MusicServiceError.sanitized(failure) != .cancelled {
+            lastError = failure.localizedDescription
+        } else {
+            lastError = nil
+        }
+    }
+
+    public func dismissError(_ message: String) {
+        if lastError == message { lastError = nil }
     }
 
     private func change(startPlayback: Bool, preservingRecommendations: Bool = false, automatic: Bool = false,
@@ -163,45 +174,40 @@ public final class MusicQueueController: ObservableObject {
                 isChangingQueue = false
             }
         }
-        do {
-            try await playback?.flushPlaybackFacts()
-            let prior = mutationTail
-            let mutation = Task<(MusicQueueState, MusicQueueState), Error> { @MainActor in
-                await prior?.value
-                try permission.check()
-                let before = try await services.queue.state()
-                try permission.check()
-                let value = try await operation(before.revision, permission)
-                return (before, value)
-            }
-            mutationTail = Task { @MainActor in _ = try? await mutation.value }
-            let (before, value) = try await mutation.value
+        try await playback?.flushPlaybackFacts()
+        let prior = mutationTail
+        let mutation = Task<(MusicQueueState, MusicQueueState), Error> { @MainActor in
+            await prior?.value
             try permission.check()
-            guard accounts?.snapshots == access, !closed else { throw MusicServiceError.staleAccess }
-            let changedSelection = before.currentID != value.currentID
-            var replaysEnded = false
-            if startPlayback, automatic, !changedSelection, let currentID = value.currentID {
-                replaysEnded = (await playback?.replayEndedOccurrence(currentID)) ?? false
-            }
-            if !replaysEnded, startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
-            try await syncTracks(for: value)
-            queueState = value
-            bindPendingPlaybackToCurrent()
-            isChangingQueue = false
-            try await onCommitted?(value)
-            queueNotice = nil
-            if !preservingRecommendations {
-                await services.recommendations.retire()
-                similarMode = nil
-                queueRecommendations = nil
-                fmPlayback = nil
-            }
-            if startPlayback, permission.isActive, !replaysEnded { playback?.beginPrepareCurrent(automatic: automatic) }
-            lastError = nil
-        } catch {
-            if permission.isActive, accounts?.snapshots == access, MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription }
-            throw error
+            let before = try await services.queue.state()
+            try permission.check()
+            let value = try await operation(before.revision, permission)
+            return (before, value)
         }
+        mutationTail = Task { @MainActor in _ = try? await mutation.value }
+        let (before, value) = try await mutation.value
+        try permission.check()
+        guard accounts?.snapshots == access, !closed else { throw MusicServiceError.staleAccess }
+        let changedSelection = before.currentID != value.currentID
+        var replaysEnded = false
+        if startPlayback, automatic, !changedSelection, let currentID = value.currentID {
+            replaysEnded = (await playback?.replayEndedOccurrence(currentID)) ?? false
+        }
+        if !replaysEnded, startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
+        try await syncTracks(for: value)
+        queueState = value
+        bindPendingPlaybackToCurrent()
+        isChangingQueue = false
+        try await onCommitted?(value)
+        queueNotice = nil
+        if !preservingRecommendations {
+            await services.recommendations.retire()
+            similarMode = nil
+            queueRecommendations = nil
+            fmPlayback = nil
+        }
+        if startPlayback, permission.isActive, !replaysEnded { playback?.beginPrepareCurrent(automatic: automatic) }
+        lastError = nil
     }
 
     public func play(_ song: MusicSong) async throws { try await play([song], index: 0) }

@@ -216,7 +216,18 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     const fileNameParts = rawFileName.split(/[\\/]+/).filter(Boolean);
     const fileName = fileNameParts.at(-1) || '';
 
+    const history = session.entry.initialHistory;
     return {
+      history: history ? {
+        candidateId: history.candidateId,
+        fileName: history.fileName,
+        season: history.episode?.season ?? null,
+        episode: history.episode?.episode ?? null,
+        globalEpisode: history.episode?.globalEpisode ?? null,
+        position: history.position,
+        duration: history.duration,
+        ended: history.ended,
+      } : null,
       shortVideo: session.playback.shortVideo,
       mode: session.playback.playIntent.mode,
       canRetry: hasActiveMedia || Boolean(session.playback.lastFailed),
@@ -236,6 +247,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         id: active.occurrenceId,
         occurrenceId: active.occurrenceId,
         candidateId: active.candidate.id,
+        prewarm: Boolean(active.prewarm),
         position: session.playback.position,
         duration: session.playback.duration,
         paused: session.playback.paused,

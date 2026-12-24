@@ -47,7 +47,6 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var displayedCanRefresh: Bool?
     private var displayedCanSync: Bool?
     private var displayedCanResetSync: Bool?
-    private var localError: String?
     enum SyncAction { case confirmDestructive, reset }
     private var activeSyncAction: SyncAction?
     private var syncWasBusy = false
@@ -74,6 +73,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         moreButton.setImage(PageIcon.image(.more, size: 20), for: .normal)
         moreButton.accessibilityLabel = "更多"
         moreButton.accessibilityIdentifier = "music.accounts.detail.more"
+        NSLayoutConstraint.activate([
+            moreButton.widthAnchor.constraint(equalToConstant: 36),
+            moreButton.heightAnchor.constraint(equalToConstant: 44)
+        ])
         setHeaderTrailing(moreButton)
         avatar.layer.cornerRadius = 30
         avatar.clipsToBounds = true
@@ -118,14 +121,12 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         Publishers.MergeMany([
             accounts.$rows.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$isBusy.map { _ -> Void in }.eraseToAnyPublisher(),
-            accounts.$error.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$refreshingProfilePlatform.map { _ -> Void in }.eraseToAnyPublisher(),
             accounts.$loggingOutPlatform.map { _ -> Void in }.eraseToAnyPublisher(),
             access.$displaySnapshots.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$state.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$selections.map { _ -> Void in }.eraseToAnyPublisher(),
-            sync.$busy.map { _ -> Void in }.eraseToAnyPublisher(),
-            sync.$error.map { _ -> Void in }.eraseToAnyPublisher()
+            sync.$busy.map { _ -> Void in }.eraseToAnyPublisher()
         ]).receive(on: RunLoop.main).sink { [weak self] in
             guard let self else { return }
             if sync.busy { syncWasBusy = true }
@@ -145,7 +146,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 if let account = self.summary?.account {
                     self.moreButton.setPageMenu(self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn))
                 }
-            } catch { self.localError = MusicServiceError.sanitized(error).localizedDescription; self.render() }
+            } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
         }
     }
 
@@ -207,7 +208,6 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     private func render() {
         guard isViewLoaded, let summary else { return }
-        setErrorMessage(accounts.error ?? sync.error ?? localError)
         let account = summary.account
         let membership = summary.membership(at: Date())
         nameLabel.text = summary.detail(at: Date()).name ?? platform.title
@@ -261,11 +261,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 do {
                     self.feedback = try await self.feedbackService.setPlaybackFeedback(platform: self.platform,
                         enabled: enabled, expectedRevision: feedback.revision)
-                    self.localError = nil
                     if let account = self.summary?.account {
             self.moreButton.setPageMenu(self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn))
                     }
-                } catch { self.localError = MusicServiceError.sanitized(error).localizedDescription; self.render() }
+                } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
             }
         }
         if platform == .kugou, enabled {

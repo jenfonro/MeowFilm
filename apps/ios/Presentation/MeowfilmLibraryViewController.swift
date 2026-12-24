@@ -51,7 +51,7 @@ final class MeowfilmLibraryViewController: PageViewController,
     }
     private let onOpenSettings: (@MainActor () -> Void)?
     private lazy var settingsButton: PageHeaderButton = {
-        let button = PageHeaderButton(image: PageIcon.image(.settings), accessibilityLabel: "设置") { [weak self] in self?.onOpenSettings?() }
+        let button = PageHeaderButton(image: PageIcon.image(.settings, size: 20), accessibilityLabel: "设置") { [weak self] in self?.onOpenSettings?() }
         button.accessibilityIdentifier = "app.settings"
         return button
     }()

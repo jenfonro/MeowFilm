@@ -7,7 +7,12 @@ import UIKit
 public final class ManagementFormView: UIScrollView, PageThemeable {
     public let fields = UIStackView()
     weak var interactiveBackOwner: PageViewController?
-    private lazy var fieldsTop = fields.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 12)
+    private lazy var fieldsTop = fields.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 14)
+    private lazy var fieldsBottom = fields.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -12)
+    private lazy var fieldsLeading = fields.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 16)
+    private lazy var fieldsTrailing = fields.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -16)
+    private lazy var fieldsWidth = fields.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -32)
+    private var embeddedInCard = false
     private var themeables = ThemeableRegistry()
     private var checkRows: [(row: UIStackView, spacer: UIView)] = []
 
@@ -17,16 +22,15 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         alwaysBounceVertical = true
         contentInsetAdjustmentBehavior = .never
         fields.axis = .vertical
-        fields.layer.cornerRadius = 18
+        fields.layer.cornerRadius = 12
         fields.clipsToBounds = true
+        fields.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+        fields.layer.cornerCurve = .continuous
         addSubview(fields)
         fields.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             fieldsTop,
-            fields.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -12),
-            fields.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 12),
-            fields.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -12),
-            fields.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -24),
+            fieldsBottom, fieldsLeading, fieldsTrailing, fieldsWidth,
         ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (form: ManagementFormView, _: UITraitCollection) in
             form.updateCheckRows()
@@ -57,6 +61,7 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
     @discardableResult
     public func text(_ label: String, value: String, rows: Int = 1, id: String,
                      theme: PageTheme? = nil, appearance: SettingsInputAppearance = .plain,
+                     isRequiredTitle: Bool = false,
                      in container: UIStackView? = nil,
                      changed: @escaping (String) -> Void) -> UIView {
         let input: UIView
@@ -70,31 +75,30 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
             text.inputAppearance = appearance
             text.autocorrectionType = .no; text.autocapitalizationType = .none
             text.smartQuotesType = .no; text.smartDashesType = .no
-            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traitCollection)
+            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 15, weight: .regular), compatibleWith: traitCollection)
             text.adjustsFontForContentSizeCategory = true; text.backgroundColor = .clear
             text.textContainer.lineFragmentPadding = 0
             input = text
         } else {
             let text = SettingsTextField()
             text.text = value
-            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traitCollection)
+            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 15, weight: .regular), compatibleWith: traitCollection)
             text.adjustsFontForContentSizeCategory = true
             text.inputAppearance = appearance
             text.autocorrectionType = .no; text.autocapitalizationType = .none
             text.smartQuotesType = .no; text.smartDashesType = .no
-            text.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
             text.setContentCompressionResistancePriority(.required, for: .vertical)
             text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             text.addAction(UIAction { [weak text] _ in changed(text?.text ?? "") }, for: .editingChanged)
             input = text
         }
         interactiveBackOwner?.registerInteractiveBackExclusion(input)
-        let section = SettingsInputSection(title: label, input: input)
+        let section = SettingsInputSection(title: label, input: input, isRequiredTitle: isRequiredTitle)
         section.spacing = 5
         section.isLayoutMarginsRelativeArrangement = true
         section.layoutMargins = .init(top: 11, left: 14, bottom: 10, right: 14)
         let resolvedSettings = (theme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)).settings
-        section.titleLabel.textColor = UIColor(resolvedSettings.muted)
+        if !isRequiredTitle { section.titleLabel.textColor = UIColor(resolvedSettings.muted) }
         section.titleLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 12), compatibleWith: traitCollection)
         if let text = input as? UITextField { resolvedSettings.apply(to: text) }
         if let text = input as? UITextView { resolvedSettings.apply(to: text) }
@@ -106,10 +110,12 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
 
     public func addSection(_ section: UIView) {
         if let themeable = section as? any PageThemeable { registerThemeable(themeable) }
+        if !fields.arrangedSubviews.isEmpty {
+            let separator = SettingsDividerView()
+            registerThemeable(separator)
+            fields.addArrangedSubview(separator)
+        }
         fields.addArrangedSubview(section)
-        let separator = SettingsDividerView()
-        registerThemeable(separator)
-        fields.addArrangedSubview(separator)
         updateCheckRows()
     }
 
@@ -145,7 +151,7 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         let button = ManagementCheckButton(round: round)
         button.isSelected = value
         button.contentHorizontalAlignment = .leading
-        button.setTitle("  " + title, for: .normal)
+        button.setTitle(title, for: .normal)
         button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -163,26 +169,38 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
 
     public func applyTheme(_ theme: PageTheme) {
         let settings = theme.settings
-        fields.backgroundColor = UIColor(settings.surface)
+        fields.backgroundColor = embeddedInCard ? .clear : UIColor(settings.surface)
+        fields.layer.borderWidth = embeddedInCard ? 0 : SettingsVisualMetrics.cardBorderWidth
+        fields.layer.borderColor = UIColor(theme.settings.border).cgColor
         tintColor = UIColor(settings.accent)
         themeables.apply(theme)
+    }
+
+    public func configureEmbeddedInCard() {
+        embeddedInCard = true
+        fieldsTop.constant = 0; fieldsBottom.constant = 0
+        fieldsLeading.constant = 0; fieldsTrailing.constant = 0; fieldsWidth.constant = 0
+        fields.layer.cornerRadius = 0; fields.layer.borderWidth = 0
+        fields.clipsToBounds = false; fields.backgroundColor = .clear
     }
 }
 
 @MainActor
 private final class ManagementCheckButton: UIButton, PageThemeable {
-    private let shape: String, size: CGFloat, fontSize: CGFloat
+    private let round: Bool, size: CGFloat, fontSize: CGFloat
     private var currentTheme: PageTheme?
 
     init(round: Bool) {
-        shape = round ? "circle" : "square"
+        self.round = round
         size = round ? 20 : 18
         fontSize = round ? 14 : 13
         super.init(frame: .zero)
         var config = UIButton.Configuration.plain()
         config.contentInsets = .zero
-        config.titleLineBreakMode = .byWordWrapping
+        config.imagePadding = 5
+        config.titleLineBreakMode = .byTruncatingTail
         configuration = config
+        titleLabel?.numberOfLines = 1
         configurationUpdateHandler = { [weak self] button in
             self?.refreshConfiguration(button)
         }
@@ -202,9 +220,11 @@ private final class ManagementCheckButton: UIButton, PageThemeable {
     private func refreshConfiguration(_ button: UIButton) {
         guard var config = button.configuration else { return }
         let settings = (currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)).settings
-        let symbol = button.isSelected ? "checkmark.\(shape).fill" : shape
-        let symbolConfig = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
-        config.image = UIImage(systemName: symbol, withConfiguration: symbolConfig)?
+        let image = round
+            ? PageIcon.image(button.isSelected ? .selectionChecked : .selection, filled: button.isSelected, size: size)
+            : UIImage(systemName: button.isSelected ? "checkmark.square.fill" : "square")!
+                .withConfiguration(UIImage.SymbolConfiguration(pointSize: size, weight: .regular))
+        config.image = image
             .withTintColor(UIColor(button.isSelected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
         config.baseForegroundColor = UIColor(settings.ink)
         config.background.backgroundColor = .clear
@@ -213,6 +233,7 @@ private final class ManagementCheckButton: UIButton, PageThemeable {
             var attrs = incoming; attrs.font = font; return attrs
         }
         button.configuration = config
+        button.titleLabel?.numberOfLines = 1
     }
 }
 #endif

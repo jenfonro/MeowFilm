@@ -20,7 +20,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more`、`stop`、`preview`、`shortvideo` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
-| `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
+| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → snapshot |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
@@ -77,10 +77,15 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
 | `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId`。`sourceMenu.options[]` 同时给出展开态 `label` 与收起态 `triggerLabel`：站点／手动来源按站源分组，同站源多于 1 条时按展示顺序追加 `①..⑳`（超出 20 用 `(n)`），`triggerLabel` 仅保留站源名与序号，`tmdb`／`douban`／`smart` 两者相同。`lineMenu.visible` 仅在可选线路多于 1 条时为真，单线路仍返回 `selectedId` 与 `options` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
-| `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/current` |
-| `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |
+| `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/history/current` |
+| `player.history` | 最近一次已保存的真实观看记录 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended}`，季集字段可为空；无记录时为 null。保存成功即更新，删除对应历史后清空并重置续播目标与位置 |
+| `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/prewarm/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |
 
 snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`play.resolve` 响应才携带播放包和 sourceInfo，会话 service 附当前 snapshot。原生媒体首帧、缓冲、暂停与关闭由客户端 owner 管理，不上报媒体 lease 或 decoder attempt ID。
+
+`session.command({action:"select.item",itemId})` 只更新目录选中项和续播意图，不发起播放。`ep:`、`smart:` 对应季集，`cand:`、`raw:` 分别锁定候选与原始线路文件。更换选中项时静默释放旧项预热流。未指定 `mode`、`season` 或 `episode` 的 `play.resolve`（`play` 或 `prepare`）沿用所选意图，直解项不进入智能选源。
+
+`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真。预热流被替换、停止或释放均不写历史、不上报 `stopped`。同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 时退出预热态。
 
 `progress/block/chapters` 只接受当前 occurrence。历史来自真实播放回执；只有来源明确 `watchReport:true` 才调用正式 report action，并保留原 Cat flag/id，不接受任意回调 URL。上报失败独立进入 reportError。
 

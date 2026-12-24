@@ -42,7 +42,7 @@ public struct FilmPlaybackTransport: Sendable {
             }
         }
         runtimeClosure = {
-            let client = try await connection.client()
+            let client = try await connection.observedClient()
             try await client.waitUntilClosed()
         }
     }
@@ -53,7 +53,7 @@ public struct FilmPlaybackTransport: Sendable {
 
     /// Called only after the previous executor and native media have drained.
     /// Release/feedback calls stay pinned until that boundary.
-    func renew() async { await renewConnection() }
+    public func renew() async { await renewConnection() }
 
     func snapshots(sessionID: UUID, after: Int64,
                    receive: @escaping @Sendable (FilmPlaybackSnapshot) async throws -> Void) async throws {
@@ -70,8 +70,7 @@ public struct FilmPlaybackTransport: Sendable {
     }
 }
 
-/// Pins the borrowed client when `pinned == true` so stateful playback release/feedback
-/// never crosses runtime epochs; stateless callers (`pinned == false`) re-borrow after revocation.
+/// A pinned session shares its live client, but cannot reuse a revoked connection.
 private actor FilmPlaybackConnection {
     private let provider: @Sendable () async throws -> RuntimeHTTPClient
     private let pinned: Bool
@@ -84,13 +83,18 @@ private actor FilmPlaybackConnection {
 
     func client() async throws -> RuntimeHTTPClient {
         if let borrowed {
-            if pinned || !borrowed.isClosed { return borrowed }
+            if !borrowed.isClosed { return borrowed }
             self.borrowed = nil
         }
         let client = try await provider()
-        if let borrowed, pinned || !borrowed.isClosed { return borrowed }
+        if let borrowed, !borrowed.isClosed { return borrowed }
         borrowed = client
         return client
+    }
+
+    func observedClient() async throws -> RuntimeHTTPClient {
+        if pinned, let borrowed { return borrowed }
+        return try await client()
     }
 
     func currentBorrowed() -> RuntimeHTTPClient? { borrowed }

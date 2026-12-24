@@ -133,6 +133,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         public let id: String, title: String, detail: String
         public let enabled: Bool, failed: Bool, controlsEnabled: Bool, toggleEnabled: Bool
         public let showsSelection: Bool, showsToggle: Bool
+        public let selectionEnabled: Bool, canMove: Bool
         public let edit: (() -> Void)?, open: (() -> Void)?, toggle: (Bool) -> Void
         public let menu: PageMenu
         public let statusBadge: (status: SettingsStatusBadge.Status, text: String)?
@@ -141,14 +142,19 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
                     showsSelection: Bool = true, showsToggle: Bool = true,
                     edit: (() -> Void)? = nil, open: (() -> Void)? = nil,
                     toggle: @escaping (Bool) -> Void, menu: PageMenu,
-                    statusBadge: (status: SettingsStatusBadge.Status, text: String)? = nil) {
+                    statusBadge: (status: SettingsStatusBadge.Status, text: String)? = nil,
+                    selectionEnabled: Bool = true, canMove: Bool = false,
+                    move: ((Int, Int) -> Void)? = nil) {
             self.id = id; self.title = title; self.detail = detail; self.enabled = enabled
             self.failed = failed; self.controlsEnabled = controlsEnabled
             self.toggleEnabled = toggleEnabled; self.showsSelection = showsSelection
             self.showsToggle = showsToggle
             self.edit = edit; self.open = open; self.toggle = toggle; self.menu = menu
-            self.statusBadge = statusBadge
+            self.statusBadge = statusBadge; self.selectionEnabled = selectionEnabled
+            self.canMove = canMove; self.move = move
         }
+
+        public let move: ((Int, Int) -> Void)?
 
         struct DisplaySignature: Equatable {
             let title: String
@@ -159,6 +165,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             let toggleEnabled: Bool
             let showsSelection: Bool
             let showsToggle: Bool
+            let selectionEnabled: Bool
+            let canMove: Bool
             let hasEdit: Bool
             let hasOpen: Bool
             let menuItems: [String]
@@ -176,6 +184,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
                 toggleEnabled: toggleEnabled,
                 showsSelection: showsSelection,
                 showsToggle: showsToggle,
+                selectionEnabled: selectionEnabled,
+                canMove: canMove,
                 hasEdit: edit != nil,
                 hasOpen: open != nil,
                 menuItems: menu.signature,
@@ -198,7 +208,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         didSet { updateCount() }
     }
     let table = UITableView(frame: .zero, style: .plain)
-    private var dataSource: UITableViewDiffableDataSource<Int, String>!
+    private var dataSource: DataSource!
     private let toolbar = UIStackView()
     private let toolbarSpacer = UIView()
     private lazy var listTop = table.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 10)
@@ -212,6 +222,23 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     private var currentTheme: PageTheme?
     private var resolvedTheme: PageTheme {
         currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
+    }
+
+    private final class DataSource: UITableViewDiffableDataSource<Int, String> {
+        weak var owner: ManagementListView?
+
+        override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+            owner?.tableView(tableView, canEditRowAt: indexPath) ?? false
+        }
+
+        override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+            owner?.tableView(tableView, canMoveRowAt: indexPath) ?? false
+        }
+
+        override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath,
+                                to destinationIndexPath: IndexPath) {
+            owner?.tableView(tableView, moveRowAt: sourceIndexPath, to: destinationIndexPath)
+        }
     }
 
     public override init(frame: CGRect) {
@@ -228,7 +255,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         search.clipsToBounds = true
         search.layer.cornerCurve = .continuous
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        search.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        search.heightAnchor.constraint(equalToConstant: 36).isActive = true
         search.addAction(UIAction { [weak self] _ in
             self?.onSearch?(self?.search.text ?? "")
         }, for: .editingChanged)
@@ -236,6 +263,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
 
         table.register(ManagementRowCell.self, forCellReuseIdentifier: ManagementRowCell.reuseIdentifier)
         table.delegate = self
+        table.allowsSelectionDuringEditing = true
         table.separatorStyle = .singleLine
         table.layer.cornerRadius = 22
         table.clipsToBounds = true
@@ -245,7 +273,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         table.accessibilityIdentifier = "management.list"
         table.contentInsetAdjustmentBehavior = .never
 
-        dataSource = UITableViewDiffableDataSource<Int, String>(tableView: table) { [weak self] tableView, indexPath, rowID in
+        dataSource = DataSource(tableView: table) { [weak self] tableView, indexPath, rowID in
             guard let self,
                   let row = self.projection[rowID],
                   let cell = tableView.dequeueReusableCell(
@@ -257,6 +285,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             self.configureCell(cell, row: row)
             return cell
         }
+        dataSource.owner = self
         dataSource.defaultRowAnimation = .none
 
         empty.textAlignment = .center; empty.font = .systemFont(ofSize: 14); empty.numberOfLines = 0
@@ -394,6 +423,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         }
         toolButtons = buttons
         buttons.forEach {
+            $0.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+            $0.layer.borderColor = UIColor(resolvedTheme.settings.border).cgColor
             $0.backgroundColor = UIColor(resolvedTheme.settings.surface)
             $0.tintColor = UIColor(resolvedTheme.settings.ink)
             tools.addArrangedSubview($0)
@@ -411,6 +442,10 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         self.selected = selected
         updateCount()
         reconfigureVisibleRows()
+    }
+
+    public func setEditing(_ editing: Bool, animated: Bool) {
+        table.setEditing(editing, animated: animated)
     }
 
     public func setRows(_ rows: [Row], total: Int, validIDs: Set<String>, emptyMessage: String) {
@@ -450,6 +485,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             button.setTitleColor(UIColor(settings.muted), for: .disabled)
         }
         for button in toolButtons {
+            button.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+            button.layer.borderColor = UIColor(settings.border).cgColor
             button.backgroundColor = UIColor(settings.surface)
             button.tintColor = UIColor(settings.ink)
         }
@@ -476,7 +513,9 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         }
     }
 
-    private var selectableIDs: Set<String> { Set(projection.items.filter(\.showsSelection).map(\.id)) }
+    private var selectableIDs: Set<String> {
+        Set(projection.items.filter { $0.selectionEnabled && $0.showsSelection }.map(\.id))
+    }
     private func selectAll() {
         let ids = selectableIDs
         selected = !ids.isEmpty && ids.isSubset(of: selected) ? [] : ids
@@ -493,7 +532,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         let checked = !selectableIDs.isEmpty && selectableIDs.isSubset(of: selected)
         let settings = resolvedTheme.settings
         count.setImage(
-            UIImage(systemName: checked ? "checkmark.circle.fill" : "circle")?
+            PageIcon.image(checked ? .selectionChecked : .selection, size: 20)
                 .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
             for: .normal
         )
@@ -511,18 +550,50 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         if row.controlsEnabled { row.open?() }
     }
 
+    public func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        guard let rowID = dataSource.itemIdentifier(for: indexPath),
+              let row = projection[rowID] else { return false }
+        return row.canMove
+    }
+
+    public func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        self.tableView(tableView, canMoveRowAt: indexPath)
+    }
+
+    public func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle { .none }
+    public func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { false }
+
+    public func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath,
+                          to destinationIndexPath: IndexPath) {
+        var rows = projection.items
+        guard sourceIndexPath.row != destinationIndexPath.row,
+              rows.indices.contains(sourceIndexPath.row) else { return }
+        let destination = min(max(0, destinationIndexPath.row), rows.count - 1)
+        let moved = rows.remove(at: sourceIndexPath.row)
+        rows.insert(moved, at: destination)
+        let update = projection.update(section: 0, items: rows, id: \.id) {
+            $0.displaySignature != $1.displaySignature
+        }
+        dataSource.applyIfNeeded(update, animatingDifferences: false)
+        moved.move?(sourceIndexPath.row, destination)
+    }
+
     public static func icon(_ name: String, label: String, action: (() -> Void)? = nil) -> UIButton {
         let button = UIButton(type: .system)
         let image: UIImage? = switch name {
-        case "management.sort": UIImage(systemName: "arrow.up.arrow.down")
-        case "management.group": UIImage(systemName: "folder")
+        case "management.sort": PageIcon.image(.sort, size: 18)
+        case "management.group": PageIcon.image(.folder, size: 18)
         case "management.more": PageIcon.image(.more, size: 18)
-        default: UIImage(systemName: name)
+        case "management.edit": PageIcon.image(.edit, size: 18)
+        default: nil
         }
         button.setImage(image, for: .normal); button.accessibilityLabel = label
-        button.widthAnchor.constraint(equalToConstant: 38).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 38).isActive = true
-        button.layer.cornerRadius = 19
+        button.accessibilityIdentifier = name
+        let buttonWidth = button.widthAnchor.constraint(equalToConstant: 36)
+        buttonWidth.priority = .init(999)
+        buttonWidth.isActive = true
+        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        button.layer.cornerRadius = 18
         button.backgroundColor = .clear
         if let action { button.addAction(UIAction { _ in action() }, for: .touchUpInside) }
         return button
@@ -536,12 +607,12 @@ private final class ManagementRowCell: UITableViewCell {
     private let title = UILabel()
     private let detail = UILabel()
     private let badge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
-    private let badgeRow = UIView()
+    private let badgeRow = UIStackView()
     private let toggleSwitch = SettingsSwitch()
     func registerInteractiveControls(on page: PageViewController) {
         page.registerInteractiveBackExclusion(toggleSwitch)
     }
-    private let edit = ManagementListView.icon("square.and.pencil", label: "编辑")
+    private let edit = ManagementListView.icon("management.edit", label: "编辑")
     private let more = ManagementListView.icon("management.more", label: "更多")
     private var row: ManagementListView.Row?
     private var selection: (() -> Void)?
@@ -550,23 +621,30 @@ private final class ManagementRowCell: UITableViewCell {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         selectionStyle = .none
         backgroundColor = .clear
-        select.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        let selectWidth = select.widthAnchor.constraint(equalToConstant: 32)
+        selectWidth.priority = .init(999)
+        selectWidth.isActive = true
         select.heightAnchor.constraint(equalToConstant: 44).isActive = true
         title.font = .systemFont(ofSize: 14); title.numberOfLines = 2
-        detail.font = .systemFont(ofSize: 11); detail.numberOfLines = 2
+        detail.font = .systemFont(ofSize: 11)
+        detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.translatesAutoresizingMaskIntoConstraints = false
-        badgeRow.addSubview(badge)
-        NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: badgeRow.leadingAnchor),
-            badge.trailingAnchor.constraint(lessThanOrEqualTo: badgeRow.trailingAnchor),
-            badge.topAnchor.constraint(equalTo: badgeRow.topAnchor),
-            badge.bottomAnchor.constraint(equalTo: badgeRow.bottomAnchor),
-        ])
+        badgeRow.axis = .horizontal
+        badgeRow.alignment = .center
+        badgeRow.spacing = 6
+        badgeRow.addArrangedSubview(badge)
+        badgeRow.addArrangedSubview(detail)
+        let badgeSpacer = UIView()
+        badgeSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        badgeSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        badgeRow.addArrangedSubview(badgeSpacer)
         badgeRow.isHidden = true
-        let labels = UIStackView(arrangedSubviews: [title, badgeRow, detail])
+        let labels = UIStackView(arrangedSubviews: [title, badgeRow])
         labels.axis = .vertical; labels.spacing = 3
         labels.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         select.addAction(UIAction { [weak self] _ in self?.selection?() }, for: .touchUpInside)
+        toggleSwitch.setContentCompressionResistancePriority(.init(999), for: .horizontal)
         toggleSwitch.changed = { [weak self] isOn in self?.row?.toggle(isOn) }
         edit.backgroundColor = .clear; more.backgroundColor = .clear
         edit.addAction(UIAction { [weak self] _ in self?.row?.edit?() }, for: .touchUpInside)
@@ -590,6 +668,7 @@ private final class ManagementRowCell: UITableViewCell {
         selection = nil
         badgeRow.isHidden = true
         more.setPageMenu(nil)
+        showsReorderControl = false
         accessibilityIdentifier = nil
     }
 
@@ -603,15 +682,19 @@ private final class ManagementRowCell: UITableViewCell {
         accessibilityIdentifier = "management.row.\(row.id)"
         let settings = theme.settings
         selectionStyle = row.open == nil || !row.controlsEnabled ? .none : .default
+        showsReorderControl = row.canMove
         tintColor = UIColor(settings.ink)
         toggleSwitch.applyTheme(theme)
         select.isHidden = !row.showsSelection
+        select.isAccessibilityElement = row.showsSelection && row.selectionEnabled
+        select.alpha = row.selectionEnabled && row.showsSelection ? 1 : 0
+        select.isUserInteractionEnabled = row.selectionEnabled && row.showsSelection
         select.setImage(
-            UIImage(systemName: selected ? "checkmark.circle.fill" : "circle")?
+            PageIcon.image(selected ? .selectionChecked : .selection, size: 20)
                 .withTintColor(UIColor(selected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
             for: .normal
         )
-        select.isEnabled = row.controlsEnabled
+        select.isEnabled = row.selectionEnabled && row.controlsEnabled
         select.accessibilityLabel = "选择 \(row.title)"; select.accessibilityValue = selected ? "已选择" : "未选择"
         select.accessibilityIdentifier = "management.select.\(row.id)"
         title.text = row.title; title.textColor = UIColor(settings.ink)
@@ -621,13 +704,14 @@ private final class ManagementRowCell: UITableViewCell {
         detail.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 11), compatibleWith: traitCollection)
         title.adjustsFontForContentSizeCategory = true; detail.adjustsFontForContentSizeCategory = true
         title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
-        detail.numberOfLines = title.numberOfLines
+        detail.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
         if let statusBadge = row.statusBadge {
             badge.update(status: statusBadge.status, text: statusBadge.text, theme: theme)
-            badgeRow.isHidden = false
+            badge.isHidden = false
         } else {
-            badgeRow.isHidden = true
+            badge.isHidden = true
         }
+        badgeRow.isHidden = row.statusBadge == nil && row.detail.isEmpty
         toggleSwitch.isHidden = !row.showsToggle
         toggleSwitch.isOn = row.enabled
         toggleSwitch.isEnabled = row.controlsEnabled && row.toggleEnabled

@@ -11,7 +11,7 @@ final class NovelRuleEditor: SettingsFormViewController {
     private var timeout: String
     private var savedRule: NovelRule
     private var savedTimeout: String
-    private var saveButton: PageHeaderButton?
+    private var saveButton: PageHeaderTextButton?
     init(rule: NovelRule, feature: NovelFeature, themeProvider: any PageThemeProviding) { self.rule = rule; savedRule = rule; self.feature = feature; timeout = String(rule.timeoutMillisecond); savedTimeout = String(rule.timeoutMillisecond); super.init(themeProvider: themeProvider); pageTitle = "替换规则编辑" }
     override func requestsBackConfirmationForNavigationPop() -> Bool { rule != savedRule || timeout != savedTimeout }
     override func requestBackConfirmationForNavigationPop() {
@@ -19,13 +19,13 @@ final class NovelRuleEditor: SettingsFormViewController {
     }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.rule.editor"
-        let save = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"
+        let save = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"
         saveButton = save
         pageHeader.setTrailing([save, PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [PageMenuItem(title: "复制规则") { [weak self] in self?.copy() }, PageMenuItem(title: "粘贴规则") { [weak self] in self?.paste() }]))])
         render()
     }
     override func applyTheme() { super.applyTheme(); if isViewLoaded { form.applyTheme(theme) } }
-    private func text(_ label: String, _ key: WritableKeyPath<NovelRule, String>, rows: Int = 1, id: String) { form.text(label, value: rule[keyPath: key], rows: rows, id: "novel.rule.field." + id) { [weak self] in self?.rule[keyPath: key] = $0 } }
+    private func text(_ label: String, _ key: WritableKeyPath<NovelRule, String>, rows: Int = 1, id: String) { form.text(label, value: rule[keyPath: key], rows: rows, id: "novel.rule.field." + id, isRequiredTitle: id == "pattern") { [weak self] in self?.rule[keyPath: key] = $0 } }
     private func render() {
         form.clear()
         text("替换规则名称（name）", \.name, id: "name"); text("分组（group）", \.group, id: "group")

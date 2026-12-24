@@ -28,6 +28,8 @@ public protocol PlaybackVideoDecoding: AnyObject {
     var bufferedPosition: Double { get }
     var isBuffering: Bool { get }
     var videoSize: CGSize { get }
+    var videoFPS: Double { get }
+    var engineVersion: String { get }
     var duration: Double? { get }
     var seekable: Bool { get }
     var diagnostics: PlaybackVideoDiagnostics? { get }

@@ -8,7 +8,7 @@ final class NovelCoverView: UIImageView, DebugImageInspectable, PageThemeable {
     private nonisolated(unsafe) var task: Task<Void, Never>?
     private var key: NovelImageStore.Key?
     private var failed = false
-    private let placeholder = UIImageView(image: UIImage(systemName: "book.closed"))
+    private let placeholder = UIImageView(image: UIImage(systemName: "book.closed", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)))
 
     override init(frame: CGRect = .zero) {
         super.init(frame: frame)

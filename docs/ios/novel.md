@@ -17,22 +17,17 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   “分类”筛选行，单入口栏目隐藏筛选区；默认首项直接复用首页已加载的第 1 页书籍，切换筛选项
   或滚动到底部自动按页码请求并去重。不推测题材／字数等组合请求参数。
 - 小说首页不设置独立 `sourceBar`；书源菜单由 Novel Home 主页面头 leading 按钮触发（`presentSourceMenu(from:)`），不设页内来源栏，消费 `NovelFeature.sources` 并切换域级同一个发现会话；停用或没有发现能力的源不准入发现。仅变更来源 `order` 时保留当前发现内容与滚动位置，不触发重载。
-  本地书架与阅读历史收口在底栏“我的”页的「小说」标签（`NovelPersonalLibraryViewController`／`NovelPersonalCategoryViewController`，复用 `PosterHomeViewController` 固定呈现「我的收藏」与「历史记录」两栏，点击书卡统一进入 `NovelDetailViewController`）。
+  本地书架与阅读历史收口在底栏“我的”页的「小说」标签（`NovelPersonalLibraryViewController`／`NovelPersonalCategoryViewController`，复用 `PosterHomeViewController` 固定呈现「我的收藏」与「历史记录」两栏）。
 - `NovelFeature` 持有 `NovelDiscoverySession`，后者拥有当前来源、栏目列表与各栏首页状态，
   不依赖首页视图重建。`NovelCategoryModel` 拥有栏目详情页的子分类选择、页码与书籍列表。
   隐藏停止后续准入，已在途短请求自然完成，返回恢复当前未完成需求；实际请求／会话身份与来源
   revision 防止旧结果覆盖当前状态，关闭等待已接受请求排空。来源失效不自动跳到另一个源，
-  错误通过统一通知或重试浮层呈现，健康来源不受单源坏定义影响。
+  首页书源请求失败时在内容区居中显示「请求书源失败」，不重复弹出顶部通知；健康来源不受单源坏定义影响。
 - 首页与栏目详情使用 `PosterCatalogCell` 海报卡片（封面走 `NovelImageStore` 受信图片通道，
   无封面显示系统书籍占位图标；个人书架与栏目海报卡片在测量高度时计入标题文本区，避免裁切），
-  书籍详情与搜索结果封面共用纯 UIKit `NovelCoverView`（提供闭书占位图标、缓存命中快路径与
-  `cancelPendingLoad()` 仅取消在途读取而保留已加载图像与身份），搜索结果使用 `NovelBookCell`（74×104 封面、书名、作者、
-  单行简介、原始字数、来源名／实际候选来源数量，章节可覆盖在封面底部）。字段缺失不编造、
-  不额外逐本抓详情，普通文字 Regular，封面经 `NovelImageStore` 后台解码、按稳定资源身份缓存并
-  合并并发请求；滚出视口只归还视图借用，滚回直接命中缓存零重复 IPC，页面卸载或源版本变化时
-  沿受信释放路径排空。
-  搜索支持音乐／影视／小说三个目标，各结果分类保留独立消费者，返回详情后保留原查询。
-  搜索逐源记录失败与页码，来源 revision 变化撤销旧结果发布资格；全部游标失败或耗尽后 `canLoadMore` 为 false；搜索滚动到底部自动分页，不显示常驻加载更多或取消按钮；隐藏查询返回后才恢复准入。
+  封面按稳定资源身份缓存并合并并发请求，滚出视口只归还视图借用。
+- 小说搜索使用三列海报网格。分类栏末尾显示「书源 x/y」进度与「原始列表」开关，切换原始和聚合展示不重新搜索。空网格加载时居中转圈，已有结果时只在网格页尾转圈。
+  从阅读器返回后保留原查询。搜索逐源记录失败与页码，来源 revision 变化撤销旧结果发布资格；全部游标失败或耗尽后 `canLoadMore` 为 false；用户拖动或减速接近底部才允许追加，分页后重新锁定，不显示常驻加载更多或取消按钮；隐藏查询返回后才恢复准入。
   `NovelSourceClient` 在搜索／发现页内隔离不可消费的书籍，保留健康兄弟；空页正常结束追加，
   非空页全部不可用或缺少列表则失败，不提前推进页码。
 - `NovelSource` 在原生配置读取、定义编辑与导入／保存回执中共用来源投影；
@@ -79,6 +74,8 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   Node 的共享串行队列可先执行其他合法批次，客户端不计算预算或增加批次总时限；
   逐条执行预算仍由 Node 控制。调用方离页或切换仅退休前端接纳、不取消已在途短请求，客户端关闭立即撤权、
   取消并等待专用 session 的真实 invalidation；不延长其他 source 方法。
+- 首页、分类、搜索、书架和历史的书卡统一直达 `NovelReaderViewController`。首次打开从导读页（`index = -1`）开始，展示书籍资料和入架、开始阅读等操作；已有进度按锚点恢复。仅浏览导读页不写正文历史。目录、换源、排版与背景设置、自动阅读和点击区域编辑均在阅读器内呈现。三段式与九宫格分别保存每个区域的菜单、前翻、后翻或无动作设置。
+- 连续滚动按可见区域复用分块绘制层，自动滚屏在支持的设备上请求最高 120Hz 刷新。覆盖（`.cover`）和平移（`.slide`）使用前页、当前页、后页三帧跟手切换。向前跨章落在上一章末页；`ios_novel_progress_extras` 记录行内偏移比例与标题区位置，重排或再次打开时与正文锚点共同恢复视口。
 - 阅读器提供覆盖／平移／无动画分页／连续滚动。页号是派生状态，文字 UTF-16／组合
   字形与图片相对锚点才是重排事实；字体、字重、边距、Safe Area 和高清图片晚到
   不代表用户移动。正文变化重新解析锚点，必要时按章内比例回退。
@@ -132,9 +129,9 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
 ## 模块职责
 
 `MeowNovelFeature` 按职责划分为 `Sources/`（原生配置与共享关系仓储）、`Library/`（书架／历史和阅读设置）、
-`Browse/`（首页、栏目详情、多源搜索与各自会话）、`Detail/`（书籍详情）、`Reading/`（正文与进度会话）、
+`Browse/`（首页、栏目详情、多源搜索与各自会话）、`Reading/`（正文与进度会话）、
 `Reader/`（原生阅读呈现、目录／换源／购章组件）、`Artwork/`（双图片池）、`Runtime/`（执行、规则及 Web 事件适配）、
-`Settings/`（管理、导入／导出与排版表单）、`Web/`（受控 WK 呈现与 Cookie 差异）和 `Debug/`（领域语义调试适配）。
+`Settings/`（书源、替换规则、搜索净化与导入／导出）、`Web/`（受控 WK 呈现与 Cookie 差异）和 `Debug/`（领域语义调试适配）。
 每个页面控制器与独立组件各自组织文件；页面不兼任配置、发现或图片资源的长期 owner。
 
 ## HTTP 路由与验证边界
@@ -147,4 +144,6 @@ HTTP 路由要求 `library.releaseImage` 以原大小写进入受信 source HTTP
 
 管理与导入行为、当前书源协议字段和净化表单遵循[共同管理契约](../common/novel/reading.md#书源与替换管理)。
 
-`NovelSourcesViewController`、`NovelRulesViewController` 使用 MeowUI 的 `ManagementListView`、`ManagementFormView`、`ManagementDialog` 与 `ManagementImportView`。管理／编辑页使用公共 App 页头，页面背景和表面遵循[设置语义配色](architecture.md#设置语义配色)。来源管理使用搜索／圆形工具栏、24 点外距、22 点整表圆角、紧凑行和底部批量栏，适配动态字体与窄屏；同一列表供视频源、音源复用。源字段横向标签与垂直表单分离，输入通过显式 `SettingsInputAppearance` 表达外观，整体表单无独立外框并使用分隔线；图标直接消费系统符号身份。键盘不覆盖输入。地址输入使用标题在上、下划线输入在下的公共字段结构；地址与导入确认以居中浮窗覆盖当前页面，保留后方内容；已受理操作按实际 owner 结算。排版数字／颜色输入也复用该浮窗，无效值留在窗内提示；二维码图片使用系统 CoreImage 解码。
+`NovelSourcesViewController`、`NovelRulesViewController` 使用 MeowUI 的 `ManagementListView`、`ManagementFormView`、`ManagementDialog` 与 `ManagementImportView`。管理／编辑页使用公共 App 页头，页面背景和表面遵循[设置语义配色](architecture.md#设置语义配色)。来源管理使用搜索／圆形工具栏、24 点外距、22 点整表圆角、紧凑行和底部批量栏，适配动态字体与窄屏；同一列表供视频源、音源复用。书源和替换规则编辑器采用与阅读器一致的分组卡片，单行输入使用统一的 42pt 行高。键盘不覆盖输入。地址输入使用标题在上、下划线输入在下的公共字段结构；地址与导入确认以居中浮窗覆盖当前页面，保留后方内容；已受理操作按实际 owner 结算。二维码图片使用系统 CoreImage 解码。
+
+小说设置提供书源管理、替换规则和「搜索净化」。搜索净化页管理按序启用的净化规则与「首次打开失败自动换源」开关；后者决定首次打开失败时是否尝试候选书源。阅读排版在阅读器内设置。

@@ -17,7 +17,7 @@ open class ManagementDialog: FloatingCardDialogController {
     private var isSubmitting = false
 
     open override var dismissesOnBackdropTap: Bool { false }
-    open override var showsCloseButton: Bool { false }
+    open override var showsCloseButton: Bool { true }
     open override var showsFooter: Bool { true }
     open override var usesCompactHeader: Bool { true }
     open override var cardCornerRadius: CGFloat { 18 }
@@ -99,7 +99,7 @@ open class ManagementDialog: FloatingCardDialogController {
         field.autocapitalizationType = .none
         field.smartQuotesType = .no
         field.smartDashesType = .no
-        field.heightAnchor.constraint(greaterThanOrEqualToConstant: multiline ? 44 : 40).isActive = true
+        field.heightAnchor.constraint(equalToConstant: multiline ? 44 : 40).isActive = true
         field.accessibilityLabel = placeholder
         return field
     }
@@ -155,6 +155,7 @@ open class ManagementDialog: FloatingCardDialogController {
         acceptButton.isBusy = submitting
         acceptButton.isEnabled = !submitting
         cancelButton.isEnabled = !submitting
+        closeButton.isEnabled = !submitting
     }
 
     open override func requestDismiss() {

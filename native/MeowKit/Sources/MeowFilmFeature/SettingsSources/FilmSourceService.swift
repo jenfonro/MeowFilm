@@ -82,6 +82,22 @@ public actor FilmSourceService {
         observeStartedRuntime()
     }
 
+    private func ensureBuiltinDouban(_ videos: [FilmVideoSource]) -> [FilmVideoSource] {
+        var result = videos
+        if let index = result.firstIndex(where: \.isBuiltin) {
+            var builtin = FilmVideoSource.builtinDouban()
+            builtin.options.enabled = result[index].options.enabled
+            builtin.options.homeVisible = result[index].options.homeVisible
+            builtin.order = result[index].order
+            result[index] = builtin
+        } else {
+            let builtin = snapshot.videos.first(where: \.isBuiltin) ?? .builtinDouban()
+            result.insert(builtin, at: min(max(builtin.order, 0), result.count))
+            for index in result.indices { result[index].order = index }
+        }
+        return result
+    }
+
     private func load() async throws {
         let configured = try await settings.read()
         if initialized { applyConfiguration(configured, received: snapshot.cats); return }
@@ -92,8 +108,9 @@ public actor FilmSourceService {
             emptyCat(input)
         }
         let ids = Set(configured.map(\.installationId))
-        publish(.init(cats: cats, videos: sorted(loaded.videos.filter { ids.contains($0.key.installationId) }),
-            runtimeError: snapshot.runtimeError))
+        let deleted = Set(loaded.deleted).subtracting([FilmVideoSource.builtinDoubanKey])
+        let videos = loaded.videos.filter { $0.isBuiltin || (ids.contains($0.key.installationId) && !deleted.contains($0.key)) }
+        publish(.init(cats: cats, videos: ensureBuiltinDouban(sorted(videos)), runtimeError: snapshot.runtimeError))
     }
 
     private func videoSettingsEqual(_ a: [FilmVideoSource], _ b: [FilmVideoSource]) -> Bool {
@@ -105,8 +122,9 @@ public actor FilmSourceService {
     private func commit(cats: [FilmCatSource], videos: [FilmVideoSource], deleted: Set<FilmSourceKey>,
                         videoAction: String? = nil, videoKeys: [RuntimeVideoSourceKey]? = nil, notify: Bool = true) async throws {
         try Task.checkCancellation()
+        let videos = ensureBuiltinDouban(videos)
         let candidate = FilmSourceState(videos: videos,
-            deleted: deleted.sorted(by: FilmSourceKey.ordered))
+            deleted: deleted.subtracting([FilmVideoSource.builtinDoubanKey]).sorted(by: FilmSourceKey.ordered))
         let videosChanged = !videoSettingsEqual(document.videos, candidate.videos)
         let deletionsChanged = document.deleted != candidate.deleted
         if candidate != document {
@@ -167,15 +185,20 @@ public actor FilmSourceService {
     }
 
     public func reorderVideos(_ orderedKeys: [FilmSourceKey]) async throws {
-        try await runMutation { try await self.reorderVideosCore(orderedKeys) }
+        try await runMutation { try await self.reorderVideosCore(orderedKeys, homeOnly: false) }
     }
 
-    private func reorderVideosCore(_ orderedKeys: [FilmSourceKey]) async throws {
+    public func reorderHomeVideos(_ orderedKeys: [FilmSourceKey]) async throws {
+        try await runMutation { try await self.reorderVideosCore(orderedKeys, homeOnly: true) }
+    }
+
+    private func reorderVideosCore(_ orderedKeys: [FilmSourceKey], homeOnly: Bool) async throws {
+        let movable = homeOnly ? snapshot.homeVideos : snapshot.videos
         let current = snapshot.videos
-        let visibleKeys = Set(snapshot.homeVideos.map(\.key))
-        var remaining = Dictionary(uniqueKeysWithValues: snapshot.homeVideos.map { ($0.key, $0) })
+        let visibleKeys = Set(movable.map(\.key))
+        var remaining = Dictionary(uniqueKeysWithValues: movable.map { ($0.key, $0) })
         var ordered = orderedKeys.compactMap { remaining.removeValue(forKey: $0) }
-        ordered.append(contentsOf: snapshot.homeVideos.compactMap { remaining.removeValue(forKey: $0.key) })
+        ordered.append(contentsOf: movable.compactMap { remaining.removeValue(forKey: $0.key) })
         var reordered = current
         let slots = current.indices.filter { visibleKeys.contains(current[$0].key) }
         for (slot, video) in zip(slots, ordered) { reordered[slot] = video }
@@ -437,7 +460,7 @@ public actor FilmSourceService {
                 invalidateCat(previous.installationId)
             }
         }
-        publish(.init(cats: cats, videos: snapshot.videos.filter { ids.contains($0.key.installationId) },
+        publish(.init(cats: cats, videos: snapshot.videos.filter { $0.isBuiltin || ids.contains($0.key.installationId) },
             runtimeError: snapshot.runtimeError))
     }
 
@@ -446,6 +469,7 @@ public actor FilmSourceService {
     }
 
     private func deleteVideoCore(_ key: FilmSourceKey) async throws {
+        guard key != FilmVideoSource.builtinDoubanKey else { throw FilmSourceError(code: "INVALID_ARGUMENT") }
         _ = try findVideo(key)
         cancelDetection(key)
         var deleted = Set(document.deleted); deleted.insert(key)
@@ -459,6 +483,11 @@ public actor FilmSourceService {
 
     private func saveVideoOptionsCore(_ key: FilmSourceKey, options: FilmVideoOptions, order: Int?) async throws {
         let previous = try findVideo(key)
+        var options = options
+        if previous.isBuiltin {
+            options.searchEnabled = false
+            options.aggregateImages = false
+        }
         var videos = snapshot.videos.map { original in
             var video = original
             if video.key == key { video.options = options; video.order = order ?? video.order }
@@ -496,7 +525,9 @@ public actor FilmSourceService {
             var nextEnabled = onlySiteKeys.map { $0.contains(video.key.siteKey) } ?? video.options.enabled
             if enableSiteKeys?.contains(video.key.siteKey) == true { nextEnabled = true }
             if disableSiteKeys?.contains(video.key.siteKey) == true { nextEnabled = false }
-            video.options.enabled = nextEnabled; video.options.searchEnabled = nextEnabled
+            video.options.enabled = nextEnabled
+            video.options.searchEnabled = !video.isBuiltin && nextEnabled
+            if video.isBuiltin { video.options.aggregateImages = false }
             return video
         }
         try await commit(cats: snapshot.cats, videos: updated, deleted: Set(document.deleted), videoAction: "upsert")
@@ -521,7 +552,7 @@ public actor FilmSourceService {
         let configured = try await settings.read()
         let ids = Set(configured.map(\.installationId))
         let deleted = Set(document.deleted.filter { ids.contains($0.installationId) })
-        var videos = snapshot.videos.filter { ids.contains($0.key.installationId) }
+        var videos = snapshot.videos.filter { $0.isBuiltin || ids.contains($0.key.installationId) }
         let cats = configuredCats(configured, received: incoming)
         for cat in cats {
             let previous = snapshot.cats.first { $0.installationId == cat.installationId }
@@ -601,6 +632,7 @@ public actor FilmSourceService {
     }
 
     private func detectCore(_ key: FilmSourceKey) async throws -> FilmSourceDetection {
+        guard key != FilmVideoSource.builtinDoubanKey else { throw FilmSourceError(code: "INVALID_ARGUMENT") }
         let cat = try findCat(key.installationId), video = try findVideo(key)
         guard cat.enabled else { throw FilmSourceError(code: "DISABLED") }
         guard !changingCats.contains(cat.installationId) else { throw FilmSourceError(code: "BUSY") }
@@ -870,7 +902,7 @@ public actor FilmSourceService {
             var normalized: [FilmVideoSource] = []
             var hasAggregate = keptLocalVideos.contains { $0.options.aggregateImages }
             for (idx, v) in importedVideos.enumerated() {
-                guard validIDs.contains(v.key.installationId),
+                guard !v.isBuiltin, validIDs.contains(v.key.installationId),
                       !localIDs.contains(v.key.installationId),
                       !finalDeleted.contains(v.key),
                       !v.key.siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -901,7 +933,7 @@ public actor FilmSourceService {
             }
             nextVideos = (keptLocalVideos + normalized).sorted { $0.order < $1.order }
         } else {
-            nextVideos = snapshot.videos.filter { validIDs.contains($0.key.installationId) && !finalDeleted.contains($0.key) }
+            nextVideos = snapshot.videos.filter { $0.isBuiltin || validIDs.contains($0.key.installationId) && !finalDeleted.contains($0.key) }
         }
 
         cancelDetections()
