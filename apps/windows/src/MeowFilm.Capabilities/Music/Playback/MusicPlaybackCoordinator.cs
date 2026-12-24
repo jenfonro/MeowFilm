@@ -32,18 +32,19 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private readonly MusicChorusClient chorus;
     private readonly CancellationTokenSource lifetime = new();
     private readonly ConcurrentDictionary<Task, byte> work = new();
-    private readonly List<MusicSourceSession> retired = [];
+    private readonly ConcurrentDictionary<MusicSourceSession, Task> retired = new();
     private readonly ConcurrentDictionary<Task<MusicSourceSession>, byte> resolutions = new();
     private readonly Task sampling;
     private SongRow? current;
     private MusicSourceSession? source;
-    private MusicSourceSession? sourceBrowser;
-    private Task<MusicSourceSession>? resolvingSource;
+    private sealed record SourceCreation(SongRow Song, string? Quality, Task<MusicSourceSession> Task);
+    private SourceCreation? sourceCreation;
     private MusicAppearanceRecord? appearanceSettings;
     private Brush? coverPalette;
     private ResolvedMusic? media;
     private MusicQueueStateRecord? state;
     private bool closed, favorite, loadingSources, sourceChoicesOpen, sourcesExhausted;
+    private CancellationTokenSource browseCancellation = new();
     private bool switchingQuality;
     private bool mediaFromCache;
     private PlaybackCache.MusicAudioFileCache.PreparedFile? observedPrepared;
@@ -150,29 +151,50 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public bool ShowInitialSourcesLoading => loadingSources && SourceChoices.Count == 0;
     public bool ShowLoadMoreSources => !sourcesExhausted && SourceChoices.Count > 0;
     public bool ShowNoMoreSources => !loadingSources && !CanLoadMoreSources;
-    public bool IsMatchingSource => !closed && current is { IsOnline: true } && (IsOpening || resolvingSource is not null || switchingQuality || matchingCurrentCancellation is not null);
+    public bool IsMatchingSource => !closed && current is { IsOnline: true } && (IsOpening || sourceCreation is not null || switchingQuality || matchingCurrentCancellation is not null);
     public bool CanOpenQualityMenu => HasCurrent && current!.IsOnline && !closed;
     public async Task EnsureSourceSessionForMenuAsync()
     {
         if (source is { IsActive: true } && current is { IsOnline: true }) return;
         if (!CanOpenQualityMenu || current is not { } selected) return;
-        matchingCurrentCancellation?.Cancel();
-        matchingCurrentCancellation = null;
-        var session = await resolver.CreateAsync(selected.Record);
-        if (!ReferenceEquals(current, selected) || closed)
-        {
-            await session.DisposeAsync();
-            return;
-        }
-        var previous = source;
-        source = session;
-        session.Failed += Report;
-        if (previous is not null && !ReferenceEquals(previous, session))
-        {
-            previous.Failed -= Report;
-            await previous.DisposeAsync();
-        }
+        await EnsureSourceSessionAsync(selected);
         Publish();
+    }
+    private async Task<MusicSourceSession?> EnsureSourceSessionAsync(SongRow selected, string? quality = null)
+    {
+        if (closed || !ReferenceEquals(current, selected)) return null;
+        if (source is { IsActive: true }) return source;
+        var creation = sourceCreation;
+        if (creation is null || !ReferenceEquals(creation.Song, selected) || (quality is not null && creation.Quality != quality))
+        {
+            var task = resolver.CreateAsync(selected.Record, quality);
+            creation = new(selected, quality, task);
+            sourceCreation = creation;
+            resolutions.TryAdd(task, 0);
+        }
+        try
+        {
+            MusicSourceSession session;
+            try { session = await creation.Task; }
+            finally { resolutions.TryRemove(creation.Task, out _); }
+            if (ReferenceEquals(sourceCreation, creation) && ReferenceEquals(current, selected) && !closed)
+            {
+                sourceCreation = null;
+                source = session;
+                session.Failed += Report;
+                session.CandidateResolved += OnSourceCandidateResolved;
+                return session;
+            }
+            if (ReferenceEquals(source, session) && ReferenceEquals(current, selected) && session.IsActive) return session;
+            Track(RetireSessionAsync(session));
+            return null;
+        }
+        catch
+        {
+            if (ReferenceEquals(sourceCreation, creation)) sourceCreation = null;
+            throw;
+        }
+        finally { Publish(); }
     }
     public string QualityButtonLabel => current is null ? "" : IsMatchingSource ? "匹配中"
         : media is not null ? CurrentQualityLabel
@@ -287,7 +309,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         var token = attempt.Token;
         preload.Retire();
         await audio.StopAsync();
-        await RetireSourceAsync();
+        if (!string.Equals(current?.EntryId, next.CurrentId, StringComparison.Ordinal)) RetireCurrentSource();
         token.ThrowIfCancellationRequested();
         if (state?.CurrentId != next.CurrentId || !IsCurrentPlayAttempt(attempt)) return true;
         await ApplyQueueAsync(next);
@@ -304,18 +326,8 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             if (ReferenceEquals(current, selected) && IsCurrentPlayAttempt(attempt)) await audio.OpenAsync(selected.EntryId!, uri, selected.Title, token);
             return false;
         }
-        var resolving = resolver.CreateAsync(selected.Record); resolvingSource = resolving; resolutions.TryAdd(resolving, 0);
-        MusicSourceSession session;
-        try { session = await resolving; }
-        finally { resolutions.TryRemove(resolving, out _); }
-        if (!ReferenceEquals(resolvingSource, resolving) || !ReferenceEquals(current, selected) || !IsCurrentPlayAttempt(attempt))
-        {
-            if (ReferenceEquals(resolvingSource, resolving)) resolvingSource = null;
-            await session.DisposeAsync();
-            return true;
-        }
-        resolvingSource = null;
-        source = session; session.Failed += Report;
+        var session = await EnsureSourceSessionAsync(selected);
+        if (session is null || !ReferenceEquals(current, selected) || !IsCurrentPlayAttempt(attempt)) return true;
         while (true)
         {
             var resolved = await session.ResolveAsync(cancellationToken: token);
@@ -409,14 +421,15 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         var record = entry is null ? null : await songs.ReadSongAsync(entry.SongId);
         if (state?.CurrentId != next.CurrentId) return;
         if (record is not null && current?.EntryId == entry!.EntryId && current.Record.ContentEquals(record)) { Publish(); return; }
+        if (source is not null || sourceCreation is not null) RetireCurrentSource();
         media = null; mediaFromCache = false; ObservePreparedFile(null);
         current = record is null ? null : SongRow.FromRecord(record, entry!.EntryId);
         var selectedCurrent = current;
         var pointer = record is null ? null : await resolver.ReadLatestConfirmedPointerAsync(record.SongId);
         if (!ReferenceEquals(current, selectedCurrent) || state?.CurrentId != next.CurrentId) return;
-        string? pointerQuality = pointer?.QualityVerified == true ? pointer.ActualQuality : pointer?.Quality;
+        string? pointerQuality = pointer?.QualityVerified == true ? pointer.ActualQuality : null;
         restoredQualityLabel = string.IsNullOrEmpty(pointerQuality) ? null : LocalizedQualityLabel(pointerQuality);
-        if (activePlay is null && selectedCurrent is { IsOnline: true } && pointer is null)
+        if (activePlay is null && selectedCurrent is { IsOnline: true } && (pointer?.QualityVerified != true || string.IsNullOrEmpty(pointer?.ActualQuality)))
             Track(MatchCurrentWithoutPlayingAsync(selectedCurrent));
         chorusStart = null; favorite = false;
         CurrentChanged?.Invoke(); Publish();
@@ -436,20 +449,8 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         MusicSourceSession? session = null;
         try
         {
-            session = await resolver.CreateAsync(selected.Record, explore: true);
-            if (!ReferenceEquals(current, selected) || closed || !ReferenceEquals(matchingCurrentCancellation, cancellation))
-            {
-                await session.DisposeAsync();
-                return;
-            }
-            var previous = source;
-            source = session;
-            session.Failed += Report;
-            if (previous is not null && !ReferenceEquals(previous, session))
-            {
-                previous.Failed -= Report;
-                await previous.DisposeAsync();
-            }
+            session = await EnsureSourceSessionAsync(selected);
+            if (session is null) return;
             if (!ReferenceEquals(source, session) || !ReferenceEquals(current, selected) || closed ||
                 !ReferenceEquals(matchingCurrentCancellation, cancellation)) return;
             try
@@ -457,7 +458,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 var resolved = await session.ResolveAsync(cancellationToken: cancellation.Token);
                 if (!ReferenceEquals(current, selected) || closed || !ReferenceEquals(matchingCurrentCancellation, cancellation)) return;
                 string? quality = resolved.Receipt.QualityVerified == true && !string.IsNullOrEmpty(resolved.Receipt.ActualQuality)
-                    ? resolved.Receipt.ActualQuality : resolved.Candidate.Quality;
+                    ? resolved.Receipt.ActualQuality : null;
                 restoredQualityLabel = string.IsNullOrEmpty(quality) ? null : LocalizedQualityLabel(quality);
             }
             catch (MusicOperationException)
@@ -470,12 +471,6 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         finally
         {
             if (ReferenceEquals(matchingCurrentCancellation, cancellation)) matchingCurrentCancellation = null;
-            if (cancellation.IsCancellationRequested && session is not null && ReferenceEquals(source, session))
-            {
-                source = null;
-                session.Failed -= Report;
-                await session.DisposeAsync();
-            }
             cancellation.Dispose();
             Publish();
         }
@@ -490,7 +485,6 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             resolved.Receipt, audio.CurrentStreamInfo, totalBytes, duration, "decoded_stream");
         var measured = resolved with { Receipt = measuredReceipt };
         if (session.Resolved.ContainsKey(measured.Candidate.Key)) session.Resolved[measured.Candidate.Key] = measured;
-        if (sourceBrowser is { } browser && browser.Resolved.ContainsKey(measured.Candidate.Key)) browser.Resolved[measured.Candidate.Key] = measured;
         return measured;
     }
     private async Task OpenAsync(MusicSourceSession session, ResolvedMusic resolved, SongRow selected,
@@ -582,11 +576,10 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     {
         activePlay?.Cancellation.Cancel();
         activePlay = null;
-        bool retireUnsettled = resolvingSource is not null && media is null;
-        resolvingSource = null;
+        bool retireUnsettled = (sourceCreation is not null || source is not null) && media is null;
         preload.Retire();
         recovery.Dispose();
-        if (retireUnsettled) await RetireSourceAsync();
+        if (retireUnsettled) RetireCurrentSource();
         else { ObservePreparedFile(null); source?.PreparedFile?.Dispose(); }
         await audio.StopAsync();
         Finished?.Invoke("ui");
@@ -594,7 +587,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     }
     internal async Task RestoreQueueAsync(MusicQueueStateRecord restored)
     {
-        await RetireSourceAsync();
+        RetireCurrentSource();
         await StopCoreAsync();
         await ApplyQueueAsync(restored);
     }
@@ -708,19 +701,9 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     }
     private async Task SwitchQualityCoreAsync(SongRow selected, string quality)
     {
-        await RetireSourceAsync();
-        var resolving = resolver.CreateAsync(selected.Record, quality); resolvingSource = resolving; resolutions.TryAdd(resolving, 0);
-        MusicSourceSession session;
-        try { session = await resolving; }
-        finally { resolutions.TryRemove(resolving, out _); }
-        if (!ReferenceEquals(resolvingSource, resolving) || !ReferenceEquals(current, selected))
-        {
-            if (ReferenceEquals(resolvingSource, resolving)) resolvingSource = null;
-            await session.DisposeAsync();
-            return;
-        }
-        resolvingSource = null;
-        source = session; session.Failed += Report;
+        RetireCurrentSource();
+        var session = await EnsureSourceSessionAsync(selected, quality);
+        if (session is null || !ReferenceEquals(current, selected)) return;
         await RecoverAsync(session, automatic: false);
         Publish();
     }
@@ -811,24 +794,22 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             }
             }
         });
-    public void OpenSourceChoices() { sourceChoicesOpen = true; UpdateChoices(); }
+    public void OpenSourceChoices()
+    {
+        if (source is { } active && current?.Record.SongId == active.Song.SongId)
+            sourcesExhausted = !active.HasMoreTiers;
+        sourceChoicesOpen = true; UpdateChoices();
+    }
     public void CloseSourceChoices()
     {
         sourceChoicesOpen = false;
-        sourcesExhausted = false;
-        loadingSources = false;
-        if (sourceBrowser is { } browser)
-        {
-            sourceBrowser = null;
-            browser.Failed -= Report;
-            browser.CandidateResolved -= OnBrowserCandidateResolved;
-            retired.Add(browser);
-            Track(browser.DisposeAsync().AsTask());
-        }
+        browseCancellation.Cancel();
+        browseCancellation.Dispose();
+        browseCancellation = new();
         SourceChoices.Clear();
         Publish();
     }
-    private void OnBrowserCandidateResolved()
+    private void OnSourceCandidateResolved()
     {
         if (closed || dispatcher.IsClosing) return;
         dispatcher.Queue.TryEnqueue(() =>
@@ -847,8 +828,6 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 merged[key] = item;
         }
         foreach (var item in source.Resolved.Values) AddCandidate(item);
-        if (sourceBrowser is { } browser)
-            foreach (var item in browser.Resolved.Values) AddCandidate(item);
         if (media is { } activeMedia) merged[ChoiceDedupeKey(activeMedia)] = activeMedia;
 
         static int CategoryRank(ResolvedMusic item)
@@ -933,33 +912,18 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     }
     public async Task LoadMoreSourcesAsync()
     {
-        if (source is not { } active || loadingSources || sourcesExhausted) return;
+        if (!sourceChoicesOpen || source is not { } active || loadingSources || sourcesExhausted) return;
         loadingSources = true; Publish();
         try
         {
-            if (sourceBrowser is null)
-            {
-                var skipKeys = active.Resolved.Keys.ToHashSet(StringComparer.Ordinal);
-                if (media is { } currentMedia) skipKeys.Add(currentMedia.Candidate.Key);
-                var resolving = resolver.CreateAsync(active.Song, explore: true, skipKeys: skipKeys); resolutions.TryAdd(resolving, 0);
-                MusicSourceSession browser;
-                try { browser = await resolving; }
-                finally { resolutions.TryRemove(resolving, out _); }
-                if (!ReferenceEquals(source, active) || !sourceChoicesOpen) { await browser.DisposeAsync(); return; }
-                sourceBrowser = browser;
-                browser.Failed += Report;
-                browser.CandidateResolved += OnBrowserCandidateResolved;
-            }
-            var browserSession = sourceBrowser!;
             var existing = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in active.Resolved.Values) existing.Add(ChoiceDedupeKey(item));
             if (media is { } activeMedia) existing.Add(ChoiceDedupeKey(activeMedia));
-            foreach (var item in browserSession.Resolved.Values) existing.Add(ChoiceDedupeKey(item));
-            await browserSession.ExploreNextTierAsync(item => !existing.Contains(ChoiceDedupeKey(item)));
-            if (ReferenceEquals(source, active) && ReferenceEquals(sourceBrowser, browserSession))
+            await active.ExploreNextTierAsync(item => !existing.Contains(ChoiceDedupeKey(item)), browseCancellation.Token);
+            if (ReferenceEquals(source, active))
             {
-                sourcesExhausted = !browserSession.HasMoreTiers;
-                UpdateChoices();
+                sourcesExhausted = !active.HasMoreTiers;
+                if (sourceChoicesOpen) UpdateChoices();
             }
         }
         finally
@@ -975,7 +939,6 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             choice.PlatformId, choice.Provider, selected.Title, selected.Artist);
         if (!ReferenceEquals(current, selected)) return;
         source?.RemoveBySourceKey(choice.Recording);
-        sourceBrowser?.RemoveBySourceKey(choice.Recording);
         if (sourceChoicesOpen) UpdateChoices();
         if (media?.Candidate.SourceKey == choice.Recording && source is { IsActive: true } active)
         {
@@ -990,9 +953,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         if (current is not { } selected || source is not { } previous) return;
         if (media is not null && choice.Key == media.Candidate.Key) return;
         ObservePreparedFile(null); previous.PreparedFile?.Dispose();
-        var resolved = previous.Resolved.TryGetValue(choice.Key, out var known) ? known :
-            sourceBrowser?.Resolved.TryGetValue(choice.Key, out var browsed) == true ? browsed : null;
-        if (resolved is null) return;
+        if (!previous.Resolved.TryGetValue(choice.Key, out var resolved)) return;
         await RecoverAsync(previous, automatic: false, resolved);
         if (ReferenceEquals(source, previous) && ReferenceEquals(current, selected)) Publish();
     }
@@ -1013,36 +974,54 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     /// <summary>Source mutation boundary: revoke next-track preload and drain active probes without interrupting current audio.</summary>
     public async Task RevokeSourceAsync(string provider)
     {
-        preload.Retire();
-        await preload.DrainAsync();
-        if (sourceBrowser is { } browser)
-        {
-            sourceBrowser = null;
-            browser.Failed -= Report;
-            browser.CandidateResolved -= OnBrowserCandidateResolved;
-            retired.Add(browser);
-            await browser.DisposeAsync();
-            await browser.DrainAsync();
-            sourcesExhausted = false;
-        }
-        var active = source;
-        if (active is null)
-        {
-            resolvingSource = null;
-            foreach (var pending in resolutions.Keys)
-                if (await pending is { } resolved) { await resolved.DisposeAsync(); await resolved.DrainAsync(); }
-            return;
-        }
-        await active.DrainProbesAsync();
-        active.RemoveByProvider(provider);
-        if (sourceChoicesOpen) UpdateChoices();
-        else Publish();
+        await DrainSourceWorkAsync(session => session.RemoveByProvider(provider), session => session.DrainProviderAsync(provider));
     }
     /// <summary>Account reset boundary: retire next-track preload without interrupting current audio.</summary>
     public async Task InvalidatePlatformAsync(string provider)
     {
+        await DrainSourceWorkAsync(session => session.RemoveByPlatform(provider), session => session.DrainPlatformAsync(provider));
+    }
+    private async Task DrainSourceWorkAsync(Action<MusicSourceSession> exclude, Func<MusicSourceSession, Task> drain)
+    {
+        var failures = new List<Exception>();
         preload.Retire();
-        await preload.DrainAsync();
+        var active = source is { IsActive: true } currentSource ? currentSource : null;
+        if (active is not null) exclude(active);
+        var retiredSessions = retired.ToArray();
+        foreach (var retiredSession in retiredSessions) exclude(retiredSession.Key);
+        var pendingResolutions = resolutions.Keys.ToArray();
+        var pending = new List<Task> { preload.DrainAsync() };
+        if (active is not null) pending.Add(drain(active));
+        pending.AddRange(retiredSessions.Select(async item =>
+        {
+            await drain(item.Key);
+            await item.Value;
+        }));
+        pending.AddRange(pendingResolutions.Select(async task =>
+        {
+            var session = await task;
+            bool belongsToCurrent = ReferenceEquals(source, session) ||
+                sourceCreation is { } creation && ReferenceEquals(creation.Task, task) && ReferenceEquals(current, creation.Song);
+            if (belongsToCurrent)
+            {
+                exclude(session);
+                await drain(session);
+            }
+            else await RetireSessionAsync(session);
+        }));
+        foreach (var task in pending)
+        {
+            try { await task; }
+            catch (Exception error) { failures.Add(error); }
+        }
+        if (active is not null && ReferenceEquals(source, active) && active.IsActive)
+        {
+            sourcesExhausted = !active.HasMoreTiers;
+            if (sourceChoicesOpen) UpdateChoices();
+            else Publish();
+        }
+        if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1) throw new AggregateException(failures);
     }
     private async Task SampleAsync()
     {
@@ -1107,37 +1086,65 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         work.TryAdd(completion.Task, 0); _ = Observe();
         async Task Observe() { try { await task; } catch (OperationCanceledException) when (closed || IsReplacedCancellation()) { } catch (OperationCanceledException error) { Report(error); } catch (Exception error) { if (MusicErrors.ErrorCode(error) == "CANCELLED" && IsReplacedCancellation()) { } else Report(error); } finally { work.TryRemove(completion.Task, out _); completion.TrySetResult(); } }
     }
-    private async Task RetireSourceAsync()
+    private Task RetireSessionAsync(MusicSourceSession session)
     {
-        recovery.Dispose(); resolvingSource = null;
-        SourceChoices.Clear(); sourceChoicesOpen = false; loadingSources = false; sourcesExhausted = false;
-        if (sourceBrowser is { } browser)
+        session.Retire();
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shared = retired.GetOrAdd(session, completion.Task);
+        if (ReferenceEquals(shared, completion.Task)) _ = DrainRetiredSessionAsync(session, completion);
+        return shared;
+    }
+    private async Task DrainRetiredSessionAsync(MusicSourceSession session, TaskCompletionSource completion)
+    {
+        try { await session.DrainAsync(); completion.TrySetResult(); }
+        catch (Exception error) { completion.TrySetException(error); }
+        finally
         {
-            sourceBrowser = null;
-            browser.Failed -= Report;
-            browser.CandidateResolved -= OnBrowserCandidateResolved;
-            retired.Add(browser);
-            await browser.DisposeAsync();
+            if (retired.TryGetValue(session, out var registered) && ReferenceEquals(registered, completion.Task))
+                retired.TryRemove(session, out _);
         }
+    }
+    private void RetireCurrentSource()
+    {
+        recovery.Dispose(); sourceCreation = null;
+        browseCancellation.Cancel();
+        SourceChoices.Clear(); sourceChoicesOpen = false; loadingSources = false; sourcesExhausted = false;
         mediaFromCache = false; ObservePreparedFile(null);
         if (source is not { } previous) return;
-        source = null; media = null; previous.Failed -= Report; retired.Add(previous); await previous.DisposeAsync();
+        source = null; media = null; previous.Failed -= Report; previous.CandidateResolved -= OnSourceCandidateResolved;
+        Track(RetireSessionAsync(previous));
     }
     public async ValueTask DisposeAsync()
     {
-        closed = true; activePlay?.Cancellation.Cancel(); activePlay = null; await lifetime.CancelAsync(); await sampling;
+        var failures = new List<Exception>();
+        async Task Drain(Task task)
+        {
+            try { await task; }
+            catch (Exception error) { failures.Add(error); }
+        }
+        closed = true; activePlay?.Cancellation.Cancel(); activePlay = null;
+        await Drain(lifetime.CancelAsync());
+        await Drain(sampling);
         preferences.AppearanceChanged -= AppearanceChanged;
         collections.LocalCollectionsChanged -= CollectionsChanged;
         songs.SongMetadataChanged -= MetadataChanged;
         audio.StateChanged -= AudioChanged; audio.Started -= AudioStarted; audio.Ended -= AudioEnded; audio.Failed -= AudioFailed;
-        await RetireSourceAsync(); await audio.StopAsync(); await preload.DisposeAsync();
-        await Task.WhenAll(work.Keys.ToArray());
-        foreach (var pending in resolutions.Keys)
+        RetireCurrentSource();
+        await Drain(audio.StopAsync());
+        await Drain(preload.DisposeAsync().AsTask());
+        await Drain(Task.WhenAll(work.Keys.ToArray()));
+        foreach (var pending in resolutions.Keys.ToArray())
         {
-            if (!pending.IsCompletedSuccessfully) await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            if (pending.IsCompletedSuccessfully) { await pending.Result.DisposeAsync(); await pending.Result.DrainAsync(); }
+            try
+            {
+                var session = await pending;
+                await Drain(RetireSessionAsync(session));
+            }
+            catch (Exception error) { failures.Add(error); }
         }
-        await Task.WhenAll(retired.Select(item => item.DrainAsync()));
+        while (retired.Count > 0) await Drain(Task.WhenAll(retired.Values.ToArray()));
         appearance.Dispose(); lifetime.Dispose();
+        if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1) throw new AggregateException(failures);
     }
 }

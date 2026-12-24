@@ -129,7 +129,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         SetTab(id);
     }
 
-    private void AutoSwitch_Click(object sender, RoutedEventArgs e) => Run(ct => module.Library.SaveAppearanceAsync(module.Library.Appearance with { AutoSwitchSource = AutoSwitchCheck.IsChecked == true }, ct));
+    private void AutoSwitch_Click(object sender, RoutedEventArgs e) => Run(ct => module.Library.UpdateAppearanceAsync(current => current with { AutoSwitchSource = AutoSwitchCheck.IsChecked == true }, ct));
     private void AddSearchRule_Click(object sender, RoutedEventArgs e) => Run(ct => EditSearchRuleAsync(new NovelSearchCleanRule(Guid.NewGuid().ToString("N"), ""), ct));
     private void RefreshSearchRules()
     {

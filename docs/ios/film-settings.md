@@ -139,3 +139,7 @@ App 关闭先停止接纳规则执行／来源任务；规则适配的 prepare�
 
 
 原生媒体章节快照与 Aether 包装层完整保留章节和标题，不按 256 项／字符截断；仍筛除无效、非有限或非递增的章节时间。
+
+### 人工匹配的历史选片
+
+设置页的 `library.get` 只读取设置资料；人工匹配编辑器显式请求 `historyTargetLimit: 200`，消费仅含 `targetId` 与 `title` 的 `historyTargets`，不解析历史卡片或续播详情。历史页独立通过 `history.get` 分页，屏蔽区仍消费 `library.get` 返回的设置快照。

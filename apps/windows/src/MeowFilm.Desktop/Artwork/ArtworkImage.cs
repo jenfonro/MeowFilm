@@ -27,7 +27,9 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     public static readonly DependencyProperty ShowRetryProperty = DependencyProperty.Register(nameof(ShowRetry), typeof(bool),
         typeof(ArtworkImage), new PropertyMetadata(true, (value, _) => ((ArtworkImage)value).UpdateRetryVisibility()));
     public static readonly DependencyProperty HasImageProperty = DependencyProperty.Register(nameof(HasImage), typeof(bool),
-        typeof(ArtworkImage), new PropertyMetadata(false));
+        typeof(ArtworkImage), new PropertyMetadata(false, (value, _) => ((ArtworkImage)value).UpdateNoCover()));
+    public static readonly DependencyProperty NoCoverTemplateProperty = DependencyProperty.Register(nameof(NoCoverTemplate), typeof(DataTemplate),
+        typeof(ArtworkImage), new PropertyMetadata(null, (value, _) => ((ArtworkImage)value).UpdateNoCover()));
     public static readonly DependencyProperty AspectRatioProperty = DependencyProperty.Register(nameof(AspectRatio), typeof(double),
         typeof(ArtworkImage), new PropertyMetadata(0d));
     public static readonly DependencyProperty RawPaletteBrushProperty = DependencyProperty.Register(nameof(RawPaletteBrush), typeof(Brush),
@@ -53,6 +55,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     public Stretch Stretch { get => (Stretch)GetValue(StretchProperty); set => SetValue(StretchProperty, value); }
     public bool ShowRetry { get => (bool)GetValue(ShowRetryProperty); set => SetValue(ShowRetryProperty, value); }
     public bool HasImage => (bool)GetValue(HasImageProperty);
+    public DataTemplate? NoCoverTemplate { get => (DataTemplate?)GetValue(NoCoverTemplateProperty); set => SetValue(NoCoverTemplateProperty, value); }
     public double AspectRatio => (double)GetValue(AspectRatioProperty);
     public Brush RawPaletteBrush => (Brush)GetValue(RawPaletteBrushProperty);
     public Brush PaletteBrush => (Brush)GetValue(PaletteBrushProperty);
@@ -63,6 +66,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     public bool SmoothTransition { get => (bool)GetValue(SmoothTransitionProperty); set => SetValue(SmoothTransitionProperty, value); }
 
     private readonly Border surfaceHost = new() { IsHitTestVisible = false };
+    private ContentControl? noCover;
     private Button? retry;
     [ThreadStatic] private static Brush? sharedFallback;
     private static Brush FallbackBrush => sharedFallback ??= new SolidColorBrush(Color.FromArgb(255, 105, 105, 105));
@@ -247,6 +251,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     internal void Restart(bool force = false)
     {
+        UpdateNoCover();
         RefreshItemsBinding();
         if (!force && lease is not null && MatchesCurrentAddress() &&
             string.Equals(displayedAddress, Address, StringComparison.Ordinal))
@@ -327,6 +332,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         }
         ClearValue(AutomationProperties.HelpTextProperty);
         UpdateRetryVisibility();
+        UpdateNoCover();
         priorLease?.Dispose();
         priorRequest?.Cancel();
     }
@@ -679,6 +685,34 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             PixelHeight: pixelHeight,
             CanRetry: canRetry,
             ErrorCode: lastErrorCode);
+    }
+
+    private void UpdateNoCover()
+    {
+        bool visible = !HasImage && string.IsNullOrWhiteSpace(Address) && NoCoverTemplate is not null;
+        if (!visible)
+        {
+            if (noCover is not null)
+            {
+                Children.Remove(noCover);
+                noCover = null;
+            }
+            return;
+        }
+        if (noCover is null)
+        {
+            noCover = new ContentControl
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch,
+                IsHitTestVisible = false
+            };
+            Children.Add(noCover);
+        }
+        noCover.ContentTemplate = NoCoverTemplate;
+        noCover.Visibility = Visibility.Visible;
     }
 
     private void UpdateRetryVisibility()

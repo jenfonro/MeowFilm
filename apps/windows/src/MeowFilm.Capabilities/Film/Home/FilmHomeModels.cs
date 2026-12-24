@@ -115,6 +115,11 @@ internal static class FilmDataFilters
     }
 }
 
+public sealed class FilmCardActivatedEventArgs(FilmCardItem item) : EventArgs
+{
+    public FilmCardItem Item { get; } = item ?? throw new ArgumentNullException(nameof(item));
+}
+
 public interface IFilmCardDisplay : ICatalogCardDisplay
 {
     FilmCardItem ToCard();
@@ -127,6 +132,7 @@ public sealed record FilmCardItem(string Id, string Title, string Poster, string
     public string Subtitle { get; init; } = "";
     public bool HasTextBadge => TextBadge.Length > 0;
     public bool HasSubtitle => Subtitle.Length > 0;
+    public bool ShowTruncatedTitleToolTip => true;
     public bool ShowPlayMark => true;
     public FilmSearchContext? SearchContext { get; init; }
     public FilmEntry? Entry { get; init; }
@@ -174,6 +180,13 @@ public sealed class FilmHomeSection : CatalogHomeSection
     internal static FilmHomeSection ForCat(string key, string title, IReadOnlyList<FilmCardItem> items,
         CatFilmCategoryDescriptor? category = null, bool canOpenTitle = true) =>
         new(key, title, items, category, canOpenTitle);
+    internal static FilmHomeSection FailedForCat(string key, string title,
+        CatFilmCategoryDescriptor? category = null, bool canOpenTitle = true)
+    {
+        var section = new FilmHomeSection(key, title, [], category, canOpenTitle);
+        section.Fail("栏目加载失败");
+        return section;
+    }
     internal FilmMetadataCache? Cache { get; private set; }
 
     internal void Complete(IReadOnlyList<FilmCardItem> items)

@@ -103,7 +103,7 @@ public sealed class MusicPlaybackIcon : UserControl
         var repeat = Stroke("M 5.9 5.9 A 8.4 8.4 0 1 1 5.9 18.1", 1.8);
         var repeatArrow = Stroke("M 4.2 5.8 L 4.2 9.8 L 8 9.8", 1.8);
         var singleOne = Stroke("M 10.6 9.6 L 12 8.5 L 12 15.5 M 10.4 15.5 L 13.6 15.5", 1.6);
-        const string lyricFive = "M 14.55 8.6 L 10.15 8.6 L 9.85 11.2 C 11.05 10.5 14.05 10.6 14.65 12.4 C 15.25 14.4 13.55 15.5 11.65 15.3 C 10.55 15.2 9.85 14.8 9.35 14";
+        const string lyricFive = "M 14.4 8.7 L 10.5 8.7 L 10.2 11.2 C 11.3 10.6 14 10.7 14.5 12.4 C 15 14.2 13.5 15.3 11.7 15.2 C 10.7 15.1 10 14.7 9.5 14";
         var fm = Stroke("M 12 12 C 9 7 7 7 5 8 C 1 10 1 14 5 16 C 7 17 9 17 12 12 C 15 7 17 7 19 8 C 23 10 23 14 19 16 C 17 17 15 17 12 12 Z", 1.8, round: false);
         return new Dictionary<string, Icon>(StringComparer.Ordinal)
         {
@@ -116,13 +116,14 @@ public sealed class MusicPlaybackIcon : UserControl
                 Stroke("M 20.6 6 C 19.1 4.4 16.9 4.2 15.2 5.3 C 14.1 6 13 6.9 12 8 C 11 6.9 9.9 6 8.8 5.3 C 7.1 4.2 4.9 4.4 3.4 6 C 1.8 7.7 2.1 10 3.8 11.7 L 12 19.8 L 20.2 11.7 C 21.9 10 22.2 7.7 20.6 6 Z", 1.7),
                 Stroke("M 3.4 12 L 7.6 12 L 9.5 8.5 L 13.3 16.3 L 15.1 12 L 20.6 12", 1.8)]),
             ["lyric-delay"] = new(24, [
-                Stroke("M 6 5.84 A 8.6 8.6 0 1 1 5.84 18", 1.7),
-                Stroke("M 4.2 5.8 L 4.2 9.8 L 8 9.8", 1.6),
-                Stroke(lyricFive, 1.5)]),
+                Stroke("M 5.7 6.1 A 8.8 8.8 0 1 1 5.7 17.9", 1.2),
+                Stroke("M 5.1 5.7 L 7.7 6.1 L 6.8 8.5", 1.2),
+                Stroke(lyricFive, 1.2)]),
             ["lyric-advance"] = new(24, [
-                Stroke("M 18 5.84 A 8.6 8.6 0 1 0 18.16 18", 1.7),
-                Stroke("M 19.8 5.8 L 19.8 9.8 L 16 9.8", 1.6),
-                Stroke(lyricFive, 1.5)]),
+                Stroke("M 18.3 6.1 A 8.8 8.8 0 1 0 18.3 17.9", 1.2),
+                Stroke("M 18.9 5.7 L 16.3 6.1 L 17.2 8.5", 1.2),
+                Stroke(lyricFive, 1.2)]),
+            ["lyric-translation"] = new(24, [Stroke("M 3.5 5.5 L 14.5 5.5 M 9 3.2 L 9 5.5 M 11.8 5.5 C 10.8 11 8 13.8 3.5 15.8 M 5.5 8.2 C 6.6 11.8 9.2 13.8 12 15.6 M 13.2 20.5 L 17 10.5 L 20.8 20.5 M 14.6 17 L 19.4 17", 1.25)]),
             ["fm"] = new(24, [fm]),
             ["sparkles"] = new(24, [
                 Fill("F1 M 12 3 Q 13.4 9.6 20 11 Q 13.4 12.4 12 19 Q 10.6 12.4 4 11 Q 10.6 9.6 12 3 Z M 20 1 Q 20.5 3.5 23 4 Q 20.5 4.5 20 7 Q 19.5 4.5 17 4 Q 19.5 3.5 20 1 Z M 4 17 Q 4.7 20.3 8 21 Q 4.7 21.7 4 24 Q 3.3 21.7 0 21 Q 3.3 20.3 4 17 Z")]),

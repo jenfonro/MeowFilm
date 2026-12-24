@@ -8,6 +8,8 @@ AppHost 创建唯一共享 `SQLiteArtworkDiskStore`（管理 `meowfilm-cache.sql
 - **底部渐隐**：`ArtworkImage.BottomFade` 为真时把 `SpriteVisual.Brush` 换为 `CompositionMaskBrush`（`Source` 为图片表面画刷，`Mask` 为显式 `MappingMode = Relative`、`StartPoint=(0,0)`、`EndPoint=(0,1)` 的 `CompositionLinearGradientBrush`，`0..0.48` 不透明、`1.0` 全透明），与任意浅／深／主题色／高对比背景融合；`ReleaseVisuals` 释放遮罩画刷与渐变画刷，无泄漏。
 - **地址不变即复用**：`ArtworkImage.Restart()` 在已有租约、当前地址与 `DisplayIdentity` 匹配且 `displayedAddress == Address` 时直接返回，不重置画布、不触发闪白；资源集合（`ArtworkItemsScope` 解析出的 `ArtworkItemResource` 列表）实际变化时才触发重启，忽略 `IsSelected` 等无关 UI 属性通知。
 
+`ArtworkImage.NoCoverTemplate` 是可选的按需模板入口：仅在未提供图片地址且没有已加载图片时创建占位宿主并显示；没有选用模板的图片实例不创建占位宿主，有地址的加载、失败与成功状态不会被空封面内容覆盖。能力侧共享资源键为 `MeowFilm.Artwork.NoCoverTemplate`，共享图形／配色资源由 `Shared/Theme/CapabilityTheme.xaml` 与 `CardBrushes.xaml` 提供。`CatalogCard` 与 `NovelReaderIntroView` 消费 `ArtworkImage.NoCoverTemplate`（`MeowFilm.Artwork.NoCoverTemplate`）。
+
 当前消费者是音乐目录/歌单卡片、歌曲封面及播放器背景、影视海报和卡片，以及小说封面（统一接入 `SQLiteArtworkDiskStore`）。当前歌曲只按已保存元数据平台策略选择精确录音已有的公开封面；不按标题猜另一个版本，不读取未保存草稿，不改变实际播放或歌词来源。
 
 音乐播放器由 `MusicPlayerAppearance` 按队列 occurrence 与歌曲身份持有一份封面选择，迷你与全屏共用。起播优先复用歌曲已有且属于启用平台候选的封面；同曲候选增加、音源与音质变化时，只要当前 URL 仍在允许候选中便保留。已接受的跨平台录音快照可补充缺图；图片确实加载失败时才按保存的平台顺序尝试其他不同 URL，同一次选择不循环重试失败地址。候选耗尽保留错误与显式重试，成功重试后继续保留该图。切歌重建选择，明确修改元数据偏好重新应用策略，禁用平台不能从已接受快照重新进入。Windows SMTC 当前仅发布标题、播放状态与传输操作，不消费封面。

@@ -49,7 +49,7 @@ public partial class CatalogShelf : UserControl
         var (_, pitch) = Shelf.MeasureCards(Math.Max(0, availableSize.Width - Cards.Margin.Left - Cards.Margin.Right), target, cardMetrics.MaximumCardWidth, gap);
         double cardWidth = Round(Math.Clamp(Round(Math.Max(1, pitch)) - Round(gap), 0, cardMetrics.MaximumCardWidth));
         return new(measured.Width, Math.Max(measured.Height,
-            FilmCard.MeasureHeight(cardWidth, includeSubtitle: false, scale, UseLayoutRounding)));
+            CatalogCard.MeasureHeight(cardWidth, includeSubtitle: false, scale, UseLayoutRounding)));
     }
 
     private void SyncBindings()

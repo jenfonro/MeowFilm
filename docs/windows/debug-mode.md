@@ -42,3 +42,6 @@ Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查影视播放器与桌
 - **只读 SQLite 查询（`POST /debug/v1/storage/query`）**：支持 `db: "data" | "cache"`（默认 `"data"`）分别路由至永久库与缓存库，`maxRows` 默认 `200`（夹取 `1..5000`），返回统一信封 `{ db, columns, rows: [{ col: val }], rowCount, truncated, durationMs }`（BLOB 为 raw base64）；在 `NativeDatabase` 独立只读通道（`SqliteOpenMode.ReadOnly` + 持久 `PRAGMA query_only = ON`）上执行，由 SQLite 引擎原生阻止写操作。
 - **原生转储（`POST /debug/v1/diag/dump`）**：在独立后台线程调用 `dbghelp.dll` `MiniDumpWriteDump` 写入 `dumps/*.dmp`，支持 `mini` 与 `heap`（`MiniDumpWithFullMemory`）两种模式。
 - **与 Node 侧 `/v1/debug/*` 的协同与降级**：Windows 原生宿主在握手 JSON 中透传完整 `debug` 配置并在 RPC/SSE 请求附带 `X-Meow-Debug-Op` / `X-Meow-Debug-Trace`。当连接的 Node 运行时尚未注册 `/v1/debug/*` 路由时，`/debug/v1/diag/summary`、`/debug/v1/diag/threads`、`/debug/v1/diag/gc`、`/debug/v1/config` 自动保留完整原生数据并将 `node` 段标为 `available: false`；`/debug/v1/diag/node/heapsnapshot` 与 `/debug/v1/diag/node/cpu-profile` 返回 `503 RUNTIME_UNAVAILABLE`。
+
+
+搜索结果 Debug 与页面共用 `CatalogCard` 呈现和 `NovelSearchConsumer` 实际会话；RawList 动作只调用页面的同一项模式动作一次。

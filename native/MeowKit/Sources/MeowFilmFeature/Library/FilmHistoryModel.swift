@@ -39,7 +39,7 @@ public final class FilmHistoryModel: ObservableObject {
         activeTask = Task { [weak self, transport] in
             do {
                 let raw = try await transport.call(
-                    "library.get",
+                    "history.get",
                     parameters: .object(["limit": .number(Double(Self.pageSize))])
                 )
                 guard !Task.isCancelled, let self, !self.closed else { return }
@@ -66,7 +66,7 @@ public final class FilmHistoryModel: ObservableObject {
         activeTask = Task { [weak self, transport] in
             do {
                 let raw = try await transport.call(
-                    "library.get",
+                    "history.get",
                     parameters: .object([
                         "limit": .number(Double(Self.pageSize)),
                         "historyAfter": .object(cursor)
@@ -116,12 +116,13 @@ public final class FilmHistoryModel: ObservableObject {
 
     private static func parsePage(_ raw: RuntimeValue) throws -> (items: [FilmItem], cursor: RuntimeObject?) {
         let fields = try raw.filmRequiredObject()
-        let historyRows = fields["history"]?.filmArray ?? []
+        let historyRows = try fields.filmArray("history")
         var items: [FilmItem] = []
         items.reserveCapacity(historyRows.count)
         for row in historyRows {
-            let record = try FilmPlaybackHistory(row)
-            guard let entry = record.entry else { continue }
+            let rowObject = try row.filmRequiredObject()
+            guard let card = rowObject["card"] else { throw FilmPlaybackError.invalidResponse }
+            let entry = try FilmEntry(value: card)
             let posterURL = FilmPlaybackPresentation.artwork(.string(entry.poster))
             let sourceID = entry.tmdb != nil ? "tmdb" : entry.douban != nil ? "douban" : "history"
             let itemID = entry.tmdb.map { String($0.id) } ?? entry.douban?.id ?? entry.targetId
@@ -137,7 +138,12 @@ public final class FilmHistoryModel: ObservableObject {
                 entry: entry
             ))
         }
-        let cursor = fields["historyAfter"]?.filmObject
+        let cursor: RuntimeObject?
+        if let rawCursor = fields["historyAfter"], rawCursor != .null {
+            cursor = try rawCursor.filmRequiredObject()
+        } else {
+            cursor = nil
+        }
         return (items, cursor)
     }
 }

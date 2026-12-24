@@ -427,7 +427,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             return nil
         }
         let key = LayoutKey(size: scroll.bounds.size, scrolling: pageMode == .scroll, font: settings.fontName,
-            sizePt: settings.fontSize, weight: settings.fontWeight, line: settings.lineSpacing,
+            sizePt: settings.fontSize, weight: Double(settings.fontWeight), line: settings.lineSpacing,
             paragraph: settings.paragraphSpacing, margin: settings.margin, width: settings.contentWidth,
             imageSizes: imageSizes.reduce(into: [Int: CGSize]()) { result, entry in
                 let (identity, size) = entry

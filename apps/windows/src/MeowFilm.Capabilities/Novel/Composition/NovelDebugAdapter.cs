@@ -377,20 +377,18 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 var key = (DebugParams.GetString(parameters, "key") ?? "").Trim().ToLowerInvariant();
                 if (parameters is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("value", out var val))
                     throw DebugApiException.InvalidArgument("Missing 'value'.");
-                var cur = capability.Library.Appearance;
-                NovelAppearance next = key switch
+                await capability.Library.UpdateAppearanceAsync(current => key switch
                 {
-                    "fontsize" or "font_size" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var fs) => cur with { FontSize = fs },
-                    "lineheight" or "line_height" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var lh) => cur with { LineHeight = lh },
+                    "fontsize" or "font_size" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var fs) => current with { FontSize = fs },
+                    "lineheight" or "line_height" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var lh) => current with { LineHeight = lh },
                     "theme" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var th) &&
                         th >= 0 && th < NovelAppearance.Themes.Length =>
-                        cur with { Theme = th, Background = NovelAppearance.Themes[th].Background, Foreground = NovelAppearance.Themes[th].Foreground },
-                    "mode" when val.ValueKind == JsonValueKind.String => cur with { Mode = val.GetString()! },
-                    "conversion" when val.ValueKind == JsonValueKind.String => cur with { Conversion = val.GetString()! },
-                    "bold" when val.ValueKind is JsonValueKind.True or JsonValueKind.False => cur with { Bold = val.GetBoolean() },
+                        current with { Theme = th, Background = NovelAppearance.Themes[th].Background, Foreground = NovelAppearance.Themes[th].Foreground },
+                    "mode" when val.ValueKind == JsonValueKind.String => current with { Mode = val.GetString()! },
+                    "conversion" when val.ValueKind == JsonValueKind.String => current with { Conversion = val.GetString()! },
+                    "fontweight" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var weight) && weight is >= 100 and <= 900 => current with { FontWeight = weight },
                     _ => throw DebugApiException.InvalidArgument($"Unsupported novel setting key/value for '{key}'.")
-                };
-                await capability.Library.SaveAppearanceAsync(next, cancellationToken);
+                }, cancellationToken);
                 return new { saved = true, domain = "novel", key, appearance = capability.Library.Appearance };
             }
 
@@ -467,7 +465,7 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
         DebugLog.Info(DebugCategories.Novel, "debug.command", "novel." + command, new { @params = parameters });
         switch (command)
         {
-            case "panel": return capability.DebugView.DebugSetReaderPanel(DebugParams.GetString(parameters, "panel") ?? "none");
+            case "panel": return await capability.DebugView.DebugSetReaderPanelAsync(DebugParams.GetString(parameters, "panel") ?? "none", cancellationToken);
             case "seek_ratio": return await capability.DebugView.DebugSeekReaderRatioAsync(DebugParams.GetDouble(parameters, "ratio") ?? 0);
             case "open_book":
             {
@@ -524,18 +522,13 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 var sourceIdx = DebugParams.GetInt(parameters, "sourceIndex");
                 if (sourceId is null && sourceIdx is null)
                     throw DebugApiException.InvalidArgument("switch_source requires 'sourceId' or 'sourceIndex'.");
-                var (search, clean) = await capability.GetSearchAsync(s.Book.Name, cancellationToken);
-                await search.StartAsync(clean, cancellationToken);
-                    var candidates = search.Groups
-                        .SelectMany(g => g.GetProperty("candidates").EnumerateArray())
-                        .Select(g =>
-                        {
-                            var instId = NovelJson.Text(g, "installationId");
-                            var src = capability.Sources.Sources.FirstOrDefault(x => x.InstallationId == instId);
-                            return src is null ? null : NovelBook.From(g, src);
-                        })
-                        .OfType<NovelBook>()
-                        .ToArray();
+                using var consumer = await capability.AcquireSearchAsync(s.Book.Name, cancellationToken);
+                consumer.SetActive(true);
+                await consumer.StartAsync(cancellationToken);
+                var match = await capability.Rules.SourceCandidatesAsync(consumer.Snapshot.Candidates, s.Book, cancellationToken);
+                var keys = match.Candidates.Where(candidate => candidate.SameBook)
+                    .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
+                var candidates = consumer.Snapshot.Candidates.Where(book => keys.Contains(book.SourceIdentity) && capability.Sources.Sources.Any(source => source.InstallationId == book.InstallationId && source.Enabled)).ToArray();
                     var picked = DebugLookup.ResolveItem(candidates, parameters, "Book source candidate",
                         (book, key) => string.Equals(book.InstallationId, key, StringComparison.OrdinalIgnoreCase),
                         ["sourceIndex"], ["sourceId"], defaultIndex: null);

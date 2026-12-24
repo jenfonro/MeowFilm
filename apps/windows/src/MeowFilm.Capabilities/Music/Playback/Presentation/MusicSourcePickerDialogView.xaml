@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- MinWidth="360" MaxWidth="440" MaxHeight="520">
+ MinWidth="360" MaxWidth="440">
  <UserControl.Resources>
   <ResourceDictionary>
    <ResourceDictionary.ThemeDictionaries>

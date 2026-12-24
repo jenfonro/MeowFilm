@@ -5,14 +5,18 @@
   <ResourceDictionary.ThemeDictionaries>
    <ResourceDictionary x:Key="Default">
     <SolidColorBrush x:Key="Player.DetailText" Color="#EBEAED"/>
+    <SolidColorBrush x:Key="Player.LyricRailGlyph" Color="#99FFFFFF"/>
+    <SolidColorBrush x:Key="Player.LyricRailBorder" Color="#1FFFFFFF"/>
    </ResourceDictionary>
    <ResourceDictionary x:Key="HighContrast">
     <SolidColorBrush x:Key="Player.DetailText" Color="{ThemeResource SystemColorWindowTextColor}"/>
+    <SolidColorBrush x:Key="Player.LyricRailGlyph" Color="{ThemeResource SystemColorWindowTextColor}"/>
+    <SolidColorBrush x:Key="Player.LyricRailBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
    </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
   <SolidColorBrush x:Key="Player.TranslationActiveBg" Color="#18FFFFFF"/>
   <Style TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource Player.DetailText}"/></Style>
-  <Style x:Key="Player.LyricAdjust" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/><Setter Property="MinWidth" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="#30FFFFFF"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#EBEAED"/><Setter Property="CornerRadius" Value="15"/></Style>
+  <Style x:Key="Player.LyricAdjust" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="MinWidth" Value="32"/><Setter Property="MinHeight" Value="32"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,10"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="{ThemeResource Player.LyricRailBorder}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="{ThemeResource Player.LyricRailGlyph}"/><Setter Property="CornerRadius" Value="16"/></Style>
   <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}"><Setter Property="Foreground" Value="#EBEAED"/><Setter Property="CornerRadius" Value="12"/></Style>
  </ResourceDictionary></UserControl.Resources>
  <Grid Background="Transparent">
@@ -88,7 +92,7 @@
     </StackPanel>
     <Border Height="1" Margin="9,2,9,0" Background="#30FFFFFF"/>
    <Button x:Name="LyricTranslationButton" Click="Translation_Click" Style="{StaticResource Player.LyricAdjust}" Margin="0,10,0,0" IsEnabled="{x:Bind Lyrics.IsLyrics,Mode=OneWay}">
-     <Viewbox Width="24" Height="24" Stretch="Uniform" IsHitTestVisible="False"><Path Data="M3,5 L15,5 M9,3 L9,5 M12,5 C11,11 8,14 3,16 M5,8 C6,12 9,14 12,16 M13,21 L17,10 L21,21 M14.5,17 L19.5,17" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stroke="{x:Bind LyricTranslationButton.Foreground,Mode=OneWay}"/></Viewbox>
+     <local:MusicPlaybackIcon Key="lyric-translation" Width="20" Height="20" Foreground="{x:Bind LyricTranslationButton.Foreground,Mode=OneWay}"/>
     </Button>
    </StackPanel>
   </Grid>

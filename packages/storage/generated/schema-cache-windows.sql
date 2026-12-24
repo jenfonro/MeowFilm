@@ -442,3 +442,48 @@ CREATE TABLE windows_cached_music_lyric_word_extras (
     FOREIGN KEY (song_id, line_position, position)
         REFERENCES cached_music_lyric_words(song_id, line_position, position) ON DELETE CASCADE
 ) STRICT;
+
+CREATE TABLE windows_novel_book_candidates (
+    identity_key TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    installation_id TEXT NOT NULL,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    book_url TEXT NOT NULL,
+    name TEXT NOT NULL,
+    author TEXT NOT NULL,
+    cover_url TEXT NOT NULL,
+    intro TEXT NOT NULL,
+    toc_url TEXT NOT NULL,
+    latest_chapter_title TEXT NOT NULL,
+    PRIMARY KEY (identity_key, installation_id, book_url),
+    UNIQUE (identity_key, position)
+) STRICT;
+
+CREATE TABLE windows_novel_book_candidate_extras (
+    identity_key TEXT NOT NULL,
+    installation_id TEXT NOT NULL,
+    book_url TEXT NOT NULL,
+    node_id INTEGER NOT NULL CHECK (node_id >= 0),
+    parent_id INTEGER,
+    prop_key TEXT,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
+    kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
+    bool_value INTEGER CHECK (bool_value IN (0, 1)),
+    int_value INTEGER,
+    real_value REAL,
+    text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
+    PRIMARY KEY (identity_key, installation_id, book_url, node_id),
+    FOREIGN KEY (identity_key, installation_id, book_url)
+        REFERENCES windows_novel_book_candidates(identity_key, installation_id, book_url) ON DELETE CASCADE,
+    FOREIGN KEY (identity_key, installation_id, book_url, parent_id)
+        REFERENCES windows_novel_book_candidate_extras(identity_key, installation_id, book_url, node_id)
+) STRICT;
+
+CREATE INDEX idx_windows_novel_book_candidates_position ON windows_novel_book_candidates(identity_key, position);
+CREATE INDEX idx_windows_novel_book_candidate_extras_parent ON windows_novel_book_candidate_extras(identity_key, installation_id, book_url, parent_id);

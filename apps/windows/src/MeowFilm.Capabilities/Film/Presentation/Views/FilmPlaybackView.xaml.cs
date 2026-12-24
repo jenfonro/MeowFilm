@@ -193,12 +193,14 @@ public partial class FilmPlaybackView : UserControl
         TextWrapping = TextWrapping.Wrap
     };
     private (string Text, double Width, bool Expanded)? overviewLayout;
+    private (string Text, string? Label)? overviewPresentation;
+    private Paragraph? overviewParagraph;
     private string? measuredTitle;
     private double titleNaturalWidth;
     private readonly SolidColorBrush metadataTitle = new(Colors.White);
     private readonly SolidColorBrush metadataMuted = DesktopVisual.Brush("#D9FFFFFF");
 
-    private void MetadataPanel_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateMetadataPresentation();
+    private void MetadataPanel_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateMetadataLayout();
 
     private void UpdateMetadataPresentation()
     {
@@ -212,6 +214,11 @@ public partial class FilmPlaybackView : UserControl
         var muted = hasImage ? metadataMuted : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Muted");
         FilmTitle.Foreground = text;
         SingleLineMetadata.Foreground = OverviewRichText.Foreground = muted;
+        UpdateMetadataLayout();
+    }
+
+    private void UpdateMetadataLayout()
+    {
         double width = Math.Max(0, MetadataPanel.ActualWidth - 40);
         if (width <= 0 || boundPage is not { } page) return;
         if (measuredTitle != page.Title)
@@ -252,8 +259,37 @@ public partial class FilmPlaybackView : UserControl
             content = content[..(low == boundaries.Length ? content.Length : boundaries[low])] + "… ";
             suffix = "更多";
         }
-        OverviewRichText.Blocks.Clear();
-        OverviewRichText.Blocks.Add(OverviewParagraph(content, suffix));
+        if (overviewPresentation is { } previous && previous.Text == content && previous.Label == suffix) return;
+        overviewPresentation = (content, suffix);
+        if (overviewParagraph is null)
+        {
+            overviewParagraph = OverviewParagraph(content, suffix);
+            OverviewRichText.Blocks.Add(overviewParagraph);
+        }
+        else
+        {
+            var firstRun = overviewParagraph.Inlines.FirstOrDefault() as Run;
+            if (firstRun is null) overviewParagraph.Inlines.Insert(0, new Run { Text = content });
+            else firstRun.Text = content;
+            var link = overviewParagraph.Inlines.OfType<Hyperlink>().FirstOrDefault();
+            if (suffix is null)
+            {
+                if (link is not null) overviewParagraph.Inlines.Remove(link);
+            }
+            else if (link is not null)
+            {
+                var linkRun = link.Inlines.FirstOrDefault() as Run;
+                if (linkRun is null) link.Inlines.Add(new Run { Text = suffix });
+                else linkRun.Text = suffix;
+            }
+            else
+            {
+                var next = new Hyperlink { UnderlineStyle = UnderlineStyle.None, Foreground = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent") };
+                next.Inlines.Add(new Run { Text = suffix });
+                next.Click += (_, _) => boundPage?.ToggleOverview();
+                overviewParagraph.Inlines.Add(next);
+            }
+        }
     }
 
     private Paragraph OverviewParagraph(string text, string? label)

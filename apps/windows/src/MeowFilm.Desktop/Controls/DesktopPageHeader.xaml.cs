@@ -121,13 +121,13 @@ public partial class DesktopPageHeader : UserControl
     private void StartPresentation()
     {
         lifetime = new CancellationTokenSource();
-        var active = presentation;
-        if (active?.Source is not { } source) return;
+        if (presentation?.Source is not { } source) return;
+        var activeLifetime = lifetime;
         headerChanged = (_, _) =>
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (lifetime is null || !ReferenceEquals(presentation, active)) return;
+                if (!ReferenceEquals(lifetime, activeLifetime) || !ReferenceEquals(presentation?.Source, source)) return;
                 try { Refresh(); }
                 catch (Exception) { OperationFailed?.Invoke(this, EventArgs.Empty); }
             });

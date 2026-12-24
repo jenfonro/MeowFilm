@@ -84,7 +84,7 @@ internal static class Program
                 pendingRules = null;
                 pendingSources = null;
                 pendingMetadata = null;
-                var novelCapability = new NovelCapability(runtime, dataStorage, effectivePaths.Temp);
+                var novelCapability = new NovelCapability(runtime, dataStorage, cacheStorage, effectivePaths.Temp);
                 artwork.RegisterTrustedPrefix("/novel-cover/", (address, token) =>
                     AppLauncher.ReadArtworkAsync(async () => await novelCapability.Sources.LoadCoverBytesAsync(address, token).ConfigureAwait(false)
                         ?? throw new ArtworkException("ARTWORK_EMPTY")));
@@ -161,7 +161,7 @@ internal static class Program
                 history.NavigateToNovelAsync = async (entry, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    novel.ReceiveLibraryEntry(entry);
+                    await novel.ReceiveLibraryEntryAsync(entry, token);
                     await shell.NavigateFromPageAsync(history, novel.Id, NovelCapability.ReaderRoute);
                 };
                 // Platform callbacks are composed before this attachment. Host

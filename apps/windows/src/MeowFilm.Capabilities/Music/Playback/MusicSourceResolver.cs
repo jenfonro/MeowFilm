@@ -89,7 +89,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
     }
     internal Task<PlaybackSourceEntry?> ReadLatestConfirmedPointerAsync(string songId, CancellationToken token = default) =>
         cache.ReadLatestConfirmedPointerAsync(songId, token);
-    internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null, bool explore = false, IReadOnlySet<string>? skipKeys = null)
+    internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null)
     {
         song = await songs.ReadSongAsync(song.SongId) ?? song;
         var policy = await preferences.GetQualityPolicyAsync();
@@ -99,15 +99,11 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
         var platforms = enabled.Enabled.Concat(installations.Items.Where(item => item.Enabled).SelectMany(item =>
             item.Sites?.Where(site => site.Value.SupportsAction("musicUrl")).Select(site => site.Key) ?? NativeMusicSong.Platforms))
             .Distinct(StringComparer.Ordinal).ToArray();
-        if (explore) foreach (string platform in platforms)
-        {
-            await matcher.MatchAsync(song, platform, "playback", contentFailed: explore);
-        }
         song = await songs.ReadSongAsync(song.SongId) ?? song;
         var scriptHistory = await audioFiles.ReadScriptHistoryAsync(song.SongId, CancellationToken.None);
-        MusicQualityPolicy.Tier[] tiers = explore ? MusicQualityPolicy.SourceTiers : quality is null ? MusicQualityPolicy.Tiers(policy.Settings) :
+        MusicQualityPolicy.Tier[] playbackTiers = quality is null ? MusicQualityPolicy.Tiers(policy.Settings) :
             MusicQualityPolicy.Exact(quality, policy.Settings) is { } exact ? [exact] : [];
-        async Task<MusicTierCandidates[]> BuildTiersAsync(MusicSongRecord targetSong)
+        async Task<MusicTierCandidates[]> BuildTiersAsync(MusicSongRecord targetSong, MusicQualityPolicy.Tier[] tiers)
         {
             var candidates = new List<MusicTierCandidates>();
             foreach (var tier in tiers)
@@ -212,20 +208,27 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
             }
             return candidates.ToArray();
         }
-        Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discover = null;
-        if (!explore && platforms.Any(platform => song.Sources.All(row => row.Platform != platform)))
-            discover = async () =>
+        Func<bool, Func<bool>, MusicSourceSession, Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers, MusicTierCandidates[] BrowseTiers, bool CompletedAll)>>? discover = null;
+        if (platforms.Length > 0)
+            discover = async (includeKnownPlatforms, canSchedule, session) =>
             {
                 var current = await songs.ReadSongAsync(song.SongId) ?? song;
+                bool completedAll = true;
                 foreach (string platform in platforms)
                 {
-                    if (current.Sources.Any(row => row.Platform == platform)) continue;
-                    await matcher.MatchAsync(current, platform, "playback", contentFailed: false);
+                    if (!canSchedule()) { completedAll = false; break; }
+                    if (session.IsPlatformExcluded(platform)) continue;
+                    if (!includeKnownPlatforms && current.Sources.Any(row => row.Platform == platform)) continue;
+                    await matcher.MatchAsync(current, platform, "playback", contentFailed: includeKnownPlatforms);
                     current = await songs.ReadSongAsync(song.SongId) ?? current;
                 }
-                return (current, await BuildTiersAsync(current));
+                completedAll &= canSchedule();
+                return (current, await BuildTiersAsync(current, playbackTiers),
+                    await BuildTiersAsync(current, MusicQualityPolicy.SourceTiers), completedAll);
             };
-        return new(song, policy, await BuildTiersAsync(song), discover, MarkRateLimited, skipKeys);
+        var initialPlaybackTiers = await BuildTiersAsync(song, playbackTiers);
+        var initialBrowseTiers = await BuildTiersAsync(song, MusicQualityPolicy.SourceTiers);
+        return new(song, policy, initialPlaybackTiers, initialBrowseTiers, discover, MarkRateLimited);
     }
 }
 

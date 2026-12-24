@@ -317,7 +317,7 @@ public partial class MusicPlayerView : UserControl
         MetadataArtistText.Foreground = artist;
         foreach (var button in new[] { ModeButton, PreviousButton, NextButton, QueueButton, QualityButton, PlaylistButton, FavoriteButton, DesktopLyricsButton, VolumeButton, MoreButton })
             button.Foreground = contrast ? SystemBrush(button.IsEnabled ? global::Windows.UI.ViewManagement.UIElementType.WindowText : global::Windows.UI.ViewManagement.UIElementType.GrayText) : icon;
-        PlayButton.Background = contrast ? SystemBrush(global::Windows.UI.ViewManagement.UIElementType.Highlight) : Resource("MeowFilm.Brush.Accent");
-        PlayButton.Foreground = contrast ? SystemBrush(global::Windows.UI.ViewManagement.UIElementType.HighlightText) : DesktopVisual.WhiteBrush;
+        PlayButton.Background = Resource("MeowFilm.Player.ButtonBackground");
+        PlayButton.Foreground = icon;
     }
 }

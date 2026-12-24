@@ -33,13 +33,11 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     private bool stopping, disposed, publishedImmersive;
     private Task? preparation, disposal;
     private string route = HomeRoute, publishedRoute = HomeRoute;
-    public NovelCapability(IRuntimeClient runtime, IStorageDatabase store, string? tempRoot = null)
+    public NovelCapability(IRuntimeClient runtime, IStorageDatabase store, IStorageDatabase cacheStorage, string? tempRoot = null)
     {
         Sources = new NovelSourceService(runtime, store);
-        Library = new NovelLibrary(store);
+        Library = new NovelLibrary(store, cacheStorage);
         Rules = new NovelRuleProgram(runtime);
-        Search = new(Sources, Rules, cleanRules: () => Library.SearchCleanRules);
-        Search.Changed += (_, e) => SearchChanged?.Invoke(this, e);
         Navigation = [new(HomeRoute, "小说", "\uE8F1", ShowInSidebar: false)
             { IconData = "M12,5 C9,3 6,3 3,4 L3,19 C6,18 9,18 12,20 C15,18 18,18 21,19 L21,4 C18,3 15,3 12,5 L12,20" },
             new(DataRoute, "栏目详情", "\uE8F1", ShowInSidebar: false),
@@ -69,10 +67,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public NovelSourceService Sources { get; }
     public NovelLibrary Library { get; }
     public NovelRuleProgram Rules { get; }
-    public NovelSearch Search { get; private set; }
     private readonly Dictionary<string, NovelSearch> searchSessions = new(StringComparer.Ordinal);
-    public event EventHandler? SearchChanged;
-    private NovelOpenRequest? openRequest;
+    private readonly HashSet<NovelSearch> retiredSearchSessions = [];
     public NovelBookSession? Session { get; private set; }
     public event PropertyChangedEventHandler? PropertyChanged;
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
@@ -134,7 +130,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     }
     private void ApplySourcesChanged(EventArgs e)
     {
-        foreach (var search in searchSessions.Values) search.SourcesChanged();
+        RebindSearchSessions();
         if (e is NovelSourceProjectionChange change)
         {
             foreach (var session in sessions.Values) session.InvalidateSources(change.Retired);
@@ -145,6 +141,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         settings.RefreshSourcesIfVisible(); Publish();
     }
     public Task PrepareStartupAsync(CancellationToken token = default) => InitializeAsync(token);
+
+    Task IDesktopModule.SearchAsync(string query, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Novel search requires IDesktopSearchPage via AcquireSearchAsync.");
 
     public async Task InitializeAsync(CancellationToken token)
     {
@@ -188,41 +187,88 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             discovery.BeginDataLoad();
         else if (route == ReaderRoute && Session is { Chapters.Count: 0 } initial)
         {
-            var request = openRequest ?? new NovelOpenRequest(initial.Book, [], initial.Book.Name);
+            var request = initial.OpenRequest;
             await initial.InitialOpenAsync(request, Library.Appearance.AutoSwitchSource, async ct =>
             {
-                var (shared, clean) = await GetSearchAsync(request.CleanTitle, ct);
-                await shared.StartAsync(clean, ct);
-                var matched = await Rules.SourceCandidatesAsync(shared.Candidates, request.PrimaryBook, ct);
-                var keys = matched.Candidates.Where(c => c.SameBook).Select(c => c.InstallationId + "\n" + c.BookUrl).ToHashSet();
-                return shared.Candidates.Where(b => keys.Contains(b.SourceIdentity)).OrderBy(b => Sources.Sources.FirstOrDefault(s => s.InstallationId == b.InstallationId)?.Order ?? double.MaxValue).ToArray();
+                using var consumer = await AcquireSearchAsync(request.CleanTitle, ct);
+                consumer.SetActive(true);
+                await consumer.StartAsync(ct);
+                return await CacheCandidateEvidenceAsync(request.PrimaryBook, consumer.Snapshot.Candidates, ct);
             }, token);
         }
     }
-    public async Task<(NovelSearch Session, string CleanQuery)> GetSearchAsync(string title, CancellationToken token = default)
+    public async Task<NovelSearchConsumer> AcquireSearchAsync(string title, CancellationToken token = default)
     {
+        await Library.InitializeAsync(token);
         string trimmed = title.Trim();
         string cleaned = (await Rules.CleanSearchAsync(trimmed, Library.SearchCleanRules, token)).Trim();
-        string clean = cleaned.Length > 0 ? cleaned : trimmed;
-        if (!searchSessions.TryGetValue(clean, out var shared))
+        string query = cleaned.Length > 0 ? cleaned : trimmed;
+        var sourceSnapshot = Sources.Sources.Where(source => source.Enabled && source.Actions.Contains("search", StringComparer.Ordinal))
+            .OrderBy(source => source.Order).ToArray();
+        if (!searchSessions.TryGetValue(query, out var search))
         {
-            shared = new NovelSearch(Sources, Rules, cleanRules: () => Library.SearchCleanRules);
-            shared.Changed += (_, e) => { if (ReferenceEquals(Search, shared)) SearchChanged?.Invoke(this, e); };
-            searchSessions.Add(clean, shared);
+            search = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync);
+            RegisterSearch(query, search);
+            searchSessions.Add(query, search);
         }
-        return (shared, clean);
+        else if (!search.HasSameSources(sourceSnapshot))
+        {
+            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync);
+            RegisterSearch(query, replacement);
+            searchSessions[query] = replacement;
+            foreach (var holder in search.Holders) holder.Rebind(replacement);
+            RetireSearch(search);
+            search = replacement;
+        }
+        return new NovelSearchConsumer(search);
     }
-    public async Task<(NovelSearch Session, string CleanQuery)> ActivateSearchAsync(string title, CancellationToken token = default)
+
+    private async Task RefreshSearchAsync(NovelSearchConsumer consumer, CancellationToken token)
     {
-        var (shared, clean) = await GetSearchAsync(title, token);
-        if (!ReferenceEquals(Search, shared)) { Search = shared; SearchChanged?.Invoke(this, EventArgs.Empty); }
-        return (shared, clean);
+        var current = consumer.Session;
+        if (current.HasPendingBatch)
+        {
+            await current.WaitForBatchAsync(token);
+            return;
+        }
+        var replacement = new NovelSearch(Sources, Rules, current.Query, current.Sources, RefreshSearchAsync);
+        RegisterSearch(current.Query, replacement);
+        if (searchSessions.TryGetValue(current.Query, out var owner) && ReferenceEquals(owner, current))
+            searchSessions[current.Query] = replacement;
+        foreach (var holder in current.Holders) holder.Rebind(replacement);
+        RetireSearch(current);
+        await consumer.StartAsync(token);
     }
-    public async Task SearchAsync(string query, CancellationToken token)
+
+    private void RegisterSearch(string query, NovelSearch search) => search.Drained += (_, _) =>
     {
-        var (shared, clean) = await ActivateSearchAsync(query, token);
-        await shared.StartAsync(clean, token);
+        if (search.HolderCount == 0 && searchSessions.TryGetValue(query, out var current) && ReferenceEquals(current, search))
+            searchSessions.Remove(query);
+    };
+
+    private void RetireSearch(NovelSearch search)
+    {
+        retiredSearchSessions.Add(search);
+        search.Drained += (_, _) => retiredSearchSessions.Remove(search);
+        search.Retire();
     }
+
+    private void RebindSearchSessions()
+    {
+        var sourceSnapshot = Sources.Sources.Where(source => source.Enabled && source.Actions.Contains("search", StringComparer.Ordinal))
+            .OrderBy(source => source.Order).ToArray();
+        foreach (var (query, current) in searchSessions.ToArray())
+        {
+            if (current.HasSameSources(sourceSnapshot)) continue;
+            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync);
+            RegisterSearch(query, replacement);
+            searchSessions[query] = replacement;
+            foreach (var holder in current.Holders) holder.Rebind(replacement);
+            RetireSearch(current);
+            if (replacement.HolderCount == 0) searchSessions.Remove(query);
+        }
+    }
+
     public Task ReceiveBookAsync(NovelBook book, CancellationToken token) =>
         ReceiveBookAsync(new NovelOpenRequest(book, [], book.Name), token);
     public async Task ReceiveBookAsync(NovelOpenRequest request, CancellationToken token)
@@ -231,13 +277,36 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         var book = request.PrimaryBook;
         string key = await Rules.IdentityAsync(book, token);
         token.ThrowIfCancellationRequested();
-        var entry = Library.Find(book, key);
-        entry = entry is null ? new(Guid.NewGuid().ToString("N"), key, book) : entry with { Book = book };
-        openRequest = request;
-        ReceiveEntry(entry);
+        var found = Library.Find(book, key);
+        var entry = found is null ? null : await Library.ReadEntryAsync(found, token);
+        bool hasHistory = entry is { ReadAt: not null } || entry?.Anchor is not null;
+        if (entry is null) entry = new NovelEntry(Guid.NewGuid().ToString("N"), key, book);
+        else if (!hasHistory) entry = entry with { Book = book, IdentityKey = key };
+        var cached = await Library.ReadCandidateCacheAsync(entry.IdentityKey, Sources.Sources, token);
+        var frozen = await CacheCandidateEvidenceAsync(entry.Book, cached.Concat(request.FrozenCandidatesSnapshot).Append(book), token);
+        ReceiveEntry(entry, request with { PrimaryBook = entry.Book, FrozenCandidatesSnapshot = frozen });
     }
-    public void ReceiveLibraryEntry(NovelEntry entry) { openRequest = new(entry.Book, [], entry.Book.Name); ReceiveEntry(entry); }
-    private void ReceiveEntry(NovelEntry entry)
+    private async Task<IReadOnlyList<NovelBook>> CacheCandidateEvidenceAsync(NovelBook target, IEnumerable<NovelBook> candidates, CancellationToken token)
+    {
+        var unique = candidates.Append(target).DistinctBy(book => book.SourceIdentity).ToArray();
+        var matches = await Rules.SourceCandidatesAsync(unique, target, token);
+        var acceptedKeys = matches.Candidates.Where(candidate => candidate.SameBook && !candidate.NeedsConfirmation)
+            .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
+        var sourceOrder = Sources.Sources.Where(source => source.Enabled).ToDictionary(source => source.InstallationId, source => source.Order, StringComparer.Ordinal);
+        var accepted = unique.Where(book => acceptedKeys.Contains(book.SourceIdentity) && sourceOrder.ContainsKey(book.InstallationId))
+            .OrderBy(book => sourceOrder[book.InstallationId]).ToArray();
+        return await Library.SaveCandidateCacheAsync(matches.TargetKey, accepted, Sources.Sources, token);
+    }
+
+    public async Task ReceiveLibraryEntryAsync(NovelEntry entry, CancellationToken token = default)
+    {
+        await Library.InitializeAsync(token);
+        var canonical = await Library.ReadEntryAsync(entry, token);
+        var cached = await Library.ReadCandidateCacheAsync(canonical.IdentityKey, Sources.Sources, token);
+        var frozen = await CacheCandidateEvidenceAsync(canonical.Book, cached.Append(canonical.Book), token);
+        ReceiveEntry(canonical, new(canonical.Book, frozen, canonical.Book.Name));
+    }
+    private void ReceiveEntry(NovelEntry entry, NovelOpenRequest request)
     {
         if (!sessions.TryGetValue(entry.BookId, out var session))
         {
@@ -245,18 +314,17 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             session.Changed += SessionChanged; session.SelectChapterAsync = view.SelectChapterAsync;
             session.ReportError = Notify;
         }
-        session.SetOpenTarget(entry);
+        session.SetOpenTarget(entry, request);
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
     }
     internal Task<NovelChapter[]> FormatChaptersForDisplayAsync(IReadOnlyList<NovelChapter> chapters, CancellationToken token = default) =>
         Session is { } session
             ? session.FormatChaptersForDisplayAsync(chapters, token)
             : Rules.ConvertChapterNamesAsync(chapters, Library.Appearance.ReadingConversion, token);
-    internal Task OpenEntryDirectAsync(NovelEntry entry, CancellationToken token)
+    internal async Task OpenEntryDirectAsync(NovelEntry entry, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        ReceiveEntry(entry);
-        return NavigateAsync(ReaderRoute, Session, token);
+        await ReceiveLibraryEntryAsync(entry, token);
+        await NavigateAsync(ReaderRoute, Session, token);
     }
     internal async Task StartReadingDirectAsync(CancellationToken token)
     {
@@ -402,16 +470,13 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
     public async Task LeaveNavigationAsync()
     {
-        Search.Cancel();
-        foreach (var s in searchSessions.Values) s.Cancel();
-        CancelPresentation(); Search.Cancel(); Session?.Cancel();
+        CancelPresentation(); Session?.Cancel();
         await view.SaveAndPauseAsync();
     }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {
-        Search.Cancel();
-        foreach (var s in searchSessions.Values) s.Cancel();
+        foreach (var s in searchSessions.Values) s.Retire();
         stopping = true; CancelPresentation(); discovery.PrepareShutdown(); settings.Cancel();
         Exception? failure = null;
         try { await view.SaveAndPauseAsync(); }
@@ -419,7 +484,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         foreach (var session in sessions.Values) session.Cancel();
         try
         {
-            await Task.WhenAll(work.PauseAsync(), discovery.DrainDiscoveryAsync(), Task.WhenAll(searchSessions.Values.Select(s => s.PrepareShutdownAsync())), Rules.PrepareShutdownAsync(),
+            await Task.WhenAll(work.PauseAsync(), discovery.DrainDiscoveryAsync(), Task.WhenAll(searchSessions.Values.Concat(retiredSearchSessions).Distinct().Select(s => s.PrepareShutdownAsync())), Rules.PrepareShutdownAsync(),
                 Task.WhenAll(sessions.Values.Select(s => s.PrepareShutdownAsync()).Concat(retiringSessions.ToArray())),
                 settings.DrainAsync(), view.DrainSavesAsync(), view.DrainImagesAsync(), Sources.PrepareShutdownAsync());
         }

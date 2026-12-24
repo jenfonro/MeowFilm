@@ -15,7 +15,7 @@ public sealed class DesktopIcon : UserControl
     private sealed record ShapeSpec(string Data, double StrokeWidth = 0);
 
     public static readonly DependencyProperty KindProperty = DependencyProperty.Register(nameof(Kind), typeof(DesktopIconKind), typeof(DesktopIcon), new PropertyMetadata(DesktopIconKind.Play, OnIconChanged));
-    public static readonly DependencyProperty SizeProperty = DependencyProperty.Register(nameof(Size), typeof(double), typeof(DesktopIcon), new PropertyMetadata(16d, OnIconChanged));
+    public static readonly DependencyProperty SizeProperty = DependencyProperty.Register(nameof(Size), typeof(double), typeof(DesktopIcon), new PropertyMetadata(16d, OnSizeChanged));
     private readonly Viewbox viewbox;
     private readonly Canvas canvas;
     private readonly List<(Microsoft.UI.Xaml.Shapes.Path Shape, double StrokeWidth)> paths = [];
@@ -67,6 +67,7 @@ public sealed class DesktopIcon : UserControl
     }
 
     private static void OnIconChanged(DependencyObject owner, DependencyPropertyChangedEventArgs _) => ((DesktopIcon)owner).UpdateIcon();
+    private static void OnSizeChanged(DependencyObject owner, DependencyPropertyChangedEventArgs _) => ((DesktopIcon)owner).UpdateSize();
 
     private void UpdateForeground()
     {
@@ -77,10 +78,15 @@ public sealed class DesktopIcon : UserControl
         }
     }
 
-    private void UpdateIcon()
+    private void UpdateSize()
     {
         viewbox.Width = Size;
         viewbox.Height = Size;
+    }
+
+    private void UpdateIcon()
+    {
+        UpdateSize();
         canvas.Children.Clear();
         paths.Clear();
         foreach (var spec in Shapes[Kind])

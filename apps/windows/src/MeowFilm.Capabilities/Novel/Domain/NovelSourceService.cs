@@ -91,10 +91,26 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
         await ReadSourceAsync(source, ct);
         ct.ThrowIfCancellationRequested();
+        var result = await InvokePhysicalAsync(source, action, payload, ct);
+        ct.ThrowIfCancellationRequested();
+        return result;
+    }, token).WaitAsync(token);
+
+    public Task<JsonElement> SearchPageAsync(NovelSource source, string query, int page, CancellationToken admissionAndWebToken) => work.Run(async ct =>
+    {
+        await EnsureReadyAsync(ct);
+        if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
+        await ReadSourceAsync(source, ct);
+        admissionAndWebToken.ThrowIfCancellationRequested();
+        return await InvokePhysicalAsync(source, "search", new { keyword = query, page }, admissionAndWebToken);
+    }, CancellationToken.None);
+
+    private async Task<JsonElement> InvokePhysicalAsync(NovelSource source, string action, object payload, CancellationToken webToken)
+    {
         object call = new();
         lock (gate)
         {
-            invoking.Add(call, (source, ct));
+            invoking.Add(call, (source, webToken));
             if (webObservation is null)
             {
                 webObservation = new();
@@ -103,17 +119,14 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
                 _ = ObservePumpAsync(webPump);
             }
         }
-        using var detached = ct.Register(StopIdleWebObservation);
+        using var detached = webToken.Register(StopIdleWebObservation);
         try
         {
-            // Once admitted, a short runtime invocation completes independently of its UI waiter.
-            var result = await CallAsync("library.invoke", new { installationId = source.InstallationId,
+            return await CallAsync("library.invoke", new { installationId = source.InstallationId,
                 revision = source.Revision, action, payload }, CancellationToken.None);
-            ct.ThrowIfCancellationRequested();
-            return result;
         }
         finally { lock (gate) invoking.Remove(call); StopIdleWebObservation(); }
-    }, token).WaitAsync(token);
+    }
 
     private void StopIdleWebObservation()
     {

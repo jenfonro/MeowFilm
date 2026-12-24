@@ -57,7 +57,7 @@ final class NovelReaderSettingsSheet: NovelReaderSheet {
         switch panel {
         case .font:
             slider("字号", 8...48, value: draft.fontSize) { $0.fontSize = $1 }
-            slider("字重", 100...900, value: draft.fontWeight) { $0.fontWeight = $1 }
+            slider("字重", 100...900, value: Double(draft.fontWeight)) { $0.fontWeight = Int($1) }
             choice("字体", values: [""] + UIFont.familyNames.sorted().compactMap { UIFont.fontNames(forFamilyName: $0).first },
                    title: { $0.isEmpty ? "系统" : $0 }, key: \.fontName)
             choice("翻页模式", values: NovelReadingMode.allCases, title: { $0.title }, key: \.mode)

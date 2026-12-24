@@ -100,9 +100,12 @@ public final class NovelFeature: ObservableObject {
         try await library.clearHistory()
         try await reloadLocal()
     }
-    public func saveSettings(_ settings: NovelReadingSettings) async throws {
-        try await library.saveSettings(settings); try await reloadLocal()
+    public func updateSettings(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws {
+        try await library.updateSettings(update); try await reloadLocal()
         for session in sessions.values { session.reprocess() }
+    }
+    public func saveSettings(_ settings: NovelReadingSettings) async throws {
+        try await updateSettings { $0 = settings }
     }
     public func saveRules(_ value: [NovelRule]) async throws {
         try await library.saveRules(value); try await reloadLocal()

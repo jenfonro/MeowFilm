@@ -135,7 +135,7 @@ public sealed partial class CatalogBrowseView : UserControl
 
     private async void DataCard_Activated(object? sender, CatalogCardActivatedEventArgs e)
     {
-        if (sender is FilmCard)
+        if (sender is CatalogCard)
             await RunGuardedAsync(() => controller.ActivateCardAsync(e.Item));
     }
 

@@ -81,6 +81,11 @@ public sealed class CatalogFilterRow
     }
 }
 
+public sealed class CatalogCardActivatedEventArgs(ICatalogCardDisplay item) : EventArgs
+{
+    public ICatalogCardDisplay Item { get; } = item ?? throw new ArgumentNullException(nameof(item));
+}
+
 public interface ICatalogCardDisplay
 {
     string Id { get; }
@@ -92,6 +97,7 @@ public interface ICatalogCardDisplay
     bool HasTextBadge { get; }
     string Subtitle { get; }
     bool HasSubtitle { get; }
+    bool ShowTruncatedTitleToolTip => false;
     bool ShowPlayMark { get; }
     IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
         MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, Id);

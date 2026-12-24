@@ -218,7 +218,7 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
         } ?? .null
         reader["settings"] = .object([
             "mode": .string(settings.mode.title), "fontSize": .number(settings.fontSize),
-            "fontWeight": .number(settings.fontWeight), "lineSpacing": .number(settings.lineSpacing),
+            "fontWeight": .int(settings.fontWeight), "lineSpacing": .number(settings.lineSpacing),
             "conversion": .string(settings.conversion), "theme": .int(settings.theme),
             "brightness": .int(settings.brightness), "animateDurationMs": .int(settings.animateDurationMs),
             "clickAreaMode": .string(settings.clickAreaMode.rawValue), "autoReadMode": .string(settings.autoReadMode.rawValue)

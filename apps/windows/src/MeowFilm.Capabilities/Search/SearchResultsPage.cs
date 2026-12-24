@@ -26,11 +26,34 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public ObservableCollection<NovelSearchDisplay> NovelCards { get; } = [];
     private void SyncNovelCards(IReadOnlyList<NovelSearchDisplay> next) { var keep = next.Select(x => x.DisplayKey).ToHashSet(StringComparer.Ordinal); for (int i = NovelCards.Count - 1; i >= 0; i--) if (!keep.Contains(NovelCards[i].DisplayKey)) NovelCards.RemoveAt(i); for (int i = 0; i < next.Count; i++) { int oldIdx = -1; for (int j = 0; j < NovelCards.Count; j++) if (StringComparer.Ordinal.Equals(NovelCards[j].DisplayKey, next[i].DisplayKey)) { oldIdx = j; break; } if (oldIdx >= 0) { var existing = NovelCards[oldIdx]; existing.Apply(next[i]); if (oldIdx != i) NovelCards.Move(oldIdx, i); } else NovelCards.Insert(i, next[i]); } Changed(nameof(NovelCards)); Changed(nameof(ShowNovelLoading)); }
     public bool ShowNovelLoading => NovelCards.Count > 0 && NovelLoading;
-    public string NovelProgressText => novel is { } n && n.Search.States.Count > 0 ? $"书源 {n.Search.States.Count(s => s.Status is "完成" or "失败" or "已取消")}/{n.Search.States.Count}" : "";
-    public bool NovelLoading => novel?.Search.Loading == true;
+    internal NovelSearchConsumer? NovelConsumer => novelConsumer;
+    public string NovelProgressText => novelConsumer?.Snapshot.States is { Count: > 0 } states ? $"书源 {states.Count(s => s.IsSettled)}/{states.Count}" : "";
+    public bool NovelLoading => novelConsumer?.Snapshot.Loading == true;
+    public string NovelStatus
+    {
+        get
+        {
+            var snapshot = novelConsumer?.Snapshot;
+            if (snapshot is null || snapshot.Loading || NovelCards.Count > 0) return "";
+            if (snapshot.Error is not null) return "小说搜索失败";
+            if (snapshot.States.Count == 0) return "暂无可用书源";
+            if (snapshot.States.Any(state => state.Phase == NovelSearchSourcePhase.Failed)) return "小说搜索失败";
+            if (snapshot.States.All(state => state.Phase == NovelSearchSourcePhase.Cancelled)) return "已取消";
+            return "暂无结果";
+        }
+    }
     private SearchPresentation? presentation;
     private bool disposed;
     private CancellationTokenSource? novelPresentation;
+    private NovelSearchConsumer? novelConsumer;
+    private string novelConsumerQuery = "";
+    private NovelSearch? projectedSession;
+    private IReadOnlyList<NovelBook>? projectedCandidates;
+    private IReadOnlyList<NovelSearchCleanRule>? projectedCleanRules;
+    private bool? projectedRaw;
+    private int projectionRun;
+    private bool projectionRunning;
+    private IReadOnlyDictionary<string, string> lockedPosters = new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly ObservableCollection<FilmSearchCardItem> emptyCards = [];
     private ObservableCollection<FilmSearchCardItem> shownCards;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
@@ -54,7 +77,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         film.Search.Changed += FilmChanged;
         film.RuntimeRestored += RuntimeRestored;
         Music.Search.PropertyChanged += MusicSearchChanged;
-        if (novel is not null) novel.SearchChanged += NovelChanged;
+        if (novelConsumer is not null) novelConsumer.Changed += NovelChanged;
         subscribed = true;
     }
     private void UnsubscribeDomains()
@@ -63,14 +86,26 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         film.Search.Changed -= FilmChanged;
         film.RuntimeRestored -= RuntimeRestored;
         Music.Search.PropertyChanged -= MusicSearchChanged;
-        if (novel is not null) novel.SearchChanged -= NovelChanged;
+        if (novelConsumer is not null) novelConsumer.Changed -= NovelChanged;
         subscribed = false;
     }
     private void NovelChanged(object? sender, EventArgs e)
     {
         Changed(nameof(IsLoading));
-        Changed(nameof(NovelLoading)); Changed(nameof(ShowNovelLoading)); Changed(nameof(NovelProgressText));
-        if (!disposed && active && tab == "novel") { SyncNovelCards(novel?.Search.Cards ?? []); view.PublishNovel(); }
+        Changed(nameof(NovelLoading)); Changed(nameof(NovelStatus)); Changed(nameof(ShowNovelLoading)); Changed(nameof(NovelProgressText));
+        if (!disposed && active && tab == "novel" && novelConsumer is { } consumer && novel is { } capability)
+        {
+            var snapshot = consumer.Snapshot;
+            if (!ReferenceEquals(projectedSession, consumer.Session))
+            {
+                lockedPosters = new Dictionary<string, string>(StringComparer.Ordinal);
+                projectedCandidates = null;
+            }
+            if (!ReferenceEquals(projectedSession, consumer.Session) || !ReferenceEquals(projectedCandidates, snapshot.Candidates) ||
+                projectedRaw != raw || !ReferenceEquals(projectedCleanRules, capability.Library.SearchCleanRules))
+                _ = RefreshNovelProjectionAsync();
+            view.PublishNovel();
+        }
     }
     private void FilmChanged(object? sender, EventArgs e)
     {
@@ -98,7 +133,9 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public void Dispose()
     {
         if (disposed) return;
-        Deactivate(); disposed = true;
+        Deactivate();
+        ReleaseNovel();
+        disposed = true;
         NavigateToPlaybackAsync = null; NavigationToken = null;
         NavigateToNovelAsync = null; NovelNavigationToken = null;
     }
@@ -113,7 +150,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public string SelectedTarget => tab is "film" or "novel" ? tab : "music";
     public string SelectedTab => tab;
     public string Query => query;
-    public bool IsLoading => active && (tab == "film" ? FilmLoading : tab == "novel" ? (novel?.Search.Loading ?? false) : Music.Search.IsLoading);
+    public bool IsLoading => active && (tab == "film" ? FilmLoading : tab == "novel" ? NovelLoading : Music.Search.IsLoading);
     public IReadOnlyList<SearchResultTab> Tabs { get; }
     public ObservableCollection<FilmSearchCardItem> Cards => shownCards;
     public string Error => error;
@@ -134,7 +171,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         try
         {
-            await novel!.Search.SetRawModeAsync(value);
+            await RefreshNovelProjectionAsync();
             if (!disposed && active && tab == "novel") RestoreScroll();
         }
         catch (OperationCanceledException) { }
@@ -164,7 +201,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         dispatcher.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
-        RetireNovel();
+        DeactivateNovel();
         active = true;
         SubscribeDomains();
         var operation = presentation = new SearchPresentation(query, tab);
@@ -187,8 +224,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         presentation = null;
         Music.Search.Deactivate();
         _ = film.Search.StopAsync();
-        RetireNovel();
-        if (novel is not null) novel.SearchWebOwner = null;
+        DeactivateNovel();
     }
     public async Task SubmitAsync(string query, string target, CancellationToken token)
     {
@@ -199,7 +235,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         query = query.Trim();
         ArgumentException.ThrowIfNullOrEmpty(query);
         if (target is not ("music" or "film" or "novel")) throw new ArgumentException("Unknown search target.", nameof(target));
-        RetireNovel();
+        if (this.query != query) ReleaseNovel();
+        else DeactivateNovel();
         RememberScroll();
         if (this.query != query)
         {
@@ -231,7 +268,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         string word = query;
         RememberScroll();
         bool leavingFilm = tab == "film" && next != "film";
-        RetireNovel();
+        if (tab == "novel" && next != "novel") DeactivateNovel();
         tab = next;
         var operation = presentation = new SearchPresentation(word, next);
         RefreshTabs();
@@ -259,15 +296,39 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private CancellationToken BeginNovel(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var previous = novelPresentation;
         novelPresentation = new CancellationTokenSource();
+        previous?.Cancel();
+        previous?.Dispose();
         return novelPresentation.Token;
     }
-    private void RetireNovel()
+    private void DeactivateNovel()
     {
         var previous = novelPresentation; novelPresentation = null;
         previous?.Cancel(); previous?.Dispose();
-        // Stop further admission and the UI waiter; dispatched runtime calls finish normally.
-        novel?.Search.Cancel();
+        novelConsumer?.SetActive(false);
+    }
+    private void DisposeNovelConsumer()
+    {
+        if (novelConsumer is not null)
+        {
+            novelConsumer.Changed -= NovelChanged;
+            novelConsumer.Dispose();
+            novelConsumer = null;
+        }
+        novelConsumerQuery = "";
+        projectedSession = null;
+        projectedCandidates = null;
+        projectedCleanRules = null;
+        projectedRaw = null;
+        lockedPosters = new Dictionary<string, string>(StringComparer.Ordinal);
+        NovelCards.Clear();
+        Changed(nameof(NovelCards)); Changed(nameof(NovelStatus)); Changed(nameof(NovelLoading));
+    }
+    private void ReleaseNovel()
+    {
+        DeactivateNovel();
+        DisposeNovelConsumer();
     }
     private bool IsCurrentNovel(SearchPresentation? operation, string word, CancellationToken token) =>
         IsCurrent(operation, token) && tab == "novel" && query == word;
@@ -275,19 +336,24 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (novel is null) throw new InvalidOperationException("Novel search is not composed.");
         await novel.Sources.EnsureReadyAsync(token);
-        await novel.Library.InitializeAsync(token);
         if (!IsCurrentNovel(operation, word, token)) return;
-        var (shared, clean) = await novel.ActivateSearchAsync(word, token);
-        if (!IsCurrentNovel(operation, word, token)) return;
-        await shared.SetRawModeAsync(raw, token);
-        SyncNovelCards(shared.Cards);
-        Changed(nameof(NovelProgressText)); Changed(nameof(NovelLoading)); Changed(nameof(ShowNovelLoading)); Changed(nameof(IsLoading));
-        view.PublishNovel();
-        _ = ObserveNovelSearchAsync(operation, word, shared, clean, token);
+        if (novelConsumer is null || !StringComparer.Ordinal.Equals(novelConsumerQuery, word))
+        {
+            DisposeNovelConsumer();
+            var acquired = await novel.AcquireSearchAsync(word, token);
+            if (!IsCurrentNovel(operation, word, token)) { acquired.Dispose(); return; }
+            novelConsumer = acquired;
+            novelConsumerQuery = word;
+            if (subscribed) novelConsumer.Changed += NovelChanged;
+        }
+        novelConsumer.SetActive(true);
+        await RefreshNovelProjectionAsync(operation, word, force: true, token);
+        _ = ObserveNovelStartAsync(operation, word, novelConsumer, token);
+        if (IsCurrentNovel(operation, word, token)) view.PublishNovel();
     }
-    private async Task ObserveNovelSearchAsync(SearchPresentation? operation, string word, NovelSearch shared, string clean, CancellationToken token)
+    private async Task ObserveNovelStartAsync(SearchPresentation? operation, string word, NovelSearchConsumer consumer, CancellationToken token)
     {
-        try { await shared.StartAsync(clean, token); }
+        try { await consumer.StartAsync(token); }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
@@ -295,26 +361,54 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             if (IsCurrentNovel(operation, word, token)) { error = "小说搜索失败"; Changed(nameof(Error)); }
         }
     }
-    private void StartNovel(SearchPresentation? operation, string word, CancellationToken token)
+    private async Task RefreshNovelProjectionAsync(SearchPresentation? operation = null, string? word = null, bool force = false, CancellationToken token = default)
     {
-        _ = Observe();
-        async Task Observe()
+        if (novelConsumer is null || novel is null || (!force && projectedRaw == raw && ReferenceEquals(projectedSession, novelConsumer.Session) &&
+            ReferenceEquals(projectedCandidates, novelConsumer.Snapshot.Candidates) && ReferenceEquals(projectedCleanRules, novel.Library.SearchCleanRules))) return;
+        if (projectionRunning) { projectionRun++; return; }
+        projectionRunning = true;
+        try
         {
-            try { await novel!.Search.StartAsync(word, token); }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
+            do
             {
-                DebugLog.Warn(DebugCategories.Search, "search.results", "novel.search.failed",
-                    new { query = word }, error: ex);
-                if (IsCurrentNovel(operation, word, token)) { error = "小说搜索失败"; Changed(nameof(Error)); }
-            }
+                projectionRun = 0;
+                var holderAtStart = novelConsumer;
+                var sessionAtStart = holderAtStart?.Session;
+                var candidatesAtStart = holderAtStart?.Snapshot.Candidates;
+                var rulesAtStart = novel.Library.SearchCleanRules;
+                var rawAtStart = raw;
+                if (holderAtStart is null || sessionAtStart is null || candidatesAtStart is null) return;
+                var postersAtStart = lockedPosters;
+                try
+                {
+                    var projection = await sessionAtStart.ProjectCardsAsync(candidatesAtStart, rulesAtStart, rawAtStart, postersAtStart, token);
+                    if (!disposed && active && tab == "novel" && (operation is null || ReferenceEquals(presentation, operation)) &&
+                        (word is null || StringComparer.Ordinal.Equals(query, word)) && ReferenceEquals(novelConsumer, holderAtStart) &&
+                        ReferenceEquals(holderAtStart.Session, sessionAtStart) && ReferenceEquals(holderAtStart.Snapshot.Candidates, candidatesAtStart) &&
+                        raw == rawAtStart && ReferenceEquals(novel.Library.SearchCleanRules, rulesAtStart))
+                    {
+                        lockedPosters = projection.LockedPosters;
+                        projectedSession = sessionAtStart; projectedCandidates = candidatesAtStart; projectedCleanRules = rulesAtStart; projectedRaw = rawAtStart;
+                        SyncNovelCards(projection.Cards);
+                        Changed(nameof(NovelProgressText)); Changed(nameof(NovelLoading)); Changed(nameof(ShowNovelLoading)); Changed(nameof(IsLoading));
+                        view.PublishNovel();
+                    }
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    DebugLog.Warn(DebugCategories.Search, "search.results", "novel.projection.failed", error: ex);
+                    if (!disposed && active && tab == "novel") { error = "小说搜索失败"; Changed(nameof(Error)); }
+                }
+            } while (projectionRun > 0 && !disposed && active && tab == "novel");
         }
+        finally { projectionRunning = false; }
     }
     internal async Task LoadMoreNovelAsync()
     {
-        if (!active || tab != "novel" || novel is null || novelPresentation is null) return;
+        if (!active || tab != "novel" || novelConsumer is null || novelPresentation is null) return;
         var operation = presentation; string word = query; var token = novelPresentation.Token;
-        try { await novel.Search.LoadMoreAsync(token); }
+        try { await novelConsumer.LoadMoreAsync(token); await RefreshNovelProjectionAsync(operation, word, false, token); }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {

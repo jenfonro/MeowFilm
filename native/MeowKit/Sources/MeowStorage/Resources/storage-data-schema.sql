@@ -746,7 +746,7 @@ CREATE TABLE novel_reading_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     mode TEXT NOT NULL,
     font_size REAL NOT NULL,
-    font_weight REAL NOT NULL DEFAULT 400,
+    font_weight INTEGER NOT NULL DEFAULT 400 CHECK (font_weight >= 100 AND font_weight <= 900),
     font_family TEXT NOT NULL,
     line_spacing REAL NOT NULL,
     paragraph_spacing REAL NOT NULL,

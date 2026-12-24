@@ -31,16 +31,20 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
             }).ToArray() : [];
 
         var recommendations = ReadList(fields);
+        Exception? recommendationError = null;
         if (recommendations.Count == 0 && video.Actions.Contains("homeVod", StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
             if (!canSchedule()) throw new OperationCanceledException(ct);
-            recommendations = ReadList(await InvokeAsync("homeVod", cat, video, new { }, ct).ConfigureAwait(false));
+            try { recommendations = ReadList(await InvokeAsync("homeVod", cat, video, new { }, ct).ConfigureAwait(false)); }
+            catch (Exception error) when (error is not OperationCanceledException) { recommendationError = error; }
         }
 
         var sections = new List<FilmHomeSection>();
         if (recommendations.Count > 0)
             sections.Add(FilmHomeSection.ForCat("recommend", "推荐", Items(recommendations, video), canOpenTitle: false));
+        else if (recommendationError is not null)
+            sections.Add(FilmHomeSection.FailedForCat("recommend", "推荐", canOpenTitle: false));
 
         var previewTasks = categories.Take(PreviewCategoryCount).Select(async category =>
         {
@@ -49,18 +53,28 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
                 ct.ThrowIfCancellationRequested();
                 if (!canSchedule()) throw new OperationCanceledException(ct);
                 var page = await LoadCategoryAsync(category, new Dictionary<string, string>(), 1, ct).ConfigureAwait(false);
-                return (category, items: (IReadOnlyList<FilmCardItem>)page.Items.Take(12).ToArray());
+                return (category, items: (IReadOnlyList<FilmCardItem>)page.Items.Take(12).ToArray(), error: (Exception?)null);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception error) when (error is not OperationCanceledException)
-            { return (category, items: (IReadOnlyList<FilmCardItem>)[]); }
+            { return (category, items: (IReadOnlyList<FilmCardItem>)[], error); }
         }).ToArray();
         var previews = await Task.WhenAll(previewTasks).ConfigureAwait(false);
-        var previewById = previews.ToDictionary(item => item.category.Id, item => item.items, StringComparer.Ordinal);
+        var previewById = new Dictionary<string, (CatFilmCategoryDescriptor category, IReadOnlyList<FilmCardItem> items, Exception? error)>(StringComparer.Ordinal);
+        foreach (var preview in previews)
+            previewById.TryAdd(preview.category.Id, preview);
         foreach (var category in categories)
         {
-            var items = previewById.TryGetValue(category.Id, out var preview) ? preview : Array.Empty<FilmCardItem>();
-            sections.Add(FilmHomeSection.ForCat(category.Id, category.Title, items, category));
+            if (previewById.TryGetValue(category.Id, out var preview))
+            {
+                sections.Add(preview.error is null
+                    ? FilmHomeSection.ForCat(category.Id, category.Title, preview.items, category)
+                    : FilmHomeSection.FailedForCat(category.Id, category.Title, category));
+            }
+            else
+            {
+                sections.Add(FilmHomeSection.ForCat(category.Id, category.Title, [], category));
+            }
         }
         return new(sections, categories);
     }
