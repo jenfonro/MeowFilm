@@ -711,7 +711,7 @@ open class PageViewController: UIViewController {
             }
             let modal = page.presentedViewController ?? page.navigationController?.presentedViewController
             let covered = modal != nil && !(modal is UIAlertController) &&
-                modal?.isBeingPresented == false && modal?.isBeingDismissed == false
+                modal?.isBeingPresented == false
             if page.modalCovered != covered {
                 page.modalCovered = covered
                 page.updateVisibility()
@@ -778,10 +778,13 @@ open class PageViewController: UIViewController {
         let reconcile = { Self.reconcileWindowModalCoverage(from: self.viewIfLoaded?.window?.rootViewController ?? self) }
         var remaining = completion
         let fireOnce: @MainActor () -> Void = {
-            let cb = remaining
+            guard let cb = remaining else {
+                reconcile()
+                return
+            }
             remaining = nil
-            cb?()
             reconcile()
+            cb()
         }
         let wasPending = pendingPageModal === modal
         if wasPending { pendingPageModal = nil }
@@ -827,9 +830,12 @@ open class PageViewController: UIViewController {
             return
         }
         let target: UIViewController = presentedViewController === modal ? self : modal
-        target.dismiss(animated: animated) { [weak self] in
+        target.dismiss(animated: animated) { [weak self, weak modal] in
             if let self {
-                self.finishAppearance(transition: transition, completion: fireOnce)
+                self.finishAppearance(
+                    transition: self.transitionCoordinator ?? modal?.transitionCoordinator ?? transition,
+                    completion: fireOnce
+                )
             } else {
                 fireOnce()
             }
