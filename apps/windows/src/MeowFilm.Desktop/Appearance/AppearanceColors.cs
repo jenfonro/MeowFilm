@@ -19,8 +19,8 @@ public static class AppearanceColors
     [ThreadStatic] private static PaletteColor? itemSelected;
     [ThreadStatic] private static PaletteColor? inputSurface;
     private static PaletteColor Floating => floatingSurface ??= new(TintColor(DefaultColor, .10, 255));
-    private static PaletteColor Hover => itemHover ??= new(TintColor(DefaultColor, .16, 228));
-    private static PaletteColor Selected => itemSelected ??= new(TintColor(DefaultColor, .32, 202));
+    private static PaletteColor Hover => itemHover ??= new(ThemeHighlight(DefaultColor, .78, .10, .12));
+    private static PaletteColor Selected => itemSelected ??= new(ThemeHighlight(DefaultColor, .64, .14, .22));
     private static PaletteColor Input => inputSurface ??= new(TintColor(DefaultColor, .12, 250));
     public static SolidColorBrush FloatingSurface => Floating.Brush;
     public static SolidColorBrush ItemHover => Hover.Brush;
@@ -30,9 +30,17 @@ public static class AppearanceColors
     internal static void ApplyFloatingPalette(string color)
     {
         Floating.Color = TintColor(color, .10, 255);
-        Hover.Color = TintColor(color, .16, 228);
-        Selected.Color = TintColor(color, .32, 202);
+        Hover.Color = ThemeHighlight(color, .78, .10, .12);
+        Selected.Color = ThemeHighlight(color, .64, .14, .22);
         Input.Color = TintColor(color, .12, 250);
+    }
+
+    private static Color ThemeHighlight(string value, double white, double theme, double accent)
+    {
+        if (!TryParse(value, out var color)) throw new ArgumentException("Invalid color.", nameof(value));
+        TryParse("#22C55E", out var green);
+        byte Mix(byte themeChannel, byte accentChannel) => (byte)Math.Round(255 * white + themeChannel * theme + accentChannel * accent);
+        return Color.FromArgb(255, Mix(color.R, green.R), Mix(color.G, green.G), Mix(color.B, green.B));
     }
 
     private static Color TintColor(string value, double amount, byte neutral)
@@ -84,6 +92,13 @@ public sealed class AppearanceResources : ResourceDictionary
     public AppearanceResources()
     {
         this["MeowFilm.Brush.AppBackground"] = AppearanceColors.DefaultBackground;
+    }
+}
+
+public sealed class LightAppearancePaletteResources : ResourceDictionary
+{
+    public LightAppearancePaletteResources()
+    {
         this["MeowFilm.Brush.FloatingSurface"] = AppearanceColors.FloatingSurface;
         this["MeowFilm.Brush.ItemHover"] = AppearanceColors.ItemHover;
         this["MeowFilm.Brush.ItemSelected"] = AppearanceColors.ItemSelected;

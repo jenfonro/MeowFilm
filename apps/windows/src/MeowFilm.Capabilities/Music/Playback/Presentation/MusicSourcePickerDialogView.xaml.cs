@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
+using Windows.Foundation;
 
 namespace MeowFilm.Capabilities;
 
@@ -31,6 +32,13 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
             contextMenu?.Hide();
             SourceChoicesScroll.RemoveHandler(UIElement.PointerWheelChangedEvent, wheelHandler);
         };
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double targetHeight = double.IsFinite(availableSize.Height) ? availableSize.Height * 0.72 : availableSize.Height;
+        var desired = base.MeasureOverride(new Size(availableSize.Width, targetHeight));
+        return double.IsFinite(targetHeight) ? new Size(desired.Width, targetHeight) : desired;
     }
 
     private void UpdateListEnabled()

@@ -350,7 +350,7 @@
     </ContentControl>
     <StackPanel Visibility="{x:Bind Page.Recommendations.Count, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
      <TextBlock Text="相关推荐" Style="{StaticResource MeowFilm.SectionHeading}" Margin="0,28,0,14" VerticalAlignment="Center" />
-     <local:Shelf x:Name="RelatedItems" MinimumCardWidth="156" MaximumCardWidth="188" CardGap="16" ImageAspectRatio="0.6667" ItemsSource="{x:Bind Page.Recommendations, Mode=OneWay}" AutomationProperties.Name="相关推荐"><local:Shelf.CardTemplate><DataTemplate x:DataType="local:FilmCardItem"><local:FilmCard CardActivated="RelatedCard_Activated" /></DataTemplate></local:Shelf.CardTemplate></local:Shelf>
+     <local:Shelf x:Name="RelatedItems" MinimumCardWidth="156" MaximumCardWidth="188" CardGap="16" ImageAspectRatio="0.6667" ItemsSource="{x:Bind Page.Recommendations, Mode=OneWay}" AutomationProperties.Name="相关推荐"><local:Shelf.CardTemplate><DataTemplate x:DataType="local:FilmCardItem"><local:CatalogCard CardActivated="RelatedCard_Activated" /></DataTemplate></local:Shelf.CardTemplate></local:Shelf>
     </StackPanel>
    </StackPanel>
   </ScrollViewer>

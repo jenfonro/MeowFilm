@@ -8,6 +8,8 @@
    <SolidColorBrush x:Key="Film.Brush.SiteBackground" Color="#F8FAFC"/>
    <SolidColorBrush x:Key="Film.Brush.SiteBorder" Color="#E2E8F0"/>
    <SolidColorBrush x:Key="Film.Brush.CardSubtitle" Color="#6B7280"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverSurface" Color="#EFF4F1"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverGlyph" Color="#71847A"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
    <SolidColorBrush x:Key="Film.Brush.ScoreBadge" Color="{ThemeResource SystemColorHighlightColor}"/>
@@ -16,6 +18,8 @@
    <SolidColorBrush x:Key="Film.Brush.SiteBackground" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="Film.Brush.SiteBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="Film.Brush.CardSubtitle" Color="{ThemeResource SystemColorWindowTextColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverSurface" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverGlyph" Color="{ThemeResource SystemColorWindowTextColor}"/>
   </ResourceDictionary>
  </ResourceDictionary.ThemeDictionaries>
  <SolidColorBrush x:Key="Card.CoverHover" Color="#38000000"/>

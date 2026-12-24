@@ -18,23 +18,20 @@ public sealed class CardPlayGlyph : Grid
     public bool IsPlaying { get => (bool)GetValue(IsPlayingProperty); set => SetValue(IsPlayingProperty, value); }
     public Brush? Foreground { get => (Brush?)GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
 
-    private readonly DesktopIcon playIcon = new() { Kind = DesktopIconKind.Play, Size = 24, Foreground = DesktopVisual.WhiteBrush };
-    private readonly DesktopIcon pauseIcon = new() { Kind = DesktopIconKind.Pause, Size = 24, Foreground = DesktopVisual.WhiteBrush, Visibility = Visibility.Collapsed };
+    private readonly DesktopIcon icon = new() { Kind = DesktopIconKind.Play, Size = 24, Foreground = DesktopVisual.WhiteBrush };
     private ProgressRing? busyRing;
 
     public CardPlayGlyph()
     {
         Width = 24; Height = 28;
-        Children.Add(playIcon);
-        Children.Add(pauseIcon);
+        Children.Add(icon);
         Loaded += (_, _) => Refresh();
         Unloaded += (_, _) => { if (!IsLoaded && busyRing is not null) busyRing.IsActive = false; };
     }
 
     private void SetForeground(Brush? brush)
     {
-        playIcon.Foreground = brush ?? DesktopVisual.WhiteBrush;
-        pauseIcon.Foreground = brush ?? DesktopVisual.WhiteBrush;
+        icon.Foreground = brush ?? DesktopVisual.WhiteBrush;
         if (busyRing is not null) busyRing.Foreground = brush;
     }
 
@@ -42,7 +39,7 @@ public sealed class CardPlayGlyph : Grid
     {
         if (IsBusy && busyRing is null) Children.Add(busyRing = new ProgressRing { Width = 24, Height = 24, Foreground = Foreground });
         if (busyRing is not null) { busyRing.IsActive = IsBusy && IsLoaded; busyRing.Visibility = IsBusy ? Visibility.Visible : Visibility.Collapsed; }
-        playIcon.Visibility = !IsBusy && !IsPlaying ? Visibility.Visible : Visibility.Collapsed;
-        pauseIcon.Visibility = !IsBusy && IsPlaying ? Visibility.Visible : Visibility.Collapsed;
+        icon.Kind = IsPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
+        icon.Visibility = IsBusy ? Visibility.Collapsed : Visibility.Visible;
     }
 }

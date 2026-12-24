@@ -246,7 +246,7 @@ enum NovelLibraryRepository {
             .integer(1),
             .text(settings.mode.rawValue),
             .real(settings.fontSize),
-            .real(settings.fontWeight),
+            .integer(settings.fontWeight),
             .text(settings.fontName),
             .real(settings.lineSpacing),
             .real(settings.paragraphSpacing),
@@ -319,6 +319,10 @@ enum NovelLibraryRepository {
         )
     }
 
+    static func readSettings(_ db: SQLiteConnection) throws -> NovelReadingSettings {
+        try loadSettings(db) ?? NovelReadingSettings()
+    }
+
     private static func loadSettings(_ db: SQLiteConnection) throws -> NovelReadingSettings? {
         try db.queryOne(
             "SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing," +
@@ -330,7 +334,7 @@ enum NovelLibraryRepository {
             guard let mode = NovelReadingMode(rawValue: try cursor.text(0)) else { throw NovelError.corruptStorage }
             settings.mode = mode
             settings.fontSize = try cursor.double(1)
-            settings.fontWeight = try cursor.double(2)
+            settings.fontWeight = try cursor.integer(2)
             settings.fontName = try cursor.text(3)
             settings.lineSpacing = try cursor.double(4)
             settings.paragraphSpacing = try cursor.double(5)

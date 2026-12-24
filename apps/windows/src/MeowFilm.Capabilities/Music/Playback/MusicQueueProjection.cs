@@ -66,6 +66,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     }
     public event Action<Exception>? Failed;
     public ObservableCollection<MusicQueueSurfaceRow> QueueSurfaceRows { get; } = [];
+    public string? CurrentEntryId => state?.CurrentId;
     public ObservableCollection<MusicRecommendationCandidate> RecommendationCandidates { get; } = [];
     public string QueueSurfaceCountText => state is null ? "" : "(" + state.Entries.Length + ")";
     public bool CanClearQueueSurface => QueueSurfaceRows.Count > 0;

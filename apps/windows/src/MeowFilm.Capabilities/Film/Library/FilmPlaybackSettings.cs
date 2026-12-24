@@ -124,16 +124,6 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
         if (!current.ContentEquals(next)) await SavePreferencesAsync(next);
     }
     internal Task<JsonElement> ReadLibraryAsync(CancellationToken token) => client.CallAsync("library.get", new { }, token);
-    internal Task<JsonElement> ReadHistoryListAsync(int limit, JsonElement? historyAfter, CancellationToken token) =>
-        client.CallAsync("library.get",
-            historyAfter is { ValueKind: JsonValueKind.Object } cursor
-                ? new { limit, historyAfter = cursor }
-                : new { limit },
-            token);
-    internal Task<JsonElement> ClearHistoryAsync(string? id = null, CancellationToken token = default) =>
-        client.CallAsync("library.remove",
-            id is null ? new { kind = "history" } : new { kind = "history", id },
-            token);
     internal async Task<JsonElement> SaveManualAsync(JsonElement item)
     {
         var result = await client.CallAsync("manual.update", new { action = "save", item });

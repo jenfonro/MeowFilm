@@ -200,8 +200,10 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         catch (Exception ex)
         {
             DebugLog.Warn(DebugCategories.FilmPlayback, "history.list", "load.failed", error: ex);
-            HistorySection.Fail("历史记录读取失败");
-            HistoryDataSection.Fail("历史记录读取失败");
+            string message = FilmPlaybackError.Code(ex) == "CORRUPT_STORAGE" ? "历史记录损坏" : "历史记录读取失败";
+            HistorySection.Fail(message);
+            HistoryDataSection.Fail(message);
+            reportError(message);
         }
     }
 
@@ -312,8 +314,9 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         catch (Exception ex)
         {
             DebugLog.Warn(DebugCategories.FilmPlayback, "history.more", "load.failed", error: ex);
-            HistoryDataSection.Fail("历史记录读取失败");
-            reportError("历史记录加载失败");
+            string message = FilmPlaybackError.Code(ex) == "CORRUPT_STORAGE" ? "历史记录损坏" : "历史记录加载失败";
+            HistoryDataSection.Fail(message);
+            reportError(message);
         }
     }
 

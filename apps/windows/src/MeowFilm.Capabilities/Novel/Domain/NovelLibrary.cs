@@ -15,7 +15,7 @@ internal sealed class NovelLibraryChangeEventArgs(bool entries = false, bool app
 }
 
 /// <summary>Native shelf, history, appearance and user rules. Never stores source definitions or cookies.</summary>
-public sealed class NovelLibrary(IStorageDatabase database)
+public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cacheDatabase)
 {
     public const string StorageOwner = "novel.library.v1";
     private static readonly HashSet<string> StandardBookFields = new(StringComparer.Ordinal)
@@ -64,6 +64,32 @@ public sealed class NovelLibrary(IStorageDatabase database)
         initialized = true;
         Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true, rules: true));
     }
+
+    internal async Task<IReadOnlyList<NovelBook>> ReadCandidateCacheAsync(string identityKey, IReadOnlyList<NovelSource> currentSources, CancellationToken token)
+    {
+        var records = await cacheDatabase.ReadSnapshotAsync(db => NovelBookCandidateCacheStore.Read(db, identityKey), token);
+        var sourceById = currentSources.Where(source => source.Enabled).ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        return records.Where(record => sourceById.TryGetValue(record.InstallationId, out var source) && source.Revision == record.Revision)
+            .Select(FromBookRecord).ToArray();
+    }
+
+    internal Task<IReadOnlyList<NovelBook>> SaveCandidateCacheAsync(string identityKey, IReadOnlyList<NovelBook> incoming,
+        IReadOnlyList<NovelSource> currentSources, CancellationToken token) => cacheDatabase.WriteAsync(db =>
+    {
+        var sourceById = currentSources.Where(source => source.Enabled).ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        var books = NovelBookCandidateCacheStore.Read(db, identityKey)
+            .Where(record => sourceById.TryGetValue(record.InstallationId, out var source) && source.Revision == record.Revision)
+            .Select(FromBookRecord).ToList();
+        var positions = books.Select((book, index) => (book.SourceIdentity, index)).ToDictionary(item => item.SourceIdentity, item => item.index, StringComparer.Ordinal);
+        foreach (var book in incoming)
+        {
+            if (!sourceById.TryGetValue(book.InstallationId, out var source) || source.Revision != book.Revision) continue;
+            if (positions.TryGetValue(book.SourceIdentity, out var index)) books[index] = book;
+            else { positions.Add(book.SourceIdentity, books.Count); books.Add(book); }
+        }
+        NovelBookCandidateCacheStore.Replace(db, identityKey, books.Select(ToBookRecord).ToArray());
+        return (IReadOnlyList<NovelBook>)books.ToArray();
+    }, token);
 
     internal async Task<NovelEntry> ReadEntryAsync(NovelEntry entry, CancellationToken token)
     {
@@ -118,20 +144,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
 
     private static NovelEntry FromRecord(NovelEntryRecord record)
     {
-        var dataElement = record.Book.Extras is { Kind: StorageValueKind.Object, ObjectFields.Count: > 0 } extras
-            ? StorageValueJson.ToJsonElement(extras)
-            : default;
-        var book = new NovelBook(
-            record.Book.InstallationId,
-            record.Book.Revision,
-            record.Book.BookUrl,
-            record.Book.Name,
-            record.Book.Author,
-            record.Book.CoverUrl,
-            record.Book.Intro,
-            record.Book.TocUrl,
-            record.Book.LatestChapterTitle,
-            dataElement);
+        var book = FromBookRecord(record.Book);
         return new NovelEntry(
             record.BookId,
             record.IdentityKey,
@@ -145,13 +158,21 @@ public sealed class NovelLibrary(IStorageDatabase database)
             record.ContentSignature);
     }
 
-    private static NovelEntryRecord ToRecord(NovelEntry entry)
+    internal static NovelBook FromBookRecord(NovelBookRecord record)
+    {
+        var data = record.Extras is { Kind: StorageValueKind.Object, ObjectFields.Count: > 0 } extras
+            ? StorageValueJson.ToJsonElement(extras) : default;
+        return new NovelBook(record.InstallationId, record.Revision, record.BookUrl, record.Name, record.Author,
+            record.CoverUrl, record.Intro, record.TocUrl, record.LatestChapterTitle, data);
+    }
+
+    internal static NovelBookRecord ToBookRecord(NovelBook bookValue)
     {
         StorageValue? extras = null;
-        if (entry.Book.Data.ValueKind == JsonValueKind.Object)
+        if (bookValue.Data.ValueKind == JsonValueKind.Object)
         {
             List<StorageValueField>? fields = null;
-            foreach (var prop in entry.Book.Data.EnumerateObject())
+            foreach (var prop in bookValue.Data.EnumerateObject())
             {
                 if (StandardBookFields.Contains(prop.Name)) continue;
                 fields ??= [];
@@ -160,17 +181,22 @@ public sealed class NovelLibrary(IStorageDatabase database)
             if (fields is { Count: > 0 })
                 extras = StorageValue.FromObject(fields);
         }
-        var book = new NovelBookRecord(
-            entry.Book.InstallationId,
-            entry.Book.Revision,
-            entry.Book.BookUrl,
-            entry.Book.Name,
-            entry.Book.Author,
-            entry.Book.CoverUrl,
-            entry.Book.Intro,
-            entry.Book.TocUrl,
-            entry.Book.LatestChapterTitle,
+        return new NovelBookRecord(
+            bookValue.InstallationId,
+            bookValue.Revision,
+            bookValue.BookUrl,
+            bookValue.Name,
+            bookValue.Author,
+            bookValue.CoverUrl,
+            bookValue.Intro,
+            bookValue.TocUrl,
+            bookValue.LatestChapterTitle,
             extras);
+    }
+
+    private static NovelEntryRecord ToRecord(NovelEntry entry)
+    {
+        var book = ToBookRecord(entry.Book);
         return new NovelEntryRecord(
             entry.BookId,
             entry.IdentityKey,
@@ -342,30 +368,28 @@ public sealed class NovelLibrary(IStorageDatabase database)
         finally { serial.Release(); }
     }, token);
 
-    public Task SaveAppearanceAsync(NovelAppearance value, CancellationToken token = default) => work.Run(async ct =>
+    public Task UpdateAppearanceAsync(Func<NovelAppearance, NovelAppearance> update, CancellationToken token = default) => work.Run(async ct =>
     {
-        ValidateAppearance(value);
         await serial.WaitAsync(ct);
         try
         {
-            if (initialized && Equals(appearance, value)) return true;
-            bool changed = await database.WriteAsync(db =>
+            var result = await database.WriteAsync(db =>
             {
-                if (!initialized)
-                {
-                    var previous = NovelLibraryStore.ReadAppearance(db);
-                    if (Equals(previous, value)) return false;
-                }
-                NovelLibraryStore.SaveAppearance(db, value);
+                var current = NovelLibraryStore.ReadAppearance(db);
+                var next = update(current);
+                ValidateAppearance(next);
+                if (Equals(current, next)) return (Changed: false, Value: next);
+                NovelLibraryStore.SaveAppearance(db, next);
                 db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                return true;
+                return (Changed: true, Value: next);
             }, ct);
-            appearance = value; readingAppearance = null;
-            if (changed) Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true));
+            appearance = result.Value; readingAppearance = null; initialized = true;
+            if (result.Changed) Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true));
             return true;
         }
         finally { serial.Release(); }
     }, token);
+
 
     public Task SaveRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token = default) => work.Run(async ct =>
     {
@@ -393,7 +417,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
     {
         ["mode"] = Appearance.Mode,
         ["fontSize"] = Appearance.FontSize,
-        ["bold"] = Appearance.Bold,
+        ["bold"] = Appearance.FontWeight >= 600,
         ["fontFamily"] = Appearance.FontFamily,
         ["lineSpacing"] = Appearance.LineHeight,
         ["paragraphSpacing"] = Appearance.ParagraphSpacing,
@@ -435,42 +459,44 @@ public sealed class NovelLibrary(IStorageDatabase database)
     public async Task ImportReadingTransferJsonAsync(JsonElement readEl, CancellationToken token = default)
     {
         await InitializeAsync(token);
-        var cur = Appearance;
-        string mode = TryGetString(readEl, "mode", out var m) && m is "cover" or "slide" or "none" or "scroll" ? m : cur.Mode;
-        double fontSize = TryGetDouble(readEl, "fontSize", out double fs) && NovelAppearance.ValidSize(fs) ? fs : cur.FontSize;
-        bool bold = TryGetBool(readEl, "bold", out bool b) ? b : cur.Bold;
-        string family = TryGetString(readEl, "fontFamily", out var ff) && NovelAppearance.ValidFamily(ff) ? ff : cur.FontFamily;
-        double lineSpacing = TryGetDouble(readEl, "lineSpacing", out double ls) && NovelAppearance.ValidLineHeight(fontSize, ls)
-            ? ls
-            : NovelAppearance.ValidLineHeight(fontSize, cur.LineHeight) ? cur.LineHeight : Math.Round(fontSize * 0.6, 1);
-        double paraSpacing = TryGetDouble(readEl, "paragraphSpacing", out double ps) && ps >= 0 ? ps : cur.ParagraphSpacing;
-        double margin = TryGetDouble(readEl, "margin", out double mg) && mg >= 0 && double.IsFinite(mg * 2) ? mg : cur.Margin;
-        double width = TryGetDouble(readEl, "contentWidth", out double cw) && cw > 0 ? cw : cur.ContentWidth;
-        string conv = TryGetString(readEl, "conversion", out var cv) && cv is "none" or "simplified" or "traditional" ? cv : cur.Conversion;
-        int theme = TryGetInt32(readEl, "theme", out int th) && th >= 0 && th < NovelAppearance.Themes.Length ? th : cur.Theme;
-        string fg = TryGetString(readEl, "foreground", out var fgStr) && NovelAppearance.TryParseColor(fgStr, out _, out _, out _, out _) ? fgStr : cur.Foreground;
-        string bg = TryGetString(readEl, "background", out var bgStr) && NovelAppearance.TryParseColor(bgStr, out _, out _, out _, out _) ? bgStr : cur.Background;
-        byte[]? bgImg = cur.BackgroundImage;
-        if (readEl.TryGetProperty("backgroundImage", out var image))
+        await UpdateAppearanceAsync(cur =>
         {
-            if (image.ValueKind == JsonValueKind.Null) bgImg = null;
-            else if (image.ValueKind == JsonValueKind.String)
+            string mode = TryGetString(readEl, "mode", out var m) && m is "cover" or "slide" or "none" or "scroll" ? m : cur.Mode;
+            double fontSize = TryGetDouble(readEl, "fontSize", out double fs) && NovelAppearance.ValidSize(fs) ? fs : cur.FontSize;
+            int fontWeight = TryGetBool(readEl, "bold", out bool b) ? b ? 700 : 400 : cur.FontWeight;
+            string family = TryGetString(readEl, "fontFamily", out var ff) && NovelAppearance.ValidFamily(ff) ? ff : cur.FontFamily;
+            double lineSpacing = TryGetDouble(readEl, "lineSpacing", out double ls) && NovelAppearance.ValidLineHeight(fontSize, ls)
+                ? ls
+                : NovelAppearance.ValidLineHeight(fontSize, cur.LineHeight) ? cur.LineHeight : Math.Round(fontSize * 0.6, 1);
+            double paraSpacing = TryGetDouble(readEl, "paragraphSpacing", out double ps) && ps >= 0 ? ps : cur.ParagraphSpacing;
+            double margin = TryGetDouble(readEl, "margin", out double mg) && mg >= 0 && double.IsFinite(mg * 2) ? mg : cur.Margin;
+            double width = TryGetDouble(readEl, "contentWidth", out double cw) && cw > 0 ? cw : cur.ContentWidth;
+            string conv = TryGetString(readEl, "conversion", out var cv) && cv is "none" or "simplified" or "traditional" ? cv : cur.Conversion;
+            int theme = TryGetInt32(readEl, "theme", out int th) && th >= 0 && th < NovelAppearance.Themes.Length ? th : cur.Theme;
+            string fg = TryGetString(readEl, "foreground", out var fgStr) && NovelAppearance.TryParseColor(fgStr, out _, out _, out _, out _) ? fgStr : cur.Foreground;
+            string bg = TryGetString(readEl, "background", out var bgStr) && NovelAppearance.TryParseColor(bgStr, out _, out _, out _, out _) ? bgStr : cur.Background;
+            byte[]? bgImg = cur.BackgroundImage;
+            if (readEl.TryGetProperty("backgroundImage", out var image))
             {
-                string encoded = image.GetString()!;
-                var buffer = new byte[encoded.Length];
-                if (Convert.TryFromBase64String(encoded, buffer, out int count)) bgImg = count > 0 ? buffer[..count] : null;
+                if (image.ValueKind == JsonValueKind.Null) bgImg = null;
+                else if (image.ValueKind == JsonValueKind.String)
+                {
+                    string encoded = image.GetString()!;
+                    var buffer = new byte[encoded.Length];
+                    if (Convert.TryFromBase64String(encoded, buffer, out int count)) bgImg = count > 0 ? buffer[..count] : null;
+                }
             }
-        }
-        double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;
+            double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;
 
-        var next = cur with
-        {
-            Mode = mode, FontSize = fontSize, Bold = bold, FontWeight = bold ? Math.Max(600, cur.FontWeight) : 400,
-            FontFamily = family, LineHeight = lineSpacing, ParagraphSpacing = paraSpacing, Margin = margin,
-            ContentWidth = width, Conversion = conv, Theme = theme, Foreground = fg, Background = bg,
-            BackgroundImage = bgImg, AutoSpeed = autoSpeed
-        };
-        await SaveAppearanceAsync(next, token);
+            var next = cur with
+            {
+                Mode = mode, FontSize = fontSize, FontWeight = fontWeight,
+                FontFamily = family, LineHeight = lineSpacing, ParagraphSpacing = paraSpacing, Margin = margin,
+                ContentWidth = width, Conversion = conv, Theme = theme, Foreground = fg, Background = bg,
+                BackgroundImage = bgImg, AutoSpeed = autoSpeed
+            };
+            return next;
+        }, token);
     }
     public async Task ImportRulesTransferJsonAsync(JsonElement rulesEl, CancellationToken token = default)
     {

@@ -11,15 +11,14 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
         self.feature = feature; draft = feature.local.settings; super.init(themeProvider: themeProvider); pageTitle = "阅读排版"
     }
     public override func viewDidLoad() { super.viewDidLoad(); view.accessibilityIdentifier = "novel.appearance"; render() }
-    private func save() {
-        let next = draft
+    private func save(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) {
         runPageTask(key: "save", onFinally: { [weak self] in
             guard let self, !Task.isCancelled else { return }
             self.draft = self.feature.local.settings
             self.render()
         }) { [weak self] in
             guard let self else { return }
-            try await feature.saveSettings(next)
+            try await feature.updateSettings(update)
         }
     }
     private func textPrompt(title: String, value: String, keyboard: UIKeyboardType = .default,
@@ -39,7 +38,7 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
                 guard let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)), value.isFinite, valid(value) else {
                     throw NovelError.invalidRule(["数值无效"])
                 }
-                draft[keyPath: key] = value; save()
+                save { $0[keyPath: key] = value }
             }
         }
     }
@@ -53,16 +52,19 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
     private func render() {
         applySections([SettingsListSection(id: "main", rows: [
             SettingsListRow(id: "novel.appearance.mode", title: "阅读模式", detail: draft.mode.title, accessory: .disclosure) { [weak self] in
-                guard let self else { return }; choices("阅读模式", items: NovelReadingMode.allCases.map { mode in (mode.title, { [weak self] in self?.draft.mode = mode; self?.save() }) })
+                guard let self else { return }; choices("阅读模式", items: NovelReadingMode.allCases.map { mode in (mode.title, { [weak self] in self?.save { $0.mode = mode } }) })
             },
             numeric("novel.appearance.fontSize", "字号", value: draft.fontSize, key: \.fontSize, valid: { $0 > 0 }),
-            SettingsListRow(id: "novel.appearance.fontWeight", title: "字重", detail: draft.fontWeight > 0 ? "粗体" : "常规", accessory: .disclosure) { [weak self] in
-                guard let self else { return }; draft.fontWeight = draft.fontWeight > 0 ? 0 : 0.35; save()
+            SettingsListRow(id: "novel.appearance.fontWeight", title: "字重", detail: draft.fontWeight >= 600 ? "粗体" : "普通", accessory: .disclosure) { [weak self] in
+                guard let self else { return }
+                choices("字重", items: [("普通", 400), ("粗体", 700)].map { name, weight in
+                    (name, { [weak self] in self?.save { $0.fontWeight = weight } })
+                })
             },
             SettingsListRow(id: "novel.appearance.fontName", title: "字体", detail: draft.fontName.isEmpty ? "系统" : draft.fontName, accessory: .disclosure) { [weak self] in
                 guard let self else { return }
                 let names = [""] + UIFont.familyNames.sorted().compactMap { UIFont.fontNames(forFamilyName: $0).first }
-                let page = NovelChoiceList(title: "字体", choices: names.map { $0.isEmpty ? "系统" : $0 }, themeProvider: themeProvider) { [weak self] index in self?.draft.fontName = names[index]; self?.save() }
+                let page = NovelChoiceList(title: "字体", choices: names.map { $0.isEmpty ? "系统" : $0 }, themeProvider: themeProvider) { [weak self] index in self?.save { $0.fontName = names[index] } }
                 navigationController?.pushViewController(page, animated: true)
             },
             numeric("novel.appearance.lineSpacing", "行距", value: draft.lineSpacing, key: \.lineSpacing, valid: { $0 >= 0 }),
@@ -71,11 +73,11 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
             numeric("novel.appearance.contentWidth", "正文宽度", value: draft.contentWidth, key: \.contentWidth, valid: { $0 > 0 }),
             SettingsListRow(id: "novel.appearance.conversion", title: "简繁转换", detail: draft.conversion == "none" ? "原文" : draft.conversion == "simplified" ? "简体" : "繁体", accessory: .disclosure) { [weak self] in
                 guard let self else { return }; choices("简繁转换", items: [("原文", "none"), ("简体", "simplified"), ("繁体", "traditional")].map { name, value in
-                    (name, { [weak self] in self?.draft.conversion = value; self?.save() }) })
+                    (name, { [weak self] in self?.save { $0.conversion = value } }) })
             },
             SettingsListRow(id: "novel.appearance.theme", title: "主题", detail: NovelReadingSettings.themes[min(max(0, draft.theme), 7)].name, accessory: .disclosure) { [weak self] in
                 guard let self else { return }; choices("主题", items: NovelReadingSettings.themes.enumerated().map { index, theme in
-                    (theme.name, { [weak self] in self?.draft.theme = index; self?.draft.background = ""; self?.draft.foreground = ""; self?.save() }) })
+                    (theme.name, { [weak self] in self?.save { $0.theme = index; $0.background = ""; $0.foreground = "" } }) })
             },
             color("novel.appearance.foreground", "文字颜色", key: \.foreground),
             color("novel.appearance.background", "背景颜色", key: \.background),
@@ -84,7 +86,7 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
                 choices("背景图片", items: [("选择图片", { [weak self] in
                     guard let self else { return }; var config = PHPickerConfiguration(); config.filter = .images; config.selectionLimit = 1
                     let picker = PHPickerViewController(configuration: config); picker.delegate = self; presentPageModal(picker)
-                }), ("移除", { [weak self] in self?.draft.backgroundImage = nil; self?.save() })])
+                }), ("移除", { [weak self] in self?.save { $0.backgroundImage = nil } })])
             },
             numeric("novel.appearance.automaticSpeed", "自动阅读速度", value: draft.automaticSpeed, key: \.automaticSpeed, valid: { $0 >= 1 && $0 <= 10 })
         ])])
@@ -98,7 +100,7 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
                 guard value.isEmpty || value.count == 7 && value.first == "#" && UInt64(value.dropFirst(), radix: 16) != nil else {
                     throw NovelError.invalidRule(["颜色格式为 #RRGGBB"])
                 }
-                draft[keyPath: key] = value; save()
+                save { $0[keyPath: key] = value }
             }
         }
     }
@@ -110,7 +112,7 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
             Task { @MainActor [weak self] in
                 guard let self, isPageActive else { return }
                 guard let data else { if let error { enqueueError(error.localizedDescription) }; return }
-                draft.backgroundImage = data; save()
+                save { $0.backgroundImage = data }
             }
         }
     }

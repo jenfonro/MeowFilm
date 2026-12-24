@@ -64,7 +64,7 @@
    <ProgressRing x:Name="HomeLoadingRing" x:Load="{x:Bind Controller.ShowHomeLoading, Mode=OneWay, FallbackValue=False}" IsActive="True" HorizontalAlignment="Center" VerticalAlignment="Center" />
    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14" Visibility="{x:Bind Controller.ShowHomeStatus, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
     <TextBlock Text="{x:Bind Controller.HomeStatusText, Mode=OneWay}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextAlignment="Center" />
-    <Button Content="重试" HorizontalAlignment="Center" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.CanRetryHome, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="HomeRetry_Click" AutomationProperties.Name="重试加载首页" />
+    <Button Content="重试" HorizontalAlignment="Center" Style="{StaticResource Catalog.CompactAction}" Visibility="{x:Bind Controller.CanRetryHome, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="HomeRetry_Click" AutomationProperties.Name="重试加载首页" />
     <Button Content="导入书源" HorizontalAlignment="Center" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.CanImportHome, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="HomeImport_Click" AutomationProperties.Name="导入书源" />
    </StackPanel>
   </Grid>
@@ -125,13 +125,13 @@
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
        <DataTemplate x:DataType="local:ICatalogCardDisplay">
-        <local:FilmCard CardActivated="DataCard_Activated" />
+        <local:CatalogCard CardActivated="DataCard_Activated" />
        </DataTemplate>
       </ItemsControl.ItemTemplate>
      </ItemsControl>
      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Controller.BrowseActiveData.ShowStatus, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
       <TextBlock Text="{x:Bind Controller.BrowseActiveData.StatusText, Mode=OneWay}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextAlignment="Center" />
-      <Button Content="重试" HorizontalAlignment="Center" Margin="0,14,0,0" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.BrowseActiveData.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="DataRetry_Click" AutomationProperties.Name="{x:Bind Controller.DataRetryAutomationName, Mode=OneWay}" />
+      <Button Content="重试" HorizontalAlignment="Center" Margin="0,14,0,0" Style="{StaticResource Catalog.CompactAction}" Visibility="{x:Bind Controller.BrowseActiveData.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="DataRetry_Click" AutomationProperties.Name="{x:Bind Controller.DataRetryAutomationName, Mode=OneWay}" />
      </StackPanel>
     </Grid>
     <Button x:Name="DataPageAction" HorizontalAlignment="Center" Content="{x:Bind Controller.BrowseActiveData.PageActionText, Mode=OneWay}" IsEnabled="{x:Bind Controller.BrowseActiveData.CanPage, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.ShowPageAction, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Style="{StaticResource Catalog.PageButton}" Click="DataPageAction_Click" AutomationProperties.Name="{x:Bind Controller.DataMoreAutomationName, Mode=OneWay}" />

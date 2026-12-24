@@ -78,7 +78,7 @@ internal static class MusicLyricScroll
             if (settled is not null) viewer.DispatcherQueue.TryEnqueue(() => settled());
             return;
         }
-        if (!DesktopVisual.CanAnimate(viewer) || Math.Abs(clamped - from) > Math.Max(viewer.ViewportHeight * 2, 800))
+        if (!DesktopVisual.CanAnimate(viewer))
         {
             viewer.ChangeView(null, clamped, null, disableAnimation: true);
             if (settled is not null) viewer.DispatcherQueue.TryEnqueue(() => settled());

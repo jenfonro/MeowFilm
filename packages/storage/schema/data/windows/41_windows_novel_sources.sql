@@ -17,7 +17,6 @@ CREATE TABLE windows_novel_preferences (
     click_zones_csv TEXT NOT NULL DEFAULT 'prev,menu,next,prev,menu,next,prev,menu,next',
     animate_ms INTEGER NOT NULL DEFAULT 220 CHECK (animate_ms >= 0 AND animate_ms <= 500),
     brightness INTEGER NOT NULL DEFAULT 100 CHECK (brightness >= 20 AND brightness <= 100),
-    font_weight INTEGER NOT NULL DEFAULT 400 CHECK (font_weight >= 100 AND font_weight <= 900),
     letter_spacing REAL NOT NULL DEFAULT 0,
     title_size REAL NOT NULL DEFAULT 26 CHECK (title_size > 0),
     title_top_spacing REAL NOT NULL DEFAULT 12 CHECK (title_top_spacing >= 0),

@@ -34,6 +34,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     private readonly Dictionary<FilmHomeSection, TaskCompletionSource> requests = [];
     private readonly HashSet<Task> operations = [];
     private TaskCompletionSource? dataRequest;
+    private TaskCompletionSource? homeRequest;
     private FilmDataSection? dataRequestSection;
     private FilmSectionDefinition? dataRequestDefinition;
     private bool stopping;
@@ -133,22 +134,33 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         }
         if (!catSnapshots.TryGetValue(key, out var snap))
         {
+            var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            homeRequest = request;
+            operations.Add(request.Task);
             homeLoading = true; showHomeStatus = false; homeStatusText = "";
             Changed(nameof(ShowHomeStatus)); Changed(nameof(ShowHomeLoading)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
             try
             {
-                var loaded = await catHome.LoadHomeAsync(cat, video, () => !stopping && !disposed, CancellationToken.None);
-                if (SelectedSourceKey != key || sources.Cats.FirstOrDefault(item => item.InstallationId == key.InstallationId) is not { } current ||
+                var loaded = await catHome.LoadHomeAsync(cat, video,
+                    () => ReferenceEquals(homeRequest, request) && !stopping && !disposed && SelectedSourceKey == key,
+                    CancellationToken.None);
+                if (!ReferenceEquals(homeRequest, request) || SelectedSourceKey != key || sources.Cats.FirstOrDefault(item => item.InstallationId == key.InstallationId) is not { } current ||
                     current.Generation != cat.Generation || current.State != cat.State)
                     return;
                 snap = loaded; catSnapshots[key] = snap;
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
-                if (SelectedSourceKey != key) return;
+                if (!ReferenceEquals(homeRequest, request) || SelectedSourceKey != key) return;
                 homeLoading = false; showHomeStatus = true; homeStatusText = "首页加载失败";
                 Changed(nameof(ShowHomeLoading)); Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
                 return;
+            }
+            finally
+            {
+                if (ReferenceEquals(homeRequest, request)) homeRequest = null;
+                operations.Remove(request.Task);
+                request.TrySetResult();
             }
         }
         Sections.Clear(); DataSections.Clear();
@@ -215,6 +227,11 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         if (stopping || disposed || !IsHome || !Sections.Contains(section) ||
             requests.ContainsKey(section) || !section.CanRetry)
             return;
+        if (section.IsCat && section.CatCategory is null)
+        {
+            if (SelectedSourceKey is { } key) await SelectSourceAsync(key);
+            return;
+        }
         await StartSectionLoad(section, refresh: true);
     }
 
@@ -278,7 +295,19 @@ public sealed class FilmCatalogController : ICatalogBrowseController
 
     private Task StartSectionLoad(FilmHomeSection section, bool refresh = false)
     {
-        if (section.IsCat) return Task.CompletedTask;
+        if (section.IsCat)
+        {
+            if (section.CatCategory is null) return Task.CompletedTask;
+            var categoryRequest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            requests.Add(section, categoryRequest);
+            section.Begin();
+            return RunLoadAsync(categoryRequest,
+                async () => (await catHome.LoadCategoryAsync(section.CatCategory, new Dictionary<string, string>(), 1, CancellationToken.None).ConfigureAwait(false)).Items,
+                () => requests.TryGetValue(section, out var current) && ReferenceEquals(current, categoryRequest),
+                items => section.Complete(items), section.Cancel, section.Fail,
+                "栏目加载失败",
+                () => { if (requests.TryGetValue(section, out var current) && ReferenceEquals(current, categoryRequest)) requests.Remove(section); });
+        }
         var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         requests.Add(section, request);
         section.Begin();
@@ -366,6 +395,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
 
     internal void RetireRequests()
     {
+        homeRequest = null;
         foreach (var section in requests.Keys) section.Cancel();
         requests.Clear();
         RetireDataRequest();

@@ -103,12 +103,26 @@ public enum NovelReaderLayout {
         if !elements.isEmpty || pages.isEmpty { finish() }
         return pages
     }
+    private static func uiFontWeight(_ weight: Int) -> UIFont.Weight {
+        switch weight {
+        case ...150: .ultraLight
+        case ...250: .thin
+        case ...350: .light
+        case ...450: .regular
+        case ...550: .medium
+        case ...650: .semibold
+        case ...750: .bold
+        case ...850: .heavy
+        default: .black
+        }
+    }
     static func font(settings: NovelReadingSettings) -> UIFont {
+        let weight = uiFontWeight(settings.fontWeight)
         guard !settings.fontName.isEmpty, let selected = UIFont(name: settings.fontName, size: settings.fontSize) else {
-            return UIFont.systemFont(ofSize: settings.fontSize, weight: .init(rawValue: settings.fontWeight))
+            return UIFont.systemFont(ofSize: settings.fontSize, weight: weight)
         }
         let descriptor = UIFontDescriptor(fontAttributes: [.family: selected.familyName,
-            .traits: [UIFontDescriptor.TraitKey.weight: settings.fontWeight]])
+            .traits: [UIFontDescriptor.TraitKey.weight: weight.rawValue]])
         return UIFont(descriptor: descriptor, size: settings.fontSize)
     }
     public static func page(for anchor: NovelAnchor, pages: [NovelReaderPage]) -> Int {

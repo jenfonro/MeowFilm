@@ -802,6 +802,10 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       candidate = filtered[0] ?? null;
     }
     if (!candidate || session.playback.shortVideoPrefetchKey === candidate.id) return;
+    const playback = session.playback.current;
+    if (!playback?.occurrenceId || !playback.candidate?.id) return;
+    const occurrenceId = playback.occurrenceId;
+    const candidateId = playback.candidate.id;
     session.playback.shortVideoPrefetchKey = candidate.id;
     return runtime.tracked((async () => {
       try {
@@ -810,7 +814,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             !runtime.isClosed() &&
             !session.playback.released &&
             session.playback.shortVideo === true &&
-            session.playback.stage === 'playing',
+            session.playback.stage === 'playing' &&
+            session.playback.current?.occurrenceId === occurrenceId &&
+            session.playback.current?.candidate?.id === candidateId,
         });
       }
       catch { if (session.playback.shortVideoPrefetchKey === candidate.id) session.playback.shortVideoPrefetchKey = null; }

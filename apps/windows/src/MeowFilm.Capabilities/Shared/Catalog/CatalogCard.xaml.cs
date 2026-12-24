@@ -5,27 +5,15 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace MeowFilm.Capabilities;
 
-public sealed class CatalogCardActivatedEventArgs(ICatalogCardDisplay item) : EventArgs
-{
-    public ICatalogCardDisplay Item { get; } = item ?? throw new ArgumentNullException(nameof(item));
-}
-
-public sealed class FilmCardActivatedEventArgs(FilmCardItem item) : EventArgs
-{
-    public FilmCardItem Item { get; } = item ?? throw new ArgumentNullException(nameof(item));
-}
-
-public partial class FilmCard : UserControl
+public partial class CatalogCard : UserControl
 {
     public event EventHandler<CatalogCardActivatedEventArgs>? CardActivated;
-    public event EventHandler<FilmCardActivatedEventArgs>? Activated;
-
+    
     private INotifyPropertyChanged? observed;
     private object? boundContext;
     public ICatalogCardDisplay? Item => DataContext as ICatalogCardDisplay;
     public string CardId => Item?.Id ?? "";
     public string CardTitle => Item?.Title ?? "";
-    public string? CardTitleToolTip => string.IsNullOrEmpty(CardTitle) ? null : CardTitle;
     public string PosterAddress => Item?.Poster ?? "";
     public Visibility PlayMarkVisibility => Item?.ShowPlayMark == true ? Visibility.Visible : Visibility.Collapsed;
     public string CardScore => Item?.Score ?? "";
@@ -44,12 +32,9 @@ public partial class FilmCard : UserControl
         return height;
     }
 
-    public FilmCard()
+    public CatalogCard()
     {
         InitializeComponent();
-        EmptyPosterText.Visibility = Poster.HasImage ? Visibility.Collapsed : Visibility.Visible;
-        Poster.RegisterPropertyChangedCallback(MeowFilm.Desktop.Artwork.ArtworkImage.HasImageProperty,
-            (_, _) => EmptyPosterText.Visibility = Poster.HasImage ? Visibility.Collapsed : Visibility.Visible);
         DataContextChanged += (_, _) => Observe();
         Loaded += (_, _) => Observe();
         Unloaded += (_, _) =>
@@ -58,6 +43,7 @@ public partial class FilmCard : UserControl
             if (observed is not null) observed.PropertyChanged -= Changed;
             observed = null;
             boundContext = null;
+            ToolTipService.SetToolTip(HitButton, null);
         };
     }
 
@@ -71,7 +57,18 @@ public partial class FilmCard : UserControl
         {
             boundContext = current;
             Bindings.Update();
+            UpdateTitleToolTip();
         }
+    }
+
+    private void TitleText_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args) => UpdateTitleToolTip();
+
+    private void UpdateTitleToolTip()
+    {
+        string? tip = Item is { ShowTruncatedTitleToolTip: true, Title.Length: > 0 } item && TitleText.IsTextTrimmed
+            ? item.Title
+            : null;
+        ToolTipService.SetToolTip(HitButton, tip);
     }
 
     private void Changed(object? sender, PropertyChangedEventArgs e)
@@ -81,9 +78,8 @@ public partial class FilmCard : UserControl
         {
             case nameof(ICatalogCardDisplay.Title):
                 TitleText.Text = item.Title;
-                ToolTipService.SetToolTip(TitleText, CardTitleToolTip);
-                ToolTipService.SetToolTip(HitButton, CardTitleToolTip);
                 AutomationProperties.SetName(HitButton, item.Title);
+                UpdateTitleToolTip();
                 break;
             case nameof(ICatalogCardDisplay.Poster):
                 Poster.Address = item.Poster;
@@ -117,7 +113,5 @@ public partial class FilmCard : UserControl
     {
         if (Item is not { } item) return;
         CardActivated?.Invoke(this, new(item));
-        if (item is IFilmCardDisplay film)
-            Activated?.Invoke(this, new(film.ToCard()));
     }
 }

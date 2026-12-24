@@ -35,9 +35,14 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void OptionalReadError(Exception error) => (route == "catalog-home" ? (MusicContentController)Home : Explore).ReportUiError(error);
     private readonly DesktopHeaderAction refreshAction, renamePlaylistAction, deletePlaylistAction;
     private bool refreshing;
+    private bool descriptionOpen;
+    private string descriptionIdentity = "";
     private bool playlistDialogOpen, playlistDialogSubmitting, loadingMore, detailPage;
     private string route = "catalog-home";
     private MenuFlyout? menu;
+    private MenuFlyoutItem? menuFavoriteItem;
+    private SongRow? menuFavoriteSong;
+    private ListViewItem? menuSongItem;
     private SongRow? draggingSong;
     private ListViewItem? insertionRow;
     private bool insertAfter;
@@ -70,8 +75,8 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
             if (args.InRecycleQueue && args.ItemContainer is ListViewItem recycled) PruneSongRow(recycled);
             else if (!args.InRecycleQueue && args.Phase == 0 && args.ItemContainer is ListViewItem item && args.Item is SongRow song) UpdateSongRow(item, song);
         };
-        Loaded += (_, _) => { Observe(true); rowThemeObserver?.Dispose(); rowThemeObserver = DesktopTheme.Observe(this, RefreshRowPalette); RefreshRowPalette(); Playback.PropertyChanged -= PlaybackChanged; Playback.PropertyChanged += PlaybackChanged; UpdateResourceVisibility(); Refresh(); this.onPageLoaded(); };
-        Unloaded += (_, _) => { if (!IsLoaded) { Playback.PropertyChanged -= PlaybackChanged; Observe(false); rowThemeObserver?.Dispose(); rowThemeObserver = null; optionalReads.IsActive = false; menu?.Hide(); realizedSongIds.Clear(); realizedSongItems.Clear(); hoveredSongItem = focusedSongItem = activeSongItem = null; } };
+        Loaded += (_, _) => { Detail.SelectionChanged -= SelectionChanged; Detail.SelectionChanged += SelectionChanged; Library.SongFavoritesChanged -= SongFavoritesChanged; Library.SongFavoritesChanged += SongFavoritesChanged; Observe(true); rowThemeObserver?.Dispose(); rowThemeObserver = DesktopTheme.Observe(this, RefreshRowPalette); RefreshRowPalette(); Playback.PropertyChanged -= PlaybackChanged; Playback.PropertyChanged += PlaybackChanged; UpdateResourceVisibility(); Refresh(); this.onPageLoaded(); };
+        Unloaded += (_, _) => { if (!IsLoaded) { Detail.SelectionChanged -= SelectionChanged; Library.SongFavoritesChanged -= SongFavoritesChanged; Playback.PropertyChanged -= PlaybackChanged; Observe(false); rowThemeObserver?.Dispose(); rowThemeObserver = null; optionalReads.IsActive = false; menu?.Hide(); realizedSongIds.Clear(); realizedSongItems.Clear(); realizedSongKeyItems.Clear(); realizedSongKeys.Clear(); hoveredSongItem = activeSongItem = menuSongItem = null; } };
         Refresh();
     }
     private void Observe(bool attach)
@@ -83,10 +88,8 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
         if (sender is MusicContentController controller && args.PropertyName == nameof(MusicContentController.Status)) NoticeOutlet.Post(this, controller.Status, controller);
+        if (ReferenceEquals(sender, Detail) && args.PropertyName is (nameof(MusicPlaylistDetailController.IsBatchMode) or nameof(MusicPlaylistDetailController.HasBatchSelection) or nameof(MusicPlaylistDetailController.IsAllSelected))) return;
         UpdateResourceVisibility(); Refresh(); HeaderChanged?.Invoke(this, EventArgs.Empty);
-        if (args.PropertyName is null or "" or nameof(MusicPlaylistDetailController.IsBatchMode) or
-            nameof(MusicPlaylistDetailController.HasBatchSelection) or nameof(MusicPlaylistDetailController.IsAllSelected))
-            RefreshAllRealizedSongRows();
     }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -101,9 +104,11 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
             RefreshPlayAllButton();
         }
     }
-    private ListViewItem? hoveredSongItem, focusedSongItem, activeSongItem;
+    private ListViewItem? hoveredSongItem, activeSongItem;
     private readonly Dictionary<string, ListViewItem> realizedSongItems = new(StringComparer.Ordinal);
     private readonly Dictionary<ListViewItem, string> realizedSongIds = new();
+    private readonly Dictionary<ListViewItem, string> realizedSongKeys = new();
+    private readonly Dictionary<string, ListViewItem> realizedSongKeyItems = new(StringComparer.Ordinal);
     private Brush? rowHoverBrush, rowTextBrush, rowAccentBrush;
     private IDisposable? rowThemeObserver;
     private void RefreshAllRealizedSongRows()
@@ -118,9 +123,10 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     {
         if (realizedSongIds.Remove(item, out var songId) && realizedSongItems.TryGetValue(songId, out var registered) && ReferenceEquals(registered, item))
             realizedSongItems.Remove(songId);
+        if (realizedSongKeys.Remove(item, out var selectionKey) && realizedSongKeyItems.TryGetValue(selectionKey, out var keyed) && ReferenceEquals(keyed, item)) realizedSongKeyItems.Remove(selectionKey);
         if (ReferenceEquals(hoveredSongItem, item)) hoveredSongItem = null;
-        if (ReferenceEquals(focusedSongItem, item)) focusedSongItem = null;
         if (ReferenceEquals(activeSongItem, item)) activeSongItem = null;
+        if (ReferenceEquals(menuSongItem, item)) menuSongItem = null;
     }
     private void RefreshRowPalette()
     {
@@ -134,20 +140,21 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         if ((itemSong ?? item.Content as SongRow) is not { } song || item.ContentTemplateRoot is not FrameworkElement root) return;
         if (realizedSongIds.TryGetValue(item, out var oldId) && oldId != song.Id && realizedSongItems.TryGetValue(oldId, out var oldItem) && ReferenceEquals(oldItem, item)) realizedSongItems.Remove(oldId);
         realizedSongIds[item] = song.Id;
+        if (realizedSongKeys.TryGetValue(item, out var oldKey) && oldKey != song.SelectionKey && realizedSongKeyItems.TryGetValue(oldKey, out var oldKeyed) && ReferenceEquals(oldKeyed, item)) realizedSongKeyItems.Remove(oldKey);
+        realizedSongKeys[item] = song.SelectionKey;
+        if (!string.IsNullOrEmpty(song.SelectionKey)) realizedSongKeyItems[song.SelectionKey] = item;
         if (!string.IsNullOrEmpty(song.Id)) realizedSongItems[song.Id] = item;
         bool batch = detailPage && Detail.IsBatchMode;
-        if (root is Grid rowGrid && rowGrid.ColumnDefinitions.Count > 0)
-            rowGrid.ColumnDefinitions[0].Width = new GridLength(batch ? 36 : 0);
+
         if (root.FindName("RowSelectCheck") is CheckBox check)
         {
             check.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
             check.IsChecked = batch && Detail.IsSongSelected(song);
+            check.IsHitTestVisible = batch; check.IsTabStop = batch;
         }
         bool current = !string.IsNullOrEmpty(song.Id) && song.Id == Playback.CurrentSongId;
         bool playing = current && Playback.IsPlaying;
-        bool hovered = ReferenceEquals(hoveredSongItem, item);
-        if (root is Grid hoverGrid)
-            hoverGrid.Background = hovered ? rowHoverBrush ?? DesktopVisual.TransparentBrush : DesktopVisual.TransparentBrush;
+        UpdateSongRowHighlight(item);
         if (root.FindName("SongTitle") is TextBlock title)
             title.Foreground = current ? rowAccentBrush ?? DesktopVisual.TransparentBrush : rowTextBrush ?? DesktopVisual.TransparentBrush;
         if (root.FindName("SongBars") is MusicEqualizerBars bars)
@@ -156,27 +163,68 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
             bars.IsPlaying = playing;
         }
         if (current) activeSongItem = item;
-        bool visible = hovered || ReferenceEquals(focusedSongItem, item);
-        if (root.FindName("SongActions") is StackPanel actions)
-        { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }
         AutomationProperties.SetItemStatus(item, current ? playing ? "正在播放" : "已暂停" : "");
         if (root.FindName("SongFavoriteButton") is FavoriteButton fav) UpdateFavorite(item, song, fav);
+    }
+    private void UpdateSongRowHighlight(ListViewItem item)
+    {
+        if (item.Content is not SongRow song || item.ContentTemplateRoot is not Grid row) return;
+        bool highlighted = ReferenceEquals(hoveredSongItem, item) || ReferenceEquals(menuSongItem, item) || detailPage && Detail.IsBatchMode && Detail.IsSongSelected(song);
+        row.Background = highlighted ? rowHoverBrush ?? DesktopVisual.TransparentBrush : DesktopVisual.TransparentBrush;
     }
     private void RefreshSongHeader()
     {
         if (SongHeaders.ContentTemplateRoot is not Grid header) return;
         bool batch = detailPage && Detail.IsBatchMode;
-        if (header.ColumnDefinitions.Count > 0)
-            header.ColumnDefinitions[0].Width = new GridLength(batch ? 36 : 0);
         if (header.FindName("HeaderSelectAllCheck") is CheckBox check)
         {
             check.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
             check.IsChecked = batch && Detail.IsAllSelected;
+            check.IsHitTestVisible = batch; check.IsTabStop = batch;
         }
     }
     private void SongHeaders_Loaded(object sender, RoutedEventArgs args) => RefreshSongHeader();
+    private void DescriptionPreview_SizeChanged(object sender, SizeChangedEventArgs args) => UpdateDescriptionDetailsVisibility();
+    private void DescriptionPreview_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args) => UpdateDescriptionDetailsVisibility();
+    private void UpdateDescriptionDetailsVisibility()
+    {
+        var visibility = !descriptionOpen && DescriptionPreviewHost.Visibility == Visibility.Visible && DescriptionPreview.IsTextTrimmed ? Visibility.Visible : Visibility.Collapsed;
+        if (DescriptionDetailsButton.Visibility != visibility) DescriptionDetailsButton.Visibility = visibility;
+    }
+    private void DescriptionDetails_Click(object sender, RoutedEventArgs args)
+    {
+        if (!DescriptionPreview.IsTextTrimmed) return;
+        descriptionOpen = true;
+        DescriptionPanel.Visibility = Visibility.Visible;
+        DetailActions.Visibility = Visibility.Collapsed;
+        DescriptionDetailsButton.Visibility = Visibility.Collapsed;
+    }
+    private void DescriptionClose_Click(object sender, RoutedEventArgs args)
+    {
+        descriptionOpen = false;
+        DescriptionPanel.Visibility = Visibility.Collapsed;
+        DetailActions.Visibility = Visibility.Visible;
+        UpdateDescriptionDetailsVisibility();
+    }
+    private void SelectionChanged(string? selectionKey)
+    {
+        RefreshSongHeader();
+        if (selectionKey is null) RefreshAllRealizedSongRows();
+        else if (realizedSongKeyItems.TryGetValue(selectionKey, out var item) && item.IsLoaded) UpdateSongRow(item);
+        BatchToolbar.Visibility = detailPage && Detail.IsSongDetail && Detail.IsBatchMode ? Visibility.Visible : Visibility.Collapsed;
+        AppendSelectedButton.IsEnabled = Detail.HasBatchSelection;
+        AddSelectedButton.IsEnabled = Detail.HasBatchSelection && Library.Playlists.Count > 0;
+        BatchButton.IsChecked = Detail.IsBatchMode;
+    }
+    private void SongFavoritesChanged()
+    {
+        if (menuFavoriteSong is { } menuSong && menuFavoriteItem is { } menuItem) menuItem.Text = Library.IsSongFavorited(menuSong) ? "取消收藏" : "收藏";
+        foreach (var pair in realizedSongKeyItems.ToArray())
+            if (pair.Value.Content is SongRow song && pair.Value.ContentTemplateRoot is FrameworkElement root && root.FindName("SongFavoriteButton") is FavoriteButton fav)
+                UpdateFavorite(pair.Value, song, fav);
+    }
     private void UpdateFavorite(ListViewItem item, SongRow song, FavoriteButton fav)
-    { bool favorited = Library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song)) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
+    { bool favorited = Library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song) && fav.IsFavorited != favorited) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
     private void Favorite_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song } host) RunUiAction(async () => { await Library.ToggleSongFavoriteAsync(song); if (FindRow(host) is { } item && ReferenceEquals(item.Content, song)) UpdateFavorite(item, song, (FavoriteButton)host); }); }
     private void NextInQueue_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song }) RunUiAction(() => Library.AppendSongNextAsync(song)); }
     private void SongMore_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song } host) OpenSongMenu(host, song); }
@@ -190,15 +238,13 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         else RunUiAction(() => PlayAsync(song));
     }
     private void SongRow_PointerEntered(object sender, PointerRoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item) { var previous = hoveredSongItem; hoveredSongItem = item; if (previous is { IsLoaded: true }) UpdateSongRow(previous); UpdateSongRow(item); } }
+    { if (sender is FrameworkElement row && FindRow(row) is { } item) { var previous = hoveredSongItem; hoveredSongItem = item; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); UpdateSongRowHighlight(item); } }
     private void SongRow_PointerExited(object sender, PointerRoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item && ReferenceEquals(hoveredSongItem, item)) { hoveredSongItem = null; UpdateSongRow(item); } }
+    { if (sender is FrameworkElement row && FindRow(row) is { } item && ReferenceEquals(hoveredSongItem, item)) { hoveredSongItem = null; UpdateSongRowHighlight(item); } }
     private void SongRow_Loaded(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement row && FindRow(row) is { } item) UpdateSongRow(item); }
     private void SongRow_GotFocus(object sender, RoutedEventArgs args)
-    { if (sender is FrameworkElement { DataContext: SongRow song } row && FindRow(row) is { } item) { SetSelectedSong(song); var previous = focusedSongItem; focusedSongItem = item; if (previous is { IsLoaded: true } && !ReferenceEquals(previous, item)) UpdateSongRow(previous); UpdateSongRow(item); } }
-    private void SongRow_LostFocus(object sender, RoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item) DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(focusedSongItem, item)) focusedSongItem = null; if (item.IsLoaded) UpdateSongRow(item); }); }
+    { if (sender is FrameworkElement { DataContext: SongRow song }) SetSelectedSong(song); }
     internal void ShowRoute(string value)
     {
         if (route != value)
@@ -223,11 +269,36 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         ArchiveList.Visibility = route == "archives" ? Visibility.Visible : Visibility.Collapsed;
         DetailCardsScroll.Visibility = detailPage && !Detail.IsSongDetail ? Visibility.Visible : Visibility.Collapsed;
         SongsPage.Visibility = !(detailPage && !Detail.IsSongDetail) && !catalog && route is not ("catalog-discovery" or "archives") ? Visibility.Visible : Visibility.Collapsed;
+        SongHeaders.Visibility = SongsPage.Visibility;
         var source = detailPage ? Detail.CatalogSongsSource : Library.LibrarySongsSource;
         if (!ReferenceEquals(SongsList.ItemsSource, source)) SongsList.ItemsSource = source;
         DetailHeader.Visibility = detailPage || !catalog && route != "catalog-discovery" && Library.IsCollectionPage ? Visibility.Visible : Visibility.Collapsed;
+        bool shouldScrollHeader = SongsPage.Visibility == Visibility.Visible && DetailHeader.Visibility == Visibility.Visible;
+        bool headerIsInList = ReferenceEquals(SongsList.Header, SongsHeaderContent);
+        if (shouldScrollHeader != headerIsInList)
+        {
+            if (shouldScrollHeader) { FixedSongHeaderHost.Content = null; SongsList.Header = SongsHeaderContent; }
+            else { SongsList.Header = null; FixedSongHeaderHost.Content = SongsHeaderContent; }
+            DetailHeader.Margin = shouldScrollHeader ? new Thickness(36, 16, 0, 24) : new Thickness(40, 16, 40, 24);
+            DetailSectionHeader.Margin = shouldScrollHeader ? new Thickness(36, 0, 0, 10) : new Thickness(40, 0, 40, 10);
+            SongHeaders.Margin = shouldScrollHeader ? new Thickness(0) : new Thickness(4, 0, 40, 0);
+        }
         DetailTitle.Text = detailPage ? Detail.CatalogHeading : Library.Heading;
         DetailSubtitle.Text = detailPage ? Detail.DetailSubtitle : Library.CountText;
+        string nextDescriptionIdentity = detailPage && Detail.Target is { } descriptionTarget
+            ? $"{descriptionTarget.Operation}/{descriptionTarget.Platform}/{descriptionTarget.Params.CanonicalKey()}"
+            : Library.CurrentCollection?.Id ?? "";
+        if (descriptionIdentity != nextDescriptionIdentity || !detailPage || Detail.Target?.Operation != "playlist") descriptionOpen = false;
+        descriptionIdentity = nextDescriptionIdentity;
+        string description = detailPage && Detail.Target?.Operation == "playlist" ? Detail.PlaylistDescription : "";
+        string normalizedDescription = string.Join(" ", description.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (normalizedDescription.Length == 0) descriptionOpen = false;
+        DescriptionPreview.Text = normalizedDescription;
+        DescriptionFullText.Text = normalizedDescription;
+        DescriptionPreviewHost.Visibility = normalizedDescription.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DescriptionPanel.Visibility = descriptionOpen ? Visibility.Visible : Visibility.Collapsed;
+        DetailActions.Visibility = descriptionOpen ? Visibility.Collapsed : Visibility.Visible;
+        UpdateDescriptionDetailsVisibility();
         DetailArtworkImage.Address = detailPage ? Detail.CatalogDetailArtwork : Library.CollectionArtwork;
         DetailArtworkImage.DisplayIdentity = DetailIdentity;
         double radius = detailPage && Detail.Target?.Operation == "artist" ? 76 : 18; DetailArtwork.CornerRadius = new CornerRadius(radius); CardClip.SetRadius(DetailArtwork, radius);
@@ -330,9 +401,15 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
 
     private async void RunUiAction(Func<Task> action)
     { try { await action(); } catch (Exception error) { Library.ReportUiError(error); } }
-    internal double CaptureScroll() => detailPage && !Detail.IsSongDetail ? DetailCardsScroll.VerticalOffset : CatalogView.ActiveScroll.VerticalOffset;
+    internal double CaptureScroll() => ReferenceEquals(SongsList.Header, SongsHeaderContent) ? SongsList.ScrollHost?.VerticalOffset ?? 0
+        : detailPage && !Detail.IsSongDetail ? DetailCardsScroll.VerticalOffset
+        : route.StartsWith("catalog-", StringComparison.Ordinal) ? CatalogView.ActiveScroll.VerticalOffset : 0;
     internal void RestoreScroll(double offset)
-    { if (detailPage && !Detail.IsSongDetail) DetailCardsScroll.ChangeView(null, offset, null, true); else if (route.StartsWith("catalog-", StringComparison.Ordinal)) CatalogView.ActiveScroll.ChangeView(null, offset, null, true); else if (Library.SelectedSong is { } row) SongsList.ScrollIntoView(row); }
+    {
+        if (ReferenceEquals(SongsList.Header, SongsHeaderContent)) SongsList.ScrollHost?.ChangeView(null, offset, null, true);
+        else if (detailPage && !Detail.IsSongDetail) DetailCardsScroll.ChangeView(null, offset, null, true);
+        else if (route.StartsWith("catalog-", StringComparison.Ordinal)) CatalogView.ActiveScroll.ChangeView(null, offset, null, true);
+    }
     private void PlayAll_Click(object sender, RoutedEventArgs args) => RunUiAction(PlayAllAsync);
     private Task PlayAllAsync()
     {
@@ -455,15 +532,6 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         if (FindRow(focused) is { } row && (row.DataContext as SongRow ?? row.Content as SongRow) is { } song) return song;
         return focused is FrameworkElement { DataContext: SongRow direct } ? direct : null;
     }
-    private void SongsList_GotFocus(object sender, RoutedEventArgs args)
-    {
-        if (FindRow(args.OriginalSource as DependencyObject) is not { } item) return;
-        if (item.Content is SongRow song) SetSelectedSong(song);
-        var previous = focusedSongItem; focusedSongItem = item;
-        if (previous is { IsLoaded: true } && !ReferenceEquals(previous, item)) UpdateSongRow(previous);
-        UpdateSongRow(item);
-    }
-    private void SongsList_LostFocus(object sender, RoutedEventArgs args) => DispatcherQueue.TryEnqueue(() => { if (focusedSongItem is { } item) { focusedSongItem = null; if (item.IsLoaded) UpdateSongRow(item); } });
     private void Song_KeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Key != VirtualKey.Enter) return;
@@ -476,7 +544,11 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void OpenSongMenu(FrameworkElement host, SongRow song, Point? position = null)
     {
         menu?.Hide(); menu = new();
-        MusicContentMenus.PopulateSongMenu(menu, Library, song, () => PlayAsync(song), () => Library.AppendSongNextAsync(song),
+        if (FindRow(host) is { } target) { var previous = menuSongItem; menuSongItem = target; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); UpdateSongRowHighlight(target); }
+        MenuFlyout activeMenu = menu;
+        activeMenu.Closed += (_, _) => { if (!ReferenceEquals(menu, activeMenu)) return; menu = null; menuFavoriteItem = null; menuFavoriteSong = null; var previous = menuSongItem; menuSongItem = null; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); };
+        menuFavoriteSong = song;
+        menuFavoriteItem = MusicContentMenus.PopulateSongMenu(menu, Library, song, () => PlayAsync(song), () => Library.AppendSongNextAsync(song),
             () => IsLoaded && ReferenceEquals(host.DataContext, song), !detailPage && Library.IsCollectionPage ? () => { Library.SelectedSong = song; return Library.RemoveSongAsync(); } : null,
             () => Library.PlaySimilarSongsAsync(song), () => Library.OpenSongAlbumAsync(song));
         MusicContentMenus.ApplyStyles(host, menu);

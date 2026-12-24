@@ -61,3 +61,11 @@ Debug CLI 支持 `playback shortvideo [true|false]`、`playback panel rate`，�
 原生 `FilmLibrary/FilmFavoritesStore` 在 `film.library` revision 事务内写共享 `film_favorites` typed 行，稳定主键为 `target_id = work:<sessionKey>`，保存 keyword、展示字段和可选上游引用。心形 `FavoriteButton` 的状态与无障碍名称同步，失败经统一通知呈现。收藏身份不随浏览资料或播放文件变化，持久边界见[共享 SQLite 契约](../common/settings-storage.md)。
 
 播放器会话错误已显示在播放器画布时不再重复派发操作失败通知；非致命的用户 seek 失败仍由统一通知呈现。播放按钮在原生输出存在或当前页面可播放且播放器不忙时可用。
+
+## 历史卡片标签
+
+影视历史目录只使用运行器 `history.get` 的卡片投影：有效 TMDB 绑定时隐藏片名下方标签；无 TMDB 绑定时显示历史实际命中的视频站点名称。网盘提供方、线路名、文件名和“聚合”不作为站点标签，缺少站点名时不显示标签；`CORRUPT_STORAGE` 直接进入历史页面错误状态。
+
+### 历史分页与损坏记录
+
+Windows 历史页的分页唯一调用是 `history.get`；当页任一历史卡片无法消费时整页显示 `CORRUPT_STORAGE`／“历史记录损坏”，不提交部分卡片或新游标，页面保留上次成功集合。`library.remove` 的历史清除使用 `{removed:true}` 回执，不为确认事务再次读取历史。

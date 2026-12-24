@@ -279,7 +279,7 @@ public enum NovelReadingMode: String, Codable, CaseIterable, Sendable {
 public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var mode: NovelReadingMode = .slide
     public var fontSize: Double = 21
-    public var fontWeight: Double = 0
+    public var fontWeight: Int = 400
     public var fontName: String = ""
     public var lineSpacing: Double = 8
     public var paragraphSpacing: Double = 16

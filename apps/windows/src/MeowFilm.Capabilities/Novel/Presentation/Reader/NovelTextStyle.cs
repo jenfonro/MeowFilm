@@ -19,6 +19,13 @@ internal static class NovelTextStyle
         byte Mix(byte channel) => (byte)Math.Round(channel + (255 - channel) * amount);
         return Windows.UI.Color.FromArgb(242, Mix(color.R), Mix(color.G), Mix(color.B));
     }
+    internal static Color PanelForeground(NovelAppearance value)
+    {
+        var panel = PanelColor(value);
+        return 0.299 * panel.R + 0.587 * panel.G + 0.114 * panel.B < 128
+            ? Windows.UI.Colors.White
+            : Windows.UI.Colors.Black;
+    }
     internal static Color Color(string value) => NovelAppearance.TryParseColor(value, out byte a, out byte r, out byte g, out byte b)
         ? Windows.UI.Color.FromArgb(a, r, g, b)
         : throw new FormatException("INVALID_COLOR");

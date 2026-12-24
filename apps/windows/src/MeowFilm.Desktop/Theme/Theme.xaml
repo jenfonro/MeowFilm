@@ -6,6 +6,7 @@
  </ResourceDictionary.MergedDictionaries>
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
+   <ResourceDictionary.MergedDictionaries><local:LightAppearancePaletteResources/></ResourceDictionary.MergedDictionaries>
    <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="#F7F8FA"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="#509CA3AF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="#B8B9CDD7"/>
@@ -48,8 +49,8 @@
    <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#58565D"/>
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBackground" Color="#08000000"/>
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#6658565D"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#10000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#2822C55E"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
@@ -61,8 +62,8 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOnKnob" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverForeground" Color="#111827"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverBackground" Color="#10000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionPressedBackground" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverBackground" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionPressedBackground" Color="#2822C55E"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverBackground" Color="#E5484D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionClosePressedBackground" Color="#D13438"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverForeground" Color="#FFFFFF"/>
@@ -101,16 +102,16 @@
    <SolidColorBrush x:Key="ComboBoxForeground" Color="#374151"/>
    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#D1D5DB"/>
-   <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="#10000000"/>
-   <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="#2822C55E"/>
    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="#1A22C55E"/>
    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="#2622C55E"/>
    <SolidColorBrush x:Key="ComboBoxItemForeground" Color="#374151"/>
    <SolidColorBrush x:Key="ComboBoxItemForegroundSelected" Color="#111827"/>
    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#D1D5DB"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#10000000"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#2822C55E"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#111827"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#111827"/>
@@ -121,8 +122,8 @@
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#16A34A"/>
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#15803D"/>
    <SolidColorBrush x:Key="ButtonBackground" Color="#FFFFFF"/>
-   <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#F3F4F6"/>
-   <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#E5E7EB"/>
+   <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#E6F7EC"/>
+   <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#D1F0DC"/>
    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#F3F4F6"/>
    <SolidColorBrush x:Key="ButtonForeground" Color="#374151"/>
    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#111827"/>
@@ -173,6 +174,7 @@
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF"/></ResourceDictionary>
   <ResourceDictionary x:Key="Light">
+   <ResourceDictionary.MergedDictionaries><local:LightAppearancePaletteResources/></ResourceDictionary.MergedDictionaries>
    <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="#F7F8FA"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="#509CA3AF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="#B8B9CDD7"/>
@@ -215,8 +217,8 @@
    <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#58565D"/>
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBackground" Color="#08000000"/>
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#6658565D"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#10000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#2822C55E"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
@@ -228,8 +230,8 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOnKnob" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverForeground" Color="#111827"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverBackground" Color="#10000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionPressedBackground" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverBackground" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionPressedBackground" Color="#2822C55E"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverBackground" Color="#E5484D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionClosePressedBackground" Color="#D13438"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverForeground" Color="#FFFFFF"/>
@@ -268,16 +270,16 @@
    <SolidColorBrush x:Key="ComboBoxForeground" Color="#374151"/>
    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#D1D5DB"/>
-   <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="#10000000"/>
-   <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="#2822C55E"/>
    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="#1A22C55E"/>
    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="#2622C55E"/>
    <SolidColorBrush x:Key="ComboBoxItemForeground" Color="#374151"/>
    <SolidColorBrush x:Key="ComboBoxItemForegroundSelected" Color="#111827"/>
    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#D1D5DB"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#10000000"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#1C000000"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#1822C55E"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#2822C55E"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#374151"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#111827"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#111827"/>
@@ -288,8 +290,8 @@
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#16A34A"/>
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#15803D"/>
    <SolidColorBrush x:Key="ButtonBackground" Color="#FFFFFF"/>
-   <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#F3F4F6"/>
-   <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#E5E7EB"/>
+   <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#E6F7EC"/>
+   <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#D1F0DC"/>
    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#F3F4F6"/>
    <SolidColorBrush x:Key="ButtonForeground" Color="#374151"/>
    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#111827"/>
@@ -360,6 +362,12 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.ManagementBlueText" Color="#93C5FD"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.ManagementSuccess" Color="#14331F"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.InputSurface" Color="#2A2B31"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ItemHover" Color="#263A9D55"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.ItemSelected" Color="#3A3A9D55"/>
+   <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#263A9D55"/>
+   <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#3A3A9D55"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#263A9D55"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#3A3A9D55"/>
    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent"/>
    <SolidColorBrush x:Key="ScrollBarTrackFillDisabled" Color="Transparent"/>
@@ -380,8 +388,6 @@
    <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#E1DFE5"/>
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBackground" Color="#10FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#88E1DFE5"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#1AFFFFFF"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#29FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHoverBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressedBorder" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
@@ -393,8 +399,8 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOnKnob" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionForeground" Color="#EBEAED"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverForeground" Color="#FFFFFF"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverBackground" Color="#1AFFFFFF"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionPressedBackground" Color="#29FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionHoverBackground" Color="#263A9D55"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionPressedBackground" Color="#3A3A9D55"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverBackground" Color="#E5484D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionClosePressedBackground" Color="#D13438"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverForeground" Color="#FFFFFF"/>
@@ -414,8 +420,8 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.StatusFailureForeground" Color="#FCA5A5"/>
    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#E61E1E24"/>
    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#2EFFFFFF"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#1AFFFFFF"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#29FFFFFF"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#1A22C55E"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#2922C55E"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#F4F4F5"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#FFFFFF"/>
@@ -1153,7 +1159,7 @@
  <Style x:Key="MeowFilm.PlayerDesktopLyricsButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Player.Foreground}"/>
   <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/>
-  <Setter Property="MinWidth" Value="36"/><Setter Property="MinHeight" Value="34"/>
+  <Setter Property="MinWidth" Value="36"/><Setter Property="MinHeight" Value="36"/>
   <Setter Property="Padding" Value="6"/><Setter Property="Margin" Value="4,0"/><Setter Property="CornerRadius" Value="8"/>
  </Style>
  <Style x:Key="MeowFilm.PlayerQualityButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">

@@ -138,9 +138,46 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
     return resolved;
   }
 
+  async function historySourceNames(requestedKeys) {
+    const needed = new Set(requestedKeys ?? []);
+    if (needed.size === 0) return new Map();
+    const instanceSites = new Map();
+    if (videoSources === null || [...needed].some(key => !videoSources.some(row => {
+      const rowKey = text(row?.installationId) && text(row?.siteKey)
+        ? sourceIdentity({ engine: 'cat', installationId: row.installationId, siteId: row.siteKey }) : '';
+      return rowKey === key && Boolean(text(row.name));
+    }))) {
+      const instances = await readProviderInstances('cat');
+      for (const instance of instances) {
+        for (const site of instance?.sites ?? []) {
+          const installationId = text(instance?.installationId), siteId = text(site?.key);
+          if (!installationId || !siteId) continue;
+          const key = sourceIdentity({ engine: 'cat', installationId, siteId });
+          const siteName = text(site?.name);
+          if (needed.has(key) && siteName) instanceSites.set(key, siteName);
+        }
+      }
+    }
+    const names = new Map();
+    if (videoSources !== null) {
+      for (const row of videoSources) {
+        const installationId = text(row?.installationId), siteId = text(row?.siteKey);
+        if (!installationId || !siteId) continue;
+        const key = sourceIdentity({ engine: 'cat', installationId, siteId });
+        if (!needed.has(key)) continue;
+        const name = text(row.name) || instanceSites.get(key) || '';
+        if (name) names.set(key, name);
+      }
+    } else {
+      for (const [key, name] of instanceSites) if (needed.has(key) && name) names.set(key, name);
+    }
+    return names;
+  }
+
   return {
     ready, close, reloadVideoSources, reloadCatRouting,
     liveSources,
+    historySourceNames,
     panMappingsInfo,
     panInterceptionInfo,
     catRoutingInfo,
