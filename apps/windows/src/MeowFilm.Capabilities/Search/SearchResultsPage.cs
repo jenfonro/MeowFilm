@@ -296,7 +296,10 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private CancellationToken BeginNovel(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var previous = novelPresentation;
         novelPresentation = new CancellationTokenSource();
+        previous?.Cancel();
+        previous?.Dispose();
         return novelPresentation.Token;
     }
     private void DeactivateNovel()
@@ -305,9 +308,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         previous?.Cancel(); previous?.Dispose();
         novelConsumer?.SetActive(false);
     }
-    private void ReleaseNovel()
+    private void DisposeNovelConsumer()
     {
-        DeactivateNovel();
         if (novelConsumer is not null)
         {
             novelConsumer.Changed -= NovelChanged;
@@ -323,6 +325,11 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         NovelCards.Clear();
         Changed(nameof(NovelCards)); Changed(nameof(NovelStatus)); Changed(nameof(NovelLoading));
     }
+    private void ReleaseNovel()
+    {
+        DeactivateNovel();
+        DisposeNovelConsumer();
+    }
     private bool IsCurrentNovel(SearchPresentation? operation, string word, CancellationToken token) =>
         IsCurrent(operation, token) && tab == "novel" && query == word;
     private async Task PresentNovelAsync(SearchPresentation? operation, string word, CancellationToken token)
@@ -332,7 +339,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (!IsCurrentNovel(operation, word, token)) return;
         if (novelConsumer is null || !StringComparer.Ordinal.Equals(novelConsumerQuery, word))
         {
-            ReleaseNovel();
+            DisposeNovelConsumer();
             var acquired = await novel.AcquireSearchAsync(word, token);
             if (!IsCurrentNovel(operation, word, token)) { acquired.Dispose(); return; }
             novelConsumer = acquired;
