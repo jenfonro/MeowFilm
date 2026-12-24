@@ -1,4 +1,4 @@
-import { checkSource, identity, object, requireValue, text } from './identity.js';
+import { checkSource, identity, object, requireValue, sourceIdentity, text } from './identity.js';
 import { readOwnerRevision } from '@meowfilm/storage/statements';
 
 /**
