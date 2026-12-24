@@ -21,13 +21,13 @@ public struct PosterCatalogMetrics: Sendable {
 
 public struct PosterCatalogArtwork {
     public let id: AnyHashable?
-    public let placeholderSymbol: String?
+    public let placeholderSymbol: PageIcon.SystemSymbol?
     public let cached: @MainActor () -> UIImage?
     public let load: @MainActor () async -> UIImage?
 
     public init(
         id: AnyHashable?,
-        placeholderSymbol: String? = nil,
+        placeholderSymbol: PageIcon.SystemSymbol? = nil,
         cached: @escaping @MainActor () -> UIImage?,
         load: @escaping @MainActor () async -> UIImage?
     ) {
@@ -185,7 +185,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
         let spec = card.artwork
         let retainExisting = !card.id.isEmpty && cardID == card.id
         cardID = card.id
-        placeholder.image = spec.placeholderSymbol.flatMap { $0.isEmpty ? nil : UIImage(systemName: $0) }
+        placeholder.image = spec.placeholderSymbol.map { PageIcon.system($0, pointSize: PageIconMetrics.Size.pageHeader) }
         configureArtwork(spec, loadImmediately: loadArtwork, retainExisting: retainExisting)
         titleLabel.text = card.title
         badge.text = card.textBadge

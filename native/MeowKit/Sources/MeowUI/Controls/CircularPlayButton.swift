@@ -115,8 +115,8 @@ public final class CircularPlayButton: UIControl, PageThemeable {
     }
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        let dx = max(0, (44 - bounds.width) / 2)
-        let dy = max(0, (44 - bounds.height) / 2)
+        let dx = max(0, (PageIconMetrics.hitTarget - bounds.width) / 2)
+        let dy = max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)
         return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
     }
 

@@ -23,7 +23,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let presentation: MusicPlayerPresentationController
     let controls: MusicPlaybackControlsView
     lazy var close: PageHeaderButton = {
-        let button = PageHeaderButton(image: PageIcon.image(.down, size: 20),
+        let button = PageHeaderButton(image: PageIcon.image(.down, size: PageIconMetrics.Size.pageHeader),
                                       accessibilityLabel: "收起播放器") { [weak self] in self?.onClose?() }
         button.accessibilityIdentifier = "music.player.close"
         return button
@@ -179,20 +179,20 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         previewTime.accessibilityElementsHidden = true
         previewRule.isUserInteractionEnabled = false
         previewRule.accessibilityElementsHidden = true
-        previewSeek.setImage(PageIcon.image(.play, size: 20), for: .normal)
+        previewSeek.setImage(PageIcon.image(.play, size: PageIconMetrics.Size.pageHeader), for: .normal)
         previewSeek.accessibilityIdentifier = "music.player.lyricSeek"
         previewSeek.addAction(UIAction { [weak self] _ in self?.confirmLyric() }, for: .touchUpInside)
-        followLyrics.setImage(UIImage(systemName: "scope", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        followLyrics.setImage(PageIcon.system(.scope, pointSize: 18), for: .normal)
         followLyrics.accessibilityLabel = "跟随播放"
         followLyrics.accessibilityIdentifier = "music.player.lyricFollow"
         followLyrics.addAction(UIAction { [weak self] _ in self?.resumeLyricFollowing() }, for: .touchUpInside)
-        translationToggle.setImage(PageIcon.image(.translation, size: 22), for: .normal)
+        translationToggle.setImage(PageIcon.image(.translation, size: PageIconMetrics.Size.pageHeader), for: .normal)
         translationToggle.accessibilityIdentifier = "music.player.lyricTranslation"
         translationToggle.addAction(UIAction { [weak presentation] _ in
             guard let presentation else { return }
             Task { await presentation.appearance.set(\.lyricTranslation, !presentation.appearance.preferences.lyricTranslation) }
         }, for: .touchUpInside)
-        backgroundToggle.setImage(PageIcon.image(.image, size: 21), for: .normal)
+        backgroundToggle.setImage(PageIcon.image(.image, size: PageIconMetrics.Size.pageHeader), for: .normal)
         backgroundToggle.accessibilityIdentifier = "music.player.lyricBackground"
         backgroundToggle.addAction(UIAction { [weak presentation] _ in
             guard let presentation else { return }

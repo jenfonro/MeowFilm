@@ -316,7 +316,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         deleteButton.setTitle("删除", for: .normal); deleteButton.titleLabel?.font = .systemFont(ofSize: 13)
         deleteButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
         deleteButton.accessibilityIdentifier = "management.delete"
-        footerMore.setImage(PageIcon.image(.more, size: 18), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
+        footerMore.setImage(PageIcon.image(.more, size: PageIconMetrics.Size.list), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
         batchActions.axis = .horizontal; batchActions.alignment = .center; batchActions.spacing = 10
         for button in [inverse, deleteButton, footerMore] { batchActions.addArrangedSubview(button) }
         for child in [count, batchActions] { footer.addArrangedSubview(child) }
@@ -532,7 +532,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         let checked = !selectableIDs.isEmpty && selectableIDs.isSubset(of: selected)
         let settings = resolvedTheme.settings
         count.setImage(
-            PageIcon.image(checked ? .selectionChecked : .selection, size: 20)
+            PageIcon.image(checked ? .selectionChecked : .selection, size: PageIconMetrics.Size.pageHeader)
                 .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
             for: .normal
         )
@@ -581,18 +581,18 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     public static func icon(_ name: String, label: String, action: (() -> Void)? = nil) -> UIButton {
         let button = UIButton(type: .system)
         let image: UIImage? = switch name {
-        case "management.sort": PageIcon.image(.sort, size: 18)
-        case "management.group": PageIcon.image(.folder, size: 18)
-        case "management.more": PageIcon.image(.more, size: 18)
-        case "management.edit": PageIcon.image(.edit, size: 18)
+        case "management.sort": PageIcon.image(.sort, size: PageIconMetrics.Size.list)
+        case "management.group": PageIcon.image(.folder, size: PageIconMetrics.Size.list)
+        case "management.more": PageIcon.image(.more, size: PageIconMetrics.Size.list)
+        case "management.edit": PageIcon.image(.edit, size: PageIconMetrics.Size.list)
         default: nil
         }
         button.setImage(image, for: .normal); button.accessibilityLabel = label
         button.accessibilityIdentifier = name
-        let buttonWidth = button.widthAnchor.constraint(equalToConstant: 36)
+        let buttonWidth = button.widthAnchor.constraint(equalToConstant: PageIconMetrics.compactHitTarget)
         buttonWidth.priority = .init(999)
         buttonWidth.isActive = true
-        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        button.heightAnchor.constraint(equalToConstant: PageIconMetrics.compactHitTarget).isActive = true
         button.layer.cornerRadius = 18
         button.backgroundColor = .clear
         if let action { button.addAction(UIAction { _ in action() }, for: .touchUpInside) }
@@ -690,7 +690,7 @@ private final class ManagementRowCell: UITableViewCell {
         select.alpha = row.selectionEnabled && row.showsSelection ? 1 : 0
         select.isUserInteractionEnabled = row.selectionEnabled && row.showsSelection
         select.setImage(
-            PageIcon.image(selected ? .selectionChecked : .selection, size: 20)
+            PageIcon.image(selected ? .selectionChecked : .selection, size: PageIconMetrics.Size.pageHeader)
                 .withTintColor(UIColor(selected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
             for: .normal
         )

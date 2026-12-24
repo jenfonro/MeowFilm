@@ -16,7 +16,7 @@ private final class PageUnderlineTabButton: UIButton {
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard expandsHitArea else { return super.point(inside: point, with: event) }
-        let vertical = max(0, (44 - bounds.height) / 2)
+        let vertical = max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)
         return bounds.insetBy(dx: 0, dy: -vertical).contains(point)
     }
 }
@@ -27,7 +27,7 @@ private final class PageUnderlineTabScrollView: UIScrollView {
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard expandsHitArea else { return super.point(inside: point, with: event) }
-        let vertical = max(0, (44 - bounds.height) / 2)
+        let vertical = max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)
         return bounds.insetBy(dx: 0, dy: -vertical).contains(point)
     }
 }
@@ -102,7 +102,7 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard expandsHitArea else { return super.point(inside: point, with: event) }
-        let vertical = max(0, (44 - bounds.height) / 2)
+        let vertical = max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)
         return bounds.insetBy(dx: 0, dy: -vertical).contains(point)
     }
 

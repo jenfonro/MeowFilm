@@ -109,8 +109,19 @@ extension MeowfilmDebugHost {
     }
 
     func dismissImmediate(_ controller: UIViewController) async {
+        let root = coordinator?.root
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            controller.dismiss(animated: false) { continuation.resume() }
+            if controller === root {
+                controller.dismiss(animated: false) {
+                    PageViewController.reconcileModalCoverage(from: controller)
+                    continuation.resume()
+                }
+            } else {
+                controller.dismissSelf(animated: false) {
+                    PageViewController.reconcileModalCoverage(from: root ?? controller)
+                    continuation.resume()
+                }
+            }
         }
     }
 

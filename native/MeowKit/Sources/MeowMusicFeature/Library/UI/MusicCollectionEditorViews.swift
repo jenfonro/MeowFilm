@@ -28,7 +28,7 @@ final class MusicCollectionEditorToolbarView: UIView, PageThemeable {
 
     func configure(allSelected: Bool, canSelect: Bool, canSave: Bool, theme: PageTheme) {
         selectAll.setTitle(allSelected ? "取消全选" : "全选", for: .normal)
-        selectAll.setImage(UIImage(systemName: allSelected ? "checkmark.circle.fill" : "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        selectAll.setImage(PageIcon.system(allSelected ? .checkmarkCircleFill : .circle, pointSize: 18), for: .normal)
         selectAll.accessibilityTraits = allSelected ? [.button, .selected] : .button
         selectAll.isEnabled = canSelect
         done.isEnabled = canSave
@@ -57,9 +57,9 @@ final class MusicCollectionEditorActionsView: UIView, PageThemeable {
         super.init(frame: frame)
         accessibilityIdentifier = "music.collection.editor.actions"
         let items: [(UIButton, String, UIImage?, String)] = [
-            (enqueue, "下一首播放", UIImage(systemName: "text.line.first.and.arrowtriangle.forward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), "enqueue"),
-            (addToCollection, "收藏到歌单", PageIcon.image(.folder, size: 18), "addToCollection"),
-            (deleteSelected, "删除", PageIcon.image(.remove, size: 18), "delete")
+            (enqueue, "下一首播放", PageIcon.system(.textLineFirstArrowtriangleForward, pointSize: 18), "enqueue"),
+            (addToCollection, "收藏到歌单", PageIcon.image(.folder, size: PageIconMetrics.Size.list), "addToCollection"),
+            (deleteSelected, "删除", PageIcon.image(.remove, size: PageIconMetrics.Size.list), "delete")
         ]
         for (button, title, image, identifier) in items {
             var config = UIButton.Configuration.plain()
@@ -138,7 +138,7 @@ final class MusicCollectionEditorTrackCell: UITableViewCell {
     }
     func setTrackSelected(_ selected: Bool, theme: PageTheme) {
         isTrackSelected = selected
-        selectionControl.setImage(UIImage(systemName: selected ? "checkmark.circle.fill" : "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        selectionControl.setImage(PageIcon.system(selected ? .checkmarkCircleFill : .circle, pointSize: 18), for: .normal)
         selectionControl.tintColor = UIColor(selected ? theme.accent : theme.muted)
         selectionControl.accessibilityLabel = (selected ? "取消选择 " : "选择 ") + representedTitle
         selectionControl.accessibilityTraits = selected ? [.button, .selected] : .button

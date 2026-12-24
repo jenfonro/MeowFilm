@@ -184,7 +184,7 @@ private final class SearchInputView: UIView {
     let field = UITextField()
     let submit = UIButton(type: .custom)
     lazy var targetTrigger = SearchTargetButton(icon: icon, titleLabel: titleLabel, chevronView: chevronView)
-    let icon = UIImageView(image: PageIcon.image(.search, size: 18))
+    let icon = UIImageView(image: PageIcon.image(.search, size: PageIconMetrics.Size.list))
     let titleLabel = UILabel()
     let chevronView = UIImageView(image: PageIcon.image(.down, size: 11))
     let dividers = [UIView(), UIView()]

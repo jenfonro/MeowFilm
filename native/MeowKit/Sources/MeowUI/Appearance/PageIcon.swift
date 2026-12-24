@@ -12,6 +12,23 @@ public enum PageIcon {
         case back, close, list, grid, settings
         case sort, folder, edit, refresh, episodes, shortVideo, shortVideoExit
     }
+    public enum SystemSymbol: String, Sendable {
+        case speakerSlashFill = "speaker.slash.fill", speakerWave2Fill = "speaker.wave.2.fill", scope, doc, link
+        case arrowClockwise = "arrow.clockwise", chevronRight = "chevron.right"
+        case textLineFirstArrowtriangleForward = "text.line.first.and.arrowtriangle.forward"
+        case sliderHorizontal3 = "slider.horizontal.3", musicNoteList = "music.note.list"
+        case checkmarkCircleFill = "checkmark.circle.fill", circle
+        case checkmarkSquareFill = "checkmark.square.fill", square, arrowUp = "arrow.up", arrowDown = "arrow.down", lock
+        case lockFill = "lock.fill", lockOpen = "lock.open", bookClosed = "book.closed", externaldrive
+        case arrowUturnBackward = "arrow.uturn.backward", infoCircle = "info.circle"
+        case rectanglePortraitRotate = "rectangle.portrait.rotate", backwardEndFill = "backward.end.fill"
+        case forwardEndFill = "forward.end.fill", pip
+        case bookmark, bookmarkFill = "bookmark.fill", safari
+        case arrowTriangle2Circlepath = "arrow.triangle.2.circlepath", moon, sunMax = "sun.max", textformatSize = "textformat.size"
+    }
+    public static func system(_ symbol: SystemSymbol, pointSize: CGFloat = 18, weight: UIImage.SymbolWeight = .regular) -> UIImage {
+        UIImage(systemName: symbol.rawValue, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))!
+    }
     private struct CacheKey: Hashable {
         let kind: Kind
         let filled: Bool
@@ -19,7 +36,7 @@ public enum PageIcon {
     }
     private static var cache: [CacheKey: UIImage] = [:]
 
-    public static func image(_ kind: Kind, filled: Bool = false, size: CGFloat = 23) -> UIImage {
+    public static func image(_ kind: Kind, filled: Bool = false, size: CGFloat) -> UIImage {
         let key = CacheKey(kind: kind, filled: filled, sizeCentis: Int((size * 100).rounded()))
         if let cached = cache[key] { return cached }
         let rendered = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { renderer in

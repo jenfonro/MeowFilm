@@ -164,7 +164,7 @@ final class MeowfilmDockView: UIView, PageThemeable {
             case .library: kind = .person
             }
             let isSelected = highlighted == page
-            button.configuration?.image = PageIcon.image(kind, filled: isSelected)
+            button.configuration?.image = PageIcon.image(kind, filled: isSelected, size: PageIconMetrics.Size.pageHeader)
             button.configuration?.baseForegroundColor = isSelected ? selectedColor : unselectedColor
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
