@@ -429,11 +429,12 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let key = LayoutKey(size: scroll.bounds.size, scrolling: pageMode == .scroll, font: settings.fontName,
             sizePt: settings.fontSize, weight: settings.fontWeight, line: settings.lineSpacing,
             paragraph: settings.paragraphSpacing, margin: settings.margin, width: settings.contentWidth,
-            imageSizes: imageSizes.reduce(into: [Int: CGSize]()) { result, item in
-                if item.key.chapterUrl == chapterKey,
-                   item.key.installationId == session.book.installationId,
-                   item.key.revision == session.contentSource?.revision,
-                   item.key.bookUrl == session.book.bookUrl { result[item.key.blockIndex] = item.value }
+            imageSizes: imageSizes.reduce(into: [Int: CGSize]()) { result, entry in
+                let (identity, size) = entry
+                if identity.chapterUrl == chapterKey,
+                   identity.key.installationId == session.contentSource?.installationId,
+                   identity.key.revision == session.contentSource?.revision,
+                   identity.key.bookUrl == session.book.bookUrl { result[identity.blockIndex] = size }
             })
         let reposition = layoutKey != key || placement == .end || session.needsPositioning
         var displayedAnchor: NovelAnchor?
