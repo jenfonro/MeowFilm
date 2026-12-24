@@ -358,7 +358,7 @@ open class PageViewController: UIViewController {
         if canReturn {
             guard defaultBackButton == nil, !pageHeader.hasExplicitLeading else { return }
             let button = PageHeaderButton(
-                image: PageIcon.image(.back, size: 20), accessibilityLabel: "返回"
+                image: PageIcon.image(.back, size: PageIconMetrics.Size.pageHeader), accessibilityLabel: "返回"
             ) { [weak self] in
                 (self?.navigationController as? PageNavigationController)?.requestBack()
             }

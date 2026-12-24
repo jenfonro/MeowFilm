@@ -26,7 +26,7 @@ class NovelReaderSheet: UIView {
         titleLabel.text = title; titleLabel.font = .systemFont(ofSize: 17); titleLabel.textColor = ink
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         header.addArrangedSubview(titleLabel)
-        let close = button("", symbol: "xmark") { [weak self] in self?.onClose?() }
+        let close = button("", icon: .close) { [weak self] in self?.onClose?() }
         close.accessibilityLabel = "关闭"
         header.addArrangedSubview(close)
         body.addArrangedSubview(header)
@@ -40,13 +40,11 @@ class NovelReaderSheet: UIView {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func button(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> UIButton {
+    func button(_ title: String, icon: PageIcon.Kind? = nil, action: @escaping () -> Void) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 15)
-        if let symbol {
-            button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)), for: .normal)
-        }
+        if let icon { button.setImage(PageIcon.image(icon, size: PageIconMetrics.Size.menu), for: .normal) }
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
     }
@@ -82,7 +80,7 @@ final class NovelReaderCatalogSheet: NovelReaderSheet, UITableViewDelegate {
             content.textProperties.font = .systemFont(ofSize: 15); content.textProperties.color = ink
             content.textProperties.numberOfLines = 1
             if index >= 0, chapters[index].isVip && !chapters[index].isPay {
-                content.image = UIImage(systemName: "lock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular))
+                content.image = PageIcon.system(.lock, pointSize: 14)
             }
             cell.accessoryType = index == selected && !selectingSource ? .checkmark : .none
             cell.contentConfiguration = content; cell.backgroundColor = .clear

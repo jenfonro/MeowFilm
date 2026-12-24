@@ -169,7 +169,7 @@ private final class PanAccountTableCell: UITableViewCell {
     private let background = SettingsRowBackgroundView(selected: false)
     private let columns = PanAccountColumns()
     private let headerLabels: [UILabel]
-    private let platformIcon = UIImageView(image: UIImage(systemName: "externaldrive", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)))
+    private let platformIcon = UIImageView(image: PageIcon.system(.externaldrive, pointSize: 16))
     private let platformTitle = UILabel()
     private let platformStack: UIStackView
     private let statusBadge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())

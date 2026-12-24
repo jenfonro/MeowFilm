@@ -222,8 +222,7 @@ private final class ManagementCheckButton: UIButton, PageThemeable {
         let settings = (currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)).settings
         let image = round
             ? PageIcon.image(button.isSelected ? .selectionChecked : .selection, filled: button.isSelected, size: size)
-            : UIImage(systemName: button.isSelected ? "checkmark.square.fill" : "square")!
-                .withConfiguration(UIImage.SymbolConfiguration(pointSize: size, weight: .regular))
+            : PageIcon.system(button.isSelected ? .checkmarkSquareFill : .square, pointSize: size)
         config.image = image
             .withTintColor(UIColor(button.isSelected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
         config.baseForegroundColor = UIColor(settings.ink)

@@ -121,7 +121,7 @@ public final class NovelHomeViewController: PageViewController {
         }
         let artwork = PosterCatalogArtwork(
             id: coverKey.map { AnyHashable($0) },
-            placeholderSymbol: "book.closed",
+            placeholderSymbol: .bookClosed,
             cached: { [weak feature] in
                 guard let feature, let source, !book.coverUrl.isEmpty else { return nil }
                 return feature.images.cached(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")

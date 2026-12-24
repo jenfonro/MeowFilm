@@ -37,8 +37,8 @@ public final class SettingsTextField: UITextField, PageThemeable {
     }
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -max(0, (44 - bounds.width) / 2),
-            dy: -max(0, (44 - bounds.height) / 2)).contains(point)
+        bounds.insetBy(dx: -max(0, (PageIconMetrics.hitTarget - bounds.width) / 2),
+            dy: -max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)).contains(point)
     }
 
     public override func textRect(forBounds bounds: CGRect) -> CGRect {
