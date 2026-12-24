@@ -23,8 +23,8 @@ internal static class NovelTextStyle
     {
         var panel = PanelColor(value);
         return 0.299 * panel.R + 0.587 * panel.G + 0.114 * panel.B < 128
-            ? Windows.UI.Colors.White
-            : Windows.UI.Colors.Black;
+            ? Microsoft.UI.Colors.White
+            : Microsoft.UI.Colors.Black;
     }
     internal static Color Color(string value) => NovelAppearance.TryParseColor(value, out byte a, out byte r, out byte g, out byte b)
         ? Windows.UI.Color.FromArgb(a, r, g, b)

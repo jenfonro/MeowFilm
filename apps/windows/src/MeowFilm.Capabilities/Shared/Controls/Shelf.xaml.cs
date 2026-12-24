@@ -621,6 +621,16 @@ public partial class Shelf : UserControl
         UnbindPendingScrollWidth();
     }
 
+    private void CheckNearEnd(double offset)
+    {
+        double remaining = MaximumOffset - offset;
+        double threshold = Math.Max(CardWidth * 2, visibleCards * CardWidth * 0.5);
+        if (remaining > threshold) { nearEndOffset = double.NegativeInfinity; return; }
+        if (Math.Abs(nearEndOffset - MaximumOffset) < .5) return;
+        nearEndOffset = MaximumOffset;
+        NearEndReached?.Invoke(this, EventArgs.Empty);
+    }
+
     private void Previous_Click(object sender, RoutedEventArgs e) => Page(-1);
     private void Next_Click(object sender, RoutedEventArgs e) => Page(1);
 }

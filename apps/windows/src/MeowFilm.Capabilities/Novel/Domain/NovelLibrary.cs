@@ -375,7 +375,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         {
             var result = await database.WriteAsync(db =>
             {
-                var current = NovelLibraryStore.ReadAppearance(db);
+                var current = NovelLibraryStore.ReadAppearance(db) ?? new NovelAppearance();
                 var next = update(current);
                 ValidateAppearance(next);
                 if (Equals(current, next)) return (Changed: false, Value: next);

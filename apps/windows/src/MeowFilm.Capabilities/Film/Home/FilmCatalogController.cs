@@ -304,7 +304,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             return RunLoadAsync(categoryRequest,
                 async () => (await catHome.LoadCategoryAsync(section.CatCategory, new Dictionary<string, string>(), 1, CancellationToken.None).ConfigureAwait(false)).Items,
                 () => requests.TryGetValue(section, out var current) && ReferenceEquals(current, categoryRequest),
-                items => section.Complete(items), section.Cancel, section.Fail,
+                items => section.Complete(items), section.Cancel, () => section.Fail(),
                 "栏目加载失败",
                 () => { if (requests.TryGetValue(section, out var current) && ReferenceEquals(current, categoryRequest)) requests.Remove(section); });
         }

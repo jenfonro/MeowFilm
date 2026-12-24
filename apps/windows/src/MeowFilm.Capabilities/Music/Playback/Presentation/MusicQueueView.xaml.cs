@@ -24,7 +24,7 @@ public partial class MusicQueueView : UserControl
     {
         if (QueueList.ScrollHost is null || Queue.CurrentEntryId is not { } currentEntryId) return;
         var current = Queue.QueueSurfaceRows.FirstOrDefault(row => row.EntryId == currentEntryId);
-        if (current is not null) QueueList.ScrollIntoView(current, ScrollIntoViewAlignment.Center);
+        if (current is not null) QueueList.ScrollIntoView(current, ScrollIntoViewAlignment.Default);
     }
     private async Task RunAsync(Func<Task> action) { try { await action(); } catch (OperationCanceledException) { } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), Queue); } }
     private async void Play_Click(object sender, RoutedEventArgs e) { if (sender is Button { Tag: MusicQueueSurfaceRow row }) await RunAsync(() => Queue.PlayQueueSurfaceItemAsync(row)); }
