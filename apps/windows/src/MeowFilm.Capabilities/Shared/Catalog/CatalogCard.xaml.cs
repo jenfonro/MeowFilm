@@ -8,7 +8,7 @@ namespace MeowFilm.Capabilities;
 public partial class CatalogCard : UserControl
 {
     public event EventHandler<CatalogCardActivatedEventArgs>? CardActivated;
-    
+
     private INotifyPropertyChanged? observed;
     private object? boundContext;
     public ICatalogCardDisplay? Item => DataContext as ICatalogCardDisplay;
