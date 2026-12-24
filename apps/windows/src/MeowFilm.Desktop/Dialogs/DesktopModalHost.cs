@@ -28,7 +28,10 @@ public sealed class DesktopModalHost : Grid
         public UIElement? PriorFocus;
         public bool DismissOnOutside;
         public bool ShowScrim;
+        public bool ConstrainViewport = true;
         public bool PropagatedDataContext;
+        public HorizontalAlignment OriginalHorizontalAlignment;
+        public VerticalAlignment OriginalVerticalAlignment;
         public object? OriginalMinWidth;
         public object? OriginalMaxWidth;
         public object? OriginalMaxHeight;
@@ -84,7 +87,10 @@ public sealed class DesktopModalHost : Grid
         Func<bool>? canRestoreFocus = null,
         bool stack = false,
         bool showScrim = true,
-        DesktopModalPriority priority = DesktopModalPriority.Normal)
+        DesktopModalPriority priority = DesktopModalPriority.Normal,
+        HorizontalAlignment horizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment verticalAlignment = VerticalAlignment.Center,
+        bool constrainViewport = true)
     {
         if (!stack)
         {
@@ -108,7 +114,10 @@ public sealed class DesktopModalHost : Grid
             PriorFocus = DesktopVisual.Focused(owner) as UIElement,
             DismissOnOutside = dismissOnOutside,
             ShowScrim = showScrim,
+            ConstrainViewport = constrainViewport,
             PropagatedDataContext = propagated,
+            OriginalHorizontalAlignment = content.HorizontalAlignment,
+            OriginalVerticalAlignment = content.VerticalAlignment,
             OriginalMinWidth = content.ReadLocalValue(MinWidthProperty),
             OriginalMaxWidth = content.ReadLocalValue(MaxWidthProperty),
             OriginalMaxHeight = content.ReadLocalValue(MaxHeightProperty),
@@ -119,8 +128,8 @@ public sealed class DesktopModalHost : Grid
         while (insertIndex > 0 && modals[insertIndex - 1].Priority > priority)
             insertIndex--;
         modals.Insert(insertIndex, modal);
-        content.HorizontalAlignment = HorizontalAlignment.Center;
-        content.VerticalAlignment = VerticalAlignment.Center;
+        content.HorizontalAlignment = horizontalAlignment;
+        content.VerticalAlignment = verticalAlignment;
         Children.Insert(insertIndex, content);
         for (int i = 0; i < modals.Count; i++)
         {
@@ -143,10 +152,14 @@ public sealed class DesktopModalHost : Grid
         CancellationToken cancellationToken = default,
         bool stack = false,
         Action? onCloseRequested = null,
-        DesktopModalPriority priority = DesktopModalPriority.Normal)
+        DesktopModalPriority priority = DesktopModalPriority.Normal,
+        bool showScrim = true,
+        HorizontalAlignment horizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment verticalAlignment = VerticalAlignment.Center,
+        bool constrainViewport = true)
     {
         if (Find(owner) is not { } host) return Task.CompletedTask;
-        return host.PresentSurfaceAsync(owner, content, dismissOnOutside, onOpened, canRestoreFocus, cancellationToken, stack, onCloseRequested, priority);
+        return host.PresentSurfaceAsync(owner, content, dismissOnOutside, onOpened, canRestoreFocus, cancellationToken, stack, onCloseRequested, priority, showScrim, horizontalAlignment, verticalAlignment, constrainViewport);
     }
 
     public Task PresentSurfaceAsync(
@@ -158,7 +171,11 @@ public sealed class DesktopModalHost : Grid
         CancellationToken cancellationToken = default,
         bool stack = false,
         Action? onCloseRequested = null,
-        DesktopModalPriority priority = DesktopModalPriority.Normal)
+        DesktopModalPriority priority = DesktopModalPriority.Normal,
+        bool showScrim = true,
+        HorizontalAlignment horizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment verticalAlignment = VerticalAlignment.Center,
+        bool constrainViewport = true)
     {
         if (cancellationToken.IsCancellationRequested) return Task.CompletedTask;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -167,7 +184,7 @@ public sealed class DesktopModalHost : Grid
         {
             registration.Dispose();
             completion.TrySetResult();
-        }, dismissOnOutside: dismissOnOutside, onCloseRequested: onCloseRequested, canRestoreFocus: canRestoreFocus, stack: stack, priority: priority);
+        }, dismissOnOutside: dismissOnOutside, onCloseRequested: onCloseRequested, canRestoreFocus: canRestoreFocus, stack: stack, showScrim: showScrim, priority: priority, horizontalAlignment: horizontalAlignment, verticalAlignment: verticalAlignment, constrainViewport: constrainViewport);
         if (cancellationToken.CanBeCanceled && !completion.Task.IsCompleted)
         {
             registration = cancellationToken.Register(() => DispatcherQueue?.TryEnqueue(() => Close(content)));
@@ -225,10 +242,12 @@ public sealed class DesktopModalHost : Grid
 
     private void ConstrainPanel()
     {
-        double availHeight = Math.Max(0, ActualHeight - 32);
-        double availWidth = Math.Max(0, ActualWidth - 32);
         foreach (var current in modals)
         {
+            if (!current.ConstrainViewport) continue;
+            var margin = current.Content.Margin;
+            double availHeight = Math.Max(0, ActualHeight - Math.Max(32, margin.Top + margin.Bottom));
+            double availWidth = Math.Max(0, ActualWidth - Math.Max(32, margin.Left + margin.Right));
             double maxHeight = availHeight;
             double maxWidth = availWidth;
             double? minWidth = null;
@@ -355,6 +374,8 @@ public sealed class DesktopModalHost : Grid
         Children.Remove(current.Content);
         current.Content.IsHitTestVisible = true;
         current.Content.Opacity = 1;
+        current.Content.HorizontalAlignment = current.OriginalHorizontalAlignment;
+        current.Content.VerticalAlignment = current.OriginalVerticalAlignment;
         if (current.OriginalMinWidth == DependencyProperty.UnsetValue)
             current.Content.ClearValue(MinWidthProperty);
         else if (current.OriginalMinWidth is double restoredMinW)

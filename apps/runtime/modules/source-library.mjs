@@ -302,7 +302,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
             retire(id);
             state.trial = false;
             const code = errorCode(error);
-            state.errorCode = ['INVALID_REQUEST', 'INVALID_RESPONSE', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_RULE', 'SOURCE_FAILURE'].includes(code)
+            state.errorCode = ['INVALID_REQUEST', 'UNSUPPORTED_PROTOCOL'].includes(code)
               ? 'CORRUPT_STORAGE' : code;
             if (live(id)) await host.uninstall(id);
             await release(id);
@@ -326,7 +326,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
             state.waking = false;
             state.hibernated = false;
             const code = errorCode(error);
-            state.errorCode = ['INVALID_REQUEST', 'INVALID_RESPONSE', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_RULE', 'SOURCE_FAILURE'].includes(code)
+            state.errorCode = ['INVALID_REQUEST', 'UNSUPPORTED_PROTOCOL'].includes(code)
               ? 'CORRUPT_STORAGE' : code;
             if (live(id)) await host.uninstall(id);
             await release(id);

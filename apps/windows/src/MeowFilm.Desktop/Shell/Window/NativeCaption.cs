@@ -18,6 +18,8 @@ internal sealed class NativeCaption : IDisposable
     private readonly Func<bool> isModalOpen;
     private readonly FrameworkElement[] headerControls;
     private readonly FrameworkElement[] overlayControls;
+    private readonly Func<IReadOnlyList<FrameworkElement>>? dynamicControls;
+    private readonly HashSet<FrameworkElement> subscribedDynamicControls = [];
     private readonly InputNonClientPointerSource nonClientInput;
     private XamlRoot? root;
     private bool queued, disposed, resizing;
@@ -39,7 +41,8 @@ internal sealed class NativeCaption : IDisposable
         Func<bool> isHeaderCovered,
         Func<bool> isModalOpen,
         FrameworkElement[] headerControls,
-        FrameworkElement[] overlayControls)
+        FrameworkElement[] overlayControls,
+        Func<IReadOnlyList<FrameworkElement>>? dynamicControls = null)
     {
         this.window = window;
         this.titleBar = titleBar;
@@ -47,6 +50,7 @@ internal sealed class NativeCaption : IDisposable
         this.isModalOpen = isModalOpen;
         this.headerControls = headerControls;
         this.overlayControls = overlayControls;
+        this.dynamicControls = dynamicControls;
 
         if (window.AppWindow.Presenter is OverlappedPresenter presenter)
             presenter.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
@@ -112,6 +116,12 @@ internal sealed class NativeCaption : IDisposable
 
     private void Loaded(object sender, RoutedEventArgs args)
     {
+        foreach (var control in subscribedDynamicControls)
+        {
+            control.SizeChanged -= Changed;
+            control.Loaded -= ControlLoaded;
+        }
+        subscribedDynamicControls.Clear();
         if (root is not null) root.Changed -= RootChanged;
         root = titleBar.XamlRoot;
         if (root is not null) root.Changed += RootChanged;
@@ -186,9 +196,24 @@ internal sealed class NativeCaption : IDisposable
             ? [new RectInt32(0, captionTopPx, totalWidthPx, computedCaptionHeight - captionTopPx)]
             : [];
 
+        var extra = (dynamicControls?.Invoke() ?? []).ToArray();
+        foreach (var removed in subscribedDynamicControls.Except(extra).ToArray())
+        {
+            removed.SizeChanged -= Changed;
+            removed.Loaded -= ControlLoaded;
+            subscribedDynamicControls.Remove(removed);
+        }
+        foreach (var added in extra)
+        {
+            if (subscribedDynamicControls.Add(added))
+            {
+                added.SizeChanged += Changed;
+                added.Loaded += ControlLoaded;
+            }
+        }
         IEnumerable<FrameworkElement> activeControls = isHeaderCovered()
-            ? overlayControls
-            : headerControls.Concat(overlayControls);
+            ? overlayControls.Concat(extra)
+            : headerControls.Concat(overlayControls).Concat(extra);
 
         var nextControls = new List<PassthroughControlSnapshot>();
         var nextPassthrough = new List<RectInt32>();
@@ -260,6 +285,12 @@ internal sealed class NativeCaption : IDisposable
                 pageHeader.InteractiveRegionsChanged -= HeaderChanged;
             }
         }
+        foreach (var control in subscribedDynamicControls)
+        {
+            control.SizeChanged -= Changed;
+            control.Loaded -= ControlLoaded;
+        }
+        subscribedDynamicControls.Clear();
         if (root is not null) root.Changed -= RootChanged;
         nonClientInput.ClearRegionRects(NonClientRegionKind.TopBorder);
         nonClientInput.ClearRegionRects(NonClientRegionKind.Caption);

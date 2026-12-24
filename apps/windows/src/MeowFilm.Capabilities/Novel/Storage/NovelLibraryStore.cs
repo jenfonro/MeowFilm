@@ -231,98 +231,111 @@ internal static class NovelLibraryStore
     internal static bool DeleteEntry(DatabaseSession db, string bookId) =>
         db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", bookId)) > 0;
 
-    internal static NovelAppearance? ReadAppearance(DatabaseSession db) =>
-        db.TryQuerySingle("""
+    internal static NovelAppearance? ReadAppearance(DatabaseSession db)
+    {
+        if (!db.TryQuerySingle("""
             SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing,s.margin,s.content_width,
                    s.conversion,s.theme,s.foreground,s.background,s.background_image_blob,s.auto_speed,
-                   p.auto_switch_source,p.click_zones_csv,p.animate_ms,p.brightness,p.letter_spacing,p.title_size,p.title_top_spacing,p.title_bottom_spacing,p.paragraph_indent,p.tip_header_left,p.tip_header_center,p.tip_header_right,p.tip_footer_left,p.tip_footer_center,p.tip_footer_right,p.header_show_divider,p.footer_show_divider
+                   p.auto_switch_source,p.animate_ms,p.brightness,p.top_margin,p.bottom_margin,p.stage_color,p.popup_color,p.auto_read_mode,p.click_area_mode
             FROM novel_reading_settings s LEFT JOIN windows_novel_preferences p ON p.singleton=s.singleton
             WHERE s.singleton = 1
             """, row =>
             {
                 var baseValue = new NovelAppearance
                 {
-                Mode = row.GetString(0),
-                FontSize = row.GetDouble(1),
-                FontWeight = (int)row.GetInt64(2),
-                FontFamily = row.GetString(3),
-                LineHeight = row.GetDouble(4),
-                ParagraphSpacing = row.GetDouble(5),
-                Margin = row.GetDouble(6),
-                ContentWidth = row.GetDouble(7),
-                Conversion = row.GetString(8),
-                Theme = row.GetInt32(9),
-                Foreground = row.GetString(10),
-                Background = row.GetString(11),
-                BackgroundImage = row.IsDBNull(12) ? null : row.GetFieldValue<byte[]>(12),
-                AutoSpeed = row.GetDouble(13)
+                    Mode = row.GetString(0),
+                    FontSize = row.GetDouble(1),
+                    FontWeight = (int)row.GetInt64(2),
+                    FontFamily = row.GetString(3),
+                    LineHeight = row.GetDouble(4),
+                    ParagraphSpacing = row.GetDouble(5),
+                    Margin = row.GetDouble(6),
+                    ContentWidth = row.GetDouble(7),
+                    Conversion = row.GetString(8),
+                    Theme = row.GetInt32(9),
+                    Foreground = row.GetString(10),
+                    Background = row.GetString(11),
+                    BackgroundImage = row.IsDBNull(12) ? null : row.GetFieldValue<byte[]>(12),
+                    AutoSpeed = row.GetDouble(13)
                 };
                 if (row.IsDBNull(14)) return baseValue;
                 return baseValue with
                 {
-                AutoSwitchSource = row.GetBool(14),
-                ClickZonesCsv = string.Join(',', row.GetString(15).Split(',').Select(t => t == "prev" ? "previous" : t)),
-                AnimateMs = row.GetDouble(16),
-                Brightness = row.GetDouble(17) / 100,
-                LetterSpacing = row.GetDouble(18),
-                TitleSize = row.GetDouble(19),
-                TitleTopSpacing = row.GetDouble(20),
-                TitleBottomSpacing = row.GetDouble(21),
-                ParagraphIndent = row.GetDouble(22),
-                TipHeaderLeft = row.GetString(23) == "title" ? "book" : row.GetString(23),
-                TipHeaderCenter = row.GetString(24) == "title" ? "book" : row.GetString(24),
-                TipHeaderRight = row.GetString(25) == "title" ? "book" : row.GetString(25),
-                TipFooterLeft = row.GetString(26) == "title" ? "book" : row.GetString(26),
-                TipFooterCenter = row.GetString(27) == "title" ? "book" : row.GetString(27),
-                TipFooterRight = row.GetString(28) == "title" ? "book" : row.GetString(28),
-                HeaderShowDivider = row.GetBool(29),
-                FooterShowDivider = row.GetBool(30)
+                    AutoSwitchSource = row.GetBool(14),
+                    AnimateMs = row.GetDouble(15),
+                    Brightness = row.GetDouble(16) / 100.0,
+                    TopMargin = row.GetDouble(17),
+                    BottomMargin = row.GetDouble(18),
+                    StageColor = row.GetString(19),
+                    PopupColor = row.GetString(20),
+                    AutoReadMode = row.GetString(21),
+                    ClickAreaMode = row.GetString(22)
                 };
-            }, out var value)
-            ? value
-            : null;
+            }, out var value))
+            return null;
+
+        var three = NovelClickZones.Default.ThreeZoneArray();
+        var nine = NovelClickZones.Default.NineGridArray();
+        foreach (var (mode, zoneIndex, action) in db.Query("""
+            SELECT mode, zone_index, action FROM windows_novel_click_area_actions
+            """, r => (r.GetString(0), r.GetInt32(1), r.GetString(2))))
+        {
+            string mapped = action == "prev" ? "previous" : action;
+            if (mode == "three-zone" && zoneIndex is >= 0 and < 3)
+                three[zoneIndex] = mapped;
+            else if (mode == "nine-grid" && zoneIndex is >= 0 and < 9)
+                nine[zoneIndex] = mapped;
+        }
+        return value with { ClickZones = NovelClickZones.FromArrays(three, nine) };
+    }
 
     internal static void SaveAppearance(DatabaseSession db, NovelAppearance value)
     {
         db.Execute("""
-            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,click_zones_csv,animate_ms,brightness,letter_spacing,title_size,title_top_spacing,title_bottom_spacing,paragraph_indent,tip_header_left,tip_header_center,tip_header_right,tip_footer_left,tip_footer_center,tip_footer_right,header_show_divider,footer_show_divider)
-            VALUES(1,$auto_switch_source,$click_zones_csv,$animate_ms,$brightness,$letter_spacing,$title_size,$title_top_spacing,$title_bottom_spacing,$paragraph_indent,$tip_header_left,$tip_header_center,$tip_header_right,$tip_footer_left,$tip_footer_center,$tip_footer_right,$header_show_divider,$footer_show_divider)
+            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,animate_ms,brightness,top_margin,bottom_margin,stage_color,popup_color,auto_read_mode,click_area_mode)
+            VALUES(1,$auto_switch_source,$animate_ms,$brightness,$top_margin,$bottom_margin,$stage_color,$popup_color,$auto_read_mode,$click_area_mode)
             ON CONFLICT(singleton) DO UPDATE SET
                 auto_switch_source=excluded.auto_switch_source,
-                click_zones_csv=excluded.click_zones_csv,
                 animate_ms=excluded.animate_ms,
                 brightness=excluded.brightness,
-                letter_spacing=excluded.letter_spacing,
-                title_size=excluded.title_size,
-                title_top_spacing=excluded.title_top_spacing,
-                title_bottom_spacing=excluded.title_bottom_spacing,
-                paragraph_indent=excluded.paragraph_indent,
-                tip_header_left=excluded.tip_header_left,
-                tip_header_center=excluded.tip_header_center,
-                tip_header_right=excluded.tip_header_right,
-                tip_footer_left=excluded.tip_footer_left,
-                tip_footer_center=excluded.tip_footer_center,
-                tip_footer_right=excluded.tip_footer_right,
-                header_show_divider=excluded.header_show_divider,
-                footer_show_divider=excluded.footer_show_divider
+                top_margin=excluded.top_margin,
+                bottom_margin=excluded.bottom_margin,
+                stage_color=excluded.stage_color,
+                popup_color=excluded.popup_color,
+                auto_read_mode=excluded.auto_read_mode,
+                click_area_mode=excluded.click_area_mode
             """,
             ("$auto_switch_source", value.AutoSwitchSource),
-            ("$click_zones_csv", string.Join(',', value.ClickZonesCsv.Split(',').Select(t => t == "previous" ? "prev" : t))),
             ("$animate_ms", Math.Clamp((int)Math.Round(value.AnimateMs), 0, 500)),
-            ("$brightness", Math.Clamp((int)Math.Round(value.Brightness * 100), 20, 100)),
-            ("$letter_spacing", value.LetterSpacing),
-            ("$title_size", value.TitleSize),
-            ("$title_top_spacing", value.TitleTopSpacing),
-            ("$title_bottom_spacing", value.TitleBottomSpacing),
-            ("$paragraph_indent", Math.Clamp((int)Math.Round(value.ParagraphIndent), 0, 6)),
-            ("$tip_header_left", value.TipHeaderLeft == "book" ? "title" : value.TipHeaderLeft),
-            ("$tip_header_center", value.TipHeaderCenter == "book" ? "title" : value.TipHeaderCenter),
-            ("$tip_header_right", value.TipHeaderRight == "book" ? "title" : value.TipHeaderRight),
-            ("$tip_footer_left", value.TipFooterLeft == "book" ? "title" : value.TipFooterLeft),
-            ("$tip_footer_center", value.TipFooterCenter == "book" ? "title" : value.TipFooterCenter),
-            ("$tip_footer_right", value.TipFooterRight == "book" ? "title" : value.TipFooterRight),
-            ("$header_show_divider", value.HeaderShowDivider),
-            ("$footer_show_divider", value.FooterShowDivider));
+            ("$brightness", Math.Clamp((int)Math.Round(value.Brightness * 100), 30, 100)),
+            ("$top_margin", value.TopMargin),
+            ("$bottom_margin", value.BottomMargin),
+            ("$stage_color", value.StageColor),
+            ("$popup_color", value.PopupColor),
+            ("$auto_read_mode", value.AutoReadMode),
+            ("$click_area_mode", value.ClickAreaMode));
+
+        var zones = value.ClickZones ?? NovelClickZones.Default;
+        var three = zones.ThreeZoneArray();
+        for (int i = 0; i < 3; i++)
+        {
+            string dbAction = three[i] == "previous" ? "prev" : three[i];
+            db.Execute("""
+                INSERT INTO windows_novel_click_area_actions(mode,zone_index,action)
+                VALUES('three-zone',$idx,$action)
+                ON CONFLICT(mode,zone_index) DO UPDATE SET action=excluded.action
+                """, ("$idx", i), ("$action", dbAction));
+        }
+        var nine = zones.NineGridArray();
+        for (int i = 0; i < 9; i++)
+        {
+            string dbAction = nine[i] == "previous" ? "prev" : nine[i];
+            db.Execute("""
+                INSERT INTO windows_novel_click_area_actions(mode,zone_index,action)
+                VALUES('nine-grid',$idx,$action)
+                ON CONFLICT(mode,zone_index) DO UPDATE SET action=excluded.action
+                """, ("$idx", i), ("$action", dbAction));
+        }
 
         db.Execute("""
             INSERT INTO novel_reading_settings(

@@ -27,6 +27,9 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
     private NovelDataSection? dataRequestSection;
     private (string InstallationId, long Revision)? loadedKindsSource;
     private bool discoveryInvalidated = true;
+    private string? pendingRestoreSectionKey;
+
+    internal void SetPendingRestoreSectionKey(string? key) => pendingRestoreSectionKey = key;
 
     public NovelSource? ExploreSource { get; private set; }
     public ObservableCollection<NovelHomeSection> Sections { get; } = [];
@@ -327,6 +330,17 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         if (NeedsHomeKindsLoad)
         {
             await LoadHomeKindsAsync(token);
+        }
+        if (pendingRestoreSectionKey is { Length: > 0 } restoreKey)
+        {
+            pendingRestoreSectionKey = null;
+            var restored = DataSections.FirstOrDefault(d => string.Equals(d.Key, restoreKey, StringComparison.Ordinal));
+            if (restored is not null && !ReferenceEquals(ActiveNovelData, restored))
+            {
+                RetireDataRequest();
+                ActiveNovelData = restored;
+                PublishBrowseProperties();
+            }
         }
         if (!DataSections.Contains(ActiveNovelData))
         {

@@ -13,8 +13,8 @@ Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独�
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
-- `packages/storage/generated/schema-data-windows.sql`（115 张 `STRICT` 表、53 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
-- `packages/storage/generated/schema-cache-windows.sql`（28 张 `STRICT` 表、24 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
+- `packages/storage/generated/schema-data-windows.sql`（118 张 `STRICT` 表、54 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
+- `packages/storage/generated/schema-cache-windows.sql`（30 张 `STRICT` 表、26 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
 两份产物均不含 `ios_*` 表，Windows 聚合运行器以 `target: 'windows'` 核对同一对 schema identity。第三方开放定义通过 `StorageValue` 与 `TypedValueNodes` 保存；内部类型、时间表示和格式拒绝条件遵循共享存储契约。
 

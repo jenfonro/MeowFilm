@@ -139,7 +139,7 @@
       <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"><local:DesktopIcon Kind="Settings" Size="14"/></Button>
      </StackPanel>
     </Grid>
-    <Grid x:Name="ContentRegion" Grid.Row="1" Grid.Column="1"><ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}"><Grid x:Name="ContentDeck" x:FieldModifier="internal"/></ContentControl></Grid>
+    <Grid x:Name="ContentRegion" x:FieldModifier="internal" Grid.Row="1" Grid.Column="1"><ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}"><Grid x:Name="ContentDeck" x:FieldModifier="internal"/></ContentControl></Grid>
     <Grid x:Name="PlayerDetailSurface" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="20" Background="Transparent" IsHitTestVisible="True" Visibility="Collapsed" RequestedTheme="Dark" TabFocusNavigation="Cycle">
      <Grid>
       <Grid.RenderTransform><TranslateTransform x:Name="PlayerDetailTransform"/></Grid.RenderTransform>

@@ -171,7 +171,12 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     activePanel = capability.DebugView.DebugActiveReaderPanel,
                     autoReading = capability.DebugView.DebugAutoReading,
                     onShelf = readerSession.Entry.OnShelf,
-                    ruleCount = capability.Library.Rules.Count
+                    ruleCount = capability.Library.Rules.Count,
+                    isImmersive = capability.IsImmersive,
+                    isImmersiveDark = capability.IsImmersiveDark,
+                    loadError = readerSession.LoadError,
+                    clickAreaMode = capability.Library.ReadingAppearance.ClickAreaMode,
+                    autoReadMode = capability.Library.ReadingAppearance.AutoReadMode
                 }));
         }
 
@@ -383,7 +388,42 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     "lineheight" or "line_height" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var lh) => current with { LineHeight = lh },
                     "theme" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var th) &&
                         th >= 0 && th < NovelAppearance.Themes.Length =>
-                        current with { Theme = th, Background = NovelAppearance.Themes[th].Background, Foreground = NovelAppearance.Themes[th].Foreground },
+                        current with
+                        {
+                            Theme = th,
+                            StageColor = "",
+                            Background = NovelAppearance.Themes[th].Paper,
+                            PopupColor = "",
+                            Foreground = NovelAppearance.Themes[th].Foreground
+                        },
+                    "brightness" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var br) =>
+                        current with { Brightness = br > 1.0 ? br / 100.0 : br },
+                    "margin" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var mg) =>
+                        current with { Margin = mg },
+                    "topmargin" or "top_margin" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var tm) =>
+                        current with { TopMargin = tm },
+                    "bottommargin" or "bottom_margin" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var bm) =>
+                        current with { BottomMargin = bm },
+                    "contentwidth" or "content_width" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var cw) =>
+                        current with { ContentWidth = cw },
+                    "paragraphspacing" or "paragraph_spacing" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var ps) =>
+                        current with { ParagraphSpacing = ps },
+                    "animatems" or "animate_ms" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var am) =>
+                        current with { AnimateMs = am },
+                    "stagecolor" or "stage_color" when val.ValueKind == JsonValueKind.String =>
+                        current with { StageColor = val.GetString()! },
+                    "popupcolor" or "popup_color" when val.ValueKind == JsonValueKind.String =>
+                        current with { PopupColor = val.GetString()! },
+                    "background" when val.ValueKind == JsonValueKind.String =>
+                        current with { Background = val.GetString()! },
+                    "foreground" when val.ValueKind == JsonValueKind.String =>
+                        current with { Foreground = val.GetString()! },
+                    "autoreadmode" or "auto_read_mode" when val.ValueKind == JsonValueKind.String =>
+                        current with { AutoReadMode = val.GetString()! },
+                    "clickareamode" or "click_area_mode" when val.ValueKind == JsonValueKind.String =>
+                        current with { ClickAreaMode = val.GetString()! },
+                    "autospeed" or "auto_speed" when val.ValueKind == JsonValueKind.Number && val.TryGetDouble(out var sp) =>
+                        current with { AutoSpeed = sp },
                     "mode" when val.ValueKind == JsonValueKind.String => current with { Mode = val.GetString()! },
                     "conversion" when val.ValueKind == JsonValueKind.String => current with { Conversion = val.GetString()! },
                     "fontweight" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var weight) && weight is >= 100 and <= 900 => current with { FontWeight = weight },

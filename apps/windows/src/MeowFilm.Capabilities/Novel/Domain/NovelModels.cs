@@ -99,6 +99,43 @@ public sealed record NovelBook(string InstallationId, long Revision, string Book
         data["intro"] = Intro; data["latestChapterTitle"] = LatestChapterTitle;
         return JsonSerializer.SerializeToElement(data, NovelJson.Options);
     }
+    public string[] ExtractTags()
+    {
+        if (Data.ValueKind != JsonValueKind.Object) return [];
+        var result = new List<string>(5);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string? raw)
+        {
+            if (result.Count >= 5 || string.IsNullOrWhiteSpace(raw)) return;
+            string tag = raw.Trim();
+            if (tag.Length is > 0 and <= 16 && seen.Add(tag))
+                result.Add(tag);
+        }
+        if (Data.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in tags.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                    Add(item.GetString());
+                if (result.Count >= 5) break;
+            }
+            if (result.Count > 0) return result.ToArray();
+        }
+        char[] separators = [',', '，', '/', '|', ' '];
+        foreach (string key in new[] { "kind", "category", "typeName" })
+        {
+            if (Data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
+            {
+                string text = value.GetString()!;
+                foreach (string part in text.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    Add(part);
+                    if (result.Count >= 5) return result.ToArray();
+                }
+            }
+        }
+        return result.ToArray();
+    }
     public static NovelBook From(JsonElement data, NovelSource source)
     {
         string bookUrl = NovelJson.Text(data, "bookUrl");
@@ -210,43 +247,84 @@ public sealed record NovelRule
     public long Order { get; init; }
     public int TimeoutMillisecond { get; init; } = 3000;
 }
+public sealed record NovelThemePreset(string Name, string Preview, string Stage, string Paper, string Popup, string Foreground, bool IsNight);
+
+public sealed record NovelClickZones(string Top = "previous", string Middle = "menu", string Bottom = "next",
+    string Grid0 = "previous", string Grid1 = "previous", string Grid2 = "previous",
+    string Grid3 = "previous", string Grid4 = "menu", string Grid5 = "next",
+    string Grid6 = "next", string Grid7 = "next", string Grid8 = "next")
+{
+    public static readonly NovelClickZones Default = new();
+    public string[] ThreeZoneArray() => [Top, Middle, Bottom];
+    public string[] NineGridArray() => [Grid0, Grid1, Grid2, Grid3, Grid4, Grid5, Grid6, Grid7, Grid8];
+    public static NovelClickZones FromArrays(IReadOnlyList<string> three, IReadOnlyList<string> nine) => new(
+        three.Count > 0 ? three[0] : "previous", three.Count > 1 ? three[1] : "menu", three.Count > 2 ? three[2] : "next",
+        nine.Count > 0 ? nine[0] : "previous", nine.Count > 1 ? nine[1] : "previous", nine.Count > 2 ? nine[2] : "previous",
+        nine.Count > 3 ? nine[3] : "previous", nine.Count > 4 ? nine[4] : "menu", nine.Count > 5 ? nine[5] : "next",
+        nine.Count > 6 ? nine[6] : "next", nine.Count > 7 ? nine[7] : "next", nine.Count > 8 ? nine[8] : "next");
+    internal static bool IsValidAction(string? value) => value is "previous" or "menu" or "next" or "none";
+    internal bool AllValid() =>
+        IsValidAction(Top) && IsValidAction(Middle) && IsValidAction(Bottom) &&
+        IsValidAction(Grid0) && IsValidAction(Grid1) && IsValidAction(Grid2) &&
+        IsValidAction(Grid3) && IsValidAction(Grid4) && IsValidAction(Grid5) &&
+        IsValidAction(Grid6) && IsValidAction(Grid7) && IsValidAction(Grid8);
+    internal NovelClickZones Normalized()
+    {
+        static string Normalize(string? value, string fallback) => IsValidAction(value) ? value! : fallback;
+        var d = Default;
+        return new(
+            Normalize(Top, d.Top), Normalize(Middle, d.Middle), Normalize(Bottom, d.Bottom),
+            Normalize(Grid0, d.Grid0), Normalize(Grid1, d.Grid1), Normalize(Grid2, d.Grid2),
+            Normalize(Grid3, d.Grid3), Normalize(Grid4, d.Grid4), Normalize(Grid5, d.Grid5),
+            Normalize(Grid6, d.Grid6), Normalize(Grid7, d.Grid7), Normalize(Grid8, d.Grid8));
+    }
+}
+
 public sealed record NovelAppearance
 {
-    public string Mode { get; init; } = "none";
+    public string Mode { get; init; } = "scroll";
     public double FontSize { get; init; } = 22;
     public string FontFamily { get; init; } = "Microsoft YaHei UI";
     public int FontWeight { get; init; } = 400;
     public bool AutoSwitchSource { get; init; } = true;
-    public string ClickZonesCsv { get; init; } = "previous,menu,next,previous,menu,next,previous,menu,next";
-    public double AnimateMs { get; init; } = 220;
-    public double Brightness { get; init; } = 1;
-    public double LetterSpacing { get; init; }
-    public double TitleSize { get; init; } = 26;
-    public double TitleTopSpacing { get; init; } = 12;
-    public double TitleBottomSpacing { get; init; } = 20;
-    public double ParagraphIndent { get; init; } = 2;
-    public string TipHeaderLeft { get; init; } = "book";
-    public string TipHeaderCenter { get; init; } = "none";
-    public string TipHeaderRight { get; init; } = "none";
-    public string TipFooterLeft { get; init; } = "chapter";
-    public string TipFooterCenter { get; init; } = "none";
-    public string TipFooterRight { get; init; } = "progress";
-    public bool HeaderShowDivider { get; init; }
-    public bool FooterShowDivider { get; init; }
-    public double LineHeight { get; init; } = 1.8;
-    public double ParagraphSpacing { get; init; } = 14;
-    public double Margin { get; init; } = 32;
-    public double ContentWidth { get; init; } = 820;
+    public double AnimateMs { get; init; } = 300;
+    public double Brightness { get; init; } = 1.0;
+    public double LineHeight { get; init; } = 1.9;
+    public double ParagraphSpacing { get; init; } = 12;
+    public double Margin { get; init; } = 20;
+    public double TopMargin { get; init; } = 0;
+    public double BottomMargin { get; init; } = 0;
+    public double ContentWidth { get; init; } = 800;
     public string Conversion { get; init; } = "none";
     public int Theme { get; init; }
-    public string Background { get; init; } = "#F4F1E9";
-    public string Foreground { get; init; } = "#292720";
+    public string StageColor { get; init; } = "";
+    public string Background { get; init; } = "#F7F2E8";
+    public string PopupColor { get; init; } = "";
+    public string Foreground { get; init; } = "#262626";
     public byte[]? BackgroundImage { get; init; }
     public double AutoSpeed { get; init; } = 4;
-    public static readonly (string Name, string Background, string Foreground)[] Themes =
-    [ ("纸白", "#F4F1E9", "#292720"), ("明亮", "#FFFFFF", "#242424"), ("护绿", "#DCE8D1", "#26352A"),
-      ("暖黄", "#EFE0B9", "#43351F"), ("浅灰", "#DDDFE0", "#292C2F"), ("粉笺", "#EEDFE0", "#453039"),
-      ("夜间", "#212224", "#C8C9CA"), ("墨黑", "#111214", "#AEB0B4") ];
+    public string AutoReadMode { get; init; } = "scroll";
+    public string ClickAreaMode { get; init; } = "three-zone";
+    public NovelClickZones ClickZones { get; init; } = NovelClickZones.Default;
+    public static readonly NovelThemePreset[] Themes =
+    [
+        new("默认", "#F5EACC", "#E9E3D6", "#F7F2E8", "#F2ECE0", "#262626", false),
+        new("米白", "#FAF5EB", "#DFCEA0", "#F3E9C7", "#F8F1D9", "#262626", false),
+        new("浅绿", "#E6F2E6", "#CEE0CE", "#E3EFE3", "#EEF6EE", "#263326", false),
+        new("浅蓝", "#E4F1F5", "#CEDCE0", "#E1EEF2", "#ECF5F8", "#263238", false),
+        new("浅粉", "#F5E4E4", "#EBCECE", "#F5E4E4", "#FAECEB", "#322626", false),
+        new("浅灰", "#E0E0E0", "#D1D1D1", "#DCDCDC", "#E6E6E6", "#262626", false),
+        new("夜间", "#26282B", "#101113", "#17191A", "#202225", "#A6AAB0", true),
+        new("纯白", "#FFFFFF", "#EFEFEF", "#FFFFFF", "#F7F7F7", "#262626", false)
+    ];
+    [JsonIgnore]
+    public NovelThemePreset CurrentPreset => Themes[Theme >= 0 && Theme < Themes.Length ? Theme : 0];
+    [JsonIgnore]
+    public string ResolvedStageColor => StageColor.Length > 0 && TryParseColor(StageColor, out _, out _, out _, out _) ? StageColor : CurrentPreset.Stage;
+    [JsonIgnore]
+    public string ResolvedPaperColor => Background.Length > 0 && TryParseColor(Background, out _, out _, out _, out _) ? Background : CurrentPreset.Paper;
+    [JsonIgnore]
+    public string ResolvedPopupColor => PopupColor.Length > 0 && TryParseColor(PopupColor, out _, out _, out _, out _) ? PopupColor : CurrentPreset.Popup;
     private static readonly NovelAppearance Default = new();
     public static bool ValidSize(double value) => value > 0 && float.IsFinite((float)value) && (float)value > 0 && value * 1.15 <= float.MaxValue;
     public static bool ValidLineHeight(double size, double value) => value > 0 &&
@@ -300,32 +378,32 @@ public sealed record NovelAppearance
         double size = ValidSize(FontSize) ? FontSize : fallback.FontSize;
         double lineHeight = ValidLineHeight(size, LineHeight) ? LineHeight : fallback.LineHeight;
         if (!ValidLineHeight(size, lineHeight)) size = fallback.FontSize;
+        int theme = Theme >= 0 && Theme < Themes.Length ? Theme : fallback.Theme;
+        var preset = Themes[theme];
         return this with
         {
             Mode = Mode is "cover" or "slide" or "none" or "scroll" ? Mode : fallback.Mode,
-            Conversion = ReadingConversion, Theme = Theme >= 0 && Theme < Themes.Length ? Theme : fallback.Theme,
+            Conversion = ReadingConversion,
+            Theme = theme,
             FontWeight = Math.Clamp(FontWeight, 100, 900),
             AnimateMs = double.IsFinite(AnimateMs) ? Math.Clamp(AnimateMs, 0, 500) : fallback.AnimateMs,
-            Brightness = double.IsFinite(Brightness) ? Math.Clamp(Brightness, 0.2, 1.0) : fallback.Brightness,
-            LetterSpacing = double.IsFinite(LetterSpacing) && LetterSpacing is >= -5 and <= 20 ? LetterSpacing : fallback.LetterSpacing,
-            TitleSize = ValidSize(TitleSize) ? TitleSize : fallback.TitleSize,
-            TitleTopSpacing = Nonnegative(TitleTopSpacing) ? TitleTopSpacing : fallback.TitleTopSpacing,
-            TitleBottomSpacing = Nonnegative(TitleBottomSpacing) ? TitleBottomSpacing : fallback.TitleBottomSpacing,
-            ParagraphIndent = double.IsFinite(ParagraphIndent) ? Math.Clamp(ParagraphIndent, 0, 6) : fallback.ParagraphIndent,
-            ClickZonesCsv = ClickZonesCsv?.Split(',') is { Length: 9 } zones && zones.All(z => z is "previous" or "menu" or "next" or "none") ? ClickZonesCsv : fallback.ClickZonesCsv,
-            TipHeaderLeft = TipHeaderLeft is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipHeaderLeft : fallback.TipHeaderLeft,
-            TipHeaderCenter = TipHeaderCenter is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipHeaderCenter : fallback.TipHeaderCenter,
-            TipHeaderRight = TipHeaderRight is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipHeaderRight : fallback.TipHeaderRight,
-            TipFooterLeft = TipFooterLeft is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipFooterLeft : fallback.TipFooterLeft,
-            TipFooterCenter = TipFooterCenter is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipFooterCenter : fallback.TipFooterCenter,
-            TipFooterRight = TipFooterRight is "none" or "book" or "chapter" or "time" or "progress" or "page" ? TipFooterRight : fallback.TipFooterRight,
-            FontFamily = font, FontSize = size,
+            Brightness = double.IsFinite(Brightness) ? Math.Clamp(Brightness, 0.3, 1.0) : fallback.Brightness,
+            FontFamily = font,
+            FontSize = size,
             LineHeight = lineHeight,
             ParagraphSpacing = Nonnegative(ParagraphSpacing) ? ParagraphSpacing : fallback.ParagraphSpacing,
             Margin = Nonnegative(Margin) && double.IsFinite(Margin * 2) ? Margin : fallback.Margin,
+            TopMargin = Nonnegative(TopMargin) ? TopMargin : fallback.TopMargin,
+            BottomMargin = Nonnegative(BottomMargin) ? BottomMargin : fallback.BottomMargin,
             ContentWidth = Positive(ContentWidth) ? ContentWidth : fallback.ContentWidth,
             AutoSpeed = double.IsFinite(AutoSpeed) && AutoSpeed is >= 1 and <= 10 ? AutoSpeed : fallback.AutoSpeed,
-            Background = Color(Background, fallback.Background), Foreground = Color(Foreground, fallback.Foreground)
+            AutoReadMode = AutoReadMode is "paged" or "scroll" ? AutoReadMode : fallback.AutoReadMode,
+            ClickAreaMode = ClickAreaMode is "three-zone" or "nine-grid" ? ClickAreaMode : fallback.ClickAreaMode,
+            ClickZones = (ClickZones ?? NovelClickZones.Default).Normalized(),
+            StageColor = StageColor.Length > 0 && TryParseColor(StageColor, out _, out _, out _, out _) ? StageColor : "",
+            Background = Color(Background, preset.Paper),
+            PopupColor = PopupColor.Length > 0 && TryParseColor(PopupColor, out _, out _, out _, out _) ? PopupColor : "",
+            Foreground = Color(Foreground, preset.Foreground)
         };
     }
 }

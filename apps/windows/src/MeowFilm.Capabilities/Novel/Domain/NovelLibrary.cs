@@ -119,19 +119,24 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
             value.Mode is "cover" or "slide" or "none" or "scroll" &&
             NovelAppearance.ValidSize(value.FontSize) &&
             value.FontWeight is >= 100 and <= 900 && double.IsFinite(value.AnimateMs) && value.AnimateMs is >= 0 and <= 500 &&
-            double.IsFinite(value.Brightness) && value.Brightness is >= 0.2 and <= 1.0 && NovelAppearance.ValidSize(value.TitleSize) &&
-            double.IsFinite(value.TitleTopSpacing) && value.TitleTopSpacing >= 0 && double.IsFinite(value.TitleBottomSpacing) && value.TitleBottomSpacing >= 0 &&
-            double.IsFinite(value.ParagraphIndent) && value.ParagraphIndent is >= 0 and <= 6 &&
+            double.IsFinite(value.Brightness) && value.Brightness is >= 0.3 and <= 1.0 &&
             NovelAppearance.ValidFamily(value.FontFamily) &&
             NovelAppearance.ValidLineHeight(value.FontSize, value.LineHeight) &&
             double.IsFinite(value.ParagraphSpacing) && value.ParagraphSpacing >= 0 &&
             double.IsFinite(value.Margin) && value.Margin >= 0 && double.IsFinite(value.Margin * 2) &&
+            double.IsFinite(value.TopMargin) && value.TopMargin >= 0 &&
+            double.IsFinite(value.BottomMargin) && value.BottomMargin >= 0 &&
             double.IsFinite(value.ContentWidth) && value.ContentWidth > 0 &&
             value.Conversion is "none" or "simplified" or "traditional" &&
             value.Theme >= 0 && value.Theme < NovelAppearance.Themes.Length &&
+            (value.StageColor == "" || NovelAppearance.TryParseColor(value.StageColor, out _, out _, out _, out _)) &&
+            (value.PopupColor == "" || NovelAppearance.TryParseColor(value.PopupColor, out _, out _, out _, out _)) &&
             NovelAppearance.TryParseColor(value.Foreground, out _, out _, out _, out _) &&
             NovelAppearance.TryParseColor(value.Background, out _, out _, out _, out _) &&
-            double.IsFinite(value.AutoSpeed) && value.AutoSpeed is >= 1 and <= 10;
+            double.IsFinite(value.AutoSpeed) && value.AutoSpeed is >= 1 and <= 10 &&
+            value.AutoReadMode is "paged" or "scroll" &&
+            value.ClickAreaMode is "three-zone" or "nine-grid" &&
+            value.ClickZones is not null && value.ClickZones.AllValid();
         if (!valid) throw new StorageException(StorageError.InvalidRequest);
     }
     private static void ValidateRules(IReadOnlyList<NovelRule> rules)
@@ -215,6 +220,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         await serial.WaitAsync(ct);
         try
         {
+            if (!initialized) await LoadAsync(ct);
             var result = await database.WriteAsync(db =>
             {
                 NovelEntryRecord? currentRecord = NovelLibraryStore.FindEntry(db, id);
@@ -301,6 +307,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         await serial.WaitAsync(ct);
         try
         {
+            if (!initialized) await LoadAsync(ct);
             await database.WriteAsync(db =>
             {
                 NovelLibraryStore.SaveSearchRules(db, values);
@@ -373,6 +380,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         await serial.WaitAsync(ct);
         try
         {
+            if (!initialized) await LoadAsync(ct);
             var result = await database.WriteAsync(db =>
             {
                 var current = NovelLibraryStore.ReadAppearance(db) ?? new NovelAppearance();
@@ -383,7 +391,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
                 return (Changed: true, Value: next);
             }, ct);
-            appearance = result.Value; readingAppearance = null; initialized = true;
+            appearance = result.Value; readingAppearance = null;
             if (result.Changed) Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true));
             return true;
         }
@@ -397,6 +405,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         await serial.WaitAsync(ct);
         try
         {
+            if (!initialized) await LoadAsync(ct);
             if (initialized && this.rules is not null && NovelLibraryStore.RulesEqual(this.rules, values)) return true;
             bool changed = await database.WriteAsync(db =>
             {
