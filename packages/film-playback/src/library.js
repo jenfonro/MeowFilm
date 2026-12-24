@@ -282,7 +282,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
       params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }]);
   }
   return {
-    ready, read, history, listHistory,
+    ready, read, history,
     async reloadPreferences() { await reload(); },
     normalizeTargetId: targetId,
     saveHistory(value) {
