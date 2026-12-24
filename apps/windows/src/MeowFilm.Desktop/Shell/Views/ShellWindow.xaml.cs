@@ -87,10 +87,11 @@ public sealed partial class ShellWindow : DesktopWindow
         ShellWindowStartupSize.ApplyToPrimaryScreen(this, Handle);
         _nativeCaption = new(
             this, CaptionDragRegion,
-            () => _surfaces.Detail.IsOpen,
+            () => _surfaces.Detail.IsOpen || _modules.IsImmersiveActive,
             () => IsAnyModalOpen,
             [BackButton, ForwardButton, SearchInput, PageHeaderHost, CaptionBar],
-            [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay, SearchHistorySurface]);
+            [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay, SearchHistorySurface],
+            () => _modules.ImmersiveCaptionRegions);
         _closeCoordinator.InitializeTrayIcon();
         ModalHost.Attach(this);
         ModalHost.OpenStateChanged += OnModalOpenStateChanged;
@@ -420,7 +421,7 @@ public sealed partial class ShellWindow : DesktopWindow
         bool maximized = WindowState == DesktopWindowState.Maximized;
         MaximizeCaptionButton.Content = maximized ? "\uE923" : "\uE922";
         AutomationProperties.SetName(MaximizeCaptionButton, maximized ? "向下还原" : "最大化");
-        WindowCaptionButtons.RequestedTheme = _surfaces.Detail.IsOpen ? ElementTheme.Dark : ElementTheme.Light;
+        WindowCaptionButtons.RequestedTheme = _surfaces.Detail.IsOpen || _modules.IsImmersiveDark ? ElementTheme.Dark : ElementTheme.Light;
         WindowCaptionButtons.Opacity = IsActive ? 1.0 : 0.68;
         _nativeCaption?.Refresh();
     }

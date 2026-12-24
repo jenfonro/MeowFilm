@@ -23,6 +23,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     private readonly NovelOperationLifetime work = new();
     private readonly SemaphoreSlim progressSerial = new(1, 1);
     private CancellationTokenSource? request;
+    private Task currentWork = Task.CompletedTask;
     private NovelAnchor? pendingProgressAnchor;
     private PaidContext? paidContext;
     private RawContentState? rawContent;
@@ -42,6 +43,8 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     private ContentResult? introPrefetch;
     public bool HasContent { get; private set; }
     public bool Loading { get; private set; }
+    public string? LoadError { get; private set; }
+    internal Task CurrentWork => currentWork;
     public bool RestoreByRatio { get; private set; }
     internal bool ConsumeRatioRestore() { bool value = RestoreByRatio; RestoreByRatio = false; return value; }
     public event EventHandler? Changed;
@@ -77,7 +80,17 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                 var info = await sources.InvokeAsync(source, "bookInfo", book.Payload(), token);
                 detail = NovelBook.From(info.GetProperty("book"), source);
             }
-            catch (Exception error) when (IsSwitchableSourceFailure(error)) { throw new NovelSourceCallException(error); }
+            catch (Exception error) when (IsSwitchableSourceFailure(error))
+            {
+                if (string.IsNullOrWhiteSpace(book.TocUrl) && string.IsNullOrWhiteSpace(book.BookUrl))
+                    throw new NovelSourceCallException(error);
+                DebugLog.Warn(DebugCategories.Novel, "reader", "bookInfo.fallback_toc", new
+                {
+                    sourceId = source.InstallationId,
+                    bookUrl = book.BookUrl,
+                    code = error is BridgeException b ? b.Code : error.GetType().Name
+                }, error: error);
+            }
         }
         NovelChapter[] chapters;
         try
@@ -136,11 +149,11 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     internal void SetOpenTarget(NovelEntry target, NovelOpenRequest request)
     {
         Cancel(); Entry = target; OpenRequest = request; Chapters = []; Chapter = null; Blocks = []; HasContent = false;
-        IntroStage = target.Anchor is null && target.ReadAt is null; rawContent = null; introPrefetch = null;
+        LoadError = null; IntroStage = target.Anchor is null && target.ReadAt is null; rawContent = null; introPrefetch = null;
     }
 
     public Task InitialOpenAsync(NovelOpenRequest request, bool allowAutoSwitch,
-        Func<CancellationToken, Task<IReadOnlyList<NovelBook>>> candidates, CancellationToken token = default) => Start(async (owner, ct) =>
+        Func<CancellationToken, IAsyncEnumerable<IReadOnlyList<NovelBook>>> streamCandidates, CancellationToken token = default) => Start(async (owner, ct) =>
     {
         if (!IntroStage)
         {
@@ -158,15 +171,12 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         catch (OperationCanceledException) { throw; }
         catch (NovelSourceCallException initialError) when (allowAutoSwitch && IntroStage)
         {
-            var alternatives = request.FrozenCandidatesSnapshot
-                .Where(book => book.SourceIdentity != request.PrimaryBook.SourceIdentity).DistinctBy(book => book.SourceIdentity).ToArray();
-            if (alternatives.Length == 0)
-                alternatives = (await candidates(ct)).Where(book => book.SourceIdentity != request.PrimaryBook.SourceIdentity)
-                    .DistinctBy(book => book.SourceIdentity).ToArray();
             Exception? last = initialError;
-            foreach (var book in alternatives)
+            HashSet<string> tried = new([request.PrimaryBook.SourceIdentity], StringComparer.Ordinal);
+            foreach (var book in request.FrozenCandidatesSnapshot)
             {
                 ct.ThrowIfCancellationRequested();
+                if (!tried.Add(book.SourceIdentity)) continue;
                 var source = sources.Sources.FirstOrDefault(value => value.InstallationId == book.InstallationId);
                 if (source is null || source.Revision != book.Revision || !sources.IsCurrent(source)) continue;
                 try
@@ -177,6 +187,24 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (NovelSourceCallException error) { last = error; }
+            }
+            await foreach (var batch in streamCandidates(ct).WithCancellation(ct))
+            {
+                foreach (var book in batch)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!tried.Add(book.SourceIdentity)) continue;
+                    var source = sources.Sources.FirstOrDefault(value => value.InstallationId == book.InstallationId);
+                    if (source is null || source.Revision != book.Revision || !sources.IsCurrent(source)) continue;
+                    try
+                    {
+                        var prepared = await PrepareInitialAsync(book, owner, ct);
+                        if (CommitInitial(prepared, owner)) await SaveInitialShelfMetadataAsync(owner, ct);
+                        return;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (NovelSourceCallException error) { last = error; }
+                }
             }
             throw last;
         }
@@ -509,7 +537,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         }
         else
         {
-            resolvedAnchor = new NovelAnchor(content.Chapter.ChapterUrl, content.Chapter.Name, content.Chapter.Index, 0, 0, 0);
+            resolvedAnchor = new NovelAnchor(content.Chapter.ChapterUrl, content.Chapter.Name, content.Chapter.Index, 0, 0, 0, 0, InTitleZone: true);
             strategy = NovelAnchorStrategy.Exact;
             RestoreByRatio = false;
         }
@@ -779,8 +807,10 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         var owner = request!;
         try
         {
-            Loading = true; Changed?.Invoke(this, EventArgs.Empty);
-            return work.Run(async ct =>
+            Loading = true;
+            LoadError = null;
+            Changed?.Invoke(this, EventArgs.Empty);
+            var task = work.Run(async ct =>
             {
                 try
                 {
@@ -791,8 +821,24 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                     await action(owner, ct);
                     return true;
                 }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception error)
+                {
+                    if (ReferenceEquals(owner, request))
+                    {
+                        LoadError = error switch
+                        {
+                            BridgeException b => b.Code,
+                            NovelSourceCallException { InnerException: BridgeException b } => b.Code,
+                            _ => error.Message
+                        };
+                    }
+                    throw;
+                }
                 finally { if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } }
             }, request.Token);
+            currentWork = task;
+            return task;
         }
         catch
         {

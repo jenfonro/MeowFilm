@@ -3,77 +3,88 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- MinWidth="440" MaxWidth="540" MaxHeight="660"
- AutomationProperties.Name="选择章节">
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20" TabFocusNavigation="Cycle">
+ Width="680"
+ Height="440"
+ Margin="12,16,12,112"
+ AutomationProperties.Name="目录">
+ <Border x:Name="RootCard" CornerRadius="24" Padding="20,10,20,18" BorderThickness="1"
+         Translation="0,0,24" TabFocusNavigation="Cycle">
+  <Border.Shadow>
+   <ThemeShadow/>
+  </Border.Shadow>
   <Grid RowSpacing="12">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
     <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
-    <RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
-   <Grid>
-    <TextBlock Text="选择章节" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="18"
-               Margin="0" VerticalAlignment="Center"/>
-    <TextBlock x:Name="CountText" Text="" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-    <Button Content="刷新目录" Style="{StaticResource MeowFilm.QuietButton}" HorizontalAlignment="Right" Margin="0,0,42,0" Click="Refresh_Click"/>
-    <Button Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}"
-            HorizontalAlignment="Right"
-            AutomationProperties.Name="关闭"
-            Click="Cancel_Click"/>
+   <Border x:Name="GrabHandle" Width="36" Height="4" CornerRadius="2"
+           HorizontalAlignment="Center" Margin="0,0,0,2"/>
+   <Grid Grid.Row="1" ColumnSpacing="8">
+    <Grid.ColumnDefinitions>
+     <ColumnDefinition Width="*"/>
+     <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+     <TextBlock x:Name="HeadingText" Text="目录" FontSize="18" FontWeight="Normal" VerticalAlignment="Center"/>
+     <TextBlock x:Name="CountText" Text="(0)" FontSize="14" FontWeight="Normal" VerticalAlignment="Center"/>
+    </StackPanel>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+     <Button x:Name="SortToggleButton" Style="{StaticResource MeowFilm.QuietButton}"
+             Content="倒序" Height="30" MinHeight="30" Padding="12,0"
+             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             desktop:DesktopCursor.Shape="Hand" Click="SortToggle_Click"/>
+     <Button x:Name="TopButton" Style="{StaticResource MeowFilm.QuietButton}"
+             Content="顶部" Height="30" MinHeight="30" Padding="12,0"
+             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             desktop:DesktopCursor.Shape="Hand" Click="ScrollTop_Click"/>
+     <Button x:Name="BottomButton" Style="{StaticResource MeowFilm.QuietButton}"
+             Content="底部" Height="30" MinHeight="30" Padding="12,0"
+             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             desktop:DesktopCursor.Shape="Hand" Click="ScrollBottom_Click"/>
+     <Button x:Name="RefreshButton" Style="{StaticResource MeowFilm.QuietButton}"
+             Content="刷新" Height="30" MinHeight="30" Padding="12,0"
+             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             desktop:DesktopCursor.Shape="Hand" Click="Refresh_Click"/>
+    </StackPanel>
    </Grid>
-   <desktop:WrapPanel Grid.Row="1">
-    <Button Content="顺序" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,8,4" Padding="12,6"
-            Height="34" MinHeight="34" FontWeight="Normal" AutomationProperties.Name="顺序" Click="Ascending_Click"/>
-    <Button Content="倒序" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,8,4" Padding="12,6"
-            Height="34" MinHeight="34" FontWeight="Normal" AutomationProperties.Name="倒序" Click="Descending_Click"/>
-    <Button Content="顶部" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,8,4" Padding="12,6"
-            Height="34" MinHeight="34" FontWeight="Normal" AutomationProperties.Name="顶部" Click="ScrollTop_Click"/>
-    <Button Content="底部" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,8,4" Padding="12,6"
-            Height="34" MinHeight="34" FontWeight="Normal" AutomationProperties.Name="底部" Click="ScrollBottom_Click"/>
-    <Button Content="当前章" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,8,4" Padding="12,6"
-            Height="34" MinHeight="34" FontWeight="Normal" AutomationProperties.Name="当前章" Click="ScrollCurrent_Click"/>
-   </desktop:WrapPanel>
-   <ListView x:Name="ChapterList" Grid.Row="2" MinHeight="120"
-             SelectionMode="Single" IsItemClickEnabled="True" ItemClick="ChapterList_ItemClick" HorizontalContentAlignment="Stretch"
+   <ListView x:Name="ChapterList" Grid.Row="2"
+             SelectionMode="None" IsItemClickEnabled="True" ItemClick="ChapterList_ItemClick"
+             HorizontalContentAlignment="Stretch"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
-             DoubleTapped="ChapterList_DoubleTapped"
-             SelectionChanged="ChapterList_SelectionChanged"
+             SizeChanged="ChapterList_SizeChanged"
              AutomationProperties.Name="章节列表">
-    <ListView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="210"/></ItemsPanelTemplate></ListView.ItemsPanel>
+    <ListView.ItemsPanel>
+     <ItemsPanelTemplate>
+      <ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="2" Loaded="WrapGrid_Loaded"/>
+     </ItemsPanelTemplate>
+    </ListView.ItemsPanel>
     <ListView.ItemContainerStyle>
-     <Style TargetType="ListViewItem">
+     <Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.BareListViewItem}">
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-      <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
      </Style>
     </ListView.ItemContainerStyle>
     <ListView.ItemTemplate>
      <DataTemplate x:DataType="local:NovelCatalogChapterItem">
-      <Grid ColumnSpacing="8" Padding="4,6">
-       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="Auto"/>
-       </Grid.ColumnDefinitions>
-       <TextBlock Text="{x:Bind DisplayTitle}" Style="{StaticResource Capability.Text}" FontSize="13"
-                  Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-       <TextBlock Grid.Column="1" Text="当前" Visibility="{x:Bind IsCurrentVisibility}" FontWeight="Normal" Foreground="{ThemeResource MeowFilm.Brush.Accent}" VerticalAlignment="Center"/>
-       <Border Grid.Column="2" Visibility="{x:Bind PaidBadgeVisibility}" CornerRadius="6" Padding="6,2"
-               Background="{ThemeResource MeowFilm.Brush.AccentSoft}" VerticalAlignment="Center">
-        <TextBlock Text="付费" Style="{StaticResource MeowFilm.AccentText}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0"/>
-       </Border>
-      </Grid>
+      <Border MinHeight="42" Margin="4" Padding="12,0" CornerRadius="14"
+              Background="{x:Bind CardBackground, Mode=OneWay}"
+              BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}"
+              BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}">
+       <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}"
+                  FontSize="13" FontWeight="Normal"
+                  Foreground="{x:Bind TitleForeground, Mode=OneWay}"
+                  TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                  VerticalAlignment="Center"/>
+      </Border>
      </DataTemplate>
     </ListView.ItemTemplate>
    </ListView>
-   <StackPanel Grid.Row="3" Orientation="Horizontal" Visibility="Collapsed" HorizontalAlignment="Right" Spacing="8">
-    <Button Content="取消" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72"
-            AutomationProperties.Name="取消" Click="Cancel_Click"/>
-    <Button x:Name="OpenButton" Content="打开章节" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="88"
-            AutomationProperties.Name="打开章节" Click="Open_Click"/>
-   </StackPanel>
   </Grid>
  </Border>
 </UserControl>

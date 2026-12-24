@@ -47,6 +47,12 @@ internal sealed class ShellModuleCoordinator
     public RequestPlan? ActiveRequest => activePlan;
     internal bool IsBusy => active is not null;
     public RequestPlan? RetryPlan { get => _retryPlan; set => _retryPlan = value; }
+    internal bool IsImmersiveActive => CurrentPage is null &&
+        CurrentSession is { IsSettingsOpen: false, Module: IDesktopImmersiveSource { IsImmersive: true } };
+    internal bool IsImmersiveDark => IsImmersiveActive &&
+        CurrentSession!.Module is IDesktopImmersiveSource { IsImmersiveDark: true };
+    internal IReadOnlyList<FrameworkElement> ImmersiveCaptionRegions => IsImmersiveActive &&
+        CurrentSession!.Module is IDesktopImmersiveSource source ? source.ImmersiveCaptionRegions : [];
 
     public void SubscribeModules()
     {
@@ -191,8 +197,7 @@ internal sealed class ShellModuleCoordinator
         else if (playerHost.Content is not null)
             playerHost.Content = null;
 
-        _shell.PlayerFrame.Visibility = playerHost.Content is not null &&
-            !(CurrentPage is null && !current.IsSettingsOpen && current.Module is IDesktopImmersiveSource { IsImmersive: true })
+        _shell.PlayerFrame.Visibility = playerHost.Content is not null && !IsImmersiveActive
             ? Visibility.Visible
             : Visibility.Collapsed;
         _shell.UpdateCaption();
@@ -495,8 +500,9 @@ internal sealed class ShellModuleCoordinator
         bool player = all || e.PropertyName == nameof(IDesktopModule.PlayerView);
         bool presentation = all || e.PropertyName is nameof(IDesktopModule.View) or nameof(IDesktopModule.SettingsView) or nameof(IDesktopModule.Title) ||
             module is IDesktopSidebarSource && e.PropertyName == nameof(IDesktopSidebarSource.SidebarView) ||
-            module is IDesktopImmersiveSource && e.PropertyName == nameof(IDesktopImmersiveSource.IsImmersive);
-        if (!navigation && !player && !presentation) return;
+            module is IDesktopImmersiveSource && e.PropertyName is nameof(IDesktopImmersiveSource.IsImmersive) or nameof(IDesktopImmersiveSource.IsImmersiveDark);
+        bool captionRegions = module is IDesktopImmersiveSource && e.PropertyName == nameof(IDesktopImmersiveSource.ImmersiveCaptionRegions);
+        if (!navigation && !player && !presentation && !captionRegions) return;
         _shell.QueueUi(() =>
         {
             var session = _sessions.First(item => ReferenceEquals(item.Module, module));
@@ -504,6 +510,7 @@ internal sealed class ShellModuleCoordinator
             if (presentation && ReferenceEquals(session, _current)) ApplyPresentation();
             else if (player && (ReferenceEquals(session, _current) || ReferenceEquals(session, _playerSession)) && _current is { } current)
             { ApplyPlayerPresentation(current); _shell.Surfaces.ApplyPresentation(true); }
+            if (captionRegions && ReferenceEquals(session, _current)) _shell.RefreshCaptionImmediate();
         });
     }
 
@@ -822,10 +829,12 @@ internal sealed class ShellModuleCoordinator
         _shell.Sidebar.ApplySidebarContribution(current);
         ApplyHeaderPresentation(current);
         _shell.Surfaces.ApplyPresentation(applyPresentation: false);
-        bool immersive = CurrentPage is null && !current.IsSettingsOpen &&
-            current.Module is IDesktopImmersiveSource { IsImmersive: true };
+        bool immersive = IsImmersiveActive;
         _shell.RootLayout.ColumnDefinitions[0].Width = new(immersive ? 0 : 216);
+        _shell.HeaderChrome.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
         _shell.PageHeaderHost.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetRow(_shell.ContentRegion, immersive ? 0 : 1);
+        Grid.SetRowSpan(_shell.ContentRegion, immersive ? 2 : 1);
         _shell.SidebarBackground.Visibility = _shell.Brand.Visibility = _shell.SidebarScroll.Visibility =
             immersive ? Visibility.Collapsed : Visibility.Visible;
         _shell.SidebarEdge.Visibility = immersive || SystemAppearance.IsHighContrast ? Visibility.Collapsed : Visibility.Visible;

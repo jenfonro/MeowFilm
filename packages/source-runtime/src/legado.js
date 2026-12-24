@@ -283,7 +283,7 @@ export class LegadoAdapter {
       contentType: options.contentType,
       charset: options.charset,
       responseEncoding: options.charset,
-      timeout: options.timeout ?? this.source.respondTime,
+      timeout: options.timeout,
       followRedirects: options.followRedirects,
     }, this.kernel.invocationContext(invocation));
     sourceRequire(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');

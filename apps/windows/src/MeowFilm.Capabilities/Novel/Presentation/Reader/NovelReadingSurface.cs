@@ -23,6 +23,11 @@ namespace MeowFilm.Capabilities;
 /// <summary>Native paragraph/UTF-16 layout. The current chapter retains images admitted by its viewport.</summary>
 public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisposable
 {
+    private const double BaseHorizontalGutter = 45, BaseTopPadding = 44, BaseBottomPadding = 30,
+        ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 26;
+    private double PadX => BaseHorizontalGutter + appearance.Margin;
+    private double PadTop => BaseTopPadding + appearance.TopMargin;
+    private double PadBottom => BaseBottomPadding + appearance.BottomMargin;
     private sealed record Row(int Block, int Offset, double Y, double Height, CanvasTextLayout? Layout = null, double TextY = 0, string Image = "", double Width = 0, double ImageOffset = 0, double ImageHeight = 0);
     private sealed class ImageLease
     {
@@ -53,7 +58,25 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private CanvasBitmap? backgroundImage;
     private readonly Microsoft.UI.Xaml.Controls.Image frame = new() { Stretch = XamlMedia.Stretch.Fill, IsHitTestVisible = false };
     private readonly Microsoft.UI.Xaml.Controls.Image previous = new() { Stretch = XamlMedia.Stretch.Fill, IsHitTestVisible = false };
-    private readonly XamlMedia.TranslateTransform frameTransform = new(), previousTransform = new();
+    private readonly Microsoft.UI.Xaml.Controls.Border coverShadow = new()
+    {
+        Width = 10,
+        IsHitTestVisible = false,
+        Visibility = Xaml.Visibility.Collapsed,
+        HorizontalAlignment = Xaml.HorizontalAlignment.Left,
+        VerticalAlignment = Xaml.VerticalAlignment.Stretch,
+        Background = new XamlMedia.LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(1, 0),
+            GradientStops =
+            {
+                new XamlMedia.GradientStop { Color = Windows.UI.Color.FromArgb(0x28, 0, 0, 0), Offset = 0 },
+                new XamlMedia.GradientStop { Color = Windows.UI.Color.FromArgb(0, 0, 0, 0), Offset = 1 }
+            }
+        }
+    };
+    private readonly XamlMedia.TranslateTransform frameTransform = new(), previousTransform = new(), coverShadowTransform = new();
     private readonly XamlMedia.RectangleGeometry surfaceClip = new();
     private readonly IDisposable contrastObservation;
     private readonly NovelPageRaster raster = new();
@@ -84,7 +107,9 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     public event EventHandler? PositionChanged;
     public event EventHandler? LayoutCompleted;
     public event EventHandler? ControlsRequested;
-    public event EventHandler? UserInteracted;
+    public event EventHandler? TransientMotionInteracted;
+    public Func<bool>? InterceptCanvasTap;
+    internal Func<Point, (Point Point, WinSize Size)>? MapToViewport;
     public Func<int, Task>? CrossChapterAsync { get; set; }
     public Action<Func<Task>>? RunInteraction { get; set; }
     public Action<string>? ReportError { get; set; }
@@ -94,7 +119,8 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         Background = DesktopVisual.TransparentBrush;
         Clip = surfaceClip;
         previous.RenderTransform = previousTransform; frame.RenderTransform = frameTransform;
-        Children.Add(previous); Children.Add(frame);
+        coverShadow.RenderTransform = coverShadowTransform;
+        Children.Add(previous); Children.Add(coverShadow); Children.Add(frame);
         sources.Changed += SourcesChanged;
         AutomationProperties.SetName(this, "小说正文");
         Loaded += (_, _) =>
@@ -117,7 +143,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         SystemAppearance.Changed += HighContrastChanged;
         SizeChanged += (_, _) =>
         {
-            double nextTextWidth = Math.Max(1, Math.Min(appearance.ContentWidth, ActualWidth - appearance.Margin * 2));
+            double nextTextWidth = Math.Max(1, ActualWidth - (BaseHorizontalGutter + appearance.Margin) * 2);
             resizePending = true;
             resizeTimer.Stop();
             resizeTimer.Start();
@@ -221,16 +247,16 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         if (session?.Chapter is not { } chapter) return;
         if (rows.Count == 0) return;
-        double top = offset + appearance.Margin;
+        double top = offset + PadTop;
         int index = RowAt(top + .01);
         var first = rows[index];
         if (first.Block < 0)
         {
             int lastTitle = index;
             while (lastTitle + 1 < rows.Count && rows[lastTitle + 1].Block < 0) lastTitle++;
-            double titleStartY = rows[0].Y, titleZoneHeight = rows[lastTitle].Y + rows[lastTitle].Height - titleStartY;
+            double titleEnd = rows[lastTitle].Y + rows[lastTitle].Height;
             anchor = new(chapter.ChapterUrl, chapter.Name, chapter.Index, 0, 0, 0,
-                Math.Clamp((top - titleStartY) / Math.Max(1, titleZoneHeight), 0, 1), true);
+                Math.Clamp((top - PadTop) / Math.Max(1, titleEnd - PadTop), 0, 1), true);
             return;
         }
         double fraction = first.Image.Length > 0
@@ -251,7 +277,9 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     }
     private double ImageStart(int block) => rows[FirstBlockRow(block)].Y;
     private NovelAnchor AnchorAtRatio(double ratio) =>
-        session?.Chapter is not { } chapter ? new() : NovelAnchorResolver.RatioAnchor(ratio, session.Blocks, chapter);
+        session?.Chapter is not { } chapter ? new() :
+        ratio <= 0 ? new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, 0, 0, 0, 0, true) :
+        NovelAnchorResolver.RatioAnchor(ratio, session.Blocks, chapter);
     private double PositionOf(NovelAnchor saved)
     {
         if (session is null || session.Blocks.Count == 0) return 0;
@@ -260,7 +288,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         {
             int end = FirstBlockRow(0);
             double bottom = end > 0 ? rows[end - 1].Y + rows[end - 1].Height : rows[0].Y + rows[0].Height;
-            return rows[0].Y + saved.SublineRatio * (bottom - rows[0].Y) - appearance.Margin;
+            return Math.Max(0, saved.SublineRatio * (bottom - PadTop));
         }
         int block = Math.Clamp(saved.BlockIndex, 0, session.Blocks.Count - 1);
         int lo = FirstBlockRow(block), hi = FirstBlockRow(block + 1);
@@ -271,14 +299,14 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         if (target.Image.Length > 0)
         {
             double fraction = Math.Clamp(saved.Ratio * contentPositions[^1] - contentPositions[target.Block], 0, 1);
-            return ImageStart(target.Block) + fraction * target.ImageHeight - appearance.Margin;
+            return ImageStart(target.Block) + fraction * target.ImageHeight - PadTop;
         }
-        return target.Y + saved.SublineRatio * target.Height - appearance.Margin;
+        return target.Y + saved.SublineRatio * target.Height - PadTop;
     }
     public string PageStatus => appearance.Mode == "scroll" ? $"{CaptureAnchor().Ratio:P0}" : $"{page + 1} / {Math.Max(1, pages.Count)}";
     public void Seek(double ratio)
     {
-        UserInteracted?.Invoke(this, EventArgs.Empty); EnsureLayout();
+        TransientMotionInteracted?.Invoke(this, EventArgs.Empty); EnsureLayout();
         double target = PositionOf(AnchorAtRatio(ratio));
         if (appearance.Mode == "scroll") offset = Math.Clamp(target, 0, Math.Max(0, totalHeight - ActualHeight));
         else if (pages.Count == 0) { page = 0; offset = 0; pendingAnchor = AnchorAtRatio(ratio); }
@@ -331,6 +359,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             double.IsInfinity(availableSize.Height) ? 600 : availableSize.Height);
         double frameHeight = !double.IsNaN(frame.Height) && frame.Height > 0 ? frame.Height : size.Height;
         previous.Measure(size);
+        coverShadow.Measure(new WinSize(10, size.Height));
         frame.Measure(new WinSize(size.Width, frameHeight));
         return size;
     }
@@ -339,6 +368,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         surfaceClip.Rect = new(0, 0, finalSize.Width, finalSize.Height);
         double frameHeight = !double.IsNaN(frame.Height) && frame.Height > 0 ? frame.Height : finalSize.Height;
         previous.Arrange(new Rect(0, 0, finalSize.Width, finalSize.Height));
+        coverShadow.Arrange(new Rect(0, 0, 10, finalSize.Height));
         frame.Arrange(new Rect(0, 0, finalSize.Width, frameHeight));
         return finalSize;
     }
@@ -347,8 +377,8 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         if (!dirty || ActualWidth < 1 || ActualHeight < 1) return;
         var saved = pendingAnchor ?? CaptureAnchor(); pendingAnchor = null;
         foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); pages.Clear();
-        textWidth = Math.Max(1, Math.Min(appearance.ContentWidth, ActualWidth - appearance.Margin * 2));
-        double height = Math.Max(1, ActualHeight - appearance.Margin * 2), y = appearance.Margin, pageStart = 0;
+        textWidth = Math.Max(1, ActualWidth - PadX * 2);
+        double height = Math.Max(1, ActualHeight - PadTop - PadBottom), y = PadTop, pageStart = 0;
         highContrast = DesktopTheme.GetIsHighContrast(this);
         foreground = highContrast ? SystemAppearance.GetElementColor(UIElementType.WindowText) : NovelTextStyle.Color(appearance.Foreground);
         background = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.Color(appearance.Background);
@@ -364,10 +394,11 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         };
         if (session?.ContentTitle is { Length: > 0 } title)
         {
-            y += appearance.TitleTopSpacing;
-            using var titleFormat = CreateFormat(appearance.FontFamily, appearance.TitleSize, false);
+            y += ChapterTitleTopSpacing;
+            using var titleFormat = CreateFormat(appearance.FontFamily, Math.Max(24, appearance.FontSize + 6), false);
+            titleFormat.HorizontalAlignment = CanvasHorizontalAlignment.Center;
             Text(title, -1, titleFormat);
-            y += appearance.TitleBottomSpacing;
+            y += ChapterTitleBottomSpacing;
         }
         using var bodyFormat = CreateFormat(appearance.FontFamily, appearance.FontSize, true);
         int blockIndex = -1;
@@ -400,11 +431,10 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             {
                 while (rawLead < text.Length && (char.IsWhiteSpace(text[rawLead]) || text[rawLead] == '\u3000')) rawLead++;
                 if (rawLead == text.Length) return;
-                indentCount = Math.Clamp((int)Math.Round(appearance.ParagraphIndent), 0, 6);
-                displayText = (indentCount > 0 ? new string('\u3000', indentCount) : "") + text[rawLead..];
+                indentCount = 2;
+                displayText = "\u3000\u3000" + text[rawLead..];
             }
             var layout = new CanvasTextLayout(device, displayText, format, (float)textWidth, 0);
-            if (index >= 0 && appearance.LetterSpacing != 0) layout.SetCharacterSpacing(0, displayText.Length, (float)appearance.LetterSpacing, 0, 0);
 
             layouts.Add(layout);
             int start = 0; double textY = 0;
@@ -417,7 +447,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             }
         }
         if (pages.Count == 0) pages.Add(0);
-        totalHeight = Math.Max(ActualHeight, y + appearance.Margin);
+        totalHeight = Math.Max(ActualHeight, y + PadBottom);
         if (restoreRatio) saved = AnchorAtRatio(saved.Ratio);
         double targetY = PositionOf(saved);
         bool restoreFromRatio = restoreRatio; restoreRatio = false;
@@ -438,9 +468,9 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         void Add(Row row)
         {
             if (pages.Count == 0) pages.Add(0);
-            if (appearance.Mode != "scroll" && row.Y + row.Height > pageStart + ActualHeight - appearance.Margin && row.Y > pageStart + appearance.Margin)
+            if (appearance.Mode != "scroll" && row.Y + row.Height > pageStart + ActualHeight - PadBottom && row.Y > pageStart + PadTop)
             {
-                pageStart = row.Y - appearance.Margin; pages.Add(pageStart);
+                pageStart = row.Y - PadTop; pages.Add(pageStart);
             }
             rows.Add(row);
         }
@@ -483,11 +513,12 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         if (backgroundImage is not null && !highContrast) context.DrawImage(backgroundImage, bounds);
         double x = (ActualWidth - textWidth) / 2;
         bool scroll = appearance.Mode == "scroll";
-        double margin = scroll ? 0 : appearance.Margin;
-        double start = drawOffset + margin;
-        double end = !scroll && page + 1 < pages.Count ? pages[page + 1] + margin : drawOffset + drawHeight - margin;
-        double clipHeight = Math.Max(0, Math.Min(drawHeight - margin, end - drawOffset) - margin);
-        using var clip = scroll ? null : context.CreateLayer(1, new Rect(0, margin, ActualWidth, clipHeight));
+        double topClip = scroll ? 0 : PadTop;
+        double bottomClip = scroll ? 0 : PadBottom;
+        double start = drawOffset + topClip;
+        double end = !scroll && page + 1 < pages.Count ? pages[page + 1] + PadTop : drawOffset + drawHeight - bottomClip;
+        double clipHeight = Math.Max(0, Math.Min(drawHeight - bottomClip, end - drawOffset) - topClip);
+        using var clip = scroll ? null : context.CreateLayer(1, new Rect(0, topClip, ActualWidth, clipHeight));
         CanvasTextLayout? lastLayout = null;
         CanvasTextFormat? placeholderFormat = null;
         try
@@ -524,6 +555,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         turnAnimation?.Stop(); turnAnimation = null; pendingTurn = 0;
         previous.Source = null; frameTransform.X = previousTransform.X = 0;
+        coverShadow.Visibility = Xaml.Visibility.Collapsed; coverShadowTransform.X = 0;
     }
     private void ClearFrame()
     {
@@ -542,9 +574,25 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         int direction = pendingTurn; pendingTurn = 0;
         var animation = new XamlAnimation.Storyboard(); turnAnimation = animation;
         Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(previous, appearance.Mode == "cover" && direction > 0 ? 2 : 0);
-        if (appearance.Mode == "cover" && direction > 0) Add(previousTransform, dragDisplacement, -ActualWidth);
-        else if (appearance.Mode == "cover") Add(frameTransform, -ActualWidth + dragDisplacement, 0);
-        else { Add(frameTransform, direction * ActualWidth + dragDisplacement, 0); Add(previousTransform, dragDisplacement, -direction * ActualWidth); }
+        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(coverShadow, 3);
+        if (appearance.Mode == "cover" && direction > 0)
+        {
+            coverShadow.Visibility = Xaml.Visibility.Visible;
+            Add(previousTransform, dragDisplacement, -ActualWidth);
+            Add(coverShadowTransform, dragDisplacement + ActualWidth, 0);
+        }
+        else if (appearance.Mode == "cover")
+        {
+            coverShadow.Visibility = Xaml.Visibility.Visible;
+            Add(frameTransform, -ActualWidth + dragDisplacement, 0);
+            Add(coverShadowTransform, dragDisplacement, ActualWidth);
+        }
+        else
+        {
+            coverShadow.Visibility = Xaml.Visibility.Collapsed;
+            Add(frameTransform, direction * ActualWidth + dragDisplacement, 0);
+            Add(previousTransform, dragDisplacement, -direction * ActualWidth);
+        }
         dragDisplacement = 0;
         animation.Completed += (_, _) => { if (ReferenceEquals(turnAnimation, animation)) StopTurn(); };
         animation.Begin();
@@ -688,7 +736,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         wheelTarget = offset; StopTurn();
         dragStartX = dragLastX = point.Position.X; dragLastTime = 0; dragVelocity = 0; dragClock.Restart();
         pressedPointer = e.Pointer.PointerId;
-        dragged = false; pressed = new(point.Position.X, point.Position.Y); UserInteracted?.Invoke(this, EventArgs.Empty);
+        dragged = false; pressed = new(point.Position.X, point.Position.Y);
         e.Handled = true;
     }
     private void Released(object sender, PointerRoutedEventArgs e)
@@ -735,39 +783,64 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         dragVelocity = (point.X - dragLastX) / Math.Max(1, now - dragLastTime); dragLastX = point.X; dragLastTime = now;
         if (!pageDragging)
         {
+            TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
             EnsureLayout(); dragDirection = displacement < 0 ? 1 : -1;
             if (page + dragDirection < 0 || page + dragDirection >= pages.Count) return;
             dragOriginalPage = page; RenderFrame(); previous.Source = raster.Snapshot();
             page += dragDirection; offset = pages[page]; RenderFrame(); pageDragging = true;
             Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(previous, appearance.Mode == "cover" && dragDirection > 0 ? 2 : 0);
+            Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(coverShadow, 3);
         }
         dragDisplacement = dragDirection > 0 ? Math.Clamp(displacement, -ActualWidth, 0) : Math.Clamp(displacement, 0, ActualWidth);
         if (appearance.Mode == "cover")
         {
+            coverShadow.Visibility = Xaml.Visibility.Visible;
             previousTransform.X = dragDirection > 0 ? dragDisplacement : 0;
             frameTransform.X = dragDirection < 0 ? -ActualWidth + dragDisplacement : 0;
+            coverShadowTransform.X = dragDirection > 0 ? dragDisplacement + ActualWidth : dragDisplacement;
         }
-        else { previousTransform.X = dragDisplacement; frameTransform.X = dragDirection * ActualWidth + dragDisplacement; }
+        else
+        {
+            coverShadow.Visibility = Xaml.Visibility.Collapsed;
+            previousTransform.X = dragDisplacement;
+            frameTransform.X = dragDirection * ActualWidth + dragDisplacement;
+        }
         e.Handled = true;
     }
     private void ScrollDrag(double distance)
     {
+        TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
         EnsureLayout(); offset = Math.Clamp(offset + distance, 0, Math.Max(0, totalHeight - ActualHeight)); wheelTarget = offset; PublishPosition();
     }
-    private void HandleClick(Point point)
+    internal void HandleViewportClick(Point viewportPoint, WinSize viewportSize)
     {
-        UserInteracted?.Invoke(this, EventArgs.Empty);
+        if (InterceptCanvasTap?.Invoke() == true) return;
         wheelTarget = offset;
-        int column = Math.Clamp((int)(point.X / Math.Max(1, ActualWidth) * 3), 0, 2);
-        int row = Math.Clamp((int)(point.Y / Math.Max(1, ActualHeight) * 3), 0, 2);
-        string action = appearance.ClickZonesCsv.Split(',')[row * 3 + column];
+        double w = Math.Max(1, viewportSize.Width);
+        double h = Math.Max(1, viewportSize.Height);
+        int row = Math.Clamp((int)(viewportPoint.Y / h * 3), 0, 2);
+        string action;
+        if (appearance.ClickAreaMode == "three-zone")
+        {
+            action = appearance.ClickZones.ThreeZoneArray()[row];
+        }
+        else
+        {
+            int column = Math.Clamp((int)(viewportPoint.X / w * 3), 0, 2);
+            action = appearance.ClickZones.NineGridArray()[row * 3 + column];
+        }
         if (action == "previous") Turn(-1);
         else if (action == "next") Turn(1);
         else if (action == "menu") ControlsRequested?.Invoke(this, EventArgs.Empty);
     }
+    private void HandleClick(Point point)
+    {
+        var (vpPoint, vpSize) = MapToViewport?.Invoke(point) ?? (point, new WinSize(ActualWidth, ActualHeight));
+        HandleViewportClick(vpPoint, vpSize);
+    }
     internal void HandleWheel(int delta)
     {
-        UserInteracted?.Invoke(this, EventArgs.Empty);
+        TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
         if (appearance.Mode == "scroll")
         {
             double maximum = Math.Max(0, totalHeight - ActualHeight);
@@ -779,8 +852,8 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     }
     private void KeyPressed(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key is VirtualKey.Right or VirtualKey.PageDown or VirtualKey.Space or VirtualKey.Down) { UserInteracted?.Invoke(this, EventArgs.Empty); Turn(1); e.Handled = true; }
-        if (e.Key is VirtualKey.Left or VirtualKey.PageUp or VirtualKey.Up) { UserInteracted?.Invoke(this, EventArgs.Empty); Turn(-1); e.Handled = true; }
+        if (e.Key is VirtualKey.Right or VirtualKey.PageDown or VirtualKey.Space or VirtualKey.Down) { TransientMotionInteracted?.Invoke(this, EventArgs.Empty); Turn(1); e.Handled = true; }
+        if (e.Key is VirtualKey.Left or VirtualKey.PageUp or VirtualKey.Up) { TransientMotionInteracted?.Invoke(this, EventArgs.Empty); Turn(-1); e.Handled = true; }
         if (e.Key == VirtualKey.Escape) { ControlsRequested?.Invoke(this, EventArgs.Empty); e.Handled = true; }
     }
     private void Turn(int direction)

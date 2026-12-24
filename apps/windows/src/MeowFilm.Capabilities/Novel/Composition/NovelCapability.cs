@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using static MeowFilm.Core.SettingsTransferJson;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -30,7 +32,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal FrameworkElement? SearchWebOwner { get; set; }
     internal CancellationToken PresentationToken => presentation.Token;
-    private bool stopping, disposed, publishedImmersive;
+    private bool stopping, disposed, publishedImmersive, publishedImmersiveDark;
     private Task? preparation, disposal;
     private string route = HomeRoute, publishedRoute = HomeRoute;
     public NovelCapability(IRuntimeClient runtime, IStorageDatabase store, IStorageDatabase cacheStorage, string? tempRoot = null)
@@ -61,7 +63,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public FrameworkElement SidebarView => view.SidebarView;
     public FrameworkElement SettingsView => settings;
     public FrameworkElement? PlayerView => null;
-    public bool IsImmersive => false;
+    public bool IsImmersive => route == ReaderRoute;
+    public bool IsImmersiveDark => IsImmersive && NovelTextStyle.IsDark(Library.ReadingAppearance);
+    public IReadOnlyList<FrameworkElement> ImmersiveCaptionRegions => view.CaptionInteractiveRegions;
     public string Route => route;
     public string Notice { get; private set; } = "";
     public NovelSourceService Sources { get; }
@@ -165,16 +169,6 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (!Navigation.Any(n => n.Route == next)) throw new ArgumentException("Unknown novel route.", nameof(next));
         bool changed = route != next || !ReferenceEquals(Session, session);
         if (route == ReaderRoute && (changed || session?.NeedsReprocessing == true)) await view.SaveAndPauseAsync();
-        if (next == ReaderRoute && session is not null)
-        {
-            try { await session.ReprocessAsync(token); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception error) when (ReferenceEquals(session, Session) && route == ReaderRoute)
-            {
-                DebugLog.Warn(DebugCategories.Novel, "reader", "navigate.reprocess_error", error: error);
-                Notify("小说设置已保存，当前正文暂未生效");
-            }
-        }
         token.ThrowIfCancellationRequested();
         if (changed) CancelPresentation();
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
@@ -185,16 +179,102 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             discovery.BeginHomeLoad();
         else if (route == DataRoute)
             discovery.BeginDataLoad();
-        else if (route == ReaderRoute && Session is { Chapters.Count: 0 } initial)
+        else if (route == ReaderRoute && Session is { } activeSession)
         {
-            var request = initial.OpenRequest;
-            await initial.InitialOpenAsync(request, Library.Appearance.AutoSwitchSource, async ct =>
+            if (activeSession.Chapters.Count == 0 && !activeSession.Loading)
+                BeginInitialOpen(activeSession);
+            else if (activeSession.NeedsReprocessing && !activeSession.Loading)
+                RefreshReaderSettings();
+        }
+    }
+
+    internal void BeginInitialOpen(NovelBookSession initial)
+    {
+        var request = initial.OpenRequest;
+        var task = initial.InitialOpenAsync(
+            request,
+            Library.Appearance.AutoSwitchSource,
+            ct => StreamFallbackCandidatesAsync(request, ct),
+            presentation.Token);
+        _ = ObserveInitialOpenAsync(initial, task, presentation.Token);
+    }
+
+    private async Task ObserveInitialOpenAsync(NovelBookSession initial, Task task, CancellationToken token)
+    {
+        try
+        {
+            await task;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || stopping || disposed) { }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            if (!stopping && !disposed && ReferenceEquals(Session, initial) && route == ReaderRoute)
+                Notify(FormatReaderOpenError(error));
+        }
+    }
+
+    private static string FormatReaderOpenError(Exception error)
+    {
+        string? code = error switch
+        {
+            BridgeException b => b.Code,
+            NovelSourceCallException { InnerException: BridgeException b } => b.Code,
+            _ => null
+        };
+        return code is { Length: > 0 } ? $"小说打开失败（{code}）" : "小说打开失败，请重试或换源";
+    }
+
+    private async IAsyncEnumerable<IReadOnlyList<NovelBook>> StreamFallbackCandidatesAsync(
+        NovelOpenRequest request,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        HashSet<string> evaluated = new([request.PrimaryBook.SourceIdentity], StringComparer.Ordinal);
+        HashSet<string> yielded = new([request.PrimaryBook.SourceIdentity], StringComparer.Ordinal);
+        using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var channel = Channel.CreateUnbounded<int>();
+        using var consumer = await AcquireSearchAsync(request.CleanTitle, ct);
+        void OnChanged(object? sender, EventArgs args) => channel.Writer.TryWrite(1);
+        consumer.Changed += OnChanged;
+        channel.Writer.TryWrite(1);
+        consumer.SetActive(true);
+        Task searchTask = RunSearchAsync();
+        async Task RunSearchAsync()
+        {
+            try
             {
-                using var consumer = await AcquireSearchAsync(request.CleanTitle, ct);
-                consumer.SetActive(true);
-                await consumer.StartAsync(ct);
-                return await CacheCandidateEvidenceAsync(request.PrimaryBook, consumer.Snapshot.Candidates, ct);
-            }, token);
+                await consumer.StartAsync(searchCts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                DebugLog.Warn(DebugCategories.Novel, "reader", "fallback_search.error", error: error);
+            }
+            finally
+            {
+                channel.Writer.TryComplete();
+            }
+        }
+        try
+        {
+            await foreach (var _ in channel.Reader.ReadAllAsync(ct))
+            {
+                var newlyArrived = consumer.Snapshot.Candidates.Where(b => evaluated.Add(b.SourceIdentity)).ToArray();
+                if (newlyArrived.Length == 0) continue;
+                var accepted = await CacheCandidateEvidenceAsync(request.PrimaryBook, newlyArrived, ct);
+                var fresh = accepted.Where(b => yielded.Add(b.SourceIdentity)).ToArray();
+                if (fresh.Length > 0)
+                    yield return fresh;
+            }
+        }
+        finally
+        {
+            consumer.Changed -= OnChanged;
+            searchCts.Cancel();
+            consumer.SetActive(false);
+            consumer.Dispose();
+            try { await searchTask; }
+            catch (Exception) { }
         }
     }
     public async Task<NovelSearchConsumer> AcquireSearchAsync(string title, CancellationToken token = default)
@@ -325,6 +405,12 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     {
         await ReceiveLibraryEntryAsync(entry, token);
         await NavigateAsync(ReaderRoute, Session, token);
+        if (Session is { Loading: true } session)
+        {
+            try { await session.CurrentWork.WaitAsync(token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception) { /* Non-cancel failure is already captured on session.LoadError and reported by ObserveInitialOpenAsync; allow debug destination commit to inspect reader failure state. */ }
+        }
     }
     internal async Task StartReadingDirectAsync(CancellationToken token)
     {
@@ -334,7 +420,16 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (ReferenceEquals(Session, session) && session.HasContent)
             await NavigateAsync(ReaderRoute, session, token);
     }
-    internal Task OpenReaderDirectAsync(CancellationToken token) => NavigateAsync(ReaderRoute, Session, token);
+    internal async Task OpenReaderDirectAsync(CancellationToken token)
+    {
+        await NavigateAsync(ReaderRoute, Session, token);
+        if (Session is { Loading: true } session)
+        {
+            try { await session.CurrentWork.WaitAsync(token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception) { /* Non-cancel failure is already captured on session.LoadError and reported by ObserveInitialOpenAsync; allow debug destination commit to inspect reader failure state. */ }
+        }
+    }
     public async Task OpenBookAsync(NovelBook book, CancellationToken token = default)
     {
         await ReceiveBookAsync(book, token);
@@ -396,14 +491,19 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
                     ?? throw new ArgumentException("Retired novel source location.");
                 discovery.SelectExploreSource(restoredSource, resetScroll: false);
             }
-            if (!discovery.HasLoadedKindsFor(discovery.ExploreSource))
-                await discovery.LoadHomeKindsAsync(token);
-            var target = discovery.DataSections.FirstOrDefault(d => string.Equals(d.Key, key, StringComparison.Ordinal));
-            if (target is not null && !ReferenceEquals(discovery.ActiveNovelData, target))
+            if (discovery.HasLoadedKindsFor(discovery.ExploreSource))
             {
-                discovery.RetireDataRequest();
-                discovery.ActiveNovelData = target;
-                discovery.PublishBrowseProperties();
+                var target = discovery.DataSections.FirstOrDefault(d => string.Equals(d.Key, key, StringComparison.Ordinal));
+                if (target is not null && !ReferenceEquals(discovery.ActiveNovelData, target))
+                {
+                    discovery.RetireDataRequest();
+                    discovery.ActiveNovelData = target;
+                    discovery.PublishBrowseProperties();
+                }
+            }
+            else
+            {
+                discovery.SetPendingRestoreSectionKey(key);
             }
             await NavigateAsync(DataRoute, token);
             return;
@@ -461,10 +561,13 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     {
         bool routeChanged = publishedRoute != route;
         bool immersiveChanged = publishedImmersive != IsImmersive;
+        bool immersiveDarkChanged = publishedImmersiveDark != IsImmersiveDark;
         publishedRoute = route;
         publishedImmersive = IsImmersive;
+        publishedImmersiveDark = IsImmersiveDark;
         if (routeChanged) RaisePropertyChanged(nameof(Route));
         if (immersiveChanged) RaisePropertyChanged(nameof(IsImmersive));
+        if (immersiveDarkChanged) RaisePropertyChanged(nameof(IsImmersiveDark));
         view.Present();
     }
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
