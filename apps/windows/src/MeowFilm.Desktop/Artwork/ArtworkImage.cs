@@ -705,6 +705,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch,
                 IsHitTestVisible = false
             };
             Children.Add(noCover);

@@ -127,6 +127,7 @@ public partial class Shelf : UserControl
             visibilityObservation?.Dispose(); visibilityObservation = null;
         };
         SizeChanged += (_, e) => OnShelfSizeChanged(e);
+        ItemsHost.SizeChanged += (_, _) => { if (pendingScrollTarget is not null) ApplyPendingScroll(); };
         ItemsHost.ContainerContentChanging += (_, e) => SizeCard(e.ItemContainer);
         ShelfCanvas.PointerEntered += (_, _) => SetShelfHovered(true);
         ShelfCanvas.PointerExited += (_, _) => SetShelfHovered(false);
@@ -347,6 +348,26 @@ public partial class Shelf : UserControl
         UpdateButtons();
     }
 
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        if (Visibility == Visibility.Visible && double.IsFinite(availableSize.Width) && availableSize.Width > 0)
+        {
+            var (target, gap) = LayoutMetrics();
+            var (count, pitch) = MeasureCards(availableSize.Width, target, MaximumCardWidth, gap, IsBanner);
+            if (ItemsHost?.ItemsPanelRoot is ItemsWrapGrid grid) grid.ItemWidth = pitch;
+            hasMeasuredWidth = true;
+            if (count != visibleCards || Math.Abs(pitch - CardWidth) > 0.01)
+            {
+                visibleCards = count;
+                CardWidth = pitch;
+                if (ItemsHost is not null)
+                    for (int i = 0; i < ItemsHost.Items.Count; i++)
+                        if (ItemsHost.ContainerFromIndex(i) is ListViewItem item) SizeCard(item);
+            }
+        }
+        return base.MeasureOverride(availableSize);
+    }
+
     private void SizeCard(SelectorItem item)
     {
         item.Width = Math.Max(1, CardWidth); item.Padding = new Thickness(0, 0, LayoutMetrics().Gap, 0);
@@ -369,9 +390,14 @@ public partial class Shelf : UserControl
     private void Scrolled(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         if (dragging) { UpdateButtons(); return; }
+        if (pendingScrollTarget is not null)
+        {
+            ApplyPendingScroll();
+            if (pendingScrollTarget is not null) { UpdateButtons(); return; }
+        }
         SetSettled(!e.IsIntermediate); UpdateButtons();
         CheckNearEnd(targetOffset ?? PresentedOffset);
-        if (e.IsIntermediate || restoring || pendingScrollTarget is not null) return;
+        if (e.IsIntermediate || restoring) return;
         if (targetOffset is { } target && Math.Abs(PresentedOffset - target) < .5) targetOffset = null;
         if (targetOffset is null) Snap();
     }

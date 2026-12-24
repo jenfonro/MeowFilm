@@ -1,3 +1,4 @@
+using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -44,6 +45,7 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         EpisodeShelf.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => SyncActiveEpisode(force: true));
         EpisodeShelf.SizeChanged += OnEpisodeViewSizeChanged;
         EpisodeList.SizeChanged += OnEpisodeViewSizeChanged;
+        Loaded += (_, _) => SyncActiveEpisode();
         SyncActiveEpisode();
     }
 
@@ -126,9 +128,9 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         string identity = selected?.Identity ?? "";
         string slot = selected is null ? "" : selected.SlotId.ToString("N");
         if (!force && scope == activeScope && identity == activeEpisodeIdentity && slot == activeEpisodeSlot) return;
-        if (selected is not null &&
-            (EpisodeShelf.Visibility != Visibility.Visible || EpisodeShelf.ActualWidth <= 0) &&
-            (EpisodeList.Visibility != Visibility.Visible || EpisodeList.ActualWidth <= 0)) return;
+        bool shelfReady = DesktopVisual.IsVisible(EpisodeShelf) && EpisodeShelf.ActualWidth > 0;
+        bool listReady = DesktopVisual.IsVisible(EpisodeList) && EpisodeList.ActualWidth > 0;
+        if (selected is not null && !shelfReady && !listReady) return;
         string previousScope = activeScope;
         activeScope = scope;
         activeEpisodeIdentity = identity;
@@ -136,8 +138,8 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         if (selected is null) return;
         int index = Directory.Episodes.ToList().IndexOf(selected);
         if (index < 0) return;
-        if (EpisodeShelf.Visibility == Visibility.Visible) EpisodeShelf.ScrollToItemPage(index, animate: previousScope.Length > 0 && scope == previousScope);
-        if (EpisodeList.Visibility == Visibility.Visible) EpisodeList.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
+        if (shelfReady) EpisodeShelf.ScrollToItemPage(index, animate: previousScope.Length > 0 && scope == previousScope);
+        if (listReady) EpisodeList.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
     }
 
     internal void ScrollToEpisodeIndex(int index)

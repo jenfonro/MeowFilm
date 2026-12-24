@@ -3,15 +3,20 @@
   <ResourceDictionary Source="ms-appx:///MeowFilm.Capabilities/Shared/Theme/CardBrushes.xaml"/>
  </ResourceDictionary.MergedDictionaries>
  <DataTemplate x:Key="MeowFilm.Artwork.NoCoverTemplate">
-  <Border Background="{ThemeResource MeowFilm.Brush.NoCoverSurface}">
-   <Viewbox Width="34" Height="34" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-    <Canvas Width="48" Height="48">
-     <Path Data="M 6,34 L 6,18 Q 6,15 9,15 L 39,15 Q 42,15 42,18 L 42,34 Z M 6,19 Q 15,17 24,20 Q 33,17 42,19 M 24,20 L 24,34" Stroke="{ThemeResource MeowFilm.Brush.NoCoverGlyph}" StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-     <Path Data="M 14,15 Q 12,10 15,8 Q 19,8 21,15 M 27,15 Q 29,8 33,8 Q 36,10 34,15" Stroke="{ThemeResource MeowFilm.Brush.NoCoverGlyph}" StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-     <Path Data="M 31,25 L 37,25 L 37,36 L 34,33 L 31,36 Z" Fill="{ThemeResource MeowFilm.Brush.Accent}"/>
+  <Grid Background="{ThemeResource MeowFilm.Brush.NoCoverSurface}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsHitTestVisible="False">
+   <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="*"/>
+    <ColumnDefinition Width="*"/>
+    <ColumnDefinition Width="*"/>
+   </Grid.ColumnDefinitions>
+   <Viewbox Grid.Column="1" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+    <Canvas Width="38" Height="32">
+     <Path Data="M 1,28 L 1,12 Q 1,9 4,9 L 34,9 Q 37,9 37,12 L 37,28 Z M 1,13 Q 10,11 19,14 Q 28,11 37,13 M 19,14 L 19,28" Stroke="{ThemeResource MeowFilm.Brush.NoCoverGlyph}" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+     <Path Data="M 9,9 Q 7,4 10,2 Q 14,2 16,9 M 22,9 Q 24,2 28,2 Q 31,4 29,9" Stroke="{ThemeResource MeowFilm.Brush.NoCoverGlyph}" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+     <Path Data="M 26,19 L 32,19 L 32,30 L 29,27 L 26,30 Z" Fill="{ThemeResource MeowFilm.Brush.Accent}"/>
     </Canvas>
    </Viewbox>
-  </Border>
+  </Grid>
  </DataTemplate>
  <Style x:Key="Capability.Text" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
  <Style x:Key="Capability.Muted" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.MutedText}"/>
