@@ -10,8 +10,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
     private let title = UILabel()
     private let play = UIButton(type: .system), choices = UIButton(type: .system)
     private let channelButton = UIButton(type: .system)
-    private let channelArrow = UIImageView(image: UIImage(systemName: "chevron.right",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)))
+    private let channelArrow = UIImageView(image: PageIcon.system(.chevronRight, pointSize: 11))
     private let tabs = UIStackView()
     private var tabButtons: [UIButton] = []
     private var tabIDs: [String] = []
@@ -39,7 +38,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
         super.init(frame: frame)
         title.font = .systemFont(ofSize: 16)
         title.numberOfLines = 1
-        play.setImage(PageIcon.image(.play, size: 18), for: .normal)
+        play.setImage(PageIcon.image(.play, size: PageIconMetrics.Size.list), for: .normal)
         play.accessibilityLabel = "播放全部"
         play.addAction(UIAction { [weak self] _ in self?.playAction?() }, for: .touchUpInside)
         choices.setImage(PageIcon.image(.down, size: 13), for: .normal)
@@ -127,7 +126,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
 
     func setPlaying(_ playing: Bool) {
         isPlaying = playing
-        play.setImage(PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
+        play.setImage(PageIcon.image(playing ? .pause : .play, size: PageIconMetrics.Size.list), for: .normal)
         play.accessibilityLabel = playing ? "暂停" : "播放全部"
     }
 

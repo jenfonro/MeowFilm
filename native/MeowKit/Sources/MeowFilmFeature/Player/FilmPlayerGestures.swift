@@ -62,42 +62,24 @@ extension FilmPlayerViewController {
             openMenus.isEmpty && presentedViewController == nil
     }
 
-    var hasOpenOverlayPanel: Bool { !settingsPanel.isHidden || !infoPanel.isHidden }
+    var hasOpenOverlayPanel: Bool { interaction.panel == .settings || interaction.panel == .info }
 
     @objc private func tapVideo(_ gesture: UITapGestureRecognizer) {
-        if isInteractionLocked {
-            toggleLockButtonVisibility()
-            return
-        }
+        if isInteractionLocked { toggleLockButtonVisibility(); return }
         guard gesture.state == .ended, canUseVideoGestures else { return }
-        if hasOpenOverlayPanel { toggleControls(); return }
+        if hasOpenOverlayPanel { dispatch(.closePanel); return }
         let region = FilmPlayerScreenRegion(x: Double(gesture.location(in: video).x), width: Double(video.bounds.width))
-        let preferences = model.playerPreferences
-        let isDouble = gesture === doubleTap
-        let action: FilmPlayerTapAction
-        if isDouble { action = region == .center ? preferences.doubleTapCenter : preferences.doubleTapSides }
-        else { action = region == .center ? preferences.singleTapCenter : preferences.singleTapSides }
-        switch action {
-        case .none: break
-        case .toggleControls: if !isDouble { toggleControls() }
-        case .playPause: model.pauseOrResume(); showControls()
-        case .seek:
-            guard region != .center else { return }
-            model.seekByStep(forward: region == .right); showControls()
-        }
+        let kind: TapKind = gesture === doubleTap ? .double : .single
+        dispatch(.tapVideo(region: region, tap: kind))
     }
 
     @objc private func holdVideo(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
             guard canUseVideoGestures, !hasOpenOverlayPanel else { return }
-            holdToken = model.beginTemporaryRate()
-            if holdToken != nil, model.playerPreferences.hapticHold { feedback.selectionChanged() }
-            render()
+            dispatch(.beginHold(rate: model.playerPreferences.holdRate))
         case .ended, .cancelled, .failed:
-            if let holdToken { model.endTemporaryRate(holdToken) }
-            holdToken = nil
-            render()
+            dispatch(.endHold)
         default: break
         }
     }
@@ -117,7 +99,6 @@ extension FilmPlayerViewController {
                 initialPosition: state.position, duration: state.duration,
                 initialVolume: state.volume, initialBrightness: Double(screen.brightness))
             updatePan(translation: translation)
-            showControls()
         case .changed:
             guard canUseVideoGestures, !hasOpenOverlayPanel, panInteraction?.identity == model.controlIdentity else {
                 cancelVideoGestures(); return
@@ -127,25 +108,18 @@ extension FilmPlayerViewController {
             updatePan(translation: translation)
             guard var interaction = panInteraction else { return }
             panInteraction = nil
-            let cancelled = isCancellingSeek || !canUseVideoGestures || hasOpenOverlayPanel
-            clearSeekPreview()
+            let cancelled = !canUseVideoGestures || hasOpenOverlayPanel
             switch interaction.finish(cancelled: cancelled, current: model.controlIdentity) {
-            case .seek(let position): model.seek(to: position)
+            case .seek: break
             case .episode(let next):
-                if isShortVideo, model.playerPreferences.swipeEpisodes {
-                    if (next ? model.snapshot?.player.canNext : model.snapshot?.player.canPrevious) == true {
-                        model.send(next ? "next" : "previous")
-                    } else {
-                        enqueueNotice(title: next ? "已是最后一集" : "已是第一集")
-                    }
-                }
+                if isShortVideo, model.playerPreferences.swipeEpisodes { dispatch(.episodeStep(forward: next)) }
             case nil: break
             }
-            render()
+            if cancelled { self.dispatch(.cancelGesture) }
+            else { self.dispatch(.endSeek) }
         case .cancelled, .failed:
             panInteraction = nil
-            clearSeekPreview()
-            render()
+            self.dispatch(.cancelGesture)
         default: break
         }
     }
@@ -165,24 +139,23 @@ extension FilmPlayerViewController {
             case .brightness: haptic = preferences.hapticBrightness
             default: haptic = false
             }
-            if haptic { feedback.selectionChanged() }
+            switch interaction.mode {
+            case .seek: self.dispatch(.beginSeek(target: interaction.initialPosition, haptic: true))
+            case .volume, .brightness: self.dispatch(.panFeedbackStarted(haptic: haptic))
+            default: break
+            }
         }
         switch change {
         case .seek(let target):
             let point = videoPan.location(in: view)
             if !isInsidePreview(point) { hasExitedCancelZone = true }
-            updatePreview(target, cancelling: hasExitedCancelZone && isInsidePreview(point))
-            render()
+            let cancelling = hasExitedCancelZone && isInsidePreview(point)
+            if case .idle = self.interaction.seek { self.dispatch(.beginSeek(target: target, haptic: true)) }
+            self.dispatch(.moveSeek(target: target, cancelling: cancelling))
         case .volume(let volume):
-            model.setVolume(volume)
+            dispatch(.volumeChanged(value: volume))
         case .brightness(let brightness):
-            guard let screen = view.window?.screen else { return }
-            if brightnessScreen !== screen {
-                restoreBrightness()
-                brightnessScreen = screen
-                originalBrightness = screen.brightness
-            }
-            screen.brightness = CGFloat(brightness)
+            dispatch(.brightnessChanged(value: brightness))
         case nil: break
         }
     }
@@ -191,9 +164,7 @@ extension FilmPlayerViewController {
         guard !cancellingVideoGestures else { return }
         cancellingVideoGestures = true
         defer { cancellingVideoGestures = false }
-        holdToken = nil; panInteraction = nil; sliderIdentity = nil; scrubbing = false
-        clearSeekPreview()
-        model.cancelTemporaryRate()
+        dispatch(.cancelGesture)
         for gesture in [singleTap, doubleTap, videoPan, hold] as [UIGestureRecognizer?] {
             guard let gesture else { continue }
             gesture.isEnabled = false

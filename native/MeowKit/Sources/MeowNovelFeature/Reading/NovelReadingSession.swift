@@ -2,6 +2,14 @@ import Foundation
 import Combine
 import MeowDebug
 import MeowRuntime
+#if os(iOS)
+import UIKit
+struct NovelReaderImageIdentity: Hashable, Sendable {
+    let key: NovelImageStore.Key
+    let chapterUrl: String
+    let blockIndex: Int
+}
+#endif
 
 @MainActor
 public final class NovelReadingSession: ObservableObject {
@@ -57,7 +65,13 @@ public final class NovelReadingSession: ObservableObject {
     private var operationTarget: OperationTarget?
     private var pending: Task<Void, Never>?
     private var running: [UUID: Task<Void, Never>] = [:]
-    private var imageTasks: [UUID: Task<Void, Never>] = [:]
+    struct NovelReadingSessionTaskState {
+        var settingsSave: Task<Void, Never>?
+        #if os(iOS)
+        var imageTasks: [NovelReaderImageIdentity: Task<Void, Never>] = [:]
+        #endif
+    }
+    private(set) var taskState = NovelReadingSessionTaskState()
     public enum ChapterPlacement { case start, end }
     private(set) var placement: ChapterPlacement = .start
     func consumePlacement() -> ChapterPlacement {
@@ -72,6 +86,10 @@ public final class NovelReadingSession: ObservableObject {
     }
     private var saveDelay: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
+    private var imageAdmissionOpen = true
+#if os(iOS)
+    private var imageCache: [NovelImageStore.Key: UIImage] = [:]
+#endif
     private var lastDisplayedAnchor: NovelAnchor?
     private var positionDirty = false
     var contentSource: NovelSource? { activeSource }
@@ -381,11 +399,46 @@ public final class NovelReadingSession: ObservableObject {
         sourceSelection = nil
         if chapterIndex == -1 { anchor = nil }
     }
-    func ownImageTask(_ task: Task<Void, Never>, id: UUID) {
-        guard !closed else { return }
-        imageTasks[id] = task
+    #if os(iOS)
+    func image(for key: NovelImageStore.Key) -> UIImage? { imageCache[key] }
+    func requestImage(identity: NovelReaderImageIdentity, source: NovelSource, book: NovelBook, url: String,
+                      completion: @escaping @MainActor (NovelReaderImageIdentity, UIImage?, Error?) -> Void) {
+        guard !closed, imageAdmissionOpen, feature.accepts(source), imageCache[identity.key] == nil,
+              taskState.imageTasks[identity] == nil else { return }
+        let imageStore = feature.images
+        let sourceValue = source
+        let bookValue = book
+        let resourceURL = url
+        let task = Task { [weak self, imageStore, sourceValue, bookValue, resourceURL, identity] in
+            do {
+                let image = try await imageStore.read(source: sourceValue, book: bookValue, url: resourceURL, kind: identity.key.kind)
+                await MainActor.run {
+                    self?.taskState.imageTasks[identity] = nil
+                    guard let self, !self.closed else { return }
+                    self.imageCache[identity.key] = image
+                    completion(identity, image, nil)
+                }
+            } catch {
+                await MainActor.run {
+                    self?.taskState.imageTasks[identity] = nil
+                    guard let self, !self.closed else { return }
+                    completion(identity, nil, error)
+                }
+            }
+        }
+        taskState.imageTasks[identity] = task
     }
-    func imageTaskFinished(_ id: UUID) { imageTasks[id] = nil }
+    #endif
+    func settingsChanged(_ value: NovelReadingSettings) {
+        let previous = taskState.settingsSave
+        taskState.settingsSave = Task { [feature] in
+            await previous?.value
+            do { try await feature.saveSettings(value) }
+            catch is CancellationError {}
+            catch { await MainActor.run { feature.error = error.localizedDescription } }
+        }
+    }
+
     private func commitSource(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], index: Int) async throws {
         activeLoadingSource = source
         try check(source: source)
@@ -616,18 +669,32 @@ public final class NovelReadingSession: ObservableObject {
         feature.web.suspend()
     }
     public func leave() async {
-        closed = true; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; feature.web.suspend()
+        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; feature.web.suspend()
         savePosition()
+        let settingsSave = taskState.settingsSave; taskState.settingsSave = nil
+        if let settingsSave { await settingsSave.value }
+#if os(iOS)
+        imageCache.removeAll()
+#endif
         content = nil; original = nil; paidContext = nil; feature.releaseReader(self)
     }
     public func close() async {
         if let closeTask { await closeTask.value; return }
-        suspend(); closed = true; initialLoad = nil; cancel()
-        let images = Array(imageTasks.values)
+        suspend(); closed = true; imageAdmissionOpen = false; initialLoad = nil; cancel()
+        let settingsSave = taskState.settingsSave; taskState.settingsSave = nil
+        var tasks = Array(running.values)
+        if let settingsSave { tasks.append(settingsSave) }
+#if os(iOS)
+        let images = Array(taskState.imageTasks.values)
         for task in images { task.cancel() }
-        let tasks = Array(running.values) + images
-        let task = Task { for task in tasks { await task.value } }
+        tasks.append(contentsOf: images)
+#endif
+        let task = Task { for item in tasks { await item.value } }
         closeTask = task; await task.value
+        running.removeAll()
+#if os(iOS)
+        taskState.imageTasks.removeAll(); imageCache.removeAll()
+#endif
         content = nil; original = nil; paidContext = nil; feature.releaseReader(self)
     }
 }

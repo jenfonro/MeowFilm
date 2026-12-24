@@ -90,7 +90,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均统一采用纯 UIKit 实现，禁止引入 `SwiftUI`、`UIHostingController` 或 `UIViewRepresentable` 桥接层。
 
-主壳不提供全局侧边栏。音乐首页页头左侧频道按钮打开频道页，默认频道为“精选”，并记住最后选择；频道页页头依次提供频道选择器、频道标签和搜索入口。影视与小说首页页头左侧按钮打开限高、可重排的来源弹出菜单；影视保留置顶“豆瓣”，猫源视频内容经既有 `cat.script.invoke` 能力读取，小说首页不另设来源栏。三个 Library 子页的右上角固定齿轮按钮均进入设置。
+主壳不提供全局侧边栏。音乐首页页头左侧频道按钮打开频道页，默认频道为“精选”，并记住最后选择；频道页页头依次提供频道选择器、频道标签和搜索入口。影视与小说首页页头左侧按钮打开限高、可重排的来源弹出菜单；影视内置「豆瓣首页」与猫源视频源统一位于可拖拽重排的首页视频来源列表，首个启用来源作为默认首页来源，猫源内容经既有 `cat.script.invoke` 能力读取；小说首页不另设来源栏。三个 Library 子页的右上角固定齿轮按钮均进入设置。
 
 `PagePopupMenu` 是 UIKit 窗口覆层菜单，按内容自适应宽度，非模态呈现，不改变下层页面的 `modalCovered` 或可见生命周期；支持需要时启用的双手势拖拽排序。搜索域切换可使用锚点对齐的居中胶囊样式。页面导航的交互式边缘返回与纵向滚动视图互斥；push 转场先无动画完成目标页面布局，再仅执行整页边缘滑入，不在转场内动画页面子元素。
 
@@ -113,6 +113,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - `PageAppearanceStore` 是唯一 `PageThemeProviding` owner，保有系统深浅色模式并向页面显式注入。`MusicAppearancePreferencesStore` 保存音乐外观偏好，结合当前曲目取色发布 `effectivePalette` 与 `animatesPaletteChanges`；装配层将其桥接至 `PageAppearanceStore`，音乐偏好 owner 不兼任页面主题提供者。播放器临时封面状态归 `MusicMetadataController`。
 - 主题刷新通过显式 `PageThemeable` 协议与类型化控件引用向下分发（`SettingsDividerView`、`SettingsSectionHeaderView`、`SettingsSegmentedControl` 等），禁止递归遍历 `subviews` 猜测叶子视图或分割线刷色。
 - 页面只订阅实际需要的字段 publisher；管理输入显式消费 `SettingsInputAppearance`，图标使用系统符号身份，通用控件不通过整对象观察或额外布尔外观模式承载业务状态。
+- 应用图标统一经公共图标组件按显式场景尺寸度量渲染，或经已登记的系统符号入口获取；业务页面不直接构造系统符号字符串，目录卡片占位符号也使用受控符号枚举。全屏影视播放器的控制栏显隐、互斥面板、进度预览与取消、临时倍速、屏幕锁定和方向偏好由单一播放器交互状态统一持有；渲染仅应用状态快照，不隐式派发业务命令或创建异步任务。
 - 子视图不得反向调用 `superview?.layoutIfNeeded()` 或 `window?.layoutIfNeeded()`，容器布局动画统一由拥有者协调。
 - `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 消费 `PageHeaderDescriptor`，`MeowfilmRootContainerViewController`／`MeowfilmDockView` 消费 `PageDockPlayerHosting`，主壳与底座由 `PageAppearanceStore` 驱动，均不依赖或强转具体业务控制器类型。
 - 系统深浅色跟随系统外观；停靠迷你播放栏（`MusicPlayerSurface` 胶囊与 `.card` 展开态）、`MusicPlaybackControlsView`、全局搜索子页、全屏 `MusicPlayerViewController` 与 `MusicFMSettingsViewController` 均响应 `UITraitUserInterfaceStyle` 动态切换深浅色。播放器背景、唱片材质、唱臂与歌词采用对应外观，不重建播放会话。

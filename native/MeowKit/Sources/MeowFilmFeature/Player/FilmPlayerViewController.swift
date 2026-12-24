@@ -16,6 +16,117 @@ extension FilmPlaybackModel {
 /// Passive controls over the App's one native video surface.
 @MainActor
 public final class FilmPlayerViewController: PageViewController, FilmPlaybackPage, UIGestureRecognizerDelegate {
+    enum ControlsState: Equatable { case visible, hidden }
+    enum PanelState: Equatable { case none, settings, info, rate }
+    enum SeekState: Equatable { case idle, seeking(target: Double, cancelling: Bool) }
+    enum HoldState: Equatable { case idle, active(rate: Double) }
+    enum ScreenLockState: Equatable { case unlocked, locked(mask: UIInterfaceOrientationMask) }
+    enum MenuID: Hashable { case pan, quality, rate, volume }
+    enum OrientationPreference { case portrait, landscape }
+    struct FilmPlayerInteractionState {
+        var controls: ControlsState = .visible
+        var panel: PanelState = .none
+        var seek: SeekState = .idle
+        var hold: HoldState = .idle
+        var screenLock: ScreenLockState = .unlocked
+        var orientationPreference: OrientationPreference = .landscape
+        var shortVideo = false
+        var openMenus = Set<MenuID>()
+    }
+    enum TapKind { case single, double }
+    enum InteractionAction {
+        case tapVideo(region: FilmPlayerScreenRegion, tap: TapKind)
+        case playPause, seekByStep(forward: Bool)
+        case beginSeek(target: Double, haptic: Bool), moveSeek(target: Double, cancelling: Bool), endSeek
+        case beginHold(rate: Double), endHold
+        case volumeChanged(value: Double), brightnessChanged(value: Double), panFeedbackStarted(haptic: Bool)
+        case episodeStep(forward: Bool), cancelGesture, toggleOrientation
+        case openPanel(PanelState), closePanel, lockToggle
+        case menuWillOpen(MenuID), menuDidClose(MenuID), controlsAutoHideScheduled, hideControls
+        case orientationChanged, setShortVideo(enabled: Bool)
+    }
+    private(set) var interaction = FilmPlayerInteractionState()
+    func dispatch(_ action: InteractionAction) {
+        switch action {
+        case .tapVideo(let region, let kind):
+            let preferences = model.playerPreferences
+            let tap = kind == .single
+                ? (region == .center ? preferences.singleTapCenter : preferences.singleTapSides)
+                : (region == .center ? preferences.doubleTapCenter : preferences.doubleTapSides)
+            switch tap {
+            case .none: break
+            case .toggleControls: interaction.controls = interaction.controls == .visible ? .hidden : .visible
+            case .playPause: dispatch(.playPause)
+            case .seek: if region != .center { dispatch(.seekByStep(forward: region == .right)) }
+            }
+            if interaction.controls == .visible { controlsAutoHideScheduled() } else { cancelAutoHide() }
+        case .playPause: model.pauseOrResume(); showControls()
+        case .seekByStep(let forward): model.seekByStep(forward: forward); showControls()
+        case .volumeChanged(let value): model.setVolume(value)
+        case .brightnessChanged(let value):
+            guard let screen = view.window?.screen else { break }
+            if brightnessScreen !== screen { restoreBrightness(); brightnessScreen = screen; originalBrightness = screen.brightness; panStartBrightness = screen.brightness }
+            screen.brightness = CGFloat(value)
+        case .episodeStep(let next):
+            if (next ? model.snapshot?.player.canNext : model.snapshot?.player.canPrevious) == true { model.send(next ? "next" : "previous") }
+            else { enqueueNotice(title: next ? "已是最后一集" : "已是第一集") }
+        case .cancelGesture:
+            if case .active = interaction.hold, let holdToken { model.endTemporaryRate(holdToken); self.holdToken = nil }
+            if let panStartBrightness { brightnessScreen?.brightness = panStartBrightness }
+            model.cancelTemporaryRate(); restoreBrightness()
+            panInteraction = nil; sliderIdentity = nil; scrubbing = false
+            interaction.seek = .idle; interaction.hold = .idle
+            clearSeekPreview()
+        case .toggleOrientation: interaction.orientationPreference = interaction.orientationPreference == .portrait ? .landscape : .portrait; requestOrientationUpdate()
+        case .beginSeek(let target, let haptic):
+            interaction.seek = .seeking(target: target, cancelling: false); cancelAutoHide()
+            if haptic && model.playerPreferences.hapticSeek { feedback.selectionChanged() }
+        case .moveSeek(let target, let cancelling):
+            if case .seeking = interaction.seek { interaction.seek = .seeking(target: target, cancelling: cancelling) }
+        case .endSeek:
+            if case .seeking(let target, false) = interaction.seek { model.seek(to: target) }
+            interaction.seek = .idle
+            if interaction.controls == .visible { controlsAutoHideScheduled() }
+        case .panFeedbackStarted(let haptic): if haptic { feedback.selectionChanged() }
+        case .beginHold(let rate):
+            holdToken = model.beginTemporaryRate()
+            guard holdToken != nil else { return }
+            interaction.hold = .active(rate: rate)
+            if model.playerPreferences.hapticHold { feedback.selectionChanged() }
+            interaction.controls = .hidden
+        case .endHold:
+            if let holdToken { model.endTemporaryRate(holdToken) }
+            holdToken = nil
+            interaction.hold = .idle
+            interaction.controls = .visible
+        case .openPanel(let panel): interaction.panel = panel
+        case .closePanel: interaction.panel = .none
+        case .lockToggle:
+            if case .unlocked = interaction.screenLock {
+                interaction.screenLock = .locked(mask: currentOrientationMask())
+                interaction.controls = .hidden; interaction.panel = .none
+                PagePopupMenu.dismissActive(animated: false); interaction.openMenus.removeAll()
+                updateLockButton(); scheduleLockButtonFade()
+            } else { interaction.screenLock = .unlocked; interaction.controls = .visible; lockFadeTask?.cancel(); lockFadeTask = nil; updateLockButton() }
+            requestOrientationUpdate()
+        case .menuWillOpen(let id): interaction.openMenus.insert(id)
+        case .menuDidClose(let id): interaction.openMenus.remove(id)
+        case .controlsAutoHideScheduled: controlsAutoHideScheduled()
+        case .hideControls: interaction.controls = .hidden
+        case .orientationChanged: requestOrientationUpdate()
+        case .setShortVideo(let enabled):
+            PagePopupMenu.dismissActive(animated: false)
+            interaction.panel = .none
+            interaction.shortVideo = enabled
+            interaction.orientationPreference = enabled ? .portrait : .landscape
+            interaction.screenLock = .unlocked
+            lockFadeTask?.cancel(); lockFadeTask = nil; updateLockButton()
+            model.requestedShortVideoMode = enabled
+            model.command("shortvideo", parameters: ["enabled": .bool(enabled)])
+            requestOrientationUpdate()
+        }
+        render()
+    }
     private let presentationOwner = UUID()
     public var filmPlaybackModel: FilmPlaybackModel? { model }
     public var debugActivePanel: String {
@@ -28,9 +139,24 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         return "none"
     }
     public var debugSeekPreview: DebugJSONValue {
-        guard let target = previewTarget else { return .null }
-        return .object(["target": .number(target), "duration": .number(model.mediaState.duration),
-                        "cancelling": .bool(isCancellingSeek)])
+        guard case .seeking(let target, let cancelling) = interaction.seek else { return .null }
+        return .object(["target": .number(target), "duration": .number(model.mediaState.duration), "cancelling": .bool(cancelling)])
+    }
+    private func syncModelState() {
+        if lastControlIdentity != model.controlIdentity { lastControlIdentity = model.controlIdentity; cancelVideoGestures() }
+        let effectiveShort = model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true
+        if effectiveShort != interaction.shortVideo {
+            interaction.shortVideo = effectiveShort
+            interaction.orientationPreference = effectiveShort ? .portrait : .landscape
+            interaction.panel = .none; interaction.screenLock = .unlocked
+            PagePopupMenu.dismissActive(animated: false)
+            lockFadeTask?.cancel(); lockFadeTask = nil; updateLockButton(); requestOrientationUpdate()
+        }
+        let error = model.playerErrorMessage
+        if !hadError && error != nil { interaction.controls = .visible }
+        hadError = error != nil
+        render()
+        if interaction.controls == .visible && !keepsControlsVisible { controlsAutoHideScheduled() }
     }
     public var debugControlsVisible: Bool { isViewLoaded && top.alpha > 0.01 && !top.isHidden }
     public var debugPanOptionTitles: [String] { pan.optionValues.map(\.1) }
@@ -39,27 +165,18 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         guard isViewLoaded else { return false }
         if open == false || panel == "none" || (open == nil && debugActivePanel == panel) {
             PagePopupMenu.dismissActive(animated: false)
-            settingsPanel.isHidden = true; settings.isSelected = false; infoPanel.isHidden = true; infoButton.isSelected = false; showControls(); return true
+            dispatch(.closePanel); showControls(); return true
         }
         switch panel {
         case "settings":
-            let wantOpen = open ?? settingsPanel.isHidden
-            settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen
-            if wantOpen { infoPanel.isHidden = true; infoButton.isSelected = false }
-            if wantOpen { view.layoutIfNeeded() }
-            showControls(); return true
+            dispatch(.openPanel(.settings)); showControls(); view.layoutIfNeeded(); return true
         case "info":
-            let wantOpen = open ?? infoPanel.isHidden
-            infoPanel.isHidden = !wantOpen
-            if wantOpen { settingsPanel.isHidden = true; settings.isSelected = false }
-            infoButton.isSelected = wantOpen
-            updateInfoPanel(); showControls(); return true
+            dispatch(.openPanel(.info)); showControls(); return true
         case "pan", "quality", "rate":
             let button = panel == "pan" ? pan : panel == "quality" ? quality : shortVideoRateButton
             guard button.isEnabled, !button.isHidden, !button.optionValues.isEmpty,
                   (panel == "rate") == isShortVideo else { return false }
-            settingsPanel.isHidden = true; settings.isSelected = false
-            infoPanel.isHidden = true; infoButton.isSelected = false
+            dispatch(.closePanel)
             showControls()
             button.sendActions(for: .touchUpInside)
             return true
@@ -73,10 +190,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let topGradientView = UIView(), bottomGradientView = UIView()
     private var topLeading: NSLayoutConstraint!, topTrailing: NSLayoutConstraint!, topTop: NSLayoutConstraint!, bottomLeading: NSLayoutConstraint!, bottomTrailing: NSLayoutConstraint!, bottomBottom: NSLayoutConstraint!
     private let rotateButton = FilmPlayerButton(type: .system), lockButton = FilmPlayerButton(type: .system)
-    private enum OrientationPreference { case landscape, portrait }
-    private var orientationPreference: OrientationPreference = .landscape
-    private var isScreenLocked = false
-    private var lockedOrientationMask: UIInterfaceOrientationMask?
     private var lockFadeTask: Task<Void, Never>?
     private var edgeLeading: CGFloat = 16
     private var edgeTrailing: CGFloat = 16
@@ -92,15 +205,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let centerPlayButton = UIButton(type: .system)
     private let holdBadge = FilmHoldSpeedBadgeView()
     private let seekPreview = FilmSeekPreviewCardView()
-    private var previewTarget: Double?
+    private var panStartBrightness: CGFloat?
     var hasExitedCancelZone = false
-    private(set) var isCancellingSeek = false
     private let backButton = FilmPlayerButton(type: .system)
     private let exitShortVideoButton = FilmPlayerButton(type: .system)
     private let shortVideoRateButton = FilmPlayerMenuButton(type: .system)
     private let seekRow = UIStackView()
     private var displayedShortMode: Bool?
-    var isShortVideo: Bool { model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true }
+    var isShortVideo: Bool { interaction.shortVideo }
     private var requiredGroupWidth: CGFloat = 0
     private var measuredButtonTitles: [String?] = []
     private let centralStatus = UIStackView()
@@ -126,15 +238,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private var videoSession: UUID?
     var scrubbing = false
     private var scaleMode: FilmVideoScale = .fit
-    private var controlsRequested = true
-    private var controlsHiddenByTap = false
-    var openMenus = Set<ObjectIdentifier>()
+    var openMenus: Set<MenuID> {
+        get { interaction.openMenus }
+        set { interaction.openMenus = newValue }
+    }
     var singleTap: UITapGestureRecognizer!, doubleTap: UITapGestureRecognizer!
     var videoPan: UIPanGestureRecognizer!, hold: UILongPressGestureRecognizer!
     var panInteraction: FilmPlayerPanInteraction?
     var holdToken: UUID?
-    private var gestureIdentity: FilmPlayerControlIdentity?
-    private var gesturePreferences: FilmPlayerPreferences?
+    private var lastControlIdentity: FilmPlayerControlIdentity?
+    private var hadError = false
     var sliderIdentity: FilmPlayerControlIdentity?
     var brightnessScreen: UIScreen?
     var originalBrightness: CGFloat?
@@ -146,14 +259,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private var lastControlsVisible: Bool?
     private static let playIcon = PageIcon.image(.play, size: 14)
     private static let pauseIcon = PageIcon.image(.pause, size: 14)
-    private static let mutedIcon = UIImage(systemName: "speaker.slash.fill")
-    private static let soundIcon = UIImage(systemName: "speaker.wave.2.fill")
+    private static let mutedIcon = PageIcon.system(.speakerSlashFill, pointSize: 14)
+    private static let soundIcon = PageIcon.system(.speakerWave2Fill, pointSize: 14)
     private static let standardSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular, scale: .medium)
     private static let wideSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .medium)
-    private static let wideSymbols: Set<String> = [
-        "info.circle", "pip", "pip.enter", "pip.exit",
-        "speaker.wave.2.fill", "speaker.slash.fill",
-    ]
+    private static let wideSymbols: Set<PageIcon.SystemSymbol> = [.infoCircle, .pip, .speakerWave2Fill, .speakerSlashFill]
     /// Player-scoped dark menu theme seeded from the player's `#22C55E` accent so
     /// `PagePopupMenu` never falls back to a light page palette over black video.
     private static let playerMenuTheme = PageTheme(colors: .custom(0x22C55E), dark: true)
@@ -161,7 +271,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public init(model: FilmPlaybackModel, themeProvider: any PageThemeProviding) {
         self.model = model
-        orientationPreference = model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true ? .portrait : .landscape
+        interaction.shortVideo = model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true
+        interaction.orientationPreference = interaction.shortVideo ? .portrait : .landscape
         super.init(themeProvider: themeProvider)
         modalPresentationStyle = .fullScreen
         pageTitle = "播放"
@@ -176,11 +287,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override var usesPageHeader: Bool { false }
     public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        if isScreenLocked { return lockedOrientationMask ?? currentOrientationMask() }
-        return orientationPreference == .portrait ? .portrait : .landscape
+        if case .locked(let mask) = interaction.screenLock { return mask }
+        return interaction.orientationPreference == .portrait ? .portrait : .landscape
     }
-    var isInteractionLocked: Bool { isScreenLocked }
-    public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { orientationPreference == .portrait ? .portrait : .landscapeRight }
+    var isInteractionLocked: Bool { if case .locked = interaction.screenLock { true } else { false } }
+    public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { interaction.orientationPreference == .portrait ? .portrait : .landscapeRight }
     public override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     public override var prefersStatusBarHidden: Bool { true }
     public override var prefersHomeIndicatorAutoHidden: Bool { top.alpha == 0 }
@@ -193,8 +304,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     public override func pageDidBecomeVisible() {
         model.setPresentationVisible(true, owner: presentationOwner)
         if model.executionStage == nil { _ = model.open() }
-        controlsRequested = true
-        controlsHiddenByTap = false
+        interaction.controls = .visible
         render()
     }
 
@@ -204,10 +314,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         cancelVideoGestures()
         restoreBrightness()
         cancelAutoHide()
-        settingsPanel.isHidden = true
-        infoPanel.isHidden = true
-        settings.isSelected = false
-        infoButton.isSelected = false
+        dispatch(.closePanel)
         PagePopupMenu.dismissActive(animated: false)
         openMenus.removeAll()
     }
@@ -264,10 +371,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureVideoGestures()
         view.bringSubviewToFront(seekPreview)
         observeDistinct(model.$switchingStatusTitle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.$requestedShortVideoMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$requestedShortVideoMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.syncModelState()
+        }
         observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.syncModelState() }
         observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -278,7 +387,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         observeDistinct(model.$mediaStopError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$sessionReleaseError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observe(model.mediaStore.didChange.eraseToAnyPublisher(), immediateOnMain: true, whenVisible: true) { [weak self] _ in
-            self?.render()
+            self?.syncModelState()
         }
         render()
     }
@@ -293,16 +402,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let titles = UIStackView(arrangedSubviews: [titleLabel, sourceLabel])
         titles.axis = .vertical; titles.spacing = 3
         for child in [backButton, titles] { top.addArrangedSubview(child) }
-        configure(infoButton, title: "统计信息", id: "info", symbol: "info.circle") { [weak self] in self?.debugSetPanel("info", open: nil) }
+        configure(infoButton, title: "统计信息", id: "info", symbol: .infoCircle) { [weak self] in self?.debugSetPanel("info", open: nil) }
         top.addArrangedSubview(infoButton)
         configure(exitShortVideoButton, title: "退出短视频", id: "exit-short-video",
-                  image: PageIcon.image(.shortVideoExit, size: 18)) { [weak model] in
-            model?.requestedShortVideoMode = false
-            model?.command("shortvideo", parameters: ["enabled": .bool(false)])
+                  image: PageIcon.image(.shortVideoExit, size: 18)) { [weak self] in
+            guard let self else { return }; self.dispatch(.setShortVideo(enabled: false))
         }
         top.addArrangedSubview(exitShortVideoButton)
-        configureCapsule(top)
         top.spacing = 8
+        top.alignment = .center; top.isLayoutMarginsRelativeArrangement = true
+        top.directionalLayoutMargins = .init(top: 3, leading: 6, bottom: 3, trailing: 6); top.layer.cornerRadius = 25
         top.accessibilityIdentifier = "film.player.top-controls"
         top.translatesAutoresizingMaskIntoConstraints = false
         topLeading = top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
@@ -339,15 +448,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func configureSideButtons() {
-        configureSideButton(rotateButton, symbol: "rectangle.portrait.rotate", id: "rotate")
+        configureSideButton(rotateButton, symbol: .rectanglePortraitRotate, id: "rotate")
         rotateButton.accessibilityLabel = "旋转屏幕"
         rotateButton.addAction(UIAction { [weak self] _ in
-            self?.toggleOrientationPreference()
-            self?.showControls()
+            self?.dispatch(.toggleOrientation)
         }, for: .touchUpInside)
         view.addSubview(rotateButton)
-        configureSideButton(lockButton, symbol: "lock.open", id: "lock")
-        lockButton.addAction(UIAction { [weak self] _ in self?.toggleScreenLock() }, for: .touchUpInside)
+        configureSideButton(lockButton, symbol: .lockOpen, id: "lock")
+        lockButton.addAction(UIAction { [weak self] _ in self?.dispatch(.lockToggle) }, for: .touchUpInside)
         view.addSubview(lockButton)
         rotateLeading = rotateButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: edgeLeading)
         lockTrailing = lockButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -edgeTrailing)
@@ -358,7 +466,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         updateLockButton()
     }
 
-    private func configureSideButton(_ button: FilmPlayerButton, symbol: String, id: String) {
+    private func configureSideButton(_ button: FilmPlayerButton, symbol: PageIcon.SystemSymbol, id: String) {
         var configuration = UIButton.Configuration.plain()
         configuration.cornerStyle = .capsule
         configuration.baseForegroundColor = .white
@@ -367,7 +475,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configuration.background.backgroundColor = UIColor.black.withAlphaComponent(0.42)
         configuration.background.strokeWidth = 1
         configuration.background.strokeColor = UIColor.white.withAlphaComponent(0.10)
-        configuration.image = UIImage(systemName: symbol)
+        configuration.image = PageIcon.system(symbol, pointSize: 14)
         configuration.preferredSymbolConfigurationForImage = Self.standardSymbolConfiguration
         button.configuration = configuration
         button.tintColor = .white
@@ -404,7 +512,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         case .portraitUpsideDown: .portraitUpsideDown
         case .landscapeLeft: .landscapeLeft
         case .landscapeRight: .landscapeRight
-        default: orientationPreference == .portrait ? .portrait : .landscape
+        default: interaction.orientationPreference == .portrait ? .portrait : .landscape
         }
     }
 
@@ -413,45 +521,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: supportedInterfaceOrientations))
     }
 
-    private func toggleOrientationPreference() {
-        orientationPreference = orientationPreference == .landscape ? .portrait : .landscape
-        requestOrientationUpdate()
-    }
-
-    private func toggleScreenLock() {
-        isScreenLocked.toggle()
-        lastControlsVisible = nil
-        if isScreenLocked {
-            lockedOrientationMask = currentOrientationMask()
-            centerPlayButton.isHidden = true
-            settingsPanel.isHidden = true; infoPanel.isHidden = true
-            settings.isSelected = false; infoButton.isSelected = false
-            PagePopupMenu.dismissActive(animated: false); openMenus.removeAll()
-            controlsRequested = false; controlsHiddenByTap = true
-            top.alpha = 0; bottom.alpha = 0; topGradientView.alpha = 0; bottomGradientView.alpha = 0; rotateButton.alpha = 0
-            top.isUserInteractionEnabled = false; bottom.isUserInteractionEnabled = false; rotateButton.isUserInteractionEnabled = false
-            lockButton.alpha = 1; lockButton.isUserInteractionEnabled = true; lockButton.accessibilityElementsHidden = false
-            cancelAutoHide(); requestOrientationUpdate(); scheduleLockButtonFade()
-        } else {
-            lockedOrientationMask = nil; lockFadeTask?.cancel(); lockFadeTask = nil
-            lockButton.alpha = 1; lockButton.isUserInteractionEnabled = true; lockButton.accessibilityElementsHidden = false
-            controlsRequested = true; controlsHiddenByTap = false
-            requestOrientationUpdate(); updateControls()
-        }
-        updateLockButton()
-    }
-
     private func updateLockButton() {
-        let symbol = isScreenLocked ? "lock.fill" : "lock.open"
-        lockButton.configuration?.image = UIImage(systemName: symbol, withConfiguration: Self.standardSymbolConfiguration)
-        lockButton.accessibilityLabel = isScreenLocked ? "解锁屏幕" : "锁定屏幕"
+        lockButton.configuration?.image = PageIcon.system(isInteractionLocked ? .lockFill : .lockOpen, pointSize: 14)
+        lockButton.accessibilityLabel = isInteractionLocked ? "解锁屏幕" : "锁定屏幕"
     }
 
     private func scheduleLockButtonFade() {
         lockFadeTask?.cancel()
         lockFadeTask = Task { [weak self] in
             do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
-            guard let self, isScreenLocked else { return }
+            guard let self, isInteractionLocked else { return }
             UIView.animate(withDuration: 0.25, animations: {
                 self.lockButton.alpha = 0
             }, completion: { _ in
@@ -462,7 +541,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     func toggleLockButtonVisibility() {
-        guard isScreenLocked else { return }
+        guard isInteractionLocked else { return }
         lockFadeTask?.cancel()
         if lockButton.alpha < 0.01 {
             lockButton.alpha = 1; lockButton.isUserInteractionEnabled = true
@@ -476,8 +555,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func resetScreenLock() {
-        guard isScreenLocked else { return }
-        isScreenLocked = false; lockedOrientationMask = nil
+        guard isInteractionLocked else { return }
+        interaction.screenLock = .unlocked
         lastControlsVisible = nil
         lockFadeTask?.cancel(); lockFadeTask = nil
         lockButton.alpha = 1; rotateButton.isUserInteractionEnabled = true
@@ -485,13 +564,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func configureTransport() {
-        configure(previous, title: "上一集", id: "previous", symbol: "backward.end.fill") { [weak model] in model?.send("previous") }
+        configure(previous, title: "上一集", id: "previous", symbol: .backwardEndFill) { [weak model] in model?.send("previous") }
         configure(play, title: "播放", id: "play-pause", image: Self.playIcon) { [weak model] in model?.pauseOrResume() }
-        configure(nextButton, title: "下一集", id: "next", symbol: "forward.end.fill") { [weak model] in model?.send("next") }
-        configure(sound, title: "音量", id: "volume-menu", symbol: "speaker.wave.2.fill") { [weak self] in
+        configure(nextButton, title: "下一集", id: "next", symbol: .forwardEndFill) { [weak model] in model?.send("next") }
+        configure(sound, title: "音量", id: "volume-menu", symbol: .speakerWave2Fill) { [weak self] in
             guard let self else { return }
-            infoPanel.isHidden = true; infoButton.isSelected = false
-            settingsPanel.isHidden = false; settings.isSelected = true
+            dispatch(.openPanel(.settings))
             view.layoutIfNeeded()
             settingsPanel.scrollRectToVisible(volume.convert(volume.bounds, to: settingsPanel), animated: false)
         }
@@ -509,8 +587,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         time.isLayoutMarginsRelativeArrangement = true
         time.directionalLayoutMargins = .init(top: 0, leading: 6, bottom: 0, trailing: 6)
         for child in [previous, play, nextButton, sound, time] { transport.addArrangedSubview(child) }
-        configureCapsule(transport)
-        transport.backgroundColor = .clear; transport.layer.cornerRadius = 0
+                transport.backgroundColor = .clear; transport.layer.cornerRadius = 0
+        transport.alignment = .center; transport.spacing = 4
         transport.accessibilityIdentifier = "film.player.transport-controls"
     }
 
@@ -528,18 +606,26 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard let self else { return }
             sliderIdentity = model.controlIdentity
             scrubbing = sliderIdentity != nil
+            dispatch(.beginSeek(target: seek.value, haptic: false))
             showControls()
         }
         seek.onMove = { [weak self] target, point in
             guard let self, scrubbing else { return }
-            updatePreview(target, cancelling: isInsidePreview(seek.convert(point, to: view)))
+            if case .idle = interaction.seek { dispatch(.beginSeek(target: target, haptic: false)) }
+            dispatch(.moveSeek(target: target, cancelling: isInsidePreview(seek.convert(point, to: view))))
             position.text = model.playbackTime(target)
         }
-        seek.onFinish = { [weak self] target in
+        seek.onFinish = { [weak self] completion in
             guard let self else { return }
-            if let target, !isCancellingSeek, let sliderIdentity, sliderIdentity == model.controlIdentity {
-                model.seek(to: target)
-            }
+            if let completion, let sliderIdentity, sliderIdentity == model.controlIdentity {
+                let cancelling = completion.dragging && isInsidePreview(seek.convert(completion.point, to: view))
+                if cancelling {
+                    dispatch(.cancelGesture)
+                } else {
+                    dispatch(.moveSeek(target: completion.value, cancelling: false))
+                    dispatch(.endSeek)
+                }
+            } else { dispatch(.cancelGesture) }
             sliderIdentity = nil; scrubbing = false
             clearSeekPreview()
             render()
@@ -558,21 +644,19 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(block, title: "错源", id: "block", symbol: nil) { [weak self] in self?.confirmBlock() }
         configure(skipChapter, title: "跳过片头", id: "skip-chapter", symbol: nil) { [weak model] in model?.skipChapter() }
         skipChapter.isHidden = true
-        configure(pip, title: "画中画", id: "pip", symbol: "pip") { [weak model] in
+        configure(pip, title: "画中画", id: "pip", symbol: .pip) { [weak model] in
             guard let model else { return }
             if model.mediaState.pictureInPicture { model.stopPictureInPicture() }
             else { model.startPictureInPicture() }
         }
         configure(settings, title: "设置", id: "settings", image: PageIcon.image(.settings, size: 15)) { [weak self] in
             guard let self else { return }
-            settingsPanel.isHidden.toggle()
-            if !settingsPanel.isHidden { infoPanel.isHidden = true; infoButton.isSelected = false }
-            settings.isSelected = !settingsPanel.isHidden
-            if !settingsPanel.isHidden { view.layoutIfNeeded() }
+            dispatch(interaction.panel == .settings ? .closePanel : .openPanel(.settings))
+            if interaction.panel == .settings { view.layoutIfNeeded() }
         }
         for child in [pan, quality, change, block, pip, settings] { sourceControls.addArrangedSubview(child) }
-        configureCapsule(sourceControls)
-        sourceControls.backgroundColor = .clear; sourceControls.layer.cornerRadius = 0
+                sourceControls.backgroundColor = .clear; sourceControls.layer.cornerRadius = 0
+        sourceControls.alignment = .center; sourceControls.spacing = 4
         sourceControls.accessibilityIdentifier = "film.player.source-controls"
         controlGroups.axis = .horizontal; controlGroups.alignment = .center
         controlGroups.distribution = .equalSpacing; controlGroups.spacing = 12
@@ -680,10 +764,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard let self else { return }
             model.setVolume(Double(volume.value))
         }, for: .valueChanged)
-        configure(shortVideo, title: "短视频", id: "short-video", symbol: nil) { [weak model] in
-            guard let model, let snapshot = model.snapshot else { return }
-            model.command("shortvideo", parameters: ["enabled": .bool(!snapshot.player.shortVideo)])
-        }
+        configure(shortVideo, title: "短视频", id: "short-video", symbol: nil) { [weak self] in guard let self else { return }; self.dispatch(.setShortVideo(enabled: !self.isShortVideo)) }
         let content = UIStackView(arrangedSubviews: [
             rateTitle, rateGrid, scaleTitle, scaleGrid,
             settingRow("音量", volume), row([shortVideo], equal: true),
@@ -731,7 +812,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         close.heightAnchor.constraint(equalToConstant: 44).isActive = true
         close.accessibilityLabel = "关闭"
         close.addAction(UIAction { [weak self] _ in
-            self?.infoPanel.isHidden = true; self?.infoButton.isSelected = false; self?.showControls()
+            self?.dispatch(.closePanel); self?.showControls()
         }, for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [heading, UIView(), close]); header.axis = .horizontal
         let scroll = UIScrollView()
@@ -799,15 +880,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     func isInsidePreview(_ point: CGPoint) -> Bool { seekPreview.frame.contains(point) }
 
     func updatePreview(_ target: Double, cancelling: Bool) {
-        previewTarget = target
-        isCancellingSeek = cancelling
-        seekPreview.show(time: model.playbackTime(target) + " / " + model.playbackTime(model.mediaState.duration), cancelling: cancelling)
+        if case .seeking = interaction.seek { interaction.seek = .seeking(target: target, cancelling: cancelling) }
         centerPlayButton.isHidden = true
     }
 
     func clearSeekPreview() {
-        previewTarget = nil
-        isCancellingSeek = false
         seekPreview.isHidden = true
     }
 
@@ -832,25 +909,19 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     func render() {
         guard isViewLoaded else { return }
-        if gestureIdentity != model.controlIdentity ||
-            gesturePreferences?.hasSameGestureSettings(as: model.playerPreferences) != true {
-            gestureIdentity = model.controlIdentity
-            gesturePreferences = model.playerPreferences
-            cancelVideoGestures()
-        }
         if videoSession != model.sessionID, let surface = model.makeVideoView() {
             videoView?.removeFromSuperview(); videoView = surface; videoSession = model.sessionID
             video.insertSubview(surface, at: 0); surface.pinEdges(to: video)
             model.setVideoScale(scaleMode)
         }
         let state = model.mediaState, snapshot = model.snapshot
+        if case .seeking(let target, let cancelling) = interaction.seek, state.duration > 0 {
+            seekPreview.show(time: model.playbackTime(target) + " / " + model.playbackTime(state.duration), cancelling: cancelling)
+        } else { seekPreview.isHidden = true }
         let kind = snapshot?.work.kind
-        let short = isShortVideo
+        let short = interaction.shortVideo
         if displayedShortMode != short {
             displayedShortMode = short
-            resetScreenLock()
-            orientationPreference = short ? .portrait : .landscape
-            requestOrientationUpdate()
             sourceLabel.isHidden = short; infoButton.isHidden = short
             exitShortVideoButton.isHidden = !short
             shortVideoRateButton.isHidden = !short
@@ -862,9 +933,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             }
             top.backgroundColor = short ? .clear : UIColor(white: 20.0 / 255, alpha: 0.45)
             bottom.backgroundColor = top.backgroundColor
-            settingsPanel.isHidden = true; settings.isSelected = false
-            infoPanel.isHidden = true; infoButton.isSelected = false
-            PagePopupMenu.dismissActive(animated: false)
         }
         let title = model.presentation?.work.title ?? snapshot?.work.title ?? ""
         let episode = snapshot?.player.activeEpisodeLabel ?? ""
@@ -877,6 +945,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             nil
         }
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
+        settingsPanel.isHidden = interaction.panel != .settings
+        infoPanel.isHidden = interaction.panel != .info
         updateInfoPanel()
         let playing = model.canControlPlayback
         play.isEnabled = playing || model.canStartPlayback || (model.snapshot?.noSources != true && !model.closed)
@@ -964,7 +1034,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         stateLabel.textColor = error == nil
             ? UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
             : UIColor(red: 254/255, green: 226/255, blue: 226/255, alpha: 250/255)
-        if keepsControlsVisible && !controlsHiddenByTap { controlsRequested = true }
+        settingsPanel.isHidden = interaction.panel != .settings
+        settings.isSelected = interaction.panel == .settings
+        infoPanel.isHidden = interaction.panel != .info
+        infoButton.isSelected = interaction.panel == .info
         updateControls()
     }
 
@@ -977,17 +1050,17 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     func showControls() {
-        controlsRequested = true
-        controlsHiddenByTap = false
+        interaction.controls = .visible
         cancelAutoHide()
         updateControls()
+        dispatch(.controlsAutoHideScheduled)
     }
 
     private func updateControls() {
-        centerPlayButton.isHidden = isScreenLocked || !model.hasVideoOutput || !model.mediaState.paused ||
+        centerPlayButton.isHidden = isInteractionLocked || !model.hasVideoOutput || !model.mediaState.paused ||
             !centralStatus.isHidden || hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
-            previewTarget != nil || holdToken != nil
-        let visible = holdToken == nil && !isScreenLocked && !controlsHiddenByTap && (controlsRequested || keepsControlsVisible)
+            interaction.seek != .idle || holdToken != nil
+        let visible = !isInteractionLocked && interaction.controls == .visible
         skipChapter.isHidden = isShortVideo || model.skipSegment == nil || hasOpenOverlayPanel
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
@@ -995,16 +1068,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 for overlay in [self.top, self.bottom, self.skipChapter, self.topGradientView, self.bottomGradientView, self.rotateButton] {
                     overlay.alpha = controlsAlpha
                 }
-                if !self.isScreenLocked { self.lockButton.alpha = controlsAlpha }
+                if !self.isInteractionLocked { self.lockButton.alpha = controlsAlpha }
             }
-        } else if !isScreenLocked, lockButton.alpha != controlsAlpha {
+        } else if !isInteractionLocked, lockButton.alpha != controlsAlpha {
             lockButton.alpha = controlsAlpha
         }
         for overlay in [top, bottom, skipChapter, topGradientView, bottomGradientView, rotateButton] {
             overlay.isUserInteractionEnabled = visible
             overlay.accessibilityElementsHidden = !visible
         }
-        if !isScreenLocked {
+        if !isInteractionLocked {
             lockButton.isUserInteractionEnabled = visible
             lockButton.accessibilityElementsHidden = !visible
         }
@@ -1012,30 +1085,23 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             lastControlsVisible = visible
             setNeedsUpdateOfHomeIndicatorAutoHidden()
         }
-        if isScreenLocked || keepsControlsVisible || !visible || !isPageVisible {
-            cancelAutoHide()
-        } else if !hasActiveObservationTask(key: "hideControls") {
-            runObservationTask(key: "hideControls") { [weak self] in
-                do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
-                guard let self, self.isPageVisible, !self.keepsControlsVisible else { return }
-                self.controlsRequested = false
-                self.updateControls()
-            }
-        }
+        if isInteractionLocked || keepsControlsVisible || !visible || !isPageVisible { cancelAutoHide() }
     }
 
     private func cancelAutoHide() { cancelObservationTask(key: "hideControls") }
 
-    @objc func toggleControls() {
-        if hasOpenOverlayPanel {
-            settingsPanel.isHidden = true; infoPanel.isHidden = true
-            settings.isSelected = false; infoButton.isSelected = false
-            showControls()
-        } else {
-            controlsHiddenByTap = top.alpha != 0
-            controlsRequested = !controlsHiddenByTap
-            cancelAutoHide(); updateControls()
+    private func controlsAutoHideScheduled() {
+        guard !isInteractionLocked, !keepsControlsVisible, isPageVisible,
+              !hasActiveObservationTask(key: "hideControls") else { return }
+        runObservationTask(key: "hideControls") { [weak self] in
+            do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
+            guard let self, self.isPageVisible, !self.keepsControlsVisible else { return }
+            self.dispatch(.hideControls)
         }
+    }
+
+    @objc func toggleControls() {
+        dispatch(.tapVideo(region: .center, tap: .single))
     }
 
     private func applyOptionMenu(_ button: FilmPlayerMenuButton, title: String, command: String, parameter: String) {
@@ -1046,14 +1112,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 themeOverride: Self.playerMenuTheme,
                 onWillOpen: { [weak self, weak button] in
                     guard let self, let button else { return }
-                    self.openMenus.insert(ObjectIdentifier(button))
+                    self.dispatch(.menuWillOpen(button === self.pan ? .pan : button === self.quality ? .quality : button === self.shortVideoRateButton ? .rate : .volume))
                     button.isSelected = true
                     button.setNeedsUpdateConfiguration()
                     self.showControls()
                 },
                 onDidClose: { [weak self, weak button] in
                     guard let self, let button else { return }
-                    self.openMenus.remove(ObjectIdentifier(button))
+                    self.dispatch(.menuDidClose(button === self.pan ? .pan : button === self.quality ? .quality : button === self.shortVideoRateButton ? .rate : .volume))
                     button.isSelected = false
                     button.setNeedsUpdateConfiguration()
                     self.showControls()
@@ -1158,8 +1224,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     public override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
         cancelVideoGestures()
         cancelAutoHide()
-        controlsRequested = true
-        controlsHiddenByTap = false
+        interaction.controls = .visible
         super.present(viewControllerToPresent, animated: flag, completion: completion)
         updateControls()
     }
@@ -1231,15 +1296,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         return stack
     }
 
-    private func configureCapsule(_ stack: UIStackView) {
-        stack.axis = .horizontal; stack.alignment = .center; stack.spacing = 4
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = .init(top: 3, leading: 6, bottom: 3, trailing: 6)
-        stack.backgroundColor = UIColor(white: 20.0 / 255, alpha: 0.45)
-        stack.layer.cornerRadius = 25
-        stack.setContentHuggingPriority(.required, for: .horizontal)
-    }
-
     private func settingRow(_ title: String, _ control: UIView) -> UIStackView {
         let label = UILabel()
         label.text = title; label.textColor = .lightGray; label.font = .systemFont(ofSize: 14, weight: .regular)
@@ -1265,7 +1321,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         button.selectedValue = value
     }
 
-    private func configure(_ button: UIButton, title: String, id: String, symbol: String? = nil, image: UIImage? = nil, action: @escaping () -> Void) {
+    private func configure(_ button: UIButton, title: String, id: String, symbol: PageIcon.SystemSymbol? = nil, image: UIImage? = nil, action: @escaping () -> Void) {
         let isIconOnly = symbol != nil || image != nil
         button.tintColor = .white
         var configuration = UIButton.Configuration.plain()
@@ -1286,7 +1342,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             width.priority = UILayoutPriority(999)
             width.isActive = true
         } else if let symbol {
-            configuration.image = UIImage(systemName: symbol)
+            configuration.image = PageIcon.system(symbol, pointSize: Self.wideSymbols.contains(symbol) ? 13 : 14)
             configuration.preferredSymbolConfigurationForImage = Self.wideSymbols.contains(symbol)
                 ? Self.wideSymbolConfiguration
                 : Self.standardSymbolConfiguration
@@ -1337,7 +1393,7 @@ private final class FilmProgressSlider: UIControl {
     private var dragging = false
     var onBegin: (() -> Void)?
     var onMove: ((Double, CGPoint) -> Void)?
-    var onFinish: ((Double?) -> Void)?
+    var onFinish: (((value: Double, point: CGPoint, dragging: Bool)?) -> Void)?
     var onStep: ((Bool) -> Void)?
     var duration: Double = 0 { didSet { if duration != oldValue { setNeedsLayout() } } }
     var value: Double = 0 { didSet { if value != oldValue { setNeedsLayout() } } }
@@ -1391,13 +1447,17 @@ private final class FilmProgressSlider: UIControl {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard start != nil, let touch = touches.first else { return }
-        move(touch.location(in: self))
+        let location = touch.location(in: self)
+        move(location)
+        let wasDragging = dragging
         start = nil
-        onFinish?(value)
+        dragging = false
+        onFinish?((value: value, point: location, dragging: wasDragging))
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         start = nil
+        dragging = false
         onFinish?(nil)
     }
 }

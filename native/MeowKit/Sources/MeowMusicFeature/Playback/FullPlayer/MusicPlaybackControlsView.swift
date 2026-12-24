@@ -144,7 +144,7 @@ final class MusicPlaybackControlsView: UIView {
             (previous, .previous, "上一首"), (nextButton, .next, "下一首"),
             (favorite, .heart, "收藏"), (more, .more, "更多")
         ] {
-            button.setImage(PageIcon.image(kind, size: 18), for: .normal)
+            button.setImage(PageIcon.image(kind, size: PageIconMetrics.Size.list), for: .normal)
             button.accessibilityLabel = label
         }
         mode.accessibilityLabel = "播放模式"
@@ -162,7 +162,7 @@ final class MusicPlaybackControlsView: UIView {
             more.accessibilityIdentifier = "music.player.more"
             quality.accessibilityIdentifier = "music.player.quality"
         }
-        collapse.setImage(PageIcon.image(.down, size: 22), for: .normal)
+        collapse.setImage(PageIcon.image(.down, size: PageIconMetrics.Size.pageHeader), for: .normal)
         collapse.accessibilityLabel = "收起播放器"
         collapse.accessibilityIdentifier = "music.miniPlayer.collapse"
         collapse.addAction(UIAction { [weak self] _ in self?.onCollapse?() }, for: .touchUpInside)
@@ -459,8 +459,8 @@ final class MusicPlaybackControlsView: UIView {
         let playKind: PageIcon.Kind = layout == .full
             ? (playing ? .pause : .play) : (playing ? .pause : .play)
         let loading = isPlaybackLoading && rendering
-        play.setImage(loading ? nil : PageIcon.image(playKind, size: layout == .full ? 34 : 28), for: .normal)
-        compactPlay.setImage(loading ? nil : PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
+        play.setImage(loading ? nil : PageIcon.image(playKind, size: layout == .full ? 34 : PageIconMetrics.Size.hero), for: .normal)
+        compactPlay.setImage(loading ? nil : PageIcon.image(playing ? .pause : .play, size: PageIconMetrics.Size.list), for: .normal)
         if loading && layout == .compact {
             compactPlaySpinner.startAnimating()
         } else {
@@ -517,7 +517,7 @@ final class MusicPlaybackControlsView: UIView {
             let regular = enabled.filter { MusicQualityPolicy.group($0) != "spatial" }.map(qualityItem)
             var sections: [PageMenuSection] = [
                 PageMenuSection(items: [
-                    PageMenuItem(title: "查看更多", icon: PageIcon.image(.list, size: 16), id: "quality.more") { [weak self] in self?.onSources?() }
+                    PageMenuItem(title: "查看更多", icon: PageIcon.image(.list, size: PageIconMetrics.Size.menu), id: "quality.more") { [weak self] in self?.onSources?() }
                 ]),
                 PageMenuSection(items: regular)
             ]
@@ -579,7 +579,7 @@ final class MusicPlaybackControlsView: UIView {
         if state.canReturn {
             items.append(PageMenuItem(
                 title: state.heartbeat ? "退出心动模式" : "退出推荐模式",
-                icon: UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)),
+                icon: PageIcon.system(.arrowUturnBackward, pointSize: 16),
                 id: "mode.exit"
             ) { [weak self] in
                 self?.performModeAction(state: state) { try await $0.queue.exitSimilarMode() }

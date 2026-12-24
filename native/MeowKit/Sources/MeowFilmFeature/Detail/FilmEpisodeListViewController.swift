@@ -24,8 +24,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     private let footerIndicator = UIActivityIndicatorView(style: .medium)
     private let seasonButton = UIButton(type: .system)
     private let sortButton = PageHeaderButton(
-        image: UIImage(systemName: "arrow.up",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))!,
+        image: PageIcon.system(.arrowUp, pointSize: PageIconMetrics.Size.inline),
         accessibilityLabel: "正序"
     )
     private let rangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.episodes.range")
@@ -196,8 +195,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         seasonButton.isUserInteractionEnabled = selectable
         seasonButton.accessibilityLabel = title
         sortButton.setImage(
-            UIImage(systemName: descending ? "arrow.down" : "arrow.up",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)),
+            PageIcon.system(descending ? .arrowDown : .arrowUp, pointSize: PageIconMetrics.Size.inline),
             for: .normal
         )
         sortButton.accessibilityLabel = descending ? "倒序" : "正序"

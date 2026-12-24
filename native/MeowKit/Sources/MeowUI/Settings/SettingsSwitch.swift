@@ -51,7 +51,7 @@ public class SettingsSwitch: UIView, PageThemeable {
     public func setOn(_ on: Bool, animated: Bool) { control.setOn(on, animated: animated) }
     public func applyTheme(_ theme: PageTheme) { control.onTintColor = UIColor(theme.settings.accent) }
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -max(0, (44 - bounds.width) / 2), dy: -max(0, (44 - bounds.height) / 2)).contains(point)
+        bounds.insetBy(dx: -max(0, (PageIconMetrics.hitTarget - bounds.width) / 2), dy: -max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)).contains(point)
     }
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else { return nil }; return control

@@ -44,11 +44,11 @@ extension MusicCollectionViewController {
     func trackMenu(_ row: Row) -> PageMenu {
         let song = row.track
         var items: [PageMenuItem] = [
-            PageMenuItem(title: "下一首播放", icon: UIImage(systemName: "text.line.first.and.arrowtriangle.forward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))) { [weak self] in
+            PageMenuItem(title: "下一首播放", icon: PageIcon.system(.textLineFirstArrowtriangleForward, pointSize: 16)) { [weak self] in
                 self?.performTrack(row) { [weak self] in try await self?.model.queue.insertNext([song]) }
             },
-            PageMenuItem(title: "音源", icon: UIImage(systemName: "slider.horizontal.3", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))) { [weak self] in self?.showSources(song) },
-            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: 16)) { [weak self] in
+            PageMenuItem(title: "音源", icon: PageIcon.system(.sliderHorizontal3, pointSize: 16)) { [weak self] in self?.showSources(song) },
+            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: PageIconMetrics.Size.menu)) { [weak self] in
                 self?.performTrack(row) { [weak self] in try await self?.model.queue.append([song]) }
             },
             PageMenuItem(title: model.library.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] in
@@ -69,7 +69,7 @@ extension MusicCollectionViewController {
         if !targets.isEmpty {
             items.append(PageMenuItem(
                 title: "添加到歌单",
-                icon: PageIcon.image(.folder, size: 16),
+                icon: PageIcon.image(.folder, size: PageIconMetrics.Size.menu),
                 submenu: PageMenu(title: "添加到歌单", items: targets.map { target in
                     PageMenuItem(title: target.title, id: target.id) { [weak self] in
                         self?.performTrack(row) { [weak self] in try await self?.model.library.add(song, to: target) }
@@ -78,7 +78,7 @@ extension MusicCollectionViewController {
             ))
         }
         if let page = localPage, page.canEdit, let index = row.originalIndex {
-            items.append(PageMenuItem(title: "从歌单移除", icon: PageIcon.image(.remove, size: 16), isDestructive: true) { [weak self] in
+            items.append(PageMenuItem(title: "从歌单移除", icon: PageIcon.image(.remove, size: PageIconMetrics.Size.menu), isDestructive: true) { [weak self] in
                 self?.confirmLocalRemoval(track: song, index: index, page: page)
             })
         }

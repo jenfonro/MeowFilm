@@ -85,10 +85,8 @@ class MusicSearchKeywordCell: UITableViewCell, PageThemeable {
         heading.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16), compatibleWith: traitCollection)
         heading.textColor = UIColor(theme.ink)
         switch actionKind {
-        case .remove: action.setImage(PageIcon.image(.remove, size: 16), for: .normal)
-        case .rotate: action.setImage(UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(
-            font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection),
-            scale: .medium)), for: .normal)
+        case .remove: action.setImage(PageIcon.image(.remove, size: PageIconMetrics.Size.menu), for: .normal)
+        case .rotate: action.setImage(PageIcon.system(.arrowClockwise, pointSize: PageIconMetrics.Size.inline), for: .normal)
         }
         action.tintColor = UIColor(theme.muted)
         toggle.setImage(PageIcon.image(.down, size: 12), for: .normal)

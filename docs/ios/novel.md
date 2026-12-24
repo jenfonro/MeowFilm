@@ -84,7 +84,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   刷新候选的 book／variable、目录、正文、章节序号及锚点在完整准备且实际会话仍有效后同步提交；
   下载／处理失败或取消保留原显示及可保存进度，目录缩短或重排不提前替换当前章节。
 - 只有实际展示正文／锚点变化才接受进度写入，静止重绘不重复落盘。隐藏／后台暂停
-  自动阅读并保存；后台保存借用系统 background task。阅读页退出经 `leave()` 退休页面意图、挂起 WebBroker SSE 并等待已发起的位置保存落盘，不取消或阻塞等待已在途短 RPC 与图片读取；仅应用关闭与重置走 `NovelFeature.close()` 全量排空。
+  自动阅读并保存；后台保存借用系统 background task。阅读页退出退休页面意图、挂起 WebBroker SSE、停止新的插图读取准入，并等待在途排版设置持久化完成；已在途短 RPC 与图片读取不取消或阻塞等待，图片读取自然完成并写入共享图片存储。仅应用关闭与重置取消并等待全部任务物理排空。
   首载、补作者及候选换源／刷新在准备阶段取得与 book 准确对应的 Node identity，
   随成功正文一起接受；换源准备不提前保存新来源，失败／取消保留旧来源与进度。
   新正文实际展示后，保存 owner 捕获已接受的 book／identity／锚点，一次本地原子 record，
@@ -96,8 +96,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   普通系统终止不依赖析构或终止回调补存进度，已确认保存以运行中的 COMMIT 为准。
 - `NovelRuntime` 借用 App 唯一 HTTP client。`NovelImageStore` 持有独立 `cover`／`content` 单飞池，
   共用 `SQLiteArtworkByteCache` 的 `cached_images` 与资源目录；封面按缩略需求解码，正文保留原尺寸。
-  图片只走受信 opaque reference，传输不设总字节配额；滚出或隐藏不取消已在途读取，
-  当前页面／章节内保留已准入资源，卸载、身份变化、来源退休或关闭按 owner 边界释放。
+  图片只走受信 opaque reference，传输不设总字节配额；正文插图展示槽位绑定书源版本、书籍、章节与正文块位置，跨章或切源的迟到回执不得覆盖当前章节槽位。插图读取在章节分页布局落定及可见视口变化后准入；滚出或隐藏不取消已在途读取，当前页面／章节内保留已准入资源，卸载、身份变化、来源退休或关闭按 owner 边界释放。
   HTTP 成功获取收据不因晚取消被丢弃；消费者与 owner close 共用实际释放收据，
   释放失败可观测，关闭等待真实完成。
 - `NovelWebBroker` 通过 `/v1/source/events/{sessionId}` SSE 接收当前 Web 交互快照，

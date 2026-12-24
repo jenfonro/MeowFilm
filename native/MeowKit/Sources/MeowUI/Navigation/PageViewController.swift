@@ -358,7 +358,7 @@ open class PageViewController: UIViewController {
         if canReturn {
             guard defaultBackButton == nil, !pageHeader.hasExplicitLeading else { return }
             let button = PageHeaderButton(
-                image: PageIcon.image(.back, size: 20), accessibilityLabel: "返回"
+                image: PageIcon.image(.back, size: PageIconMetrics.Size.pageHeader), accessibilityLabel: "返回"
             ) { [weak self] in
                 (self?.navigationController as? PageNavigationController)?.requestBack()
             }
@@ -636,6 +636,49 @@ open class PageViewController: UIViewController {
 
     public func reconcileModalCoverage() { Self.reconcileWindowModalCoverage(from: viewIfLoaded?.window?.rootViewController ?? self) }
 
+    public static func reconcileModalCoverage(from source: UIViewController?) {
+        reconcileWindowModalCoverage(from: source)
+    }
+
+    fileprivate static func findTrackedModalOwner(
+        for modal: UIViewController,
+        from source: UIViewController?
+    ) -> PageViewController? {
+        guard let source else { return nil }
+        var visited = Set<ObjectIdentifier>()
+        func search(_ vc: UIViewController) -> PageViewController? {
+            guard visited.insert(ObjectIdentifier(vc)).inserted else { return nil }
+            if let page = vc as? PageViewController,
+               page.isPageActive,
+               page.hasTrackedPageModal(modal) || page.pendingPageModal === modal {
+                return page
+            }
+            if let nav = vc as? UINavigationController {
+                for child in nav.viewControllers.reversed() {
+                    if let found = search(child) { return found }
+                }
+                if let presented = nav.presentedViewController,
+                   presented !== modal,
+                   !presented.isBeingDismissed,
+                   let found = search(presented) {
+                    return found
+                }
+                return nil
+            }
+            for child in vc.children {
+                if let found = search(child) { return found }
+            }
+            if let presented = vc.presentedViewController,
+               presented !== modal,
+               !presented.isBeingDismissed,
+               let found = search(presented) {
+                return found
+            }
+            return nil
+        }
+        return search(source)
+    }
+
     static func reconcileWindowModalCoverage(from source: UIViewController?) {
         guard let source else { return }
         var targets: [PageViewController] = []
@@ -668,7 +711,7 @@ open class PageViewController: UIViewController {
             }
             let modal = page.presentedViewController ?? page.navigationController?.presentedViewController
             let covered = modal != nil && !(modal is UIAlertController) &&
-                modal?.isBeingPresented == false && modal?.isBeingDismissed == false
+                modal?.isBeingPresented == false
             if page.modalCovered != covered {
                 page.modalCovered = covered
                 page.updateVisibility()
@@ -735,10 +778,13 @@ open class PageViewController: UIViewController {
         let reconcile = { Self.reconcileWindowModalCoverage(from: self.viewIfLoaded?.window?.rootViewController ?? self) }
         var remaining = completion
         let fireOnce: @MainActor () -> Void = {
-            let cb = remaining
+            guard let cb = remaining else {
+                reconcile()
+                return
+            }
             remaining = nil
-            cb?()
             reconcile()
+            cb()
         }
         let wasPending = pendingPageModal === modal
         if wasPending { pendingPageModal = nil }
@@ -784,9 +830,12 @@ open class PageViewController: UIViewController {
             return
         }
         let target: UIViewController = presentedViewController === modal ? self : modal
-        target.dismiss(animated: animated) { [weak self] in
+        target.dismiss(animated: animated) { [weak self, weak modal] in
             if let self {
-                self.finishAppearance(transition: transition, completion: fireOnce)
+                self.finishAppearance(
+                    transition: self.transitionCoordinator ?? modal?.transitionCoordinator ?? transition,
+                    completion: fireOnce
+                )
             } else {
                 fireOnce()
             }
@@ -918,11 +967,17 @@ public extension UIViewController {
             }
             return
         }
-        if let page = presenter as? PageViewController, page.isPageActive,
-           page.presentedViewController === self || page.hasTrackedPageModal(self) {
+        let windowRoot = presenter.viewIfLoaded?.window?.rootViewController ?? presenter
+        if let page = (presenter as? PageViewController).flatMap({
+            $0.isPageActive && ($0.presentedViewController === self || $0.hasTrackedPageModal(self)) ? $0 : nil
+        }) ?? PageViewController.findTrackedModalOwner(for: self, from: windowRoot) {
             page.dismissPageModal(self, animated: animated, completion: completion)
         } else {
-            presenter.dismiss(animated: animated, completion: completion)
+            presenter.dismiss(animated: animated) { [weak windowRoot] in
+                PageViewController.reconcileModalCoverage(from: windowRoot)
+                completion?()
+            }
+            PageViewController.reconcileModalCoverage(from: windowRoot)
         }
     }
 }
