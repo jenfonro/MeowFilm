@@ -76,9 +76,7 @@ enum NovelLibraryRepository {
             return try decodeJoinedRecord(c, nodes: variablesByBook[bookID] ?? [])
         }
 
-        if let settings = try loadSettings(db) {
-            result.settings = settings
-        }
+        result.settings = try readSettings(db)
 
         try db.scan("SELECT auto_switch_source FROM ios_novel_preferences") {
             result.preferences.autoSwitchSource = try $0.bool(0)
@@ -384,36 +382,32 @@ enum NovelLibraryRepository {
     }
 
     static func readSettings(_ db: SQLiteConnection) throws -> NovelReadingSettings {
-        try loadSettings(db) ?? NovelReadingSettings()
-    }
-
-    private static func loadSettings(_ db: SQLiteConnection) throws -> NovelReadingSettings? {
-        guard var settings = try db.queryOne(
+        var settings = try db.queryOne(
             "SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing," +
             "s.margin,s.content_width,s.conversion,s.theme,s.foreground,s.background,s.auto_speed,s.background_image_blob " +
             "FROM novel_reading_settings s " +
             "WHERE s.singleton=1"
         ) { cursor in
-            var settings = NovelReadingSettings()
+            var row = NovelReadingSettings()
             guard let mode = NovelReadingMode(rawValue: try cursor.text(0)) else { throw NovelError.corruptStorage }
-            settings.mode = mode
-            settings.fontSize = try cursor.double(1)
-            settings.fontWeight = try cursor.integer(2)
-            settings.fontName = try cursor.text(3)
-            settings.lineSpacing = try cursor.double(4)
-            settings.paragraphSpacing = try cursor.double(5)
-            settings.margin = try cursor.double(6)
-            settings.contentWidth = try cursor.double(7)
-            settings.conversion = try cursor.text(8)
-            guard ["none", "simplified", "traditional"].contains(settings.conversion) else { throw NovelError.corruptStorage }
-            settings.theme = try cursor.integer(9)
-            guard NovelReadingSettings.themes.indices.contains(settings.theme) else { throw NovelError.corruptStorage }
-            settings.foreground = try cursor.text(10)
-            settings.background = try cursor.text(11)
-            settings.automaticSpeed = try cursor.double(12)
-            settings.backgroundImage = try cursor.optionalBlob(13)
-            return settings
-        } else { return nil }
+            row.mode = mode
+            row.fontSize = try cursor.double(1)
+            row.fontWeight = try cursor.integer(2)
+            row.fontName = try cursor.text(3)
+            row.lineSpacing = try cursor.double(4)
+            row.paragraphSpacing = try cursor.double(5)
+            row.margin = try cursor.double(6)
+            row.contentWidth = try cursor.double(7)
+            row.conversion = try cursor.text(8)
+            guard ["none", "simplified", "traditional"].contains(row.conversion) else { throw NovelError.corruptStorage }
+            row.theme = try cursor.integer(9)
+            guard NovelReadingSettings.themes.indices.contains(row.theme) else { throw NovelError.corruptStorage }
+            row.foreground = try cursor.text(10)
+            row.background = try cursor.text(11)
+            row.automaticSpeed = try cursor.double(12)
+            row.backgroundImage = try cursor.optionalBlob(13)
+            return row
+        } ?? NovelReadingSettings()
         try db.scan("SELECT brightness,body_color,popup_color,top_margin,bottom_margin,animate_duration_ms," +
                     "auto_read_mode,click_area_mode FROM ios_novel_reading_extras") { c in
             guard let auto = NovelAutoReadMode(rawValue: try c.text(6)),
