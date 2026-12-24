@@ -323,7 +323,7 @@ public enum NovelClickZoneAction: String, Codable, CaseIterable, Sendable {
 public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var mode: NovelReadingMode = .slide
     public var fontSize: Double = 18
-    public var fontWeight: Double = 400
+    public var fontWeight: Int = 400
     public var brightness: Int = 100
     public var bodyColor: String = ""
     public var popupColor: String = ""

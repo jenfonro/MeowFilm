@@ -3,14 +3,14 @@
  xmlns:desktop="using:MeowFilm.Desktop">
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
-   <SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/>
    <SolidColorBrush x:Key="Settings.Brush.Active" Color="#F3F4F6"/>
+   <SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/>
    <SolidColorBrush x:Key="Settings.Brush.Selected" Color="#E8F8EE"/>
    <SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="#A7E4BC"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
-   <SolidColorBrush x:Key="Settings.Brush.Rule" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="Settings.Brush.Active" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="Settings.Brush.Rule" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="Settings.Brush.Selected" Color="{ThemeResource SystemColorHighlightColor}"/>
    <SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
   </ResourceDictionary>
@@ -41,14 +41,6 @@
  <Style x:Key="Settings.QuietButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="MinHeight" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="8,5"/>
   <Setter Property="Margin" Value="0"/><Setter Property="FontSize" Value="13"/><Setter Property="CornerRadius" Value="10"/>
- </Style>
- <Style x:Key="Settings.PopupClose" TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}">
-  <Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/><Setter Property="MinWidth" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="0"/>
-  <Setter Property="CornerRadius" Value="8"/>
-  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/>
-  <Setter Property="FontFamily" Value="{StaticResource MeowFilm.Font.Icons}"/>
-  <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="VerticalContentAlignment" Value="Center"/>
-  <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
  </Style>
  <Style x:Key="Settings.PrimaryButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.PrimaryButton}">
   <Setter Property="MinHeight" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="12,5"/><Setter Property="FontSize" Value="13"/>
@@ -84,8 +76,8 @@
    <Grid>
     <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates">
     <VisualState x:Name="Normal"><VisualState.Setters><Setter Target="Surface.Background" Value="Transparent"/><Setter Target="Surface.BorderBrush" Value="Transparent"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></VisualState.Setters></VisualState>
-    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Active}"/></VisualState.Setters></VisualState>
-    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Active}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource MeowFilm.Brush.ItemHover}"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource MeowFilm.Brush.ItemSelected}"/></VisualState.Setters></VisualState>
     <VisualState x:Name="Selected"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Selected}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource Settings.Brush.SelectedBorder}"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.ItemSelectedForeground}"/></VisualState.Setters></VisualState>
     <VisualState x:Name="PointerOverSelected"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Selected}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource Settings.Brush.SelectedBorder}"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.ItemSelectedForeground}"/></VisualState.Setters></VisualState>
     <VisualState x:Name="PressedSelected"><VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource Settings.Brush.Selected}"/><Setter Target="Surface.BorderBrush" Value="{ThemeResource Settings.Brush.SelectedBorder}"/><Setter Target="Content.Foreground" Value="{ThemeResource MeowFilm.Brush.ItemSelectedForeground}"/></VisualState.Setters></VisualState>

@@ -1,5 +1,7 @@
 # iOS 小说
 
+阅读字重在共享 `novel_reading_settings.font_weight` 中以 100–900 数值保存并直接驱动 UIKit 字体；跨端传输的 `bold` 仅由该值派生／映射。排版编辑按字段在 Library 的事务 owner 上合并，避免并发编辑用旧整份设置覆盖其他字段。
+
 小说使用现有 UIKit 页面、导航、搜索组件和配色，不嵌 Reader 网页外壳。
 共同业务语义与排除项见[阅读契约](../common/novel/reading.md)，RPC、Cookie 与 Web
 helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧装配与生命周期；通用短请求、长连接和撤权排空遵循[三层异步模型](../common/design-philosophy.md)。

@@ -11,13 +11,11 @@ public sealed partial class NovelReaderIntroView : UserControl
     private int displayedChapterCount;
     private Point? pressed;
     internal Action? DismissRequested { get; set; }
+    internal Action? ControlsRequested { get; set; }
     internal NovelReaderIntroView(NovelCapability module)
     {
         this.module = module;
         InitializeComponent();
-        EmptyCoverText.Visibility = Cover.HasImage ? Visibility.Collapsed : Visibility.Visible;
-        Cover.RegisterPropertyChangedCallback(MeowFilm.Desktop.Artwork.ArtworkImage.HasImageProperty,
-            (_, _) => EmptyCoverText.Visibility = Cover.HasImage ? Visibility.Collapsed : Visibility.Visible);
     }
     internal void Present(NovelBookSession session)
     {
@@ -40,28 +38,27 @@ public sealed partial class NovelReaderIntroView : UserControl
             IntroText.Visibility = book.Intro.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             SourceText.Text = module.Sources.Sources.FirstOrDefault(s => s.InstallationId == book.InstallationId)?.Name ?? "";
         }
-        ShelfButton.Content = session.Entry.OnShelf ? "已在书架" : "加入书架";
-        ReadButton.IsEnabled = session.Chapters.Count > 0;
         LoadingRing.IsActive = session.Loading; LoadingRing.Visibility = session.Loading ? Visibility.Visible : Visibility.Collapsed;
     }
-    private void Read_Click(object sender, RoutedEventArgs e) => Start();
+    internal void StartReading() => Start();
     private void Start() => module.RunUi(async ct =>
     {
-        if (module.Session is not { } session) return;
+        if (module.Session is not { } session || session.Loading || session.Chapters.Count == 0) return;
         DismissRequested?.Invoke();
         if (module.Route != NovelCapability.ReaderRoute) module.Request(NovelCapability.ReaderRoute);
         await session.ReadAsync(0, token: ct);
     });
-    private void Shelf_Click(object sender, RoutedEventArgs e) => module.RunUi(async ct =>
-    {
-        if (module.Session is not { } session) return;
-        await session.ShelfAsync(ct); Present(session);
-    });
-    private void Intro_Wheel(object sender, PointerRoutedEventArgs e) { if (e.GetCurrentPoint(this).Properties.MouseWheelDelta < 0) { Start(); e.Handled = true; } }
-    private void Intro_Pressed(object sender, PointerRoutedEventArgs e) { pressed = e.GetCurrentPoint(this).Position; }
+    private void Intro_Pressed(object sender, PointerRoutedEventArgs e) { if (DismissRequested is null) pressed = e.GetCurrentPoint(this).Position; }
     private void Intro_Released(object sender, PointerRoutedEventArgs e)
     {
-        if (pressed is { } start && e.GetCurrentPoint(this).Position.Y < start.Y - 45) Start();
+        if (DismissRequested is not null) return;
+        if (pressed is { } start)
+        {
+            var point = e.GetCurrentPoint(this).Position;
+            if (point.Y < start.Y - 45) Start();
+            else if (Math.Abs(point.Y - start.Y) < 10 && Math.Abs(point.X - start.X) < 10)
+                ControlsRequested?.Invoke();
+        }
         pressed = null;
     }
 }

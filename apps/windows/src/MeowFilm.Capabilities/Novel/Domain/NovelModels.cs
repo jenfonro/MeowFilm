@@ -215,7 +215,6 @@ public sealed record NovelAppearance
     public string Mode { get; init; } = "none";
     public double FontSize { get; init; } = 22;
     public string FontFamily { get; init; } = "Microsoft YaHei UI";
-    public bool Bold { get; init; }
     public int FontWeight { get; init; } = 400;
     public bool AutoSwitchSource { get; init; } = true;
     public string ClickZonesCsv { get; init; } = "previous,menu,next,previous,menu,next,previous,menu,next";

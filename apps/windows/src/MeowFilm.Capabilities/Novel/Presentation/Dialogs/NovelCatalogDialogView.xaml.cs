@@ -52,7 +52,7 @@ public sealed partial class NovelCatalogDialogView : UserControl
         FrameworkElement owner,
         IReadOnlyList<NovelChapter> chapters,
         int currentIndex,
-        CancellationToken token, Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh = null)
+        CancellationToken token, Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh = null, Action? onOpened = null)
     {
         token.ThrowIfCancellationRequested();
         var dialog = new NovelCatalogDialogView(chapters, currentIndex, refresh) { lifetimeToken = token };
@@ -61,7 +61,7 @@ public sealed partial class NovelCatalogDialogView : UserControl
             owner,
             dialog,
             dismissOnOutside: true,
-            onOpened: () => dialog.ChapterList.Focus(FocusState.Programmatic),
+            onOpened: () => { dialog.ChapterList.Focus(FocusState.Programmatic); onOpened?.Invoke(); },
             cancellationToken: token);
         return dialog.accepted && !token.IsCancellationRequested ? dialog.selectedItem?.Index : null;
     }

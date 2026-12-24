@@ -73,8 +73,7 @@
     <Grid>
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
      <Grid Margin="0,0,0,16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <Button x:Name="PART_Close" Grid.Column="1" Content="&#xE711;"
-              Style="{StaticResource Settings.PopupClose}" AutomationProperties.Name="关闭登录"/>
+      <Button x:Name="PART_Close" Grid.Column="1" Style="{StaticResource MeowFilm.ModalCloseButton}" AutomationProperties.Name="关闭登录"/>
       <TextBlock Text="{TemplateBinding Title}" Style="{StaticResource Settings.PopupTitle}" VerticalAlignment="Center"/>
      </Grid>
      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"

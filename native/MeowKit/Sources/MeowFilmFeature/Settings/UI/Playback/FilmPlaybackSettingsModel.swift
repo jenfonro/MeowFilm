@@ -50,7 +50,9 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
             return
         }
         try begin(); defer { busy = false }
-        let page = try await transport.call("library.get", parameters: .object(["limit": .number(200)])).filmRequiredObject()
+        var parameters: RuntimeObject = [:]
+        if area == .manual { parameters["historyTargetLimit"] = .number(200) }
+        let page = try await transport.call("library.get", parameters: .object(parameters)).filmRequiredObject()
         try Task.checkCancellation()
         let value = try FilmPlaybackLibrary(.object(page), area: area)
         cache(value, area: area)

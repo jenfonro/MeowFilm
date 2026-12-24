@@ -23,7 +23,7 @@ public sealed partial class NovelClickAreaEditorView : UserControl
             Grid.SetRow(button, i / 3); Grid.SetColumn(button, i % 3); Zones.Children.Add(button);
         }
     }
-    private void Save() => module.RunUi(ct => module.Library.SaveAppearanceAsync(module.Library.Appearance with { ClickZonesCsv = string.Join(',', actions) }, ct));
+    private void Save() => module.RunUi(ct => module.Library.UpdateAppearanceAsync(current => current with { ClickZonesCsv = string.Join(',', actions) }, ct));
     private void Reset_Click(object sender, RoutedEventArgs e) { actions = new NovelAppearance().ClickZonesCsv.Split(','); Save(); Present(); }
     private void Close_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, this);
 }

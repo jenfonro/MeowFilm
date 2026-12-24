@@ -183,12 +183,13 @@ export function createPlaybackService({
     async settingsChanged() {
       await refreshPreferences();
     },
-    library(input) { return library.list(input); },
+    library(input) { return library.read(input); },
+    history(input) { return library.listHistory(input); },
     async removeLibrary(input) {
       requireValue(object(input) && ['history', 'blocks'].includes(input.kind));
       if (input.kind === 'history') {
         requireValue(input.id == null || text(input.id));
-        await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+        const removed = await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
         for (const session of sessions.values()) {
           if (input.id != null && session.identity.targetId !== input.id) continue;
           session.entry.initialHistory = null;
@@ -201,15 +202,11 @@ export function createPlaybackService({
           }
           runtime.publish(session);
         }
-      } else {
-        requireValue((input.id == null || text(input.id)) && (input.block == null || object(input.block)));
-        const blockId = input.id != null ? text(input.id) : (text(input.block?.id) || null);
-        const target = input.block != null && !blockId
-          ? fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId'])
-          : null;
-        await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+        return removed;
       }
-      return library.list();
+      requireValue((input.id == null || text(input.id)) && (input.block == null || object(input.block)));
+      await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+      return library.read();
     },
     async updateManual(input) {
       requireValue(object(input) && ['save', 'remove'].includes(input.action));

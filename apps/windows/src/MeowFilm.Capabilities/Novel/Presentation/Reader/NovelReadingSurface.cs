@@ -62,7 +62,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private bool renderQueued;
     private bool resizePending;
     private bool resizeNeedsLayout;
-    private bool layoutWasResize;
     private readonly Microsoft.UI.Xaml.DispatcherTimer resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private int pendingTurn;
     private double bufferOriginY, wheelTarget, drawOffset, drawHeight;
@@ -82,7 +81,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private string? displayedChapterUrl;
     private IReadOnlyList<NovelBlock>? displayedBlocks;
     internal bool IsLayoutDirty => dirty;
-    internal bool LastLayoutWasResize => layoutWasResize;
     public event EventHandler? PositionChanged;
     public event EventHandler? LayoutCompleted;
     public event EventHandler? ControlsRequested;
@@ -129,17 +127,16 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 InvalidateVisual();
                 return;
             }
-            Reflow(true);
+            Reflow();
         };
         resizeTimer.Tick += (_, _) =>
         {
             resizeTimer.Stop();
             resizePending = false;
-            if (resizeNeedsLayout) Reflow(true);
+            if (resizeNeedsLayout) Reflow();
             else InvalidateVisual();
         };
         PointerPressed += Pressed; PointerReleased += Released; PointerMoved += Moved;
-        PointerWheelChanged += WheelChanged;
         PointerCaptureLost += (_, _) => { pressed = null; pressedPointer = null; dragged = false; };
         KeyDown += KeyPressed;
     }
@@ -323,10 +320,10 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         else InvalidateVisual();
         PositionChanged?.Invoke(this, EventArgs.Empty);
     }
-    private void Reflow(bool isResize = false)
+    private void Reflow()
     {
         if (disposed) return;
-        StopTurn(); bufferValid = false; pendingAnchor ??= CaptureAnchor(); dirty = true; layoutWasResize = isResize; InvalidateVisual();
+        StopTurn(); bufferValid = false; pendingAnchor ??= CaptureAnchor(); dirty = true; InvalidateVisual();
     }
     protected override WinSize MeasureOverride(WinSize availableSize)
     {
@@ -438,7 +435,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         }
         LoadVisibleImages();
         LayoutCompleted?.Invoke(this, EventArgs.Empty);
-        layoutWasResize = false;
         void Add(Row row)
         {
             if (pages.Count == 0) pages.Add(0);
@@ -769,9 +765,8 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         else if (action == "next") Turn(1);
         else if (action == "menu") ControlsRequested?.Invoke(this, EventArgs.Empty);
     }
-    private void WheelChanged(object sender, PointerRoutedEventArgs e)
+    internal void HandleWheel(int delta)
     {
-        int delta = e.GetCurrentPoint(this).Properties.MouseWheelDelta;
         UserInteracted?.Invoke(this, EventArgs.Empty);
         if (appearance.Mode == "scroll")
         {
@@ -781,7 +776,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             else wheelTarget = Math.Clamp(wheelTarget - delta, 0, maximum);
         }
         else Turn(delta < 0 ? 1 : -1);
-        e.Handled = true;
     }
     private void KeyPressed(object sender, KeyRoutedEventArgs e)
     {

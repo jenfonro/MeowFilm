@@ -141,9 +141,15 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     'play.progress': input => service.reportProgress(input),
     'play.block': input => service.blockSource(input),
     'play.chapters': input => service.recognizeMediaChapters(input),
-    'library.get': async input => {
-      const value = await service.library(input);
-      return { ...value, history: value.history.map(catalog.history) };
+    'library.get': input => service.library(input),
+    'history.get': async input => {
+      const value = await service.history(input);
+      const neededKeys = new Set(value.history
+        .filter(item => !(item?.tmdb && (item.tmdb.kind === 'movie' || item.tmdb.kind === 'tv') && Number.isSafeInteger(item.tmdb.id) && item.tmdb.id > 0))
+        .map(item => typeof item?.sourceKey === 'string' && item.sourceKey.trim().length > 0 ? item.sourceKey : null)
+        .filter(Boolean));
+      const sourceNames = neededKeys.size === 0 ? new Map() : await sourceRegistry.historySourceNames(neededKeys);
+      return { ...value, history: value.history.map(item => catalog.history(item, sourceNames)) };
     },
     'library.remove': input => service.removeLibrary(input),
     'manual.update': input => service.updateManual(input),

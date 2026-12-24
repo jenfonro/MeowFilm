@@ -235,7 +235,7 @@ internal static class NovelLibraryStore
         db.TryQuerySingle("""
             SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing,s.margin,s.content_width,
                    s.conversion,s.theme,s.foreground,s.background,s.background_image_blob,s.auto_speed,
-                   p.auto_switch_source,p.click_zones_csv,p.animate_ms,p.brightness,p.font_weight,p.letter_spacing,p.title_size,p.title_top_spacing,p.title_bottom_spacing,p.paragraph_indent,p.tip_header_left,p.tip_header_center,p.tip_header_right,p.tip_footer_left,p.tip_footer_center,p.tip_footer_right,p.header_show_divider,p.footer_show_divider
+                   p.auto_switch_source,p.click_zones_csv,p.animate_ms,p.brightness,p.letter_spacing,p.title_size,p.title_top_spacing,p.title_bottom_spacing,p.paragraph_indent,p.tip_header_left,p.tip_header_center,p.tip_header_right,p.tip_footer_left,p.tip_footer_center,p.tip_footer_right,p.header_show_divider,p.footer_show_divider
             FROM novel_reading_settings s LEFT JOIN windows_novel_preferences p ON p.singleton=s.singleton
             WHERE s.singleton = 1
             """, row =>
@@ -244,7 +244,7 @@ internal static class NovelLibraryStore
                 {
                 Mode = row.GetString(0),
                 FontSize = row.GetDouble(1),
-                Bold = row.GetDouble(2) >= 600.0,
+                FontWeight = (int)row.GetInt64(2),
                 FontFamily = row.GetString(3),
                 LineHeight = row.GetDouble(4),
                 ParagraphSpacing = row.GetDouble(5),
@@ -264,20 +264,19 @@ internal static class NovelLibraryStore
                 ClickZonesCsv = string.Join(',', row.GetString(15).Split(',').Select(t => t == "prev" ? "previous" : t)),
                 AnimateMs = row.GetDouble(16),
                 Brightness = row.GetDouble(17) / 100,
-                FontWeight = (int)row.GetDouble(18),
-                LetterSpacing = row.GetDouble(19),
-                TitleSize = row.GetDouble(20),
-                TitleTopSpacing = row.GetDouble(21),
-                TitleBottomSpacing = row.GetDouble(22),
-                ParagraphIndent = row.GetDouble(23),
-                TipHeaderLeft = row.GetString(24) == "title" ? "book" : row.GetString(24),
-                TipHeaderCenter = row.GetString(25) == "title" ? "book" : row.GetString(25),
-                TipHeaderRight = row.GetString(26) == "title" ? "book" : row.GetString(26),
-                TipFooterLeft = row.GetString(27) == "title" ? "book" : row.GetString(27),
-                TipFooterCenter = row.GetString(28) == "title" ? "book" : row.GetString(28),
-                TipFooterRight = row.GetString(29) == "title" ? "book" : row.GetString(29),
-                HeaderShowDivider = row.GetBool(30),
-                FooterShowDivider = row.GetBool(31)
+                LetterSpacing = row.GetDouble(18),
+                TitleSize = row.GetDouble(19),
+                TitleTopSpacing = row.GetDouble(20),
+                TitleBottomSpacing = row.GetDouble(21),
+                ParagraphIndent = row.GetDouble(22),
+                TipHeaderLeft = row.GetString(23) == "title" ? "book" : row.GetString(23),
+                TipHeaderCenter = row.GetString(24) == "title" ? "book" : row.GetString(24),
+                TipHeaderRight = row.GetString(25) == "title" ? "book" : row.GetString(25),
+                TipFooterLeft = row.GetString(26) == "title" ? "book" : row.GetString(26),
+                TipFooterCenter = row.GetString(27) == "title" ? "book" : row.GetString(27),
+                TipFooterRight = row.GetString(28) == "title" ? "book" : row.GetString(28),
+                HeaderShowDivider = row.GetBool(29),
+                FooterShowDivider = row.GetBool(30)
                 };
             }, out var value)
             ? value
@@ -286,14 +285,13 @@ internal static class NovelLibraryStore
     internal static void SaveAppearance(DatabaseSession db, NovelAppearance value)
     {
         db.Execute("""
-            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,click_zones_csv,animate_ms,brightness,font_weight,letter_spacing,title_size,title_top_spacing,title_bottom_spacing,paragraph_indent,tip_header_left,tip_header_center,tip_header_right,tip_footer_left,tip_footer_center,tip_footer_right,header_show_divider,footer_show_divider)
-            VALUES(1,$auto_switch_source,$click_zones_csv,$animate_ms,$brightness,$font_weight,$letter_spacing,$title_size,$title_top_spacing,$title_bottom_spacing,$paragraph_indent,$tip_header_left,$tip_header_center,$tip_header_right,$tip_footer_left,$tip_footer_center,$tip_footer_right,$header_show_divider,$footer_show_divider)
+            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,click_zones_csv,animate_ms,brightness,letter_spacing,title_size,title_top_spacing,title_bottom_spacing,paragraph_indent,tip_header_left,tip_header_center,tip_header_right,tip_footer_left,tip_footer_center,tip_footer_right,header_show_divider,footer_show_divider)
+            VALUES(1,$auto_switch_source,$click_zones_csv,$animate_ms,$brightness,$letter_spacing,$title_size,$title_top_spacing,$title_bottom_spacing,$paragraph_indent,$tip_header_left,$tip_header_center,$tip_header_right,$tip_footer_left,$tip_footer_center,$tip_footer_right,$header_show_divider,$footer_show_divider)
             ON CONFLICT(singleton) DO UPDATE SET
                 auto_switch_source=excluded.auto_switch_source,
                 click_zones_csv=excluded.click_zones_csv,
                 animate_ms=excluded.animate_ms,
                 brightness=excluded.brightness,
-                font_weight=excluded.font_weight,
                 letter_spacing=excluded.letter_spacing,
                 title_size=excluded.title_size,
                 title_top_spacing=excluded.title_top_spacing,
@@ -312,7 +310,6 @@ internal static class NovelLibraryStore
             ("$click_zones_csv", string.Join(',', value.ClickZonesCsv.Split(',').Select(t => t == "previous" ? "prev" : t))),
             ("$animate_ms", Math.Clamp((int)Math.Round(value.AnimateMs), 0, 500)),
             ("$brightness", Math.Clamp((int)Math.Round(value.Brightness * 100), 20, 100)),
-            ("$font_weight", Math.Clamp(value.FontWeight, 100, 900)),
             ("$letter_spacing", value.LetterSpacing),
             ("$title_size", value.TitleSize),
             ("$title_top_spacing", value.TitleTopSpacing),
@@ -352,7 +349,7 @@ internal static class NovelLibraryStore
             """,
             ("$mode", value.Mode),
             ("$fontSize", value.FontSize),
-            ("$fontWeight", (double)value.FontWeight),
+            ("$fontWeight", (long)value.FontWeight),
             ("$fontFamily", value.FontFamily),
             ("$lineSpacing", value.LineHeight),
             ("$paragraphSpacing", value.ParagraphSpacing),

@@ -175,12 +175,11 @@ internal sealed class ShellSearchCoordinator : IDisposable
             string? target = contribution.SearchTargetId;
             string context = currentPage is not null
                 ? "page/" + currentPage.Page.Id + "/" + contribution.SearchContextId + "/" + target
-                : "module/" + current.Module.Id + "/" + current.Module.CaptureNavigationLocation() + "/" + target;
-            if (context != _searchContext && target is not null && searchPage.Targets.Any(item => item.Id == target))
-            {
-                _searchContext = context;
+                : "module/" + current.Module.Id + "/" + current.Module.CaptureNavigationLocation() + "/" + contribution.SearchContextId + "/" + target;
+            bool contextChanged = context != _searchContext;
+            _searchContext = context;
+            if (contextChanged && target is not null && searchPage.Targets.Any(item => item.Id == target))
                 picker.SelectedValue = target;
-            }
         }
         if (currentPage is null && !current.IsSettingsOpen && current.Mounted &&
             contribution.SearchVisible && contribution.SearchEnabled)

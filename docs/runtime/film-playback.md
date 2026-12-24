@@ -24,7 +24,8 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → snapshot |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
-| `library.get` | 历史分页及人工匹配、屏蔽、偏好和点映资料 |
+| `history.get` | `{limit?,historyAfter?}` → 历史分页卡片；当页损坏整次返回 `CORRUPT_STORAGE` |
+| `library.get` | 人工匹配、屏蔽、偏好和点映资料；iOS 显式 `historyTargetLimit` 时附轻量 `historyTargets` |
 | `library.remove` | `{kind:'history'\|'blocks',id?,block?}` → 删除准确记录；省略或 null 清空对应集合 |
 | `manual.update` | `{action:'save',item}` 或 `{action:'remove',id}` |
 | `rules.group.preview` | `{group,rules,request}` → 草稿预览，不写入 |
@@ -128,3 +129,13 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 
 `shortvideo` 仅可用于非电影且有来源的会话，否则返回 `INVALID_REQUEST`。停止与释放会话将 `shortVideo` 及其预热身份重置。短视频播放中可预热下一集：仅调用 `data.resolve` 使用 data 模块短效地址缓存，不调用清洗器、不改当前播放状态，也不写 `film_history`。
+
+### 历史目录卡片
+
+`history.get` 返回的历史卡片按作品绑定。存在有效 `tmdb` 绑定时，卡片不返回片名下方的站点标签；无 TMDB 绑定时，运行器按历史 `sourceKey` 一次映射已登记视频站点名称，卡片只返回该实际站点名。不得将 `lineLabel`、网盘提供方、线路、文件名或“聚合”作为站点标签；未能解析实际站点名时 `siteLabel` 为空。历史分页继续使用 `historyAfter`，存储损坏以 `CORRUPT_STORAGE` 失败，不转为空页。
+
+### 历史与设置读取边界
+
+`history.get` 是历史页唯一分页入口，接收 `limit` 与 `historyAfter`，完整消费当页后返回 `{history,historyAfter}`；当页任一记录损坏或卡片投影失败，整次请求以 `CORRUPT_STORAGE` 失败，不返回部分卡片或游标。`library.get` 只返回设置资料；iOS 人工匹配显式传 `historyTargetLimit` 时，才返回按原历史顺序读取的轻量 `historyTargets`（仅 `targetId`、`title`），不读取续播详情。
+
+`library.remove` 的历史删除成功返回 `{removed:true}`；屏蔽删除返回设置快照。删除操作不通过再次读取历史确认事务结果。

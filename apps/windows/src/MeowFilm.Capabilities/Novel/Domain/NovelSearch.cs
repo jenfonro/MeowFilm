@@ -1,197 +1,337 @@
-using System.Collections.ObjectModel;
 using System.Text.Json;
 using MeowFilm.Core.Runtime;
 using Microsoft.UI.Dispatching;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record NovelSearchSourceState(NovelSource Source, string Status, int Page, bool Ended, string? ErrorCode = null);
+public enum NovelSearchSourcePhase { Queued, Searching, Completed, Failed, Cancelled }
 
-public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rules, NovelBook? matchingBook = null, Func<IReadOnlyList<NovelSearchCleanRule>>? cleanRules = null)
+public sealed record NovelSearchSourceFailure(string? Code, Exception Cause);
+
+public sealed record NovelSearchSourceState(NovelSource Source, NovelSearchSourcePhase Phase, int Page, bool CanLoadMore, NovelSearchSourceFailure? Failure = null)
 {
+    public bool IsSettled => Phase is NovelSearchSourcePhase.Completed or NovelSearchSourcePhase.Failed or NovelSearchSourcePhase.Cancelled;
+    public string? ErrorCode => Failure?.Code;
+}
+
+public sealed record NovelSearchSnapshot(IReadOnlyList<NovelBook> Candidates, IReadOnlyList<NovelSearchSourceState> States, bool Loading, Exception? Error);
+
+public sealed record NovelSearchCardProjection(IReadOnlyList<NovelSearchDisplay> Cards, IReadOnlyDictionary<string, string> LockedPosters);
+
+public sealed class NovelSearchConsumer : IDisposable
+{
+    private NovelSearch session;
+    private bool active;
+    private bool disposed;
+    internal NovelSearchConsumer(NovelSearch session)
+    {
+        this.session = session;
+        session.Attach(this);
+        session.Changed += SessionChanged;
+    }
+    public NovelSearch Session => session;
+    public NovelSearchSnapshot Snapshot => session.Snapshot;
+    public bool CanLoadMore => active && !Snapshot.Loading && Snapshot.States.Any(state => state.Page > 0 && state.CanLoadMore);
+    public event EventHandler? Changed;
+    public void SetActive(bool value)
+    {
+        if (disposed || active == value) return;
+        active = value;
+        session.SetActive(this, value);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+    public Task StartAsync(CancellationToken token = default) => session.StartAsync(this, token);
+    public Task RefreshAsync(CancellationToken token = default) => session.RequestRefreshAsync(this, token);
+    public Task LoadMoreAsync(CancellationToken token = default) => session.LoadMoreAsync(this, token);
+    internal bool IsActive => active && !disposed;
+    internal void Rebind(NovelSearch next)
+    {
+        bool wasActive = active;
+        session.Changed -= SessionChanged;
+        if (wasActive) session.SetActive(this, false);
+        session.Detach(this);
+        session = next;
+        session.Attach(this);
+        session.Changed += SessionChanged;
+        if (wasActive) session.SetActive(this, true);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+    private void SessionChanged(object? sender, EventArgs e) => Changed?.Invoke(this, e);
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        session.Changed -= SessionChanged;
+        session.Detach(this);
+        session.ReleaseHolder(this, active);
+        active = false;
+        Changed = null;
+    }
+}
+
+public sealed class NovelSearch
+{
+    private readonly NovelSourceService sources;
+    private readonly NovelRuleProgram rules;
+    private readonly Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner;
     private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly NovelOperationLifetime operations = new();
-    private readonly SemaphoreSlim merging = new(1, 1);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, NovelBook> raw = new(StringComparer.Ordinal);
-    private CancellationTokenSource? request;
-    private bool closed;
-    public string Query { get; private set; } = "";
-    public IReadOnlyList<NovelSearchDisplay> Cards { get; private set; } = [];
-    private JsonElement lockedPosters = JsonSerializer.SerializeToElement(new Dictionary<string, string>());
-    public bool RawMode { get; private set; }
-    public IReadOnlyList<NovelBook> Candidates => raw.Values.ToArray();
-    public async Task SetRawModeAsync(bool value, CancellationToken token = default)
-    { await OnUiAsync(() => RawMode = value); await RefreshDisplayAsync(token); await OnUiAsync(() => Changed?.Invoke(this, EventArgs.Empty)); }
-
-    private async Task RefreshDisplayAsync(CancellationToken token)
-    {
-        var snapshot = raw.Values.ToArray();
-        var result = await rules.InvokeAsync(new { operation = "searchDisplay", query = Query,
-            books = snapshot.Select(b => b.Json()).ToArray(), sources = sources.Sources,
-            cleanRules = cleanRules?.Invoke() ?? [], rawMode = RawMode, previousPosters = lockedPosters }, token);
-        var map = sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
-        NovelBook? Read(JsonElement e) => map.TryGetValue(NovelJson.Text(e, "installationId"), out var src) ? NovelBook.From(e, src) : null;
-        var cards = new List<NovelSearchDisplay>();
-        foreach (var c in result.GetProperty("cards").EnumerateArray())
-        {
-            var candidates = c.GetProperty("candidates").EnumerateArray().Select(Read).OfType<NovelBook>().ToArray();
-            if (candidates.Length == 0) continue;
-            var primaryBook = Read(c.GetProperty("primaryBook")) ?? candidates[0];
-            string rawPoster = c.GetProperty("poster").GetString()!;
-            var posterOwner = candidates.FirstOrDefault(b => b.CoverUrl == rawPoster) ?? primaryBook;
-            string poster = NovelSourceService.BuildCoverAddress(posterOwner.InstallationId, rawPoster, posterOwner.BookUrl);
-            cards.Add(new NovelSearchDisplay(c.GetProperty("displayKey").GetString()!, c.GetProperty("title").GetString()!,
-                c.GetProperty("author").GetString()!, poster, c.GetProperty("badge").GetString()!,
-                c.GetProperty("subtitle").GetString()!, c.GetProperty("sourceCount").GetInt32(), primaryBook, candidates));
-        }
-        await OnUiAsync(() => Cards = cards.ToArray());
-        lockedPosters = result.GetProperty("lockedPosters").Clone();
-    }
-    public ObservableCollection<NovelBook> Books { get; } = [];
-    public ObservableCollection<NovelSearchSourceState> States { get; } = [];
-    public IReadOnlyList<JsonElement> Groups { get; private set; } = [];
-    public string? Error { get; private set; }
-    public bool Loading { get; private set; }
-    public bool CanLoadMore => !Loading && States.Any(s => !s.Ended);
-    public string Status => Loading ? "搜索中…" : Error ?? (Query.Length == 0 ? "" :
-        States.Count == 0 ? "无可用书源" : Books.Count == 0 ? "无搜索结果" : "");
+    private readonly SemaphoreSlim batchGate = new(1, 1);
+    private readonly List<NovelSearchConsumer> holders = [];
+    private NovelSearchSnapshot snapshot = new([], [], false, null);
+    private CancellationTokenSource? admission;
+    private Task currentBatch = Task.CompletedTask;
+    private bool started;
+    private bool retired;
+    private int activeHolders;
+    public string Query { get; }
+    public IReadOnlyList<NovelSource> Sources { get; }
+    public NovelSearchSnapshot Snapshot => snapshot;
     public event EventHandler? Changed;
-    public Task CurrentTask { get; private set; } = Task.CompletedTask;
+    public event EventHandler? Drained;
+    public int HolderCount => holders.Count;
+    internal IReadOnlyList<NovelSearchConsumer> Holders => holders.ToArray();
+    internal bool HasSameSources(IReadOnlyList<NovelSource> other) => Sources.Count == other.Count &&
+        Sources.Select(source => (source.InstallationId, source.Revision)).SequenceEqual(
+            other.Select(source => (source.InstallationId, source.Revision)));
+    public bool IsDrained => holders.Count == 0 && !snapshot.Loading;
 
-    public Task StartAsync(string query, CancellationToken token = default, bool restart = false)
+    internal NovelSearch(NovelSourceService sources, NovelRuleProgram rules, string query, IReadOnlyList<NovelSource> sourceSnapshot,
+        Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner)
     {
-        query = query.Trim();
-        if (!restart && request?.IsCancellationRequested != true && Query == query && States.Count > 0 &&
-            States.Count == sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) &&
-            States.All(s => sources.IsCurrent(s.Source))) return CurrentTask;
-        if (!restart && Query == query && States.Count > 0 &&
-            (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
-             States.Any(s => !sources.IsCurrent(s.Source)))) restart = true;
-        if (!restart && Query == query && States.Count > 0 && request?.IsCancellationRequested == true)
-        {
-            request.Dispose(); request = CancellationTokenSource.CreateLinkedTokenSource(token);
-            return CurrentTask = RunBatchAsync(request, initialize: false);
-        }
-        Cancel();
-        request?.Dispose();
-        request = CancellationTokenSource.CreateLinkedTokenSource(token);
-        Query = query; raw.Clear(); Books.Clear(); States.Clear(); Groups = []; Cards = []; lockedPosters = JsonSerializer.SerializeToElement(new Dictionary<string, string>()); Error = null;
-        if (query.Length == 0) { Changed?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; }
-        return CurrentTask = RunBatchAsync(request, initialize: true);
+        this.sources = sources;
+        this.rules = rules;
+        this.refreshOwner = refreshOwner;
+        Query = query;
+        Sources = sourceSnapshot.ToArray();
     }
-    public void SourcesChanged()
-    {
-        if (!closed && !(Loading && States.Count == 0) && request is { IsCancellationRequested: false } && Query.Length > 0 &&
-            (States.Count != sources.Sources.Count(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)) ||
-             States.Any(s => !sources.IsCurrent(s.Source))))
-            _ = RestartAsync();
 
-        async Task RestartAsync()
+    internal void Attach(NovelSearchConsumer consumer) => holders.Add(consumer);
+    internal void Detach(NovelSearchConsumer consumer) => holders.Remove(consumer);
+    internal void SetActive(NovelSearchConsumer consumer, bool value)
+    {
+        if (retired) return;
+        activeHolders += value ? 1 : -1;
+        if (!value && activeHolders == 0) admission?.Cancel();
+        else if (value && activeHolders == 1 && admission is { IsCancellationRequested: true } && currentBatch.IsCompleted)
+            admission.Dispose();
+    }
+    internal void ReleaseHolder(NovelSearchConsumer consumer, bool wasActive)
+    {
+        if (wasActive) SetActive(consumer, false);
+        if (holders.Count == 0 && snapshot.Loading) admission?.Cancel();
+        if (holders.Count == 0 && !snapshot.Loading) Drained?.Invoke(this, EventArgs.Empty);
+    }
+    internal void Retire()
+    {
+        retired = true;
+        admission?.Cancel();
+        if (holders.Count == 0 && !snapshot.Loading) Drained?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal async Task StartAsync(NovelSearchConsumer consumer, CancellationToken token)
+    {
+        if (!consumer.IsActive || retired) return;
+        if (!started)
         {
-            try { await StartAsync(Query, restart: true); }
-            catch (OperationCanceledException) { }
-            catch (InvalidOperationException) { }
-            catch (Exception ex) { MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Novel, "novel.search", "Restart after sources change failed", error: ex); }
+            try { await RunBatchAsync(first: true, token); started = true; }
+            catch { if (snapshot.Loading || snapshot.States.Count > 0) started = true; throw; }
+            return;
         }
+        if (!currentBatch.IsCompleted) await currentBatch.WaitAsync(token);
+        if (retired || !consumer.IsActive) return;
+        var pending = snapshot.States.Where(state => state.Phase == NovelSearchSourcePhase.Cancelled && state.CanLoadMore).ToArray();
+        if (pending.Length > 0) await RunBatchAsync(first: false, token, pending);
     }
-    public Task LoadMoreAsync(CancellationToken token = default)
+    internal Task RequestRefreshAsync(NovelSearchConsumer consumer, CancellationToken token) =>
+        consumer.IsActive && !retired ? refreshOwner(consumer, token) : Task.CompletedTask;
+    internal bool HasPendingBatch => !currentBatch.IsCompleted;
+    internal Task WaitForBatchAsync(CancellationToken token) => currentBatch.WaitAsync(token);
+
+    internal async Task LoadMoreAsync(NovelSearchConsumer consumer, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        if (Loading || closed || Query.Length == 0 || States.All(s => s.Ended)) return CurrentTask;
-        if (request is null || request.IsCancellationRequested)
-        { request?.Dispose(); request = CancellationTokenSource.CreateLinkedTokenSource(token); }
-        return CurrentTask = RunBatchAsync(request, initialize: false);
+        if (!consumer.IsActive || retired) return;
+        if (!currentBatch.IsCompleted) { await currentBatch.WaitAsync(token); return; }
+        if (!consumer.CanLoadMore) return;
+        var eligible = snapshot.States.Where(state => state.CanLoadMore && state.Phase == NovelSearchSourcePhase.Completed).ToArray();
+        if (eligible.Length > 0) await RunBatchAsync(first: false, token, eligible);
     }
-    private Task RunBatchAsync(CancellationTokenSource owner, bool initialize) => operations.Run(async ct =>
+
+    private async Task RunBatchAsync(bool first, CancellationToken token, IReadOnlyList<NovelSearchSourceState>? selected = null)
     {
-        string query = Query;
-        using var concurrency = new SemaphoreSlim(6, 6);
-        if (closed || ct.IsCancellationRequested || owner.IsCancellationRequested || !ReferenceEquals(owner, request)) return true;
-        await OnUiAsync(() => { Loading = true; Error = null; Changed?.Invoke(this, EventArgs.Empty); });
+        Task batch;
+        await batchGate.WaitAsync(token);
         try
         {
-            await sources.EnsureExecutionReadyAsync(ct);
-            ct.ThrowIfCancellationRequested();
-            if (initialize)
-                await OnUiAsync(() =>
+            if (retired) return;
+            if (!currentBatch.IsCompleted) batch = currentBatch;
+            else
+            {
+                if (!first)
                 {
-                    foreach (var source in sources.Sources.Where(s => s.Enabled && s.Actions.Contains("search", StringComparer.Ordinal)))
-                        States.Add(new(source, "等待", 0, false));
-                });
-            await Task.WhenAll(States.Where(s => !s.Ended).ToArray().Select(SearchSourceAsync));
+                    var requested = selected?.ToDictionary(state => state.Source.InstallationId, StringComparer.Ordinal) ?? [];
+                    selected = snapshot.States.Where(state => requested.TryGetValue(state.Source.InstallationId, out var requestedState) &&
+                        state.Page == requestedState.Page && state.CanLoadMore && state.Phase == requestedState.Phase).ToArray();
+                    if (selected.Count == 0) return;
+                }
+                admission?.Dispose();
+                admission = new CancellationTokenSource();
+                await PublishAsync(current => current with { Loading = true, Error = null });
+                currentBatch = operations.Run(ct => ExecuteBatchAsync(first, selected ?? [], admission.Token, ct), CancellationToken.None);
+                batch = currentBatch;
+            }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception error)
+        finally { batchGate.Release(); }
+        await batch.WaitAsync(token);
+    }
+
+    private async Task<bool> ExecuteBatchAsync(bool first, IReadOnlyList<NovelSearchSourceState> selected,
+        CancellationToken webAndAdmission, CancellationToken lifetime)
+    {
+        using var concurrency = new SemaphoreSlim(6, 6);
+        Exception? preparationError = null;
+        try { await sources.EnsureExecutionReadyAsync(lifetime); }
+        catch (Exception error) { preparationError = error; }
+        if (preparationError is not null)
         {
-            if (closed || ct.IsCancellationRequested || owner.IsCancellationRequested || !ReferenceEquals(owner, request)) return true;
-            await OnUiAsync(() => { if (ReferenceEquals(owner, request)) Error = error is BridgeException bridge ? bridge.Code : error.Message; });
+            await PublishAsync(current => current with { Loading = false, Error = preparationError });
+            return true;
         }
+        IReadOnlyList<NovelSearchSourceState> queued = [];
+        await PublishAsync(current =>
+        {
+            var batchStates = first
+                ? Sources.Select(source => new NovelSearchSourceState(source, NovelSearchSourcePhase.Queued, 0, true)).ToArray()
+                : selected.Select(state => state with { Phase = NovelSearchSourcePhase.Queued, Failure = null }).ToArray();
+            var byId = current.States.ToDictionary(state => state.Source.InstallationId, StringComparer.Ordinal);
+            foreach (var next in batchStates) byId[next.Source.InstallationId] = next;
+            queued = batchStates;
+            var states = first ? batchStates : Sources.Where(source => byId.ContainsKey(source.InstallationId))
+                .Select(source => byId[source.InstallationId]).ToArray();
+            return current with { States = states, Loading = true, Error = null };
+        });
+        if (retired || webAndAdmission.IsCancellationRequested)
+        {
+            if (!retired)
+            {
+                await PublishAsync(current =>
+                {
+                    var cancelled = queued.Select(state => state with { Phase = NovelSearchSourcePhase.Cancelled });
+                    return current with { States = ReplaceStates(current.States, cancelled), Loading = false };
+                });
+            }
+            return true;
+        }
+        try { await Task.WhenAll(queued.Select(SearchSourceAsync)); }
         finally
         {
-            if (!closed && !ct.IsCancellationRequested && !owner.IsCancellationRequested && ReferenceEquals(owner, request))
-                await OnUiAsync(() => { if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } });
+            await PublishAsync(current => current with { Loading = false });
+            if (holders.Count == 0) Drained?.Invoke(this, EventArgs.Empty);
         }
         return true;
 
         async Task SearchSourceAsync(NovelSearchSourceState state)
         {
-            await concurrency.WaitAsync(ct);
             try
             {
-            if (ct.IsCancellationRequested) return;
-            await Update(state with { Status = "搜索中" });
-            try
-            {
-                var result = await sources.InvokeAsync(state.Source, "search", new { keyword = query, page = state.Page + 1 }, ct);
-                var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
-                if (ct.IsCancellationRequested || !ReferenceEquals(owner, request)) return;
-                bool added = false;
-                foreach (var book in books) added |= raw.TryAdd(book.SourceIdentity, book);
-                await Update(state with { Status = "完成", Page = state.Page + 1, Ended = !added });
-                if (!added) return;
-                await merging.WaitAsync(ct);
+                await concurrency.WaitAsync(webAndAdmission);
                 try
                 {
-                    var snapshot = raw.Values.ToArray();
-                    var merged = await rules.InvokeAsync(new { operation = "merge", books = snapshot.Select(b => b.Json()).ToArray() }, ct);
-                    ct.ThrowIfCancellationRequested();
-                    var groups = merged.GetProperty("books").EnumerateArray().Select(b => b.Clone()).ToArray();
-                    if (matchingBook is not null && groups.Length > 0)
+                    if (retired || activeHolders == 0 || webAndAdmission.IsCancellationRequested || !sources.IsCurrent(state.Source))
                     {
-                        var matched = await rules.SourceCandidatesAsync(snapshot, matchingBook, ct);
-                        ct.ThrowIfCancellationRequested();
-                        groups = FilterGroups(groups, matched.Candidates.Where(c => c.SameBook)
-                            .Select(c => c.InstallationId + "\n" + c.BookUrl).ToHashSet(StringComparer.Ordinal));
+                        await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
+                        return;
                     }
-                    await RefreshDisplayAsync(ct);
-                    var sourceMap = sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
-                    var desired = groups.Select(g => sourceMap.TryGetValue(NovelJson.Text(g, "installationId"), out var src) ? NovelBook.From(g, src) : null).OfType<NovelBook>().ToList();
-                    await OnUiAsync(() =>
+                    await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Searching });
+                    var result = await sources.SearchPageAsync(state.Source, Query, state.Page + 1, webAndAdmission);
+                    var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
+                    if (retired || !sources.IsCurrent(state.Source)) return;
+                    await PublishAsync(current =>
                     {
-                        if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
-                        Groups = groups; ReconcileBooks(desired); Changed?.Invoke(this, EventArgs.Empty);
+                        var additions = books.Where(book => !current.Candidates.Any(existing => existing.SourceIdentity == book.SourceIdentity)).ToArray();
+                        return current with
+                        {
+                            Candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray(),
+                            States = ReplaceState(current.States, state.Source.InstallationId,
+                                state with { Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1, CanLoadMore = additions.Length > 0, Failure = null })
+                        };
                     });
                 }
-                finally { merging.Release(); }
+                finally { concurrency.Release(); }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-            catch (Exception error) { await Update(state with { Status = "失败", Ended = true, ErrorCode = error is BridgeException bridge ? bridge.Code : error.Message }); }
-            }
-            finally { concurrency.Release(); }
-        }
-        async Task Update(NovelSearchSourceState next)
-        {
-            if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
-            await OnUiAsync(() =>
+            catch (OperationCanceledException) when (webAndAdmission.IsCancellationRequested)
             {
-                if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
-                int index = States.ToList().FindIndex(s => s.Source.InstallationId == next.Source.InstallationId);
-                if (index >= 0) States[index] = next;
-                Changed?.Invoke(this, EventArgs.Empty);
-            });
+                if (!retired) await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
+            }
+            catch (BridgeException error) when (error.Code == "CANCELLED")
+            {
+                if (!retired && sources.IsCurrent(state.Source)) await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled, CanLoadMore = false });
+            }
+            catch (Exception error)
+            {
+                if (!retired && sources.IsCurrent(state.Source)) await SetStateAsync(state with
+                {
+                    Phase = NovelSearchSourcePhase.Failed, CanLoadMore = false,
+                    Failure = new NovelSearchSourceFailure(error is BridgeException bridge ? bridge.Code : null, error)
+                });
+            }
         }
-    }, owner.Token);
+    }
 
+    private async Task SetStateAsync(NovelSearchSourceState next)
+    {
+        if (retired) return;
+        await PublishAsync(current =>
+        {
+            var index = current.States.ToList().FindIndex(state => state.Source.InstallationId == next.Source.InstallationId && state.Source.Revision == next.Source.Revision);
+            if (index < 0) return current;
+            var states = current.States.ToArray();
+            states[index] = next;
+            return current with { States = states };
+        });
+    }
+
+    public async Task<NovelSearchCardProjection> ProjectCardsAsync(
+        IReadOnlyList<NovelBook> candidates,
+        IReadOnlyList<NovelSearchCleanRule> cleanRules,
+        bool rawMode,
+        IReadOnlyDictionary<string, string> previousPosters,
+        CancellationToken token = default)
+    {
+        var result = await rules.InvokeAsync(new
+        {
+            operation = "searchDisplay", query = Query, books = candidates.Select(book => book.Json()).ToArray(),
+            sources = Sources, cleanRules, rawMode, previousPosters
+        }, token);
+        var map = Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        NovelBook? Read(JsonElement element) => map.TryGetValue(NovelJson.Text(element, "installationId"), out var source) ? NovelBook.From(element, source) : null;
+        var cards = new List<NovelSearchDisplay>();
+        foreach (var card in result.GetProperty("cards").EnumerateArray())
+        {
+            var cardBooks = card.GetProperty("candidates").EnumerateArray().Select(Read).OfType<NovelBook>().ToArray();
+            if (cardBooks.Length == 0) continue;
+            var primary = Read(card.GetProperty("primaryBook")) ?? cardBooks[0];
+            string rawPoster = card.GetProperty("poster").GetString()!;
+            var posterOwner = cardBooks.FirstOrDefault(book => book.CoverUrl == rawPoster) ?? primary;
+            string poster = NovelSourceService.BuildCoverAddress(posterOwner.InstallationId, rawPoster, posterOwner.BookUrl);
+            cards.Add(new NovelSearchDisplay(card.GetProperty("displayKey").GetString()!, card.GetProperty("title").GetString()!,
+                card.GetProperty("author").GetString()!, poster, card.GetProperty("badge").GetString()!, card.GetProperty("subtitle").GetString()!,
+                card.GetProperty("sourceCount").GetInt32(), primary, cardBooks));
+        }
+        var locked = result.GetProperty("lockedPosters").EnumerateObject().ToDictionary(property => property.Name, property => property.Value.GetString()!, StringComparer.Ordinal);
+        return new(cards, locked);
+    }
+
+    private async Task PublishAsync(Func<NovelSearchSnapshot, NovelSearchSnapshot> update)
+    {
+        await OnUiAsync(() =>
+        {
+            var next = update(snapshot);
+            if (ReferenceEquals(next, snapshot)) return;
+            snapshot = next;
+            Changed?.Invoke(this, EventArgs.Empty);
+        });
+    }
     private Task OnUiAsync(Action action)
     {
         if (dispatcher is null || dispatcher.HasThreadAccess) { action(); return Task.CompletedTask; }
@@ -200,64 +340,18 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
             completion.SetException(new InvalidOperationException("OWNER_QUEUE_CLOSED"));
         return completion.Task;
     }
-    private static JsonElement[] FilterGroups(JsonElement[] groups, HashSet<string> matchedKeys)
+    private static NovelSearchSourceState[] ReplaceState(IReadOnlyList<NovelSearchSourceState> states, string id, NovelSearchSourceState next) =>
+        states.Select(state => state.Source.InstallationId == id ? next : state).ToArray();
+    private static NovelSearchSourceState[] ReplaceStates(IReadOnlyList<NovelSearchSourceState> states, IEnumerable<NovelSearchSourceState> replacements)
     {
-        var result = new List<JsonElement>(groups.Length);
-        foreach (var group in groups)
-        {
-            if (!group.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array) continue;
-            var kept = new List<JsonElement>();
-            foreach (var candidate in candidates.EnumerateArray())
-            {
-                string key = NovelJson.Text(candidate, "installationId") + "\n" + NovelJson.Text(candidate, "bookUrl");
-                if (matchedKeys.Contains(key)) kept.Add(candidate.Clone());
-            }
-            if (kept.Count == 0) continue;
-            var obj = System.Text.Json.Nodes.JsonNode.Parse(kept[0].GetRawText())!.AsObject();
-            obj["groupKey"] = NovelJson.Text(group, "groupKey");
-            var arr = new System.Text.Json.Nodes.JsonArray();
-            foreach (var item in kept) arr.Add(System.Text.Json.Nodes.JsonNode.Parse(item.GetRawText()));
-            obj["candidates"] = arr;
-            result.Add(JsonSerializer.SerializeToElement(obj, NovelJson.Options));
-        }
-        return result.ToArray();
+        var byId = replacements.ToDictionary(state => state.Source.InstallationId, StringComparer.Ordinal);
+        return states.Select(state => byId.TryGetValue(state.Source.InstallationId, out var next) ? next : state).ToArray();
     }
 
-    private void ReconcileBooks(List<NovelBook> desired)
+    internal async Task PrepareShutdownAsync()
     {
-        var desiredKeys = desired.Select(b => b.SourceIdentity).ToHashSet(StringComparer.Ordinal);
-        for (int i = Books.Count - 1; i >= 0; i--)
-        {
-            if (!desiredKeys.Contains(Books[i].SourceIdentity)) Books.RemoveAt(i);
-        }
-        for (int i = 0; i < desired.Count; i++)
-        {
-            var book = desired[i];
-            int existing = i;
-            while (existing < Books.Count && Books[existing].SourceIdentity != book.SourceIdentity) existing++;
-            if (existing == Books.Count)
-            {
-                Books.Insert(i, book);
-            }
-            else
-            {
-                if (existing != i) Books.Move(existing, i);
-                if (!Books[i].ContentEquals(book)) Books[i] = book;
-            }
-        }
+        retired = true;
+        admission?.Cancel();
+        await operations.PauseAsync();
     }
-
-    public void Cancel()
-    {
-        request?.Cancel(); Loading = false;
-        void Apply()
-        {
-            for (int i = 0; i < States.Count; i++)
-                if (States[i].Status is "等待" or "搜索中") States[i] = States[i] with { Status = "已取消" };
-            Changed?.Invoke(this, EventArgs.Empty);
-        }
-        if (dispatcher is null || dispatcher.HasThreadAccess) Apply();
-        else dispatcher.TryEnqueue(Apply);
-    }
-    public async Task PrepareShutdownAsync() { closed = true; Cancel(); await operations.PauseAsync(); }
 }

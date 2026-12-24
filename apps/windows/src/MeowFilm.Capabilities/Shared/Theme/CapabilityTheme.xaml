@@ -2,8 +2,31 @@
  <ResourceDictionary.MergedDictionaries>
   <ResourceDictionary Source="ms-appx:///MeowFilm.Capabilities/Shared/Theme/CardBrushes.xaml"/>
  </ResourceDictionary.MergedDictionaries>
+ <DataTemplate x:Key="MeowFilm.Artwork.NoCoverTemplate">
+  <Grid Background="{ThemeResource MeowFilm.Brush.NoCoverSurface}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsHitTestVisible="False">
+   <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="*"/>
+    <ColumnDefinition Width="*"/>
+    <ColumnDefinition Width="*"/>
+   </Grid.ColumnDefinitions>
+   <Viewbox Grid.Column="1" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+    <Canvas Width="38" Height="32">
+     <Path Data="M 1,28 L 1,12 Q 1,9 4,9 L 34,9 Q 37,9 37,12 L 37,28 Z M 1,13 Q 10,11 19,14 Q 28,11 37,13 M 19,14 L 19,28" Stroke="{ThemeResource MeowFilm.Brush.NoCoverGlyph}" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+     <Path Data="M 9,9 Q 7,4 10,2 Q 14,2 16,9 M 22,9 Q 24,2 28,2 Q 31,4 29,9" Stroke="{ThemeResource MeowFilm.Brush.NoCoverGlyph}" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+     <Path Data="M 26,19 L 32,19 L 32,30 L 29,27 L 26,30 Z" Fill="{ThemeResource MeowFilm.Brush.Accent}"/>
+    </Canvas>
+   </Viewbox>
+  </Grid>
+ </DataTemplate>
  <Style x:Key="Capability.Text" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
  <Style x:Key="Capability.Muted" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.MutedText}"/>
+   <Style x:Key="Catalog.CompactAction" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Padding" Value="14,0" />
+    <Setter Property="CornerRadius" Value="16" />
+   </Style>
    <Style x:Key="Catalog.MoreButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
     <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}" />
     <Setter Property="Padding" Value="13,5,11,5" />

@@ -10,7 +10,7 @@ App 只有一个 `SearchResultsPage`，承载音乐与影视分类。`FilmSearch
 
 ## 快照与生命周期
 
-`FilmSearchSession` 持有 Node 身份、完整快照和借用连接。后台映射展示并计算身份级变化，注入的 `OwnerDispatcher` 只提交当前 session/query/sequence 的必要字段与集合操作。`FilmSearchCardItem` 按稳定 Id 保留对象，同身份只通知变化字段；`FilmCard` 将该 Id 用作 DisplayIdentity 和 ArtworkItemsScope 身份。
+`FilmSearchSession` 持有 Node 身份、完整快照和借用连接。后台映射展示并计算身份级变化，注入的 `OwnerDispatcher` 只提交当前 session/query/sequence 的必要字段与集合操作。`FilmSearchCardItem` 按稳定 Id 保留对象，同身份只通知变化字段；`CatalogCard` 将该 Id 用作 DisplayIdentity 和 ArtworkItemsScope 身份。
 
 聚合／原始两种集合分别持有并保留滚动位置；切换只选已有集合。状态快照不重映射卡片，事件以容量一合并最新状态。未知展示状态投影 Unknown，不冒充完成；无法消费的独立卡局部隔离，缺少有效列表或非空全坏列表报告格式错误。
 
@@ -24,7 +24,7 @@ WinUI `GridView/ItemsWrapGrid` 配合 `ArtworkItemsScope` 和 `Shelf.MeasureCard
 
 所有搜索页均不提供「加载更多」按钮：滚动触底哨兵仅在当前结果数大于 0 且 `CanLoadMore` 为真时自动分页。影视加载态只显示单个 `ProgressRing`：空列表加载在内容区居中，已有卡片加载更多时置底，不显示「加载中」文字。影视空态在取消时显示「已取消」、无可用来源显示「无可用搜索来源」、运行器／搜索服务自身异常显示错误文案，其余上游站源失败或空结果统一显示「暂无结果」。
 
-备注／年份／更新进度为海报右上橙色角标，标题下显示来源／聚合／电影／剧集标签，长值单行省略、空值隐藏。`FilmCard` 标题固定单行显示，并在悬停时通过 `ToolTip` 展示完整标题。搜索不显示评分。首次可见读取图片，页面持有资源供滚回复用，隐藏停止新请求，在途短请求自然完成。
+备注／年份／更新进度为海报右上橙色角标，标题下显示来源／聚合／电影／剧集标签，长值单行省略、空值隐藏。`CatalogCard` 标题固定单行显示；小说不显示书名悬停提示，影视仅在明确截断片名场景保留提示。搜索不显示评分。首次可见读取图片，页面持有资源供滚回复用，隐藏停止新请求，在途短请求自然完成。
 
 聚合卡片封面依次优先采用 `searchCoverSite` 偏好站的有效封面、会话已锁定封面、按站源排序的首个有效封面。配置 TMDB 元数据时，首轮等待元数据映射落位后统一展示首屏，避免同片卡片在首屏二次换位。
 

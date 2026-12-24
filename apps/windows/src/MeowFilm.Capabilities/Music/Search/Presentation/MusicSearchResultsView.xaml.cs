@@ -23,12 +23,16 @@ public partial class MusicSearchResultsView : UserControl
     private readonly MusicCatalogContext context;
     private bool loadingMore;
     private MenuFlyout? menu;
+    private MenuFlyoutItem? menuFavoriteItem;
+    private SongRow? menuFavoriteSong;
     private string lastTab = "overview";
     private string lastQuery = "";
     private bool initialTabSynced;
-    private ListViewItem? hoveredSongItem, focusedSongItem, activeSongItem;
+    private ListViewItem? hoveredSongItem, activeSongItem, menuSongItem;
     private readonly Dictionary<string, ListViewItem> realizedSongItems = new(StringComparer.Ordinal);
     private readonly Dictionary<ListViewItem, string> realizedSongIds = new();
+    private readonly Dictionary<string, ListViewItem> realizedSongKeyItems = new(StringComparer.Ordinal);
+    private readonly Dictionary<ListViewItem, string> realizedSongKeys = new();
     private Brush? rowHoverBrush, rowTextBrush, rowAccentBrush;
     private IDisposable? rowThemeObserver;
     internal MusicSearchResultsView(MusicSearchController search, MusicLibraryController library, MusicPlaybackCoordinator playback)
@@ -51,8 +55,8 @@ public partial class MusicSearchResultsView : UserControl
             else if (!args.InRecycleQueue && args.Phase == 0 && args.ItemContainer is ListViewItem item && args.Item is SongRow)
                 UpdateSongRow(item);
         };
-        Loaded += (_, _) => { Search.PropertyChanged -= Changed; Search.PropertyChanged += Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; Search.PlaylistSections.CollectionChanged += PlaylistsChanged; playback.PropertyChanged -= PlaybackChanged; playback.PropertyChanged += PlaybackChanged; rowThemeObserver?.Dispose(); rowThemeObserver = DesktopTheme.Observe(this, RefreshRowPalette); RefreshRowPalette(); Refresh(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; Search.PropertyChanged -= Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; playback.PropertyChanged -= PlaybackChanged; rowThemeObserver?.Dispose(); rowThemeObserver = null; menu?.Hide(); realizedSongIds.Clear(); realizedSongItems.Clear(); hoveredSongItem = focusedSongItem = activeSongItem = null; };
+        Loaded += (_, _) => { Search.PropertyChanged -= Changed; Search.PropertyChanged += Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; Search.PlaylistSections.CollectionChanged += PlaylistsChanged; playback.PropertyChanged -= PlaybackChanged; playback.PropertyChanged += PlaybackChanged; library.SongFavoritesChanged -= SongFavoritesChanged; library.SongFavoritesChanged += SongFavoritesChanged; rowThemeObserver?.Dispose(); rowThemeObserver = DesktopTheme.Observe(this, RefreshRowPalette); RefreshRowPalette(); Refresh(); };
+        Unloaded += (_, _) => { if (IsLoaded) return; Search.PropertyChanged -= Changed; Search.PlaylistSections.CollectionChanged -= PlaylistsChanged; playback.PropertyChanged -= PlaybackChanged; library.SongFavoritesChanged -= SongFavoritesChanged; rowThemeObserver?.Dispose(); rowThemeObserver = null; menu?.Hide(); realizedSongIds.Clear(); realizedSongItems.Clear(); realizedSongKeyItems.Clear(); realizedSongKeys.Clear(); hoveredSongItem = activeSongItem = menuSongItem = null; };
         Refresh();
     }
     private void PlaylistsChanged(object? sender, NotifyCollectionChangedEventArgs args) => RefreshPlaylists();
@@ -120,18 +124,13 @@ public partial class MusicSearchResultsView : UserControl
         else Run(() => Search.PlaySongAsync(song));
     }
     private void SongRow_PointerEntered(object sender, PointerRoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item) { var previous = hoveredSongItem; hoveredSongItem = item; if (previous is { IsLoaded: true }) UpdateSongRow(previous); UpdateSongRow(item); } }
+    { if (sender is FrameworkElement row && FindRow(row) is { } item) { var previous = hoveredSongItem; hoveredSongItem = item; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); UpdateSongRowHighlight(item); } }
     private void SongRow_PointerExited(object sender, PointerRoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item && ReferenceEquals(hoveredSongItem, item)) { hoveredSongItem = null; UpdateSongRow(item); } }
+    { if (sender is FrameworkElement row && FindRow(row) is { } item && ReferenceEquals(hoveredSongItem, item)) { hoveredSongItem = null; UpdateSongRowHighlight(item); } }
     private void SongRow_Loaded(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement row && FindRow(row) is { } item) UpdateSongRow(item); }
     private void SongRow_GotFocus(object sender, RoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item) { var previous = focusedSongItem; focusedSongItem = item; if (previous is { IsLoaded: true } && !ReferenceEquals(previous, item)) UpdateSongRow(previous); UpdateSongRow(item); } }
-    private void SongRow_LostFocus(object sender, RoutedEventArgs args)
-    { if (sender is FrameworkElement row && FindRow(row) is { } item) DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(focusedSongItem, item)) focusedSongItem = null; if (item.IsLoaded) UpdateSongRow(item); }); }
-    private void SongsList_GotFocus(object sender, RoutedEventArgs args)
-    { if (FindRow(args.OriginalSource as DependencyObject) is { } item) { var previous = focusedSongItem; focusedSongItem = item; if (previous is { IsLoaded: true } && !ReferenceEquals(previous, item)) UpdateSongRow(previous); UpdateSongRow(item); } }
-    private void SongsList_LostFocus(object sender, RoutedEventArgs args) => DispatcherQueue.TryEnqueue(() => { if (focusedSongItem is { } item) { focusedSongItem = null; if (item.IsLoaded) UpdateSongRow(item); } });
+    { if (sender is FrameworkElement { DataContext: SongRow song }) Search.SearchSelectedSong = song; }
     private static ListViewItem? FindRow(DependencyObject? node)
     { while (node is not null) { if (node is ListViewItem item) return item; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node); } return null; }
     private void RefreshRowPalette()
@@ -150,8 +149,9 @@ public partial class MusicSearchResultsView : UserControl
         if (realizedSongIds.Remove(item, out var songId) && realizedSongItems.TryGetValue(songId, out var registered) && ReferenceEquals(registered, item))
             realizedSongItems.Remove(songId);
         if (ReferenceEquals(hoveredSongItem, item)) hoveredSongItem = null;
-        if (ReferenceEquals(focusedSongItem, item)) focusedSongItem = null;
         if (ReferenceEquals(activeSongItem, item)) activeSongItem = null;
+        if (realizedSongKeys.Remove(item, out var selectionKey) && realizedSongKeyItems.TryGetValue(selectionKey, out var keyed) && ReferenceEquals(keyed, item)) realizedSongKeyItems.Remove(selectionKey);
+        if (ReferenceEquals(menuSongItem, item)) menuSongItem = null;
     }
     private void UpdatePlaybackRows()
     {
@@ -165,22 +165,35 @@ public partial class MusicSearchResultsView : UserControl
         if (item.Content is not SongRow song || item.ContentTemplateRoot is not FrameworkElement root) return;
         if (realizedSongIds.TryGetValue(item, out var oldId) && oldId != song.Id && realizedSongItems.TryGetValue(oldId, out var oldItem) && ReferenceEquals(oldItem, item)) realizedSongItems.Remove(oldId);
         realizedSongIds[item] = song.Id;
+        if (realizedSongKeys.TryGetValue(item, out var oldKey) && oldKey != song.SelectionKey && realizedSongKeyItems.TryGetValue(oldKey, out var oldKeyed) && ReferenceEquals(oldKeyed, item)) realizedSongKeyItems.Remove(oldKey);
+        realizedSongKeys[item] = song.SelectionKey;
+        if (!string.IsNullOrEmpty(song.SelectionKey)) realizedSongKeyItems[song.SelectionKey] = item;
         if (!string.IsNullOrEmpty(song.Id)) realizedSongItems[song.Id] = item;
         bool current = !string.IsNullOrEmpty(song.Id) && playback.CurrentSongId == song.Id;
         bool playing = current && playback.IsPlaying;
-        bool hovered = ReferenceEquals(hoveredSongItem, item);
-        if (root is Grid row) row.Background = hovered ? rowHoverBrush ?? DesktopVisual.TransparentBrush : DesktopVisual.TransparentBrush;
+        UpdateSongRowHighlight(item);
         if (root.FindName("SongTitle") is TextBlock title) title.Foreground = current ? rowAccentBrush ?? DesktopVisual.TransparentBrush : rowTextBrush ?? DesktopVisual.TransparentBrush;
         if (root.FindName("SongCoverScrim") is FrameworkElement scrim) scrim.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
         if (root.FindName("SongBars") is MusicEqualizerBars bars) bars.IsPlaying = playing;
         if (current) activeSongItem = item;
         AutomationProperties.SetItemStatus(item, current ? playing ? "正在播放" : "已暂停" : "");
-        bool visible = hovered || ReferenceEquals(focusedSongItem, item);
-        if (root.FindName("SongActions") is StackPanel actions) { actions.Opacity = visible ? 1 : 0; actions.IsHitTestVisible = visible; }
-        if (visible && root.FindName("SongFavoriteButton") is FavoriteButton fav) UpdateFavorite(item, song, fav);
+        if (root.FindName("SongFavoriteButton") is FavoriteButton fav) UpdateFavorite(item, song, fav);
+    }
+    private void UpdateSongRowHighlight(ListViewItem item)
+    {
+        if (item.ContentTemplateRoot is not Grid row) return;
+        bool highlighted = ReferenceEquals(hoveredSongItem, item) || ReferenceEquals(menuSongItem, item);
+        row.Background = highlighted ? rowHoverBrush ?? DesktopVisual.TransparentBrush : DesktopVisual.TransparentBrush;
+    }
+    private void SongFavoritesChanged()
+    {
+        if (menuFavoriteSong is { } menuSong && menuFavoriteItem is { } menuItem) menuItem.Text = library.IsSongFavorited(menuSong) ? "取消收藏" : "收藏";
+        foreach (var pair in realizedSongKeyItems.ToArray())
+            if (pair.Value.Content is SongRow song && pair.Value.ContentTemplateRoot is FrameworkElement root && root.FindName("SongFavoriteButton") is FavoriteButton fav)
+                UpdateFavorite(pair.Value, song, fav);
     }
     private void UpdateFavorite(ListViewItem item, SongRow song, FavoriteButton fav)
-    { bool favorited = library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song)) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
+    { bool favorited = library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song) && fav.IsFavorited != favorited) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
     private void Favorite_Click(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement { Tag: SongRow song } host) Run(async () => { await library.ToggleSongFavoriteAsync(song); if (FindRow(host) is { } item && ReferenceEquals(item.Content, song)) UpdateFavorite(item, song, (FavoriteButton)host); }); }
     private void NextInQueue_Click(object sender, RoutedEventArgs args)
@@ -190,7 +203,11 @@ public partial class MusicSearchResultsView : UserControl
     private void OpenSongMenu(FrameworkElement host, SongRow song, Point? position = null)
     {
         menu?.Hide(); menu = new();
-        MusicContentMenus.PopulateSongMenu(menu, library, song, () => Search.PlaySongAsync(song), () => Search.AppendSongAsync(song), () => IsLoaded && ReferenceEquals(host.DataContext, song), similar: () => library.PlaySimilarSongsAsync(song), album: () => library.OpenSongAlbumAsync(song));
+        if (FindRow(host) is { } target) { var previous = menuSongItem; menuSongItem = target; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); UpdateSongRowHighlight(target); }
+        MenuFlyout activeMenu = menu;
+        activeMenu.Closed += (_, _) => { if (!ReferenceEquals(menu, activeMenu)) return; menu = null; menuFavoriteItem = null; menuFavoriteSong = null; var previous = menuSongItem; menuSongItem = null; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); };
+        menuFavoriteSong = song;
+        menuFavoriteItem = MusicContentMenus.PopulateSongMenu(menu, library, song, () => Search.PlaySongAsync(song), () => Search.AppendSongAsync(song), () => IsLoaded && ReferenceEquals(host.DataContext, song), similar: () => library.PlaySimilarSongsAsync(song), album: () => library.OpenSongAlbumAsync(song));
         MusicContentMenus.ApplyStyles(host, menu);
         if (position is { } point) menu.ShowAt(host, new FlyoutShowOptions { Position = point });
         else menu.ShowAt(host);

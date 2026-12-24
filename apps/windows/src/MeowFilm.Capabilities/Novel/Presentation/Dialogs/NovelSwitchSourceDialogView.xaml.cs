@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
-using System.Text.Json;
 using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
@@ -48,30 +47,22 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
 {
     private readonly NovelCapability module;
     private readonly NovelBookSession session;
-    private readonly NovelSearch search;
-    private readonly string cleanQuery;
-    private readonly CancellationToken ownerToken;
+    private readonly NovelSearchConsumer consumer;
     private readonly CancellationToken dialogToken;
     private readonly ObservableCollection<NovelSwitchCandidateItem> candidates = [];
     private readonly Dictionary<string, NovelSwitchCandidateItem> candidateLookup = new(StringComparer.Ordinal);
-    private IReadOnlyList<JsonElement>? displayedGroups;
-    private string? displayedFilterGroup;
     private Task? activeSwitch;
     private bool switching, switched;
 
     private NovelSwitchSourceDialogView(
         NovelCapability module,
         NovelBookSession session,
-        NovelSearch search,
-        string cleanQuery,
-        CancellationToken ownerToken,
+        NovelSearchConsumer consumer,
         CancellationToken dialogToken)
     {
         this.module = module;
         this.session = session;
-        this.search = search;
-        this.cleanQuery = cleanQuery;
-        this.ownerToken = ownerToken;
+        this.consumer = consumer;
         this.dialogToken = dialogToken;
         InitializeComponent();
 
@@ -83,34 +74,35 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
             .ToArray();
         GroupBox.SelectedIndex = 0;
         CandidateList.ItemsSource = candidates;
-        search.Changed += Search_Changed;
-        Unloaded += (_, _) => { if (!IsLoaded) search.Changed -= Search_Changed; };
+        consumer.Changed += Search_Changed;
+        Unloaded += (_, _) => { if (!IsLoaded) consumer.Changed -= Search_Changed; };
     }
 
     internal static async Task<bool> ShowAsync(
         FrameworkElement owner,
         NovelCapability module,
         NovelBookSession session,
-        CancellationToken token)
+        CancellationToken token, Action? onOpened = null)
     {
         token.ThrowIfCancellationRequested();
-        var (search, clean) = await module.GetSearchAsync(session.Book.Name, token);
+        var consumer = await module.AcquireSearchAsync(session.Book.Name, token);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var dialog = new NovelSwitchSourceDialogView(module, session, search, clean, token, cancel.Token);
-        var loading = search.StartAsync(clean, token);
+        var dialog = new NovelSwitchSourceDialogView(module, session, consumer, cancel.Token);
         try
         {
             await DesktopModalHost.ShowSurfaceAsync(
                 owner,
                 dialog,
                 dismissOnOutside: true,
-                onOpened: () => dialog.CandidateList.Focus(FocusState.Programmatic),
+                onOpened: () => { consumer.SetActive(true); dialog.CandidateList.Focus(FocusState.Programmatic); dialog.RefreshCandidates(); onOpened?.Invoke(); },
                 cancellationToken: cancel.Token,
                 onCloseRequested: () => { if (!dialog.switching) DesktopModalHost.CloseFor(owner, dialog); });
             return dialog.switched && !token.IsCancellationRequested;
         }
         finally
         {
+            consumer.SetActive(false);
+            consumer.Dispose();
             cancel.Cancel();
             if (dialog.activeSwitch is { } running)
             {
@@ -118,9 +110,6 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
                 catch (OperationCanceledException) { }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "switch_source", "switch.drain_error", error: error); }
             }
-            try { await loading; }
-            catch (OperationCanceledException) { }
-            catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "switch_source", "search.drain_error", error: error); }
 
         }
     }
@@ -133,34 +122,24 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
 
     private async Task RefreshCandidatesAsync(CancellationToken ct)
     {
-        var match = await module.Rules.SourceCandidatesAsync(search.Candidates, session.Book, ct);
-        var matchedKeys = match.Candidates.Where(c => c.SameBook)
-            .Select(c => c.InstallationId + "\n" + c.BookUrl).ToHashSet(StringComparer.Ordinal);
+        var snapshot = consumer.Snapshot;
+        var targetBook = session.Book;
+        var cached = await module.Library.ReadCandidateCacheAsync(session.Entry.IdentityKey, module.Sources.Sources, ct);
+        var candidateInput = snapshot.Candidates.Concat(cached).DistinctBy(book => book.SourceIdentity).ToArray();
+        var match = await module.Rules.SourceCandidatesAsync(candidateInput, targetBook, ct);
+        var matchedKeys = match.Candidates.Where(candidate => candidate.SameBook)
+            .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
         string? filterGroup = GroupBox.SelectedIndex > 0 ? GroupBox.SelectedItem as string : null;
-        if (ReferenceEquals(displayedGroups, search.Groups) && displayedFilterGroup == filterGroup)
-        {
-            UpdateActions();
-            return;
-        }
-        displayedGroups = search.Groups;
-        displayedFilterGroup = filterGroup;
-
         var selectedIdentity = (CandidateList.SelectedItem as NovelSwitchCandidateItem)?.Book.SourceIdentity;
-        var sourceById = module.Sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
-        var list = new List<(NovelSource Source, NovelBook Book)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in search.Groups)
-        {
-            foreach (var g in group.GetProperty("candidates").EnumerateArray())
-            {
-                string id = NovelJson.Text(g, "installationId");
-                if (!sourceById.TryGetValue(id, out var source)) continue;
-                if (filterGroup is not null && !NovelGroups.Split(source.Group).Contains(filterGroup)) continue;
-                var book = NovelBook.From(g, source);
-                if (matchedKeys.Contains(book.SourceIdentity) && seen.Add(book.SourceIdentity)) list.Add((source, book));
-            }
-        }
+        var sourceById = module.Sources.Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        var list = candidateInput
+            .Where(book => sourceById.TryGetValue(book.InstallationId, out var source) && source.Enabled && matchedKeys.Contains(book.SourceIdentity) &&
+                (filterGroup is null || NovelGroups.Split(source.Group).Contains(filterGroup)))
+            .Select(book => (Source: sourceById[book.InstallationId], Book: book))
+            .OrderBy(item => item.Source.Order).ToArray();
 
+        if (!ReferenceEquals(snapshot, consumer.Snapshot) || !consumer.IsActive || session.Book.SourceIdentity != targetBook.SourceIdentity || session.Book.Revision != targetBook.Revision ||
+            filterGroup != (GroupBox.SelectedIndex > 0 ? GroupBox.SelectedItem as string : null)) return;
         string currentSourceId = session.Book.InstallationId;
         NovelPresentation.SyncKeyed(
             candidates,
@@ -185,15 +164,15 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         CancelButton.IsEnabled = !switching;
         CloseButton.IsEnabled = !switching;
         RefreshButton.IsEnabled = !switching;
-        LoadMoreButton.IsEnabled = !switching;
+        LoadMoreButton.IsEnabled = !switching && consumer.CanLoadMore;
         GroupBox.IsEnabled = !switching;
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) =>
-        module.RunUi(_ => search.StartAsync(cleanQuery, ownerToken, restart: true));
+        module.RunUi(consumer.RefreshAsync);
 
     private void LoadMore_Click(object sender, RoutedEventArgs e) =>
-        module.RunUi(() => search.LoadMoreAsync(ownerToken));
+        module.RunUi(consumer.LoadMoreAsync);
 
     private async void Switch_Click(object sender, RoutedEventArgs e)
     {

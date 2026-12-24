@@ -2,21 +2,13 @@ import Foundation
 import MeowDebug
 import MeowRuntime
 
-public struct FilmPlaybackHistory: Equatable, Sendable {
-    public let value: RuntimeObject
+public struct FilmHistoryTarget: Equatable, Sendable {
     public let targetID: String
     public let title: String
-    public let entry: FilmEntry?
-
     init(_ raw: RuntimeValue) throws {
-        value = try raw.filmRequiredObject()
+        let value = try raw.filmRequiredObject()
         targetID = try value.filmString("targetId")
         title = try value.filmString("title")
-        if let cardVal = value["card"], cardVal != .null {
-            entry = try FilmEntry(value: cardVal)
-        } else {
-            entry = nil
-        }
     }
 }
 
@@ -73,7 +65,7 @@ public struct FilmPlaybackLibrary: Equatable, Sendable {
     public enum Area: Equatable, Sendable { case manual, blocks }
 
     public let area: Area
-    public var history: [FilmPlaybackHistory]
+    public var historyTargets: [FilmHistoryTarget]
     public var manual: [FilmManualMatch]
     public let blocks: [FilmPlaybackBlock]
     init(_ value: RuntimeValue, area: Area) throws {
@@ -82,17 +74,17 @@ public struct FilmPlaybackLibrary: Equatable, Sendable {
         switch area {
         case .manual:
             manual = try Self.items(fields.filmArray("manual"), kind: "manual", transform: FilmManualMatch.init)
-            history = (fields["history"]?.filmArray ?? []).compactMap { raw in
-                do { return try FilmPlaybackHistory(raw) }
+            historyTargets = (fields["historyTargets"]?.filmArray ?? []).compactMap { raw in
+                do { return try FilmHistoryTarget(raw) }
                 catch {
-                    DebugRuntime.logError(.filmPlayback, sub: "library", event: "history.item.invalid", error: error)
+                    DebugRuntime.logError(.filmPlayback, sub: "library", event: "history.target.invalid", error: error)
                     return nil
                 }
             }
             blocks = []
         case .blocks:
             blocks = try Self.items(fields.filmArray("blocks"), kind: "blocks", transform: FilmPlaybackBlock.init)
-            history = []; manual = []
+            historyTargets = []; manual = []
         }
     }
 

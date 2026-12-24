@@ -56,7 +56,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
         }
         var sections = [SettingsListSection(id: "kind", rows: [action("film.manual.kind", "类型", kind == "site" ? "站点" : "分享") { [weak self] in self?.chooseKind() }]),
             filmInputSection(target, enabled: editable), filmInputSection(name, enabled: editable)]
-        if owner.playbackSnapshot?() != nil || owner.library?.history.isEmpty == false {
+        if owner.playbackSnapshot?() != nil || owner.library?.historyTargets.isEmpty == false {
             sections.append(SettingsListSection(id: "target-choice", rows: [action("film.manual.choose-target", "选择影片") { [weak self] in self?.chooseTarget() }]))
         }
         if kind == "site" {
@@ -103,7 +103,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
                 self?.name.text = snapshot.work.title
             }))
         }
-        for item in owner.library?.history ?? [] where identities.insert(Data(item.targetID.utf8)).inserted {
+        for item in owner.library?.historyTargets ?? [] where identities.insert(Data(item.targetID.utf8)).inserted {
             choices.append((item.title, { [weak self] in
                 self?.target.text = item.targetID
                 self?.name.text = item.title

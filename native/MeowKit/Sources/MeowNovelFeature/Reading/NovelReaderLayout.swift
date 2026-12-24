@@ -104,7 +104,7 @@ public enum NovelReaderLayout {
     }
     static func font(settings: NovelReadingSettings) -> UIFont {
         let weights: [UIFont.Weight] = [.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black]
-        let step = settings.fontWeight / 100 - 1
+        let step = Double(min(900, max(100, settings.fontWeight))) / 100.0 - 1.0
         let lower = Int(step), upper = min(lower + 1, weights.count - 1)
         let value = weights[lower].rawValue + CGFloat(step - Double(lower)) * (weights[upper].rawValue - weights[lower].rawValue)
         guard !settings.fontName.isEmpty, let selected = UIFont(name: settings.fontName, size: settings.fontSize) else {

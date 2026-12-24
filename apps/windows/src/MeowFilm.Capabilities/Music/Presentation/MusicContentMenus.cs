@@ -58,14 +58,14 @@ internal static class MusicContentMenus
         }
         Task Run(Func<Task> action) => current() ? action() : Task.CompletedTask;
     }
-    internal static void PopulateSongMenu(MenuFlyout menu, MusicLibraryController library, SongRow song,
+    internal static MenuFlyoutItem PopulateSongMenu(MenuFlyout menu, MusicLibraryController library, SongRow song,
         Func<Task> play, Func<Task> append, Func<bool> current, Func<Task>? remove = null,
         Func<Task>? similar = null, Func<Task>? album = null)
     {
         Task Run(Func<Task> action) => current() ? action() : Task.CompletedTask;
         AddItem(menu.Items, "播放", current(), () => Run(play), library.ReportUiError);
         AddItem(menu.Items, "下一首播放", current(), () => Run(append), library.ReportUiError);
-        AddItem(menu.Items, "收藏", current(), () => Run(() => library.ToggleSongFavoriteAsync(song)), library.ReportUiError);
+        var favorite = (MenuFlyoutItem)AddItem(menu.Items, library.IsSongFavorited(song) ? "取消收藏" : "收藏", current(), () => Run(() => library.ToggleSongFavoriteAsync(song)), library.ReportUiError);
         var card = MusicCatalogDto.SongCard(song.Record);
         if (card.CanSimilar) AddItem(menu.Items, "相似歌曲", current() && similar is not null, () => Run(similar!), library.ReportUiError);
         if (card.CanAlbum) AddItem(menu.Items, "专辑", current() && album is not null, () => Run(album!), library.ReportUiError);
@@ -74,5 +74,6 @@ internal static class MusicContentMenus
             AddItem(playlists.Items, playlist.Name, current(), () => Run(() => library.AddSongToPlaylistAsync(song, playlist.Id)), library.ReportUiError);
         if (remove is not null && library.IsCollectionPage && library.CurrentCollection is { Kind: not "favorites" })
         { menu.Items.Add(new MenuFlyoutSeparator()); AddItem(menu.Items, "移除", current(), () => Run(remove), library.ReportUiError); }
+        return favorite;
     }
 }

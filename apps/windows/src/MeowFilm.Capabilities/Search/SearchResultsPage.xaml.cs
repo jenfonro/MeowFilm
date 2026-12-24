@@ -88,7 +88,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         var (columns, rawPitch) = Shelf.MeasureCards(Math.Min(1490d, Math.Max(0d, availableWidth - 80d)), metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
         rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
         double pitch = Math.Floor(rawPitch * scale) / scale;
-        double height = FilmCard.MeasureHeight(Math.Max(0, pitch - gap), true, scale, NovelBooks.UseLayoutRounding) + gap;
+        double height = CatalogCard.MeasureHeight(Math.Max(0, pitch - gap), true, scale, NovelBooks.UseLayoutRounding) + gap;
         if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
     }
@@ -104,7 +104,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
         double pitch = Math.Floor(rawPitch * scale) / scale;
         double width = Math.Max(0, pitch - gap);
-        double height = FilmCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
+        double height = CatalogCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
         if (panel.ItemWidth == pitch && panel.ItemHeight == height && filmColumns == columns) return;
         bool columnsChanged = filmColumns != columns;
 
@@ -242,8 +242,8 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         NovelBody.Visibility = novel ? Visibility.Visible : Visibility.Collapsed;
         if (page.Novel is { } module)
         {
-            if (novel) { module.SearchWebOwner = this; PublishNovel(); }
-            else if (ReferenceEquals(module.SearchWebOwner, this)) module.SearchWebOwner = null;
+            if (novel) { PublishNovel(); }
+
         }
         HeaderChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -251,11 +251,11 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     internal void PublishNovel()
     {
         if (page.SelectedTab != "novel" || page.Novel is not { } module) return;
-        var display = module.Search.Cards;
-        NovelState.Text = module.Search.Status;
-        NovelState.Visibility = display.Count == 0 && !module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
-        NovelLoadingRing.Visibility = display.Count == 0 && module.Search.Loading ? Visibility.Visible : Visibility.Collapsed;
-        NovelLoadingRing.IsActive = display.Count == 0 && module.Search.Loading;
+        var display = page.NovelCards;
+        NovelState.Text = page.NovelStatus;
+        NovelState.Visibility = display.Count == 0 && page.NovelStatus.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NovelLoadingRing.Visibility = display.Count == 0 && page.NovelLoading ? Visibility.Visible : Visibility.Collapsed;
+        NovelLoadingRing.IsActive = display.Count == 0 && page.NovelLoading;
     }
     private async void NovelCard_Activated(object? sender, CatalogCardActivatedEventArgs e)
     {
@@ -314,10 +314,13 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         visible.Intersect(new Windows.Foundation.Rect(0, 0, sender.ActualWidth, sender.ActualHeight));
         if (novelLoadingMore || suppressNovelSentinel || !IsLoaded || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return;
         if (NovelScroll is not { ScrollableHeight: > 0 } scroll || scroll.VerticalOffset < scroll.ScrollableHeight - 240) return;
-        if (page.NovelCards.Count == 0 || page.Novel?.Search.CanLoadMore != true) return;
+        if (page.NovelCards.Count == 0 || page.NovelConsumer?.CanLoadMore != true) return;
         novelLoadingMore = true;
         try { await page.LoadMoreNovelAsync(); }
         finally { novelLoadingMore = false; }
     }
-    private async void Card_Activated(object? sender, FilmCardActivatedEventArgs e) => await page.OpenCardAsync(e.Item);
+    private async void Card_Activated(object? sender, CatalogCardActivatedEventArgs e)
+    {
+        if (e.Item is IFilmCardDisplay film) await page.OpenCardAsync(film.ToCard());
+    }
 }

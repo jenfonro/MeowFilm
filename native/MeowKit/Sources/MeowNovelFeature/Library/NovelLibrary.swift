@@ -97,12 +97,17 @@ public actor NovelLibrary {
             try NovelLibraryRepository.record(Self.makeStorageRecord(book, identity: identity, onShelf: false), anchor: anchor, db)
         }
     }
-    public func saveSettings(_ settings: NovelReadingSettings) async throws {
+    public func updateSettings(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws {
         try checkOpen()
-        guard Self.validSettings(settings) else { throw NovelError.invalidInput("阅读排版设置无效") }
         try await database.transaction { db in
+            var settings = try NovelLibraryRepository.readSettings(db)
+            try update(&settings)
+            guard Self.validSettings(settings) else { throw NovelError.invalidInput("阅读排版设置无效") }
             try NovelLibraryRepository.saveSettings(settings, db)
         }
+    }
+    public func saveSettings(_ settings: NovelReadingSettings) async throws {
+        try await updateSettings { $0 = settings }
     }
     public func savePreferences(_ value: NovelPreferences) async throws {
         try checkOpen()
@@ -218,7 +223,7 @@ public actor NovelLibrary {
             text.isEmpty || text.count == 7 && text.first == "#" && UInt64(text.dropFirst(), radix: 16) != nil
         }
         return settings.fontSize.isFinite && (8.0...48.0).contains(settings.fontSize) &&
-            settings.fontWeight.isFinite && (100.0...900.0).contains(settings.fontWeight) &&
+            (100...900).contains(settings.fontWeight) &&
             (30...100).contains(settings.brightness) && (0...500).contains(settings.animateDurationMs) &&
             settings.threeZoneActions.count == 3 && settings.nineGridActions.count == 9 &&
             color(settings.bodyColor) && color(settings.popupColor) &&
@@ -303,7 +308,12 @@ extension NovelLibrary {
     }
 
     private static func applyExtras(_ fields: JSONObject.Fields, to next: inout NovelReadingSettings) throws {
-        if let weight = fields.double("fontWeight"), (100.0...900.0).contains(weight) { next.fontWeight = weight }
+        if let weight = fields.int("fontWeight"), (100...900).contains(weight) {
+            next.fontWeight = weight
+        } else if let weight = fields.double("fontWeight"), weight.isFinite {
+            let rounded = Int(weight.rounded())
+            if (100...900).contains(rounded) { next.fontWeight = rounded }
+        }
         if let brightness = fields.int("brightness") { next.brightness = brightness }
         if let color = fields.string("bodyColor") { next.bodyColor = color }
         if let color = fields.string("popupColor") { next.popupColor = color }
@@ -322,8 +332,7 @@ extension NovelLibrary {
     public func importTransferFields(_ block: JSONObject.Fields, iosNovelExtras: JSONObject.Fields? = nil) async throws {
         let currentSnap = try await snapshot()
 
-        let cur = currentSnap.settings
-        var next = cur
+        var next = currentSnap.settings
         let reading = JSONObject.dict(block["reading"])
         if let readObj = reading {
             if let m = JSONObject.str(readObj["mode"]) {
@@ -339,7 +348,7 @@ extension NovelLibrary {
                 next.fontSize = fs
             }
             if let b = JSONObject.bool(readObj["bold"]) {
-                next.fontWeight = b ? max(600, cur.fontWeight) : 400
+                next.fontWeight = b ? 700 : 400
             }
             if let ff = JSONObject.str(readObj["fontFamily"]), !ff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 next.fontName = ff
@@ -369,18 +378,14 @@ extension NovelLibrary {
                 next.background = bg
             }
             if let image = readObj["backgroundImage"] {
-                if image is NSNull {
-                    next.backgroundImage = nil
-                } else if let text = JSONObject.str(image) {
+                if image is NSNull { next.backgroundImage = nil }
+                else if let text = JSONObject.str(image) {
                     if text.isEmpty { next.backgroundImage = nil }
-                    else if let data = Data(base64Encoded: text) {
-                        if data.isEmpty { next.backgroundImage = nil }
-                        else if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0, CGImageSourceCreateImageAtIndex(source, 0, nil) != nil { next.backgroundImage = data }
-                        else { throw NovelError.invalidInput("阅读背景图无效") }
-                    } else { throw NovelError.invalidInput("阅读背景图无效") }
-                } else {
-                    throw NovelError.invalidInput("阅读背景图无效")
-                }
+                    else if let data = Data(base64Encoded: text), !data.isEmpty,
+                            let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+                            CGImageSourceCreateImageAtIndex(source, 0, nil) != nil { next.backgroundImage = data }
+                    else { throw NovelError.invalidInput("阅读背景图无效") }
+                } else { throw NovelError.invalidInput("阅读背景图无效") }
             }
             if let spd = JSONObject.double(readObj["autoSpeed"]), (1.0...10.0).contains(spd) {
                 next.automaticSpeed = spd

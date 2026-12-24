@@ -197,7 +197,11 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
             if (disposed || !active) return;
             try { await FilmController.RefreshHistoryOnlyAsync(lifetime.Token); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-            catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error); if (active && !disposed) ReportError("历史加载失败"); }
+            catch (Exception error)
+            {
+                DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error);
+                if (active && !disposed) ReportError(FilmPlaybackError.Code(error) == "CORRUPT_STORAGE" ? "历史记录损坏" : "历史加载失败");
+            }
         });
     }
 

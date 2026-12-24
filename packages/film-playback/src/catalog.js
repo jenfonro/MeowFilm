@@ -319,9 +319,8 @@ export function createFilmCatalog() {
     };
   }
 
-  function history(value) {
+  function history(value, sourceNames = new Map()) {
     if (!object(value)) return { errorCode: 'CORRUPT_STORAGE' };
-    if (value.errorCode) return cloneJSONValue(value);
     const cloned = cloneJSONValue(value);
     const episodeText = cloned.episode?.episode > 0
       ? (cloned.episode.season > 1 ? `第${cloned.episode.season}季 第${cloned.episode.episode}集` : `第${cloned.episode.episode}集`)
@@ -338,7 +337,7 @@ export function createFilmCatalog() {
         backdrop: '',
         score: '',
         textBadge: episodeText,
-        siteLabel: cloned.lineLabel || '',
+        siteLabel: cloned.tmdb ? '' : (sourceNames.get(cloned.sourceKey) || ''),
         ...(cloned.kind ? { kind: cloned.kind } : {}),
         ...(cloned.year ? { year: cloned.year } : {}),
         tmdb: cloned.tmdb ?? null,

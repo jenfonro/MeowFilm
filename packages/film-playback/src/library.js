@@ -243,7 +243,18 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
     return work;
   }
   function snapshot() { return freeze({ preferences: committed.preferences, manual: committed.manual, blocks: committed.blocks, previewTargets: committed.previewTargets }); }
-  function read() { open(); return snapshot(); }
+  function read(input = {}) {
+    open();
+    requireValue(object(input));
+    if (input.historyTargetLimit === undefined) return snapshot();
+    requireValue(Number.isSafeInteger(input.historyTargetLimit) && input.historyTargetLimit >= 1 && input.historyTargetLimit <= 500);
+    return ready.then(async () => {
+      const rows = await database.query(
+        'SELECT target_id,title FROM film_history ORDER BY updated_at_ms DESC,target_id DESC LIMIT ?',
+        [input.historyTargetLimit]);
+      return { ...snapshot(), historyTargets: rows.map(row => ({ targetId: row.target_id, title: row.title })) };
+    }).catch(error => { throw failure(error); });
+  }
   function history(targetId) {
     const id = text(targetId).startsWith('work:') ? text(targetId) : workTargetId(targetId);
     open();
@@ -290,8 +301,16 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
     },
     removeLibraryEntries(input) { return serialize(async () => {
       requireValue(['history', 'blocks'].includes(input.kind));
-      if (input.kind === 'blocks') return removeBlock(input);
-      return mutate([{ sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] }]);
+      if (input.kind === 'blocks') {
+        let id = input.id ?? input.block?.id ?? null;
+        const statement = id == null && input.block == null
+          ? { sql: 'DELETE FROM film_blocked_sources' }
+          : { sql: 'DELETE FROM film_blocked_sources WHERE block_id=?', params: [id ?? identity(fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] };
+        await mutate([statement]);
+        return;
+      }
+      await mutate([{ sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] }]);
+      return { removed: true };
     }); },
     upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); await mutate([upsert('film_manual_matches', manualColumns, value, ['match_id'])]); return { previous, updated: item }; }); },
     removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }]); return { previous }; }); },
@@ -308,7 +327,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
     addBlock(block) { return serialize(async () => { validateBlock(block); const rows = await database.query('SELECT MAX(position_order) AS position FROM film_blocked_sources'); await mutate([upsert('film_blocked_sources', blockColumns, blockRowValues(block, (rows[0]?.position ?? -1) + 1), ['block_id'])]); }); },
     removeBlock(input) { return serialize(() => removeBlock(input)); },
     setPreviewTarget(id, enabled) { return serialize(async () => { const key = targetId(id); await mutate([enabled ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] } : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }]); }); },
-    list({ limit = 100, historyAfter } = {}) {
+    listHistory({ limit = 100, historyAfter } = {}) {
       open();
       return ready.then(async () => {
         requireValue(Number.isSafeInteger(limit) && limit >= 1 && limit <= 500 &&
@@ -317,13 +336,8 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
         const params = historyAfter ? [historyAfter.updatedAt, historyAfter.targetId] : [];
         const rows = await database.query(`SELECT ${historyColumns.join(',')} FROM film_history${cursor} ORDER BY updated_at_ms DESC,target_id DESC LIMIT ?`, [...params, limit + 1]);
         const selected = rows.slice(0, limit), last = selected.at(-1);
-        return { ...snapshot(), history: selected.map(row => {
-          try { return historyProjection(row); }
-          catch (error) {
-            if (error?.code !== 'CORRUPT_STORAGE') throw error;
-            return { id: row.target_id, targetId: row.target_id, errorCode: 'CORRUPT_STORAGE' };
-          }
-        }), historyAfter: rows.length > limit ? { updatedAt: last.updated_at_ms, targetId: last.target_id } : null };
+        const history = selected.map(row => historyProjection(row));
+        return { history, historyAfter: rows.length > limit ? { updatedAt: last.updated_at_ms, targetId: last.target_id } : null };
       }).catch(error => { throw failure(error); });
     },
     close() {

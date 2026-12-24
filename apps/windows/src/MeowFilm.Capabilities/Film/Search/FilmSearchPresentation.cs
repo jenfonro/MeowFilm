@@ -23,6 +23,7 @@ public sealed class FilmSearchCardItem : IFilmCardDisplay, INotifyPropertyChange
     public bool HasScore => Score.Length > 0;
     public bool HasTextBadge => TextBadge.Length > 0;
     public bool HasSubtitle => Subtitle.Length > 0;
+    public bool ShowTruncatedTitleToolTip => true;
     public bool ShowPlayMark => true;
     public FilmSearchContext SearchContext { get; }
     public event PropertyChangedEventHandler? PropertyChanged;
