@@ -615,11 +615,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             dispatch(.moveSeek(target: target, cancelling: isInsidePreview(seek.convert(point, to: view))))
             position.text = model.playbackTime(target)
         }
-        seek.onFinish = { [weak self] target in
+        seek.onFinish = { [weak self] completion in
             guard let self else { return }
-            if let target, let sliderIdentity, sliderIdentity == model.controlIdentity {
-                dispatch(.moveSeek(target: target, cancelling: false))
-                dispatch(.endSeek)
+            if let completion, let sliderIdentity, sliderIdentity == model.controlIdentity {
+                let cancelling = completion.dragging && isInsidePreview(seek.convert(completion.point, to: view))
+                if cancelling {
+                    dispatch(.cancelGesture)
+                } else {
+                    dispatch(.moveSeek(target: completion.value, cancelling: false))
+                    dispatch(.endSeek)
+                }
             } else { dispatch(.cancelGesture) }
             sliderIdentity = nil; scrubbing = false
             clearSeekPreview()
@@ -1388,7 +1393,7 @@ private final class FilmProgressSlider: UIControl {
     private var dragging = false
     var onBegin: (() -> Void)?
     var onMove: ((Double, CGPoint) -> Void)?
-    var onFinish: ((Double?) -> Void)?
+    var onFinish: (((value: Double, point: CGPoint, dragging: Bool)?) -> Void)?
     var onStep: ((Bool) -> Void)?
     var duration: Double = 0 { didSet { if duration != oldValue { setNeedsLayout() } } }
     var value: Double = 0 { didSet { if value != oldValue { setNeedsLayout() } } }
@@ -1442,13 +1447,17 @@ private final class FilmProgressSlider: UIControl {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard start != nil, let touch = touches.first else { return }
-        move(touch.location(in: self))
+        let location = touch.location(in: self)
+        move(location)
+        let wasDragging = dragging
         start = nil
-        onFinish?(value)
+        dragging = false
+        onFinish?((value: value, point: location, dragging: wasDragging))
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         start = nil
+        dragging = false
         onFinish?(nil)
     }
 }
