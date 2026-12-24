@@ -142,6 +142,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     }
     public Task PrepareStartupAsync(CancellationToken token = default) => InitializeAsync(token);
 
+    Task IDesktopModule.SearchAsync(string query, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Novel search requires IDesktopSearchPage via AcquireSearchAsync.");
+
     public async Task InitializeAsync(CancellationToken token)
     {
         await Library.InitializeAsync(token);
