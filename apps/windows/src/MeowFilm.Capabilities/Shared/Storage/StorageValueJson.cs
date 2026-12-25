@@ -5,7 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using MeowFilm.Platform.Storage;
 
-namespace MeowFilm.Capabilities.Library;
+namespace MeowFilm.Capabilities;
 
 internal static class StorageValueJson
 {

@@ -31,6 +31,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     internal NovelSettingsView DebugSettings => settings;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal FrameworkElement? SearchWebOwner { get; set; }
+    public Action<DesktopWindow>? RegisterTrustedWindow { get; set; }
     internal CancellationToken PresentationToken => presentation.Token;
     private bool stopping, disposed, publishedImmersive, publishedImmersiveDark;
     private Task? preparation, disposal;
@@ -49,10 +50,14 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         Library.Changed += LibraryChanged; Sources.Changed += SourcesChanged; Sources.ApplyFailed += SourceApplyFailed;
         Sources.InteractAsync = (request, token) =>
         {
-            view.PauseReading();
-            FrameworkElement owner = DesktopVisual.IsVisible(settings) ? settings : DesktopVisual.IsVisible(view) ? view :
+            if (route == ReaderRoute || view.IsReaderPoppedOut) view.PauseReading();
+            FrameworkElement owner = DesktopVisual.IsVisible(settings) ? settings :
+                view.ActiveInteractionOwner is { } readerOwner ? readerOwner :
                 SearchWebOwner is { } searchOwner && DesktopVisual.IsVisible(searchOwner) ? searchOwner : throw new OperationCanceledException(token);
-            return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
+            if (view.DispatcherQueue.HasThreadAccess) return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
+            var completion = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            view.DispatcherQueue.TryEnqueue(async () => { try { completion.SetResult(await NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot)); } catch (Exception error) { completion.SetException(error); } });
+            return completion.Task;
         };
     }
     public string Id => "novel";
@@ -63,7 +68,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public FrameworkElement SidebarView => view.SidebarView;
     public FrameworkElement SettingsView => settings;
     public FrameworkElement? PlayerView => null;
-    public bool IsImmersive => route == ReaderRoute;
+    public bool IsImmersive => false;
     public bool IsImmersiveDark => IsImmersive && NovelTextStyle.IsDark(Library.ReadingAppearance);
     public IReadOnlyList<FrameworkElement> ImmersiveCaptionRegions => view.CaptionInteractiveRegions;
     public string Route => route;
@@ -94,8 +99,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     }
     internal void RefreshReaderSettings()
     {
-        if (!IsStopping && !applyingReaderSettings && DesktopVisual.IsVisible(view) &&
-            Route == NovelCapability.ReaderRoute && Session is { NeedsReprocessing: true, Loading: false })
+        if (!IsStopping && !applyingReaderSettings &&
+            ((DesktopVisual.IsVisible(view) && Route == NovelCapability.ReaderRoute) || view.IsReaderPoppedOut) &&
+            Session is { NeedsReprocessing: true, Loading: false })
             RunUi(ApplyReaderSettingsAsync);
     }
 
@@ -105,7 +111,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         applyingReaderSettings = true;
         try
         {
-            while (DesktopVisual.IsVisible(view) && Route == NovelCapability.ReaderRoute &&
+            while (((DesktopVisual.IsVisible(view) && Route == NovelCapability.ReaderRoute) || view.IsReaderPoppedOut) &&
                    Session is { NeedsReprocessing: true, Loading: false })
             {
                 token.ThrowIfCancellationRequested();
@@ -168,9 +174,13 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (stopping) return;
         if (!Navigation.Any(n => n.Route == next)) throw new ArgumentException("Unknown novel route.", nameof(next));
         bool changed = route != next || !ReferenceEquals(Session, session);
-        if (route == ReaderRoute && (changed || session?.NeedsReprocessing == true)) await view.SaveAndPauseAsync();
+        if (route == ReaderRoute && (changed || session?.NeedsReprocessing == true))
+        {
+            if (view.IsReaderPoppedOut && next != ReaderRoute) await view.SavePositionOnlyAsync();
+            else await view.SaveAndPauseAsync();
+        }
         token.ThrowIfCancellationRequested();
-        if (changed) CancelPresentation();
+        if (changed && !(view.IsReaderPoppedOut && next != ReaderRoute)) CancelPresentation();
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
         route = next;
         discovery.PublishBrowseProperties();
@@ -383,8 +393,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         await Library.InitializeAsync(token);
         var canonical = await Library.ReadEntryAsync(entry, token);
         var cached = await Library.ReadCandidateCacheAsync(canonical.IdentityKey, Sources.Sources, token);
-        var frozen = await CacheCandidateEvidenceAsync(canonical.Book, cached.Append(canonical.Book), token);
-        ReceiveEntry(canonical, new(canonical.Book, frozen, canonical.Book.Name));
+        ReceiveEntry(canonical, new(canonical.Book, cached, canonical.Book.Name));
     }
     private void ReceiveEntry(NovelEntry entry, NovelOpenRequest request)
     {
@@ -450,6 +459,14 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (ReferenceEquals(Session, session)) await session.ReprocessAsync(token);
     }
     private void SessionChanged(object? sender, EventArgs e) { if (ReferenceEquals(sender, Session)) Publish(); }
+    internal void RequestShowReaderInMainWindow()
+    {
+        if (Session is not null)
+        {
+            if (NavigationRequested is { } handler) handler(this, new(ReaderRoute, activateModule: true));
+            else _ = NavigateStandaloneAsync(ReaderRoute);
+        }
+    }
     internal void RequestBack()
     {
         if (NavigationRequested is not null) NavigationRequested.Invoke(this, DesktopNavigationRequestEventArgs.Back(HomeRoute));
@@ -573,6 +590,11 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
     public async Task LeaveNavigationAsync()
     {
+        if (view.IsReaderPoppedOut)
+        {
+            await view.SavePositionOnlyAsync();
+            return;
+        }
         CancelPresentation(); Session?.Cancel();
         await view.SaveAndPauseAsync();
     }

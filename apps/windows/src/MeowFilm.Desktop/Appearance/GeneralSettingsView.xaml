@@ -71,8 +71,10 @@
       <StackPanel>
        <TextBlock Text="设置数据" Style="{StaticResource MeowFilm.SettingsSectionTitle}" Margin="0,0,0,8"/>
        <StackPanel Orientation="Horizontal" Spacing="8">
-        <Button x:Name="ImportSettingsButton" Content="导入全部数据"
+        <Button x:Name="ImportSettingsButton" Content="本地导入"
                 Click="ImportSettings_Click" AutomationProperties.Name="导入全部数据"/>
+        <Button x:Name="ImportUrlSettingsButton" Content="网络导入"
+                Click="ImportUrlSettings_Click" AutomationProperties.Name="网络导入"/>
         <Button x:Name="ExportSettingsButton" Content="导出全部数据"
                 Click="ExportSettings_Click" AutomationProperties.Name="导出全部数据"/>
        </StackPanel>

@@ -40,7 +40,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     const port = providerPorts[moduleId];
     await port.ready();
     const reply = await port[stateMethod[moduleId]]({});
-    if (reply?.ok !== true) return null;
+    if (reply?.ok !== true) throw Object.assign(new Error(reply?.error?.code ?? 'PROVIDER_STATE_FAILED'), { code: reply?.error?.code ?? 'PROVIDER_STATE_FAILED' });
     return ['tmdb', 'douban'].includes(moduleId) ? { revision: reply.value?.revision } : reply.value;
   }
 
@@ -48,7 +48,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
   let stateQueue = Promise.resolve();
   const subscriptions = [];
   const pendingInvalidations = new Set();
-  const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(() => {}); return promise; };
+  const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(error => debug?.emit({ level: 'error', cat: 'film-playback', sub: 'film.providers', event: 'provider.invalidation.error', error })); return promise; };
   subscriptions.push(providerPorts.cat.onAccountSaved(input => trackInvalidation(Promise.all([
     data.invalidate({ kind: 'script-account', ...input }),
     service.invalidate({ kind: 'script-account', ...input }),
@@ -114,6 +114,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     const work = stateQueue.then(async () => {
       const prior = before ?? settledStates.get(moduleId);
       const after = await providerState(moduleId);
+      if (isDeepStrictEqual(prior, after)) return;
       await applyProviderChange(moduleId, prior, after, change);
       settledStates.set(moduleId, after);
     });
@@ -138,6 +139,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     'session.snapshot': input => service.snapshot(input),
     'session.release': input => service.release(input),
     'play.resolve': (input, context) => service.resolvePlay(input, { signal: context?.signal }),
+    'play.prefetch': (input, context) => service.prefetchPlay(input, { signal: context?.signal }),
     'play.progress': input => service.reportProgress(input),
     'play.block': input => service.blockSource(input),
     'play.chapters': input => service.recognizeMediaChapters(input),

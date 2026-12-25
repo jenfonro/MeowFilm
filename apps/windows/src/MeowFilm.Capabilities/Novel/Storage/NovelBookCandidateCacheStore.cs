@@ -11,7 +11,9 @@ internal static class NovelBookCandidateCacheStore
         {
             var installationId = row.GetString(0);
             var bookUrl = row.GetString(2);
-            return new NovelBookRecord(installationId, row.GetInt64(1), bookUrl, row.GetString(3), row.GetString(4),
+            long revision = row.GetInt64(1);
+            if (revision < 1 || revision > 9007199254740991) throw new StorageException(StorageError.Corrupt);
+            return new NovelBookRecord(installationId, revision, bookUrl, row.GetString(3), row.GetString(4),
                 row.GetString(5), row.GetString(6), row.GetString(7), row.GetString(8),
                 TypedValueNodes.ReadObject(db, "windows_novel_book_candidate_extras", [
                     ("identity_key", identityKey), ("installation_id", installationId), ("book_url", bookUrl)

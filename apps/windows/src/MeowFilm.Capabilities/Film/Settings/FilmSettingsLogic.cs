@@ -107,7 +107,6 @@ internal static class FilmSettingsLogic
             ["apiBase"] = apiBase.Trim(),
             ["imageBase"] = imageBase.Trim(),
             ["apiKey"] = apiToken,
-            ["accessToken"] = "",
             ["language"] = language,
             ["region"] = region,
             ["includeAdult"] = includeAdult
@@ -219,7 +218,7 @@ public sealed class FilmSettingsCatRow(FilmCatSource source) : FilmSettingsSourc
     public string UpdateActionAccessibleName => $"更新猫源 {Name}";
     public string RestartAccessibleName => $"重启猫源 {Name}";
     public string DeleteAccessibleName => $"删除猫源 {Name}";
-    public void Update(FilmCatSource source) { Source = source; Changed(""); }
+    public void Update(FilmCatSource source) { Source = source; Changed(nameof(Source)); Changed(nameof(Name)); Changed(nameof(Enabled)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(ErrorText)); Changed(nameof(UpdateErrorText)); }
 }
 
 public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect) : FilmSettingsSourceRow
@@ -262,6 +261,6 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     }
     public void Update(FilmVideoSource source, bool canDetect)
     {
-        Source = source; CanDetect = !source.IsBuiltin && canDetect; Changed("");
+        Source = source; CanDetect = !source.IsBuiltin && canDetect; Changed(nameof(Source)); Changed(nameof(Name)); Changed(nameof(Enabled)); Changed(nameof(HomeVisible)); Changed(nameof(SearchEnabled)); Changed(nameof(AggregateImages)); Changed(nameof(CanDetect)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(HasDiagnostics)); Changed(nameof(Diagnostics));
     }
 }

@@ -1,12 +1,65 @@
 import http from 'node:http';
 import https from 'node:https';
+import { Transform } from 'node:stream';
 import { performance } from 'node:perf_hooks';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
-const redirects = new Set([301, 302, 303, 307, 308]);
-const hopOnlyHeaders = new Set(['referer', 'origin', 'lt', 'reqid']);
-const decompressors = { gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress };
+export const MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+export const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+export const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
+export const MAX_RESPONSE_BODY_BYTES = 64 * 1024 * 1024;
+export const MAX_CONTENT_ENCODINGS = 3;
+export const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+export const HOP_ONLY_HEADERS = new Set(['referer', 'origin', 'lt', 'reqid']);
+export const CONTENT_ENCODING_METHODS = Object.freeze(Object.assign(Object.create(null), { gzip: 'createGunzip', 'x-gzip': 'createGunzip', deflate: 'createInflate', br: 'createBrotliDecompress' }));
+const redirects = REDIRECT_STATUSES;
+const hopOnlyHeaders = HOP_ONLY_HEADERS;
+const decompressors = Object.freeze({ gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress });
 const streamCompletions = new WeakMap();
+const protectedPorts = new Map();
+
+export function registerProtectedPort(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError('Invalid protected port');
+  protectedPorts.set(port, (protectedPorts.get(port) ?? 0) + 1);
+  let active = true;
+  return () => { if (active) { active = false; unregisterProtectedPort(port); } };
+}
+export function unregisterProtectedPort(port) {
+  const count = protectedPorts.get(port);
+  if (count === 1) protectedPorts.delete(port); else if (count > 1) protectedPorts.set(port, count - 1);
+}
+function loopbackHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '::' || host === '0.0.0.0' || /^127(?:\.\d{1,3}){3}$/.test(host) || /^::ffff:(?:7f00:|127\.)/i.test(host) || host === '::ffff:0:0' || host === '::ffff:0.0.0.0';
+}
+export function isProtectedSelfUrl(input) {
+  const url = input instanceof URL ? input : new URL(input);
+  const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+  return protectedPorts.has(port) && loopbackHost(url.hostname);
+}
+export function isProtectedSelfAddress(ip, port) { return protectedPorts.has(port) && loopbackHost(ip); }
+export function createDecompressor(encoding, { maxOutputLength = MAX_DECOMPRESSED_BYTES } = {}) {
+  const method = CONTENT_ENCODING_METHODS[encoding];
+  if (!method) throw new TypeError('Unsupported content encoding');
+  return decompressors[encoding]({ maxOutputLength });
+}
+export function redirectShouldResetToGet(statusCode, method) { return statusCode === 303 && method !== 'HEAD' || [301, 302].includes(statusCode) && method === 'POST'; }
+export function stripRedirectHeaders(headers, previousUrl, nextUrl, { resetToGet = false, stripCrossOriginCookie = false } = {}) {
+  const entries = headers instanceof Headers ? [...headers.entries()] : Object.entries(headers);
+  for (const [rawName] of entries) {
+    const name = rawName.toLowerCase();
+    if (HOP_ONLY_HEADERS.has(name) || previousUrl.origin !== nextUrl.origin && (name === 'authorization' || stripCrossOriginCookie && name === 'cookie') || resetToGet && (name === 'content-type' || name === 'content-length' || name.startsWith('content-') || name === 'transfer-encoding')) {
+      if (headers instanceof Headers) headers.delete(rawName); else delete headers[rawName];
+    }
+  }
+  return headers;
+}
+export function parseContentEncodings(headerValue, method, statusCode, { strict = true, maxEncodings = MAX_CONTENT_ENCODINGS, onUnsupported, onLimit } = {}) {
+  if (headerValue === undefined || method === 'HEAD' || [204, 205, 304].includes(statusCode)) return [];
+  const result = String(headerValue).split(',').map(value => value.trim().toLowerCase()).reverse();
+  if (result.length > maxEncodings) { if (onLimit) return onLimit(); throw new TypeError('Content encoding chain limit exceeded'); }
+  return result.filter(name => { if (name === 'identity' || Object.hasOwn(CONTENT_ENCODING_METHODS, name)) return true; if (strict) { if (onUnsupported) return onUnsupported(name); throw new TypeError('Unsupported content encoding'); } return false; });
+}
 
 export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTimeoutMs = 0, strictEncoding = true, debug, debugCat, debugSub }) {
   const sockets = new Map(), requests = new Set(), operations = new Set(), activeStreams = new Set();
@@ -74,13 +127,18 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
       }
       function fail(problem) { failure ??= problem; chunks = []; for (const decoder of decoders) decoder.destroy(); incoming?.destroy(); req?.destroy(); socket?.destroy(); finish(); }
       function onSocketClose() { socketClosed = true; finish(); }
-      const abort = () => fail(signal.reason ?? fault('CANCELLED'));
-      if (signal?.aborted) { reject(signal.reason ?? fault('CANCELLED')); return; }
+      const cancelled = () => signal?.reason?.code ? signal.reason : fault('CANCELLED');
+      const abort = () => fail(cancelled());
+      if (signal?.aborted) { reject(cancelled()); return; }
       try {
         req = (url.protocol === 'https:' ? https : http).request(url, { method, headers, agent: agents[url.protocol] });
         requests.add(req);
         req.on('socket', value => {
           track(value); socket = value; socketClosed = value.closed;
+          const effectivePort = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+          value.once('lookup', (lookupError, ip) => {
+            if (!lookupError && isProtectedSelfAddress(ip, effectivePort)) fail(fault('PERMISSION_DENIED'));
+          });
           if (!socketClosed) {
             value.once('close', onSocketClose);
             const event = url.protocol === 'https:' ? 'secureConnect' : 'connect';
@@ -102,14 +160,23 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
             response.destroy(); req.destroy(); socket?.destroy(); socketClosed = socket?.closed ?? true; finish(); return;
           }
           let output = response; const encoding = response.headers['content-encoding'];
-          const encodings = encoding === undefined || method === 'HEAD' || [204, 205, 304].includes(response.statusCode) ? [] : String(encoding).split(',').map(x => x.trim().toLowerCase()).reverse();
-          try { for (const name of encodings) { if (name === 'identity') continue; if (!Object.hasOwn(decompressors, name)) { if (!strictEncoding) continue; throw fault('UPSTREAM_FORMAT'); }
-            const decoder = decompressors[name](); decoders.add(decoder); decoder.on('error', cause => fail(fault('UPSTREAM_FORMAT', cause))); decoder.once('close', () => { decoders.delete(decoder); finish(); }); output = output.pipe(decoder); }
+          try { const encodings = parseContentEncodings(encoding, method, response.statusCode, { strict: strictEncoding, onLimit: () => { throw fault('UPSTREAM_FORMAT'); }, onUnsupported: () => { throw fault('UPSTREAM_FORMAT'); } });
+            for (const name of encodings) { if (name === 'identity') continue;
+            const decoder = createDecompressor(name); decoders.add(decoder); decoder.on('error', cause => fail(fault('UPSTREAM_FORMAT', cause))); decoder.once('close', () => { decoders.delete(decoder); finish(); }); output = output.pipe(decoder); }
           } catch (cause) { fail(cause); return; }
           const responseHeaders = { ...response.headers };
           if (output !== response) { delete responseHeaders['content-encoding']; delete responseHeaders['content-length']; }
           const metadata = { status: response.statusCode, statusMessage: response.statusMessage, headers: responseHeaders, cookies, url: url.href };
           if (responseMode === 'stream') {
+            let streamedBytes = 0;
+            const limiter = new Transform({ transform(bytes, _encoding, callback) {
+              streamedBytes += bytes.length;
+              callback(streamedBytes > MAX_RESPONSE_BODY_BYTES ? fault('UPSTREAM_FORMAT') : null, streamedBytes > MAX_RESPONSE_BODY_BYTES ? undefined : bytes);
+            } });
+            decoders.add(limiter);
+            limiter.once('error', cause => fail(cause?.code ? cause : fault('UPSTREAM_FORMAT', cause)));
+            limiter.once('close', () => { decoders.delete(limiter); finish(); });
+            output = output.pipe(limiter);
             let complete;
             const completion = new Promise(resolve => { complete = resolve; });
             const result = { ...metadata, stream: output, close: () => new Promise(resolveClose => {
@@ -133,7 +200,7 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
             ended = { value: result };
             resolve(ended.value); return;
           }
-          output.on('data', bytes => { chunks.push(bytes); length += bytes.length; });
+          output.on('data', bytes => { length += bytes.length; if (length > MAX_RESPONSE_BODY_BYTES) { fail(fault('UPSTREAM_FORMAT')); return; } chunks.push(bytes); });
           output.once('end', () => { ended = { value: { ...metadata, body: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length) } }; finish(); });
         });
         signal?.addEventListener('abort', abort, { once: true });
@@ -153,7 +220,9 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
     const remaining = deadline - Date.now();
     if (remaining <= 0) controller.abort(fault(expiredCode)); else if (Number.isFinite(remaining)) timer = setTimeout(() => controller.abort(fault(expiredCode)), Math.min(remaining, 2147483647));
     let url = address(input), currentMethod = method.toUpperCase(), headers = headerObject(inputHeaders), currentBody = body;
+    if (isProtectedSelfUrl(url)) throw fault('PERMISSION_DENIED');
     if (currentBody !== undefined && typeof currentBody !== 'string' && !(currentBody instanceof Uint8Array)) throw fault('INVALID_REQUEST');
+    if (currentBody !== undefined && (typeof currentBody === 'string' ? Buffer.byteLength(currentBody) : currentBody.byteLength) > MAX_REQUEST_BODY_BYTES) throw fault('INVALID_REQUEST');
     if (currentBody !== undefined && headers['content-length'] === undefined && headers['transfer-encoding'] === undefined) headers['content-length'] = typeof currentBody === 'string' ? Buffer.byteLength(currentBody) : currentBody.byteLength;
     const visited = new Set(); let previous;
     try {
@@ -164,19 +233,22 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
         if (visited.has(url.href)) throw fault('UPSTREAM_HTTP'); visited.add(url.href);
         if (previous) { for (const name of hopOnlyHeaders) delete headers[name]; if (previous.origin !== url.origin) delete headers.authorization; }
         if (jar) { const cookie = jar.header(url.href); if (cookie) headers.cookie = cookie; else delete headers.cookie; }
-        const startedAt = performance.now();
-        debug?.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.request', data: { url: url.href, method: currentMethod, headers, body: currentBody ?? null, ...debugMeta } });
+        const startedAt = debug ? performance.now() : 0;
+        if (debug) debug.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.request', data: { url: url.href, method: currentMethod, headers, body: currentBody ?? null, ...debugMeta } });
         const sentState = { sent: false };
         try {
           const result = await exchange(url, currentMethod, headers, currentBody, responseMode, controller.signal, sentState, dispatched);
           if (jar && result.cookies.length) jar.set(url.href, result.cookies);
-          debug?.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.response', durationMs: performance.now() - startedAt, data: { statusCode: result.status, url: result.url, body: responseMode === 'stream' ? null : result.body, ...debugMeta } });
+          if (debug) debug.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.response', durationMs: performance.now() - startedAt, data: { statusCode: result.status, url: result.url, body: responseMode === 'stream' ? null : result.body, ...debugMeta } });
           if (!follow || !redirects.has(result.status) || !result.headers.location) return result;
           if (hop >= follow) throw fault('UPSTREAM_HTTP');
           previous = url; url = address(new URL(result.headers.location, url), 'UPSTREAM_FORMAT');
-          if ((result.status === 303 && currentMethod !== 'HEAD') || ([301, 302].includes(result.status) && currentMethod === 'POST')) { currentMethod = 'GET'; currentBody = undefined; for (const name of Object.keys(headers)) if (name === 'content-type' || name === 'content-length' || name.startsWith('content-') || name === 'transfer-encoding') delete headers[name]; }
+          if (isProtectedSelfUrl(url)) throw fault('PERMISSION_DENIED');
+          const resetToGet = redirectShouldResetToGet(result.status, currentMethod);
+          stripRedirectHeaders(headers, previous, url, { resetToGet });
+          if (resetToGet) { currentMethod = 'GET'; currentBody = undefined; }
           if (responseMode === 'stream') await result.close();
-        } catch (problem) { problem.beforeSend = !sentState.sent; debug?.emit({ level: 'warn', cat: callCat, sub: callSub, event: 'http.error', durationMs: performance.now() - startedAt, data: { url: url.href, code: problem.code, ...debugMeta }, error: problem }); throw problem; }
+        } catch (problem) { if (problem && typeof problem === 'object' && Object.isExtensible(problem)) problem.beforeSend = !sentState.sent; if (debug) debug.emit({ level: 'warn', cat: callCat, sub: callSub, event: 'http.error', durationMs: performance.now() - startedAt, data: { url: url.href, code: problem.code, ...debugMeta }, error: problem }); throw problem; }
       }
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }

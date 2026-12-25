@@ -24,7 +24,7 @@ export function createNeteaseTokenProvider({
         sub: 'netease.token',
         event: error ? 'token.error' : 'token.ready',
         durationMs: performance.now() - job.startedAt,
-        data: error ? { jobId: job.id, code: error.code ?? null } : { jobId: job.id, token },
+        data: error ? { jobId: job.id, code: error.code ?? null } : { jobId: job.id, tokenLength: token.length },
         error: error ?? null,
       });
     }
@@ -119,9 +119,7 @@ export function createNeteaseTokenProvider({
         debug?.emit({ level: 'debug', cat: 'music-platform', sub: 'netease.token', event: 'token.request', data: { jobId: job.id, queueLength: queue.length } });
         job.abort = () => {
           if (active === job) {
-            job.settled = true;
-            job.signal?.removeEventListener('abort', job.abort);
-            job.reject(failure('CANCELLED'));
+            failActive('CANCELLED');
           }
           else {
             const index = queue.indexOf(job);

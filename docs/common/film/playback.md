@@ -12,7 +12,7 @@
 
 ## 会话身份与四阶段智能选源
 
-作品持久身份为 `targetId = "work:<sessionKey>"`，固定标准 `keyword`；TMDB／豆瓣是资料槽位，不替换收藏、历史或屏蔽的归属。`sessionId` 标识业务会话，`candidateId` 标识具体候选，`fileIdentity` 识别同一资源，`occurrenceId` 标识一次成功解析的播放实例。浏览来源、线路和季度独立于正在播放的目标。
+作品持久身份为 `targetId = "work:<normalized>"`；所有历史、收藏、屏蔽与会话引用均使用该规范化 `work:` 身份，固定标准 `keyword`；TMDB／豆瓣是资料槽位，不替换收藏、历史或屏蔽的归属。`sessionId` 标识业务会话，`candidateId` 标识具体候选，`fileIdentity` 识别同一资源，`occurrenceId` 标识一次成功解析的播放实例。浏览来源、线路和季度独立于正在播放的目标。
 
 `mode:'smart'` 接受目标季集及可选盘族／画质约束；`mode:'direct'` 按目录提供的准确来源、详情、线路和文件身份取址，跳过跨站匹配。明确目标缺失返回失败，不用其他同名文件补位。
 
@@ -131,6 +131,8 @@ sequenceDiagram
 
 详情页通过 `session.command` 的 `select.item` 预览选中目录项，不启动播放。智能季集（`ep:`、`smart:`）按季集或总集号匹配历史；指定文件（`cand:`、`raw:`）按候选、季集或文件匹配。命中未结束的记录才续播。后续 `play.resolve` 的 `play`／`prepare` 未显式指定模式或季集时沿用选中项，指定文件保持 `direct`，不回到智能匹配。
 
+播放准备、缓冲和取址不改变 `DesiredPlaying` 暂停意图；播放器可在 `DesiredPlaying=false` 时继续准备与缓冲，但只有显式播放意图才允许输出。
+
 详情预热使用 `play.resolve(prewarm:true, paused:true)`。`player.current.prewarm` 为真期间，换选、停止或释放只回收预热流，不保存历史或上报 `stopped`。以 `paused:false` 起播或收到真实进度后退出预热态。`player.history` 投影最近已保存的 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended}`，无记录时为 null；返回详情时直接使用最新记录，删除历史同步清空续播信息。
 
 切换到不同目标季集（显式 `(season, episode)`、`next`/`previous` 或 `direct` 改变目标）时立即释放旧 `current` 并清空 `activePlayIntent`、`lastFailed`、`actionCurrent`、续播位置、播放位置与时长以及排除集合，目标集立即进入干净加载态；`retry`／`switch` 才把旧 `current` 记为 `lastFailed`。显式传入的 `globalEpisode` 原样透传。请求被取消时立即撤销当前解析令牌并复位瞬态解析阶段，阻断后续调度与迟到解析提交。
@@ -162,7 +164,7 @@ sequenceDiagram
 运行器接收初始猫源状态时将其作为已结算基线，不把首次状态通知误认为配置变更而使活跃播放会话失效。账号资料保存只使受影响来源缓存失效，不撤销无关播放流。对于当前已解析的同一播放候选，`play.resolve` 仅将 `paused` 从真切换为假时复用现有 occurrence 与候选，不回退解析阶段或重建流。同候选并发解析不重复发布相同失效轮次。上游播放包的 `header` 或 `headers` 若为 JSON 对象字符串，运行器先解析为对象再按请求头契约消费。
 
 
-存在观看历史时，播放页首次目录投影立即按历史季集或来源／详情／线路／集身份高亮，不等待播放地址解析。短视频下一集预热只调用 `data.resolve` 填充其短效地址缓存，不改变当前播放、不创建流清洗路由且不写历史；停止或释放会话重置短视频状态。短视频仅允许剧集且存在来源时开启，首末集切换保持边界，不生成无效黑屏播放。
+存在观看历史时，播放页首次目录投影立即按历史季集或来源／详情／线路／集身份高亮，不等待播放地址解析。短视频下一集预热只调用 `data.resolve` 填充其短效地址缓存，不改变当前播放、不创建流清洗路由且不写历史；`film.play.prefetch` 以非破坏方式维护当前集前后 `[-1, 0, +1]` 邻居环，不替换当前媒体或播放意图；停止或释放会话重置短视频状态。短视频仅允许剧集且存在来源时开启，首末集切换保持边界，不生成无效黑屏播放。
 
 ## 历史目录展示
 

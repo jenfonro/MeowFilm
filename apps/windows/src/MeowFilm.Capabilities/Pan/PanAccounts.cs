@@ -14,8 +14,9 @@ namespace MeowFilm.Capabilities;
 public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase store, OwnerDispatcher dispatcher) : INotifyPropertyChanged, IAsyncDisposable
 {
     private readonly PanSettingsStore settings = new(runtime, store);
+    private readonly object pendingLock = new();
     private readonly HashSet<Task> pending = [];
-    private readonly HashSet<(string Provider, long Revision)> verificationAttempts = [];
+    private readonly Dictionary<string, long> verificationAttempts = new(StringComparer.Ordinal);
     private CancellationTokenSource? loading;
     private Task load = Task.CompletedTask;
     private Task nativeWrites = Task.CompletedTask;
@@ -38,20 +39,16 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         var envelope = timeout is { } deadline
             ? await runtime.CallAsync("pan." + operation, parameters, deadline, token)
             : await runtime.CallAsync("pan." + operation, parameters, token);
-        if (envelope.GetProperty("contract").GetString() != "pan.runtime.v1")
-            throw new BridgeException("INVALID_RESPONSE");
-        if (!envelope.GetProperty("ok").GetBoolean())
-            throw new PanAccountException(envelope.GetProperty("code").GetString()!);
-        return envelope.GetProperty("value").Clone();
+        return PanSettingsStore.UnwrapPanResult(envelope).Clone();
     }
     private Task Track(Task work)
     {
-        pending.Add(work);
+        lock (pendingLock) pending.Add(work);
         return Observe();
         async Task Observe()
         {
             try { await work; }
-            finally { pending.Remove(work); }
+            finally { lock (pendingLock) pending.Remove(work); }
         }
     }
     private static string Error(Exception error) => error switch
@@ -65,6 +62,15 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         BridgeException { Code: "STORAGE_ERROR" or "CORRUPT_STORAGE" } => "网盘凭据保存失败",
         PanAccountException { Code: "INVALID_REQUEST" } => "请检查网盘凭据格式",
         BridgeException { Code: "INVALID_REQUEST" } => "请检查网盘凭据格式",
+        PanAccountException { Code: "UNSUPPORTED_OPERATION" } => "当前网盘不支持此操作",
+        PanAccountException { Code: "NOT_CONFIGURED" } => "请先配置网盘账号",
+        PanAccountException { Code: "NOT_FOUND" } => "未找到网盘账号",
+        PanAccountException { Code: "UPSTREAM_HTTP" or "UPSTREAM_FORMAT" or "UPSTREAM_ERROR" or "NETWORK_ERROR" or "TIMEOUT" } => "网盘服务暂不可用",
+        PanAccountException { Code: "CANCELLED" } => "操作已取消",
+        PanAccountException { Code: "CLOSED" } or BridgeException { Code: "CLOSED" } => "运行器已关闭",
+        PanAccountException { Code: "PERMISSION_DENIED" } => "网盘操作权限不足",
+        PanAccountException { Code: "PAN_FAILURE" } => "网盘操作失败",
+        PanAccountException { Code: "INVALID_RESPONSE" } or BridgeException { Code: "INVALID_RESPONSE" } => "网盘响应无效",
         _ => "网盘操作失败，请重试"
     };
 
@@ -77,7 +83,6 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         foreach (var row in Rows) { row.Active = true; row.Changed(); }
         if (Rows.Count > 0 && Rows.All(row => row.HasSnapshot) && !reloadPending && !loadFailed)
         {
-            StartBackgroundVerification();
             return Task.CompletedTask;
         }
         return ReloadAsync();
@@ -121,8 +126,6 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                 var accounts = (await settings.ReadAsync(request.Token)).ToDictionary(account => account.Provider);
                 foreach (var row in Rows)
                     if (!row.IsBusy && !row.Editing) row.Publish(accounts[row.Provider]);
-                if (RuntimeActive) _ = Track(SyncExpiredInBackgroundAsync());
-                StartBackgroundVerification();
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
             catch (Exception error)
@@ -137,21 +140,6 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                 FlushPendingReload();
             }
         }
-    }
-
-    private async Task SyncExpiredInBackgroundAsync()
-    {
-        try
-        {
-            await settings.SyncExpiredAsync(CancellationToken.None);
-            if (!active || stopping) return;
-            var accounts = (await settings.ReadAsync(CancellationToken.None)).ToDictionary(account => account.Provider);
-            if (!active || stopping) return;
-            foreach (var row in Rows)
-                if (!row.IsBusy && !row.Editing && accounts.TryGetValue(row.Provider, out var account)) row.Publish(account);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error) when (error is BridgeException { Code: "CLOSED" or "DISCONNECTED" } or PanAccountException { Code: "CLOSED" or "DISCONNECTED" }) { }
     }
 
     private void FlushPendingReload()
@@ -206,19 +194,6 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         });
     }
 
-    private void StartBackgroundVerification()
-    {
-        if (!active || stopping || LoginOpen || !RuntimeActive) return;
-        foreach (var row in Rows.ToArray())
-        {
-            if (!row.HasSnapshot || row.Editing || row.IsBusy || row.IsVerifying || !row.Configured ||
-                !row.SupportsRefresh || row.Status != "unverified") continue;
-            if (row.Revision is not { } revision || revision <= 0) continue;
-            if (!verificationAttempts.Add((row.Provider, revision))) continue;
-            _ = Track(VerifyAccountAsync(row, revision));
-        }
-    }
-
     private async Task VerifyAccountAsync(PanAccountRow row, long revision)
     {
         bool attempted = false;
@@ -261,7 +236,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         }
         finally
         {
-            if (!attempted) verificationAttempts.Remove((row.Provider, revision));
+            if (!attempted && verificationAttempts.GetValueOrDefault(row.Provider) == revision) verificationAttempts.Remove(row.Provider);
             row.SetVerifying(false);
         }
     }
@@ -345,7 +320,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
             if (!string.IsNullOrEmpty(row.Password)) obj["password"] = row.Password;
             if (!string.IsNullOrEmpty(row.Authorization)) obj["authorization"] = row.Authorization;
             if (row.RefreshedAtMs is { } refreshed) obj["refreshedAt"] = refreshed;
-            if (obj.Count > 0) result[row.Provider] = obj;
+            result[row.Provider] = obj;
         }
         return new JsonObject { ["accounts"] = result };
     }
@@ -353,19 +328,26 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
     public async Task ImportTransferJsonAsync(JsonElement panBlock, CancellationToken token = default)
     {
         if (!SettingsTransferJson.TryGetObject(panBlock, "accounts", out var accounts)) return;
+        var imports = new Dictionary<string, PanCredentialsInput?>(StringComparer.Ordinal);
         foreach (var descriptor in PanSettingsStore.Providers)
         {
             string provider = descriptor.Provider;
-            if (!SettingsTransferJson.TryGetObject(accounts, provider, out var entry))
-            { await settings.ClearAsync(provider, token).ConfigureAwait(false); continue; }
+            if (!accounts.TryGetProperty(provider, out var providerValue)) continue;
+            if (providerValue.ValueKind is JsonValueKind.Null) { imports[provider] = null; continue; }
+            if (providerValue.ValueKind != JsonValueKind.Object) continue;
+            var entry = providerValue;
             var fields = new Dictionary<string, object>();
             if (descriptor.HasField("cookie") && SettingsTransferJson.TryGetString(entry, "cookie", out var cookie) && !string.IsNullOrWhiteSpace(cookie)) fields["cookie"] = cookie;
             if (descriptor.HasField("username") && SettingsTransferJson.TryGetString(entry, "username", out var username) && !string.IsNullOrWhiteSpace(username)) fields["username"] = username;
             if (descriptor.HasField("password") && SettingsTransferJson.TryGetString(entry, "password", out var password)) fields["password"] = password;
             if (descriptor.HasField("authorization") && SettingsTransferJson.TryGetString(entry, "authorization", out var authorization) && !string.IsNullOrWhiteSpace(authorization)) fields["authorization"] = authorization;
             if (descriptor.HasField("refreshedAt") && SettingsTransferJson.TryGetInt64(entry, "refreshedAt", out var refreshedAt) && refreshedAt >= 0) fields["refreshedAt"] = refreshedAt;
-            await settings.SaveAsync(provider, fields, token).ConfigureAwait(false);
+            imports[provider] = PanSettingsStore.ParseImport(provider, fields);
         }
+        var changed = await new PanCredentialRepository(store).ImportAsync(imports, token).ConfigureAwait(false);
+        if (changed.Count > 0) (runtime as IRuntimeSettingsNotifications)?.NotifySettingsChanged(
+            RuntimeSettingsChange.PanAccounts(changed, "import"));
+        foreach (var provider in changed) settings.InvalidateProvider(provider);
         await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); else reloadPending = true; });
     }
 
@@ -373,7 +355,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
     {
         stopping = true;
         await DeactivateAsync();
-        while (pending.Count > 0) await Task.WhenAll(pending.ToArray());
+        while (true) { Task[] tasks; lock (pendingLock) tasks = pending.ToArray(); if (tasks.Length == 0) break; await Task.WhenAll(tasks); }
     }
     public async ValueTask DisposeAsync() => await PrepareShutdownAsync();
 }

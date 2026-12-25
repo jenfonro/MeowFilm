@@ -61,10 +61,11 @@ export function createSourceRules({ debug = null } = {}) {
       if (!object(rule)) throw fault('INVALID_REQUEST');
       if (rule.isEnabled === false) continue;
       const budget = rule.timeoutMillisecond ?? rule.timeoutMs ?? 3_000;
-      totalBudget += Number.isSafeInteger(budget) && budget > 0 ? budget : 3_000;
+      if (!Number.isSafeInteger(budget) || budget <= 0 || budget > 3_000) throw fault('INVALID_REQUEST');
+      totalBudget += budget;
     }
     // Single cross-thread call: novel-rules tightens each step via __meowRunWithDeadline.
-    return invoke(request, signal, Math.min(300_000, totalBudget));
+    return invoke(request, signal, Math.min(30_000, totalBudget));
   }
   return {
     async process(request, { signal } = {}) {

@@ -16,14 +16,13 @@ import { createPlatformCache } from './cache.mjs';
 import { createMutations } from './mutations.mjs';
 
 export { MusicPlatformError };
-function estimateBytes(value) {
-  if (value === null || value === undefined) return 4;
-  if (typeof value === 'string') return value.length * 2 + 2;
-  if (typeof value !== 'object') return 8;
-  if (Array.isArray(value)) return value.reduce((sum, item) => sum + estimateBytes(item), 2);
-  let sum = 2;
-  for (const key of Object.keys(value)) sum += key.length * 2 + estimateBytes(value[key]) + 4;
-  return sum;
+function debugValue(value) {
+  if (Array.isArray(value)) return value.map(debugValue);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    if (/cookie|token|session/i.test(key)) return [key + 'Length', typeof item === 'string' ? item.length : 0];
+    return [key, debugValue(item)];
+  }));
 }
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider, kw: kwProvider, mg: mgProvider };
 const writes = new Set(['dailyStyle.save', 'sync.write', 'feedback.send', 'feedback.upload', 'vip.checkIn', 'sms.send']);
@@ -62,7 +61,8 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       cat: 'music-account',
       sub: `${platform}.session`,
       event: 'session.update',
-      data: { platform, hasSession: session !== null, session },
+      data: { platform, hasSession: session !== null,
+        cookieLength: session === null ? 0 : input(session.cookie).length },
     });
     const previous = sessions.get(platform);
     const next = session === null ? null : { scope: input(session.scope),
@@ -82,14 +82,14 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
     await Promise.allSettled(retired.map(entry => entry.work));
     return { published: true };
   }
-  function context(entry, params) {
+  function context(entry, params, account = entry.account) {
     const { platform, session, controller } = entry, signal = controller.signal;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (!entry.candidate && (!entry.committed || entry.readback) && session !== sessions.get(platform)) fail('STALE_SESSION');
     };
     const c = {
-      platform, account: entry.account, signal, transport,
+      platform, account, signal, transport,
       client: () => { assertCurrent(); return clients.get(platform); }, errorCode,
       cancel() { controller.abort(new MusicPlatformError('CANCELLED')); },
       drain() { return entry.work.catch(() => {}); },
@@ -104,51 +104,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
         return result;
       },
       accountRequired() { if (!c.account) fail('AUTH_REQUIRED'); return c.account; },
-      withAccount(nextAccount) {
-        const bound = { ...c, account: nextAccount };
-        bound.withAccount = c.withAccount;
-        bound.accountRequired = () => { if (!nextAccount) fail('AUTH_REQUIRED'); return nextAccount; };
-        bound.wy = async (path, data, weapi = false, options = {}) => {
-          assertCurrent();
-          const client = (!nextAccount && !clients.get('wy').cookies.MUSIC_A)
-            ? await clients.prepare('wy', signal) : clients.get('wy');
-          assertCurrent();
-          const recipe = wyRequest(path, data, client, nextAccount, weapi, options.token, options.vip);
-          const reply = await transport({ ...recipe, signal, dispatched: options.dispatched, json: !options.vip });
-          assertCurrent();
-          if (options.vip) reply.value = encryptedWyResponse(reply.value);
-          if (!options.raw) try { wySuccess(reply.value, options); }
-          catch (error) { if (error.code !== 'INVALID_RESPONSE') options.rejected?.(); throw error; }
-          if (!entry.committed) await clients.acceptWy(reply.cookies, nextAccount, new URL(recipe.url).hostname);
-          return options.response ? reply : reply.value;
-        };
-        bound.tx = async (module, method, data = {}, prepare = false, options = {}) => {
-          assertCurrent();
-          const client = prepare ? await clients.prepare('tx', signal) : clients.get('tx');
-          const reply = await transport({ ...txRequest(module, method, data, client, nextAccount, options), signal, dispatched: options.dispatched });
-          assertCurrent(); return txSuccess(reply.value);
-        };
-        bound.kg = async (path, data = {}, router, body, origin, salt, options = {}) => {
-          assertCurrent();
-          const request = kgRequest(path, data, clients.get('kg'), nextAccount, router, body, origin, salt);
-          if (options.headers) Object.assign(request.headers, options.headers);
-          const reply = await transport({ ...request, signal, dispatched: options.dispatched });
-          assertCurrent(); if (reply.headers.get('ssa-code')) { options.rejected?.(); fail('VERIFICATION_REQUIRED'); }
-          if (options.raw) return object(reply.value, 'INVALID_RESPONSE');
-          return kgSuccess(reply.value);
-        };
-        bound.xeapi = async (path, data, options = {}) => {
-          assertCurrent();
-          const client = (!nextAccount && !clients.get('wy').cookies.MUSIC_A)
-            ? await clients.prepare('wy', signal) : clients.get('wy');
-          assertCurrent();
-          const value = await xeapi.request(path, data, { transport, client, account: nextAccount, signal,
-            ...options,
-            dispatched: options.dispatched ? () => { c.dispatched(); options.dispatched(); } : undefined });
-          assertCurrent(); return wySuccess(value, options);
-        };
-        return Object.freeze(bound);
-      },
+      withAccount(nextAccount) { return context(entry, params, nextAccount); },
       verifyTxFeedback: () => accounts.verifyTxFeedback(c),
       dispatched() { assertCurrent(); entry.committed = true; },
       invalidateCache() { invalidate(platform); },
@@ -214,21 +170,21 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
         catch (error) {
           if (signal.aborted) throw signal.reason;
           if (error.code === 'UPSTREAM_FORMAT') fail('INVALID_RESPONSE');
-          if (['CLOSED', 'CANCELLED', 'TIMEOUT', 'NETWORK_ERROR', 'UPSTREAM_HTTP', 'INVALID_RESPONSE'].includes(error.code))
+          if (['CLOSED', 'CANCELLED', 'TIMEOUT', 'NETWORK_ERROR', 'UPSTREAM_HTTP', 'INVALID_RESPONSE', 'SDK_FAILURE', 'SDK_CLEANUP'].includes(error.code))
             fail(error.code);
           fail('SIGNATURE_REQUIRED');
         }
       },
       async cached(parts, action, ttl = 3600000, { shouldCache } = {}) {
         assertCurrent();
-        const key = platformCache.key(platform, entry.account, parts);
+        const key = platformCache.key(platform, account, parts);
         const value = await platformCache.run(key, {
-          refresh: Boolean(params.refresh), signal, sessionCacheable: !entry.account || sessionCacheable.has(parts[0]),
+          refresh: Boolean(params.refresh), signal, sessionCacheable: !account || sessionCacheable.has(parts[0]),
           ttlMs: ttl, shouldCache,
         }, flightController => {
-          const flightEntry = { ...entry, controller: flightController, committed: false, readback: null };
+          const flightEntry = { ...entry, account, controller: flightController, committed: false, readback: null };
           flightEntries.add(flightEntry);
-          flightEntry.work = Promise.resolve().then(() => action(context(flightEntry, { ...params, refresh: false })))
+          flightEntry.work = Promise.resolve().then(() => action(context(flightEntry, { ...params, refresh: false }, account)))
             .finally(() => flightEntries.delete(flightEntry));
           return flightEntry.work;
         });
@@ -252,7 +208,9 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       cat: logCat,
       sub: logSub,
       event: 'request.start',
-      data: { platform, operation, params, candidate },
+      data: { platform, operation, params: debugValue(params),
+        candidate: candidate == null ? candidate : { userId: candidate.userId,
+          hasCookie: Boolean(candidate.cookie), cookieLength: String(candidate.cookie ?? '').length } },
     });
     const action = Object.hasOwn(providers[platform], operation) ? providers[platform][operation] :
       Object.hasOwn(accounts.operations, operation) ? accounts.operations[operation] :
@@ -264,7 +222,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       account: candidate === undefined ? session : candidate === null ? null :
         { userId: scalar(candidate.userId), cookie: input(candidate.cookie) } };
     const timer = setTimeout(() => controller.abort(new MusicPlatformError('TIMEOUT')),
-      platform === 'wy' && operation === 'sync.prepare' ? 60000 : 25000);
+      platform === 'wy' && operation === 'sync.prepare' ? 55000 : 25000);
     const abort = () => {
       if (!entry.committed && (writes.has(operation) || false))
         controller.abort(new MusicPlatformError('CANCELLED'));
@@ -290,7 +248,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
             sub: logSub,
             event: 'request.end',
             durationMs: debug ? performance.now() - startedAt : undefined,
-            data: { platform, operation, readback: true, value: readbackValue },
+            data: { platform, operation, readback: true, value: debugValue(readbackValue) },
           });
           return readbackValue;
         }
@@ -300,7 +258,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
           sub: logSub,
           event: 'request.end',
           durationMs: debug ? performance.now() - startedAt : undefined,
-          data: { platform, operation, value },
+          data: { platform, operation, value: debugValue(value) },
         });
         return value;
       })

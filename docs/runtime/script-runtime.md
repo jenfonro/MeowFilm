@@ -4,7 +4,7 @@
 
 ```text
 apps/windows/runtime/{entries/aggregate,bootstrap}.mjs
-  Windows 私密启动入口：校验 --meow-pipe/--meow-session、连接 Named Pipe 并注入桌面存储驱动
+  Windows 私密启动入口：校验 `--meow-pipe meowfilm-<UUID>`，通过 Named Pipe 握手交换 `sessionId`／`sessionToken` 并注入桌面存储驱动
 apps/ios/runtime/{entries/aggregate,bootstrap}.mjs
   iOS 私密启动入口：校验 --meow-bootstrap-fd、接管 socketpair 描述符并注入原生存储驱动
 apps/runtime/channel-bootstrap.mjs、debug.mjs
@@ -55,7 +55,7 @@ iOS 与 Windows 的正式 App entry 在同一 HTTP 会话中按 `music,cat,sourc
 
 Node 主控负责客户端 HTTP、安装与代次、调度、共享异步 I/O 和能力 owner。LX、source 与 CatNode 保留各自业务协议，不按文件名、作者、内容 hash 或网络域名猜业务类型。
 
-LX 每个启用实例拥有一个原生线程、一个原生 QuickJS Runtime 和一个 Context。source 每个启用实例拥有一个原生线程、一个 Runtime、两个 Context：可信规则/SDK core 与用户脚本 realm；两个 Context 共用同实例 Runtime，不额外嵌套 V8 Worker。CatNode 每个启用实例使用独立 Node Worker/V8 直接执行。
+LX 每个启用实例拥有一个原生线程、一个原生 QuickJS Runtime 和一个 Context。LX/source guest 常态栈上限为 256 KiB；初始化、请求与清理截止按模块 owner 分别执行。source 每个启用实例拥有一个原生线程、一个 Runtime、两个 Context：可信规则/SDK core 与用户脚本 realm；两个 Context 共用同实例 Runtime，不额外嵌套 V8 Worker。CatNode 每个启用实例使用独立 Node Worker/V8 直接执行。
 
 脚本正常运行中的变量由引擎自然持有，不做内存快照持久化。Cat 同一私有卷只允许一个 Worker：更新前先退出旧 Worker，失败恢复的是旧源码而不是旧内存状态；其他实例不因此重建。明确管理重启与闲置回收是不同操作。影视业务缓存由 film 统一持有，不是脚本内存快照或 pan provider 的第二份缓存。
 

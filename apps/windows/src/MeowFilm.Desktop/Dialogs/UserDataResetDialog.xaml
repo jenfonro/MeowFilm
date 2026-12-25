@@ -5,7 +5,7 @@
  UseLayoutRounding="True"
  Foreground="{ThemeResource MeowFilm.Brush.Text}"
  TabFocusNavigation="Cycle"
- MinWidth="340" MaxWidth="440"
+ Width="420" MinWidth="340" MaxWidth="440"
  AutomationProperties.Name="清除全部数据">
  <ContentControl x:Name="DialogFocusTarget" IsTabStop="True" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center">
   <Border x:Name="DialogSurface" Style="{StaticResource MeowFilm.FloatingSurface}" Padding="20" Translation="0,0,16">

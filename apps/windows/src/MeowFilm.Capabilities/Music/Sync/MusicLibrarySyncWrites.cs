@@ -38,14 +38,15 @@ internal sealed partial class MusicLibrarySyncEngine
             {
                 MusicRules.Require(current.Kind != "favorites", "FAVORITES_PROTECTED");
                 string sig = current.Signature;
-                await Confirm("DELETE_REMOTE_PLAYLIST", current.Members.Count, w =>
-                {
-                    w.WriteStartObject();
-                    w.WriteString("platform", platform);
-                    w.WriteString("cid", cid);
-                    w.WriteString("signature", sig);
-                    w.WriteEndObject();
-                });
+                if (!IsOverwrite(platform, c.Kind))
+                    await Confirm("DELETE_REMOTE_PLAYLIST", current.Members.Count, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("platform", platform);
+                        w.WriteString("cid", cid);
+                        w.WriteString("signature", sig);
+                        w.WriteEndObject();
+                    });
                 await Perform(cid, adapter, current, "delete", [], []);
                 continue;
             }
@@ -74,28 +75,23 @@ internal sealed partial class MusicLibrarySyncEngine
                     source = candidate;
                     break;
                 }
-                if (source is null)
-                {
-                    string mapping = platform + ":" + id;
-                    if (!reportedMappings.Contains(mapping))
-                        Issue(platform, cid, "UNMAPPED_SONG");
-                    continue;
-                }
+                if (source is null) continue;
                 string native = adapter.NativeId(source)!;
                 desired.Add(native);
                 songs[native] = source;
             }
             // Unresolved editions/occurrences are never a deletion instruction.
             var desiredSet = desired.ToHashSet(StringComparer.Ordinal);
-            foreach (var member in current.Members)
-            {
-                string mapped = map.TryGetValue(member.Key, out var m) ? m : "";
-                if (!desiredSet.Contains(member.Id) && (mapped.Length == 0 || !intent.TryGetValue(mapped, out var i) || i.Present))
-                    desired.Add(member.Id);
-            }
+            if (!IsOverwrite(platform, c.Kind))
+                foreach (var member in current.Members)
+                {
+                    string mapped = map.TryGetValue(member.Key, out var m) ? m : "";
+                    if (!desiredSet.Contains(member.Id) && (mapped.Length == 0 || !intent.TryGetValue(mapped, out var i) || i.Present))
+                        desired.Add(member.Id);
+                }
             var additions = desired.Except(current.Ids, StringComparer.Ordinal).ToArray();
             var deletions = current.Ids.Except(desired, StringComparer.Ordinal).ToArray();
-            if (deletions.Length >= 20 || current.Members.Count > 0 && desired.Count == 0)
+            if (!IsOverwrite(platform, c.Kind) && (deletions.Length >= 20 || current.Members.Count > 0 && desired.Count == 0))
             {
                 string sig = current.Signature;
                 string[] desiredArr = desired.ToArray();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed iWebPlus / api-enhanced / QQMusicApi / KuGouMusicApi library recipes.
-import { required, scalar, song as minimalSong } from '../model.mjs';
+import { number, required, scalar, song as minimalSong } from '../model.mjs';
 import { fail } from '../errors.mjs';
 import { wyProvider } from '../providers/wy/index.mjs';
 import { txProvider } from '../providers/tx.mjs';
@@ -39,7 +39,7 @@ async function directory(c) {
 }
 function subscription(row) {
   return { id: row.action?.id ?? row.id, remoteId: row.action?.id ?? row.id, relationId: row.id,
-    name: row.name, cover: row.cover, count: row.count ?? 0, locator: row.locator ?? {} };
+    name: row.name, cover: row.cover, count: number(row.count), locator: row.locator ?? {} };
 }
 async function readEntry(c, row) {
   const result = await providers[c.platform]['playlist.complete'](c, { id: row.id, personal: row.locator, refresh: true });
@@ -71,6 +71,14 @@ async function readEntry(c, row) {
     owner: row.ownerId ?? c.account.userId, members,
     locator: { ...row.locator, ...(result.version ? { version: result.version } : {}) } };
 }
+async function mapBounded(items, limit, action) {
+  const results = new Array(items.length);
+  for (let offset = 0; offset < items.length; offset += limit) {
+    const chunk = items.slice(offset, offset + limit);
+    results.splice(offset, chunk.length, ...await Promise.all(chunk.map((item, index) => action(item, offset + index))));
+  }
+  return results;
+}
 export function createSyncReadOperations() { return {  async 'sync.read'(c, { kinds = ['favorites', 'playlist'], collectionId, subscriptionsOnly = false }) {
     let includePlaylists;
     if (!subscriptionsOnly) {
@@ -80,13 +88,13 @@ export function createSyncReadOperations() { return {  async 'sync.read'(c, { ki
     const items = await directory(c);
     const directoryFacts = items.map(row => ({ id: row.id, name: row.name, kind: row.kind ?? 'playlist',
       owned: Boolean(row.owned), writable: Boolean(row.writable), ownerId: row.ownerId ?? '',
-      count: row.count ?? null, locator: row.locator ?? {} }));
+      count: row.count == null ? null : number(row.count), locator: row.locator ?? {} }));
     const subscriptions = items.filter(row => !row.owned).map(subscription);
     if (subscriptionsOnly) return { accountId: c.account.userId, directory: directoryFacts, collections: [], subscriptions };
     const collections = [];
-    for (const row of items) if (row.owned && (row.writable || row.kind === 'favorites') &&
-      (collectionId ? row.id === collectionId : kinds.includes(row.kind ?? 'playlist')))
-      collections.push(await readEntry(c, row));
+    const selected = items.filter(row => row.owned && (row.writable || row.kind === 'favorites') &&
+      (collectionId ? row.id === collectionId : kinds.includes(row.kind ?? 'playlist')));
+    collections.push(...await mapBounded(selected, 4, row => readEntry(c, row)));
     return { accountId: c.account.userId, directory: directoryFacts, collections, subscriptions: includePlaylists ? subscriptions : [] };
   },
 }; }

@@ -126,7 +126,7 @@ export function verifyPublishedGraph(dataIdentity, deps, filenames, policy, publ
     assets.add(path);
     if (!filenames.includes(path)) fail('missing resolved publish asset: ' + path);
   }
-  if (filenames.some(name => !name.includes('/') && /\.dll$/i.test(name) && !assets.has(name)))
+  if (filenames.some(name => /(?:^|\/)\.(?:dll|exe)$/i.test(name) && !assets.has(name)))
     fail('published project assemblies are missing or unlisted');
   return { application: app.name, dataIdentity, projects: declared };
 }

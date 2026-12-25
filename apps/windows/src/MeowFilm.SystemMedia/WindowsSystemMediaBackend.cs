@@ -28,7 +28,6 @@ public sealed class WindowsSystemMediaBackend : IDisposable
     private bool lastTimelineCanSeek;
     private long lastTimelinePublishedAt;
     public event EventHandler<SystemPlaybackRequest>? Requested;
-    public string? LastErrorCode { get; private set; }
     private SystemPlaybackKind kind;
     private string LogCategory => kind == SystemPlaybackKind.Video ? DebugCategories.FilmPlayback : DebugCategories.MusicPlayback;
 
@@ -198,7 +197,6 @@ public sealed class WindowsSystemMediaBackend : IDisposable
         }
         catch (Exception error)
         {
-            LastErrorCode = "SYSTEM_MEDIA_DISABLE_FAILED";
             if (DebugLog.IsEnabled)
                 DebugLog.Warn(LogCategory, "system.media", "dispose.disable_failed", error: error);
         }
@@ -212,7 +210,6 @@ public sealed class WindowsSystemMediaBackend : IDisposable
     }
     private void RecordDetachFailure(Exception error)
     {
-        LastErrorCode = "SYSTEM_MEDIA_DETACH_FAILED";
         if (DebugLog.IsEnabled) DebugLog.Warn(LogCategory, "system.media", "dispose.detach_failed", error: error);
     }
 }

@@ -29,7 +29,6 @@ public sealed partial class MusicAccountLoginDialogView : UserControl
         catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error)); }
     }
     private async void RefreshQr_Click(object sender, RoutedEventArgs e) => await RunAsync(Accounts.BeginAccountQrAsync);
-    private async void SaveQr_Click(object sender, RoutedEventArgs e) => await RunAsync(Accounts.SaveAccountQrAsync);
     private async void QrMode_Click(object sender, RoutedEventArgs e)
     {
         if (QrPanel.Visibility == Visibility.Visible) return;

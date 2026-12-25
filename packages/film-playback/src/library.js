@@ -4,7 +4,7 @@ import { manualIdentity } from './session-helpers.js';
 import { normalizeDoubanImageURL } from './douban-image.js';
 import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requireValue, text, fail, workTargetId } from './identity.js';
 
-const OWNER = 'film.library';
+const OWNER = 'film.playback.library';
 const parseURL = value => { try { return new URL(value); } catch { return null; } };
 const optional = value => value ?? null;
 const detailKind = value => typeof value === 'number' ? 'integer' : value == null ? null : 'text';
@@ -229,8 +229,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
         }
       }
     }
-    const { history, ...stateValue } = value;
-    committed = freeze(stateValue);
+    committed = freeze(value);
   }
   const ready = reload();
   ready.catch(() => {});
@@ -312,7 +311,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
       await mutate([{ sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] }]);
       return { removed: true };
     }); },
-    upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); await mutate([upsert('film_manual_matches', manualColumns, value, ['match_id'])]); return { previous, updated: item }; }); },
+    upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); const positionIndex = manualColumns.indexOf('position_order'); const placeholders = manualColumns.map((column, index) => index === positionIndex ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_manual_matches)' : '?'); await mutate([{ sql: `INSERT INTO film_manual_matches (${manualColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(match_id) DO UPDATE SET ${manualColumns.filter(column => column !== 'match_id' && column !== 'position_order').map(column => `${column}=excluded.${column}`).join(',')}`, params: value.filter((_, index) => index !== positionIndex) }]); return { previous, updated: item }; }); },
     removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }]); return { previous }; }); },
     recordManualOutcome(row, error) {
       if (error?.code === 'CANCELLED') return Promise.resolve();
@@ -324,7 +323,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
           : 'UPDATE film_manual_matches SET failure_count=0 WHERE match_id=?', params: [row.id] }]);
       });
     },
-    addBlock(block) { return serialize(async () => { validateBlock(block); const rows = await database.query('SELECT MAX(position_order) AS position FROM film_blocked_sources'); await mutate([upsert('film_blocked_sources', blockColumns, blockRowValues(block, (rows[0]?.position ?? -1) + 1), ['block_id'])]); }); },
+    addBlock(block) { return serialize(async () => { validateBlock(block); const values = blockRowValues(block, 0); const placeholders = blockColumns.map((_, index) => index === 1 ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_blocked_sources)' : '?'); await mutate([{ sql: `INSERT INTO film_blocked_sources (${blockColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(block_id) DO NOTHING`, params: values.filter((_, index) => index !== 1) }]); }); },
     removeBlock(input) { return serialize(() => removeBlock(input)); },
     setPreviewTarget(id, enabled) { return serialize(async () => { const key = targetId(id); await mutate([enabled ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] } : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }]); }); },
     listHistory({ limit = 100, historyAfter } = {}) {

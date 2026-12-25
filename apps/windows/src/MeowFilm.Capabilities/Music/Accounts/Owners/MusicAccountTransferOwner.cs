@@ -214,8 +214,6 @@ public sealed partial class MusicAccountOwner
                 var before = await Load(platform, token).ConfigureAwait(false);
                 if (!targets.TryGetValue(platform, out var entry))
                 {
-                    if (before.Cookie is null) continue;
-                    await Logout(platform, token).ConfigureAwait(false);
                     continue;
                 }
                 string cookie = MusicAccountTransferCredentials.Cookie(entry);

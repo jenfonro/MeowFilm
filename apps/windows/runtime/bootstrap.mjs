@@ -7,16 +7,14 @@ import {
 } from '../../runtime/channel-bootstrap.mjs';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const sessionPattern = new RegExp(`^${uuid}$(?![\\s\\S])`);
 const pipePattern = new RegExp(`^meowfilm-${uuid}$(?![\\s\\S])`);
 
 export function parseWindowsLaunchArguments(argv) {
-  if (!Array.isArray(argv) || argv.length !== 4 || argv.some(value => typeof value !== 'string') ||
-      argv[0] !== '--meow-pipe' || !pipePattern.test(argv[1]) ||
-      argv[2] !== '--meow-session' || !sessionPattern.test(argv[3])) {
+  if (!Array.isArray(argv) || argv.length !== 2 || argv.some(value => typeof value !== 'string') ||
+      argv[0] !== '--meow-pipe' || !pipePattern.test(argv[1])) {
     throw new BridgeError('INVALID_REQUEST');
   }
-  return Object.freeze({ pipeName: argv[1], session: argv[3] });
+  return Object.freeze({ pipeName: argv[1] });
 }
 
 /**
@@ -98,7 +96,6 @@ export async function startWindowsAppRuntime({
   return startRuntimeOnChannel(stream, {
     platform: 'windows',
     product,
-    expectedSessionId: launch.session,
     storageDriver: createDesktopStorageDriver,
     storageInitialize: false,
     timeout: connectTimeout,

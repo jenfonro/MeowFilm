@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Input;
 
 namespace MeowFilm.Desktop;
 
@@ -87,6 +88,8 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
         try
         {
             shell.NavigationList.ItemsSource = _contentNavigation;
+            shell.NavigationList.ContextRequested += OnContextRequested;
+            shell.CollectionNavigationList.ContextRequested += OnContextRequested;
             _collectionNavigation.Source = _navigationGroups;
             shell.CollectionNavigationList.ItemsSource = _collectionNavigation.View;
             _sidebarOwner = shell.Modules.Sessions[0];
@@ -190,10 +193,24 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
 
     public void Dispose()
     {
+        shell.NavigationList.ContextRequested -= OnContextRequested;
+        shell.CollectionNavigationList.ContextRequested -= OnContextRequested;
         shell.ModuleNavigationList.ItemsSource = null;
         foreach (var session in shell.Modules.Sessions)
             if (session.Navigation is not null) session.Navigation.CollectionChanged -= OnNavigationChanged;
         shell.SidebarContributionHost.Content = null;
+    }
+
+    private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (!args.TryGetPosition(sender, out var point)) return;
+        var entry = (args.OriginalSource as FrameworkElement)?.DataContext as ShellNavigationEntry;
+        if (entry is null || entry.Item.ContextActions.Count == 0) return;
+        var menu = new MenuFlyout();
+        foreach (var action in entry.Item.ContextActions)
+            menu.Items.Add(new MenuFlyoutItem { Text = action.AutomationName, Command = action });
+        menu.ShowAt(sender, point);
+        args.Handled = true;
     }
 
     private void OnNavigationChanged(object? sender, NotifyCollectionChangedEventArgs e) => shell.QueueUi(() =>

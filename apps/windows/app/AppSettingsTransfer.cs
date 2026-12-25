@@ -4,11 +4,11 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
-using Microsoft.Windows.Storage.Pickers;
 using MeowFilm.AppHost;
 using MeowFilm.Capabilities;
 using MeowFilm.Core;
 using MeowFilm.Core.Debug;
+using MeowFilm.Platform.Debug;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.App;
@@ -28,26 +28,32 @@ internal sealed class AppSettingsTransfer(
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
     private bool busy, stopping;
+    private Task? disposal;
     public bool IsBusy => busy;
 
     public async Task<bool> ExportAsync(FrameworkElement owner)
     {
         if (stopping || busy) return false;
-        var window = DesktopWindow.GetWindow(owner) ?? throw new InvalidOperationException("FILE_PICKER_OWNER_NOT_ATTACHED");
-        var picker = new FileSavePicker(window.AppWindow.Id) { CommitButtonText = "导出", SuggestedFileName = "meowfilm-settings", DefaultFileExtension = ".json" };
-        picker.FileTypeChoices.Add("JSON", new List<string> { ".json" });
-        var picked = await picker.PickSaveFileAsync();
-        if (string.IsNullOrWhiteSpace(picked?.Path)) return false;
-        await ExportToFileAsync(picked.Path, lifetime.Token); return true;
+        busy = true;
+        try
+        {
+            var path = await DesktopFilePicker.SaveAsync(owner, "导出", "meowfilm-settings", ".json");
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            await ExportToFileAsync(path, lifetime.Token); return true;
+        }
+        finally { busy = false; }
     }
     public async Task<bool> ImportAsync(FrameworkElement owner)
     {
         if (stopping || busy) return false;
-        var window = DesktopWindow.GetWindow(owner) ?? throw new InvalidOperationException("FILE_PICKER_OWNER_NOT_ATTACHED");
-        var picker = new FileOpenPicker(window.AppWindow.Id) { CommitButtonText = "导入" }; picker.FileTypeFilter.Add(".json");
-        var picked = await picker.PickSingleFileAsync();
-        if (string.IsNullOrWhiteSpace(picked?.Path)) return false;
-        await ImportFromFileAsync(picked.Path, lifetime.Token); return true;
+        busy = true;
+        try
+        {
+            var path = await DesktopFilePicker.OpenAsync(owner, "导入", ".json");
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            await ImportFromFileAsync(path, lifetime.Token); return true;
+        }
+        finally { busy = false; }
     }
     public async Task ExportToFileAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -62,7 +68,7 @@ internal sealed class AppSettingsTransfer(
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(obj, WriteOptions);
             var directory = Path.GetDirectoryName(Path.GetFullPath(path));
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            await File.WriteAllBytesAsync(path, bytes, linked.Token);
+            await DesktopFilePicker.WriteAllBytesAtomicAsync(path, bytes, linked.Token);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -86,6 +92,7 @@ internal sealed class AppSettingsTransfer(
             using var json = JsonDocument.Parse(text, ReadOptions);
             if (json.RootElement.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("SETTINGS_JSON_ROOT_NOT_OBJECT");
+            PrevalidateRoot(json.RootElement);
             await ApplyImportRootAsync(json.RootElement, linked.Token);
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -94,6 +101,125 @@ internal sealed class AppSettingsTransfer(
             throw;
         }
         finally { busy = false; gate.Release(); }
+    }
+
+    public async Task ImportFromUrlAsync(string url, CancellationToken cancellationToken = default)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            throw new InvalidDataException("SETTINGS_URL_INVALID");
+        RejectOwnControlEndpoint(uri);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
+        await gate.WaitAsync(linked.Token);
+        try
+        {
+            if (stopping) return;
+            busy = true;
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.None };
+            using var client = new HttpClient(handler);
+            for (var redirects = 0; ; redirects++)
+            {
+                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, linked.Token);
+                if ((int)response.StatusCode is >= 300 and < 400)
+                {
+                    if (redirects == 8 || response.Headers.Location is null) throw new HttpRequestException("SETTINGS_REDIRECT_INVALID");
+                    var next = response.Headers.Location.IsAbsoluteUri ? response.Headers.Location : new Uri(uri, response.Headers.Location);
+                    if (next.Scheme is not ("http" or "https")) throw new InvalidDataException("SETTINGS_URL_INVALID");
+                    RejectOwnControlEndpoint(next);
+                    uri = next;
+                    continue;
+                }
+                response.EnsureSuccessStatusCode();
+                await using var stream = await response.Content.ReadAsStreamAsync(linked.Token);
+                using var buffer = new MemoryStream();
+                var chunk = new byte[65536];
+                while (true)
+                {
+                    var count = await stream.ReadAsync(chunk, linked.Token);
+                    if (count == 0) break;
+                    if (buffer.Length + count > 8 * 1024 * 1024) throw new InvalidDataException("SETTINGS_RESPONSE_TOO_LARGE");
+                    buffer.Write(chunk, 0, count);
+                }
+                using var json = JsonDocument.Parse(Encoding.UTF8.GetString(buffer.ToArray()).TrimStart('\uFEFF'), ReadOptions);
+                ValidateRoot(json.RootElement);
+                PrevalidateRoot(json.RootElement);
+                await ApplyImportRootAsync(json.RootElement, linked.Token);
+                break;
+            }
+        }
+        finally { busy = false; gate.Release(); }
+    }
+
+    private static void RejectOwnControlEndpoint(Uri uri)
+    {
+        if (!uri.IsLoopback) return;
+        var ownPorts = new HashSet<int>();
+        if (DebugLog.Current is DebugSession session)
+        {
+            if (Uri.TryCreate(session.ControlUrl, UriKind.Absolute, out var control)) ownPorts.Add(control.Port);
+            if (Uri.TryCreate(session.RuntimeBaseUrl, UriKind.Absolute, out var runtime)) ownPorts.Add(runtime.Port);
+        }
+        if (ownPorts.Contains(uri.Port)) throw new InvalidDataException("SETTINGS_URL_OWN_CONTROL_ENDPOINT");
+    }
+
+    private static void PrevalidateRoot(JsonElement root)
+    {
+        ValidateRoot(root);
+        foreach (var (name, kind) in new[] { ("general", JsonValueKind.Object), ("windows", JsonValueKind.Object), ("film", JsonValueKind.Object), ("pan", JsonValueKind.Object), ("music", JsonValueKind.Object), ("novel", JsonValueKind.Object) })
+            if (root.TryGetProperty(name, out var section) && section.ValueKind is not (JsonValueKind.Null) && section.ValueKind != kind)
+                throw new InvalidDataException("SETTINGS_SECTION_INVALID:" + name);
+        if (root.TryGetProperty("general", out var general) && general.ValueKind == JsonValueKind.Object)
+        {
+            ValidateScalar(general, "imageCacheLimitMb", JsonValueKind.Number);
+            ValidateObject(general, "musicAppearance");
+            ValidateScalar(general, "musicCatalogSource", JsonValueKind.String);
+            if (general.TryGetProperty("playbackVolumes", out var volumes) && volumes.ValueKind != JsonValueKind.Null)
+            {
+                RequireKind(volumes, JsonValueKind.Object, "playbackVolumes");
+                ValidateScalar(volumes, "music", JsonValueKind.Number); ValidateScalar(volumes, "film", JsonValueKind.Number);
+            }
+        }
+        if (root.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.Object)
+        {
+            ValidateScalar(windows, "themeColor", JsonValueKind.String); ValidateScalar(windows, "closeBehavior", JsonValueKind.String);
+            ValidateObject(windows, "mediaControls"); ValidateObject(windows, "desktopLyrics");
+        }
+        if (root.TryGetProperty("music", out var music) && music.ValueKind == JsonValueKind.Object)
+        {
+            ValidateArray(music, "sourceExclusions"); ValidateObject(music, "sync"); ValidateArray(music, "scripts");
+        }
+        if (root.TryGetProperty("film", out var film) && film.ValueKind == JsonValueKind.Object)
+            foreach (var key in new[] { "tmdb", "douban", "preferences", "rules", "cat", "videoSources" }) ValidateObject(film, key);
+        if (root.TryGetProperty("novel", out var novel) && novel.ValueKind == JsonValueKind.Object)
+        {
+            ValidateObject(novel, "reading"); ValidateArray(novel, "rules"); ValidateArray(novel, "sources"); ValidateArray(novel, "cookies");
+        }
+    }
+
+    private static void ValidateScalar(JsonElement block, string key, JsonValueKind kind)
+    {
+        if (block.TryGetProperty(key, out var value) && value.ValueKind != kind)
+            throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
+    }
+    private static void ValidateObject(JsonElement block, string key)
+    {
+        if (block.TryGetProperty(key, out var value) && value.ValueKind is not (JsonValueKind.Null) && value.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
+    }
+    private static void ValidateArray(JsonElement block, string key)
+    {
+        if (block.TryGetProperty(key, out var value) && value.ValueKind is not (JsonValueKind.Null) && value.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
+    }
+    private static void RequireKind(JsonElement value, JsonValueKind kind, string key)
+    {
+        if (value.ValueKind != kind) throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
+    }
+
+    private static void ValidateRoot(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("format", out var format) || format.GetString() != "meowfilm.settings" ||
+            !root.TryGetProperty("version", out var version) || !version.TryGetInt32(out var number) || number != 1)
+            throw new InvalidDataException("SETTINGS_FORMAT_UNSUPPORTED");
     }
 
     private async Task<JsonObject> BuildExportObjectAsync(CancellationToken ct)
@@ -170,12 +296,15 @@ internal sealed class AppSettingsTransfer(
         }
         finally
         {
-            if (musicTouched) await music.RefreshSettingsAfterImportAsync(CancellationToken.None);
-            if (filmTouched) await film.RefreshSettingsAfterImportAsync();
+            if (musicTouched) try { await music.RefreshSettingsAfterImportAsync(CancellationToken.None); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "music.refresh.failed", error: error); }
+            if (filmTouched) try { await film.RefreshSettingsAfterImportAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "film.refresh.failed", error: error); }
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());
+    private async Task DisposeCoreAsync()
     {
         if (!stopping)
         {
@@ -184,6 +313,7 @@ internal sealed class AppSettingsTransfer(
         }
         await gate.WaitAsync();
         gate.Release();
+        gate.Dispose();
         lifetime.Dispose();
     }
 }

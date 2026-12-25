@@ -70,6 +70,7 @@ public sealed class OwnerDispatcher
         // In-process retirement drains at each resource owner before its queue
         // shuts down; process exit must not wait for arbitrary network tasks.
         shutdown.Cancel();
+        shutdown.Dispose();
     }
     public DispatcherQueueTimer CreateTimer(TimeSpan interval, Action tick)
     {

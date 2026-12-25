@@ -65,7 +65,7 @@
    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14" Visibility="{x:Bind Controller.ShowHomeStatus, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
     <TextBlock Text="{x:Bind Controller.HomeStatusText, Mode=OneWay}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextAlignment="Center" />
     <Button Content="重试" HorizontalAlignment="Center" Style="{StaticResource Catalog.CompactAction}" Visibility="{x:Bind Controller.CanRetryHome, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="HomeRetry_Click" AutomationProperties.Name="重试加载首页" />
-    <Button Content="导入书源" HorizontalAlignment="Center" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.CanImportHome, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="HomeImport_Click" AutomationProperties.Name="导入书源" />
+    <Button Content="{x:Bind Controller.HomeActionText, Mode=OneWay}" HorizontalAlignment="Center" Style="{StaticResource Catalog.PageButton}" Visibility="{x:Bind Controller.CanHomeAction, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="HomeEmptyAction_Click" AutomationProperties.Name="{x:Bind Controller.HomeActionText, Mode=OneWay}" />
    </StackPanel>
   </Grid>
   <ScrollViewer x:Name="DataScroll" Background="Transparent" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Visibility="{x:Bind Controller.IsData, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
@@ -117,18 +117,14 @@
     </Border>
     <Grid MinHeight="260">
      <ProgressRing x:Name="DataLoadingRing" x:Load="{x:Bind Controller.BrowseActiveData.ShowLoading, Mode=OneWay, FallbackValue=False}" IsActive="True" />
-     <ItemsControl x:Name="DataItems" Loaded="DataPanel_Loaded" SizeChanged="DataItems_SizeChanged" ItemsSource="{x:Bind Controller.BrowseActiveData.Items, Mode=OneWay}" AutomationProperties.Name="{x:Bind Controller.DataListAutomationName, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.HasItems, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-      <ItemsControl.ItemsPanel>
-       <ItemsPanelTemplate>
-        <local:AdaptiveCardPanel />
-       </ItemsPanelTemplate>
-      </ItemsControl.ItemsPanel>
-      <ItemsControl.ItemTemplate>
+     <local:MeasuredGridView x:Name="DataItems" Loaded="DataPanel_Loaded" ItemsSource="{x:Bind Controller.BrowseActiveData.Items, Mode=OneWay}" AutomationProperties.Name="{x:Bind Controller.DataListAutomationName, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.HasItems, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" SelectionMode="None" IsItemClickEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="0">
+      <local:MeasuredGridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left"/></ItemsPanelTemplate></local:MeasuredGridView.ItemsPanel>
+      <local:MeasuredGridView.ItemTemplate>
        <DataTemplate x:DataType="local:ICatalogCardDisplay">
         <local:CatalogCard CardActivated="DataCard_Activated" />
        </DataTemplate>
-      </ItemsControl.ItemTemplate>
-     </ItemsControl>
+      </local:MeasuredGridView.ItemTemplate>
+     </local:MeasuredGridView>
      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Controller.BrowseActiveData.ShowStatus, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
       <TextBlock Text="{x:Bind Controller.BrowseActiveData.StatusText, Mode=OneWay}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextAlignment="Center" />
       <Button Content="重试" HorizontalAlignment="Center" Margin="0,14,0,0" Style="{StaticResource Catalog.CompactAction}" Visibility="{x:Bind Controller.BrowseActiveData.CanRetry, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Click="DataRetry_Click" AutomationProperties.Name="{x:Bind Controller.DataRetryAutomationName, Mode=OneWay}" />

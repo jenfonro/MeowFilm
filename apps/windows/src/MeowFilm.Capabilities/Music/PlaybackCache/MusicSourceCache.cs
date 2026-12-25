@@ -11,7 +11,7 @@ namespace MeowFilm.Capabilities.PlaybackCache;
 internal sealed class MusicSourceCache(IStorageDatabase database)
 {
     internal const long HistoryTtl = 30L * 86400000;
-    private const int MaximumBytes = 1024 * 1024;
+    private const int PointerMaximumBytes = 512 * 1024, UrlMaximumBytes = 512 * 1024;
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -24,7 +24,7 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         return await database.ReadSnapshotAsync(db =>
         {
             long now = Now;
-            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls");
+            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls", signature);
             if (entry is null || entry.At <= now - HistoryTtl || entry.Until <= now)
                 return null;
             if (entry.Signature != signature ||
@@ -44,7 +44,7 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         return await database.ReadSnapshotAsync(db =>
         {
             long now = Now;
-            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "pointers");
+            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "pointers", null);
             if (entry is null || entry.At <= now - HistoryTtl)
                 return null;
             if (entry.QualityPolicySignature != policy ||
@@ -68,7 +68,7 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
             if (until <= at) return false;
             var candidate = info with { Signature = signature, At = at, Until = until, Recording = null };
             int bytes = EstimateEntryBytes(candidate);
-            if (bytes > MaximumBytes) return false;
+            if (bytes > UrlMaximumBytes) return false;
             PlaybackSourceCacheStore.SaveEntry(db, scope, song, "urls", candidate with { StoredBytes = bytes });
             Trim(db, at);
             return true;
@@ -94,9 +94,9 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
                 Delivery: info.Delivery, RequestedQuality: info.RequestedQuality,
                 Recording: snapshot);
             int bytes = EstimateEntryBytes(pointer);
-            if (bytes > MaximumBytes) return false;
+            if (bytes > PointerMaximumBytes) return false;
             PlaybackSourceCacheStore.SaveEntry(db, scope, song, "pointers", pointer with { StoredBytes = bytes });
-            var url = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls");
+            var url = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls", signature);
             if (url is not null && url.Signature == signature && info.QualityVerified == true)
             {
                 var updated = url with { ActualQuality = info.ActualQuality, QualityVerified = true };
@@ -107,11 +107,13 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         }, token).ConfigureAwait(false);
     }
 
-    internal async Task InvalidateAsync(string scope, string song, CancellationToken token)
+    internal Task InvalidateAsync(string scope, string song, CancellationToken token) => InvalidateAsync(scope, song, "", token);
+
+    internal async Task InvalidateAsync(string scope, string song, string signature, CancellationToken token)
     {
         await database.WriteAsync(db =>
         {
-            PlaybackSourceCacheStore.DeleteEntry(db, scope, song, "urls");
+            PlaybackSourceCacheStore.DeleteEntry(db, scope, song, "urls", signature);
             Trim(db, Now);
             return true;
         }, token).ConfigureAwait(false);
@@ -136,7 +138,7 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
             db => db.Query("SELECT count(*), coalesce(sum(stored_bytes), 0) FROM windows_music_playback_sources",
                 r => (r.GetInt32(0), r.GetInt64(1)))[0],
             token).ConfigureAwait(false);
-        return (row.Item1, row.Item2, MaximumBytes);
+        return (row.Item1, row.Item2, PointerMaximumBytes + UrlMaximumBytes);
     }
 
     internal static PlaybackRecordingSnapshot ToRecordingSnapshot(MusicSongSourceRecord source) =>
@@ -167,15 +169,16 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
 
     private static void Trim(DatabaseSession db, long now)
     {
-        db.Execute("DELETE FROM windows_music_playback_sources WHERE updated_at_ms<=$expired OR expires_until_ms<=$now", ("$expired", now - HistoryTtl), ("$now", now));
+        db.Execute("DELETE FROM windows_music_playback_sources WHERE updated_at_ms<=$expired", ("$expired", now - HistoryTtl));
+        db.Execute("DELETE FROM windows_music_playback_sources WHERE expires_until_ms<=$now", ("$now", now));
         long total = db.Scalar<long>("SELECT coalesce(sum(stored_bytes),0) FROM windows_music_playback_sources");
-        if (total > MaximumBytes)
+        if (total > PointerMaximumBytes + UrlMaximumBytes)
         {
             foreach (var (rowId, bytes) in db.Query(
                 "SELECT rowid,stored_bytes FROM windows_music_playback_sources ORDER BY updated_at_ms,account_scope,song_id",
                 row => (row.GetInt64(0), row.GetInt64(1))))
             {
-                if (total <= MaximumBytes) break;
+                if (total <= PointerMaximumBytes + UrlMaximumBytes) break;
                 if (db.Execute("DELETE FROM windows_music_playback_sources WHERE rowid=$id", ("$id", rowId)) > 0)
                     total -= bytes;
             }

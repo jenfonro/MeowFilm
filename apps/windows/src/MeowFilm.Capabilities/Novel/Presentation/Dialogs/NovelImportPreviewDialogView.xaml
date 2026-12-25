@@ -1,8 +1,7 @@
 <UserControl x:Class="MeowFilm.Capabilities.NovelImportPreviewDialogView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- xmlns:local="using:MeowFilm.Capabilities"
- xmlns:desktop="using:MeowFilm.Desktop">
+ xmlns:local="using:MeowFilm.Capabilities">
  <StackPanel Spacing="10">
   <CheckBox x:Name="SelectAllCheck" Style="{StaticResource MeowFilm.ManagementCheck.Round}"
             Click="SelectAll_Click"/>
@@ -20,7 +19,6 @@
        <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
        </Grid.ColumnDefinitions>
        <CheckBox IsChecked="{x:Bind Selected, Mode=OneWay}"
                  Style="{StaticResource MeowFilm.ManagementCheck.Round}"
@@ -30,24 +28,18 @@
        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
         <TextBlock Text="{x:Bind Title}" Style="{StaticResource MeowFilm.Text}"
                    FontSize="{StaticResource MeowFilm.Font.Size.Body}" Margin="0" TextWrapping="Wrap"/>
-        <TextBlock Text="{x:Bind Detail}" Style="{StaticResource MeowFilm.MutedText}"
-                   FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0" TextWrapping="Wrap"/>
+        <StackPanel Orientation="Horizontal" Spacing="6">
+        <Border Style="{StaticResource MeowFilm.ImportStatusBadge.Existing}" Visibility="{x:Bind ExistingVisibility}" CornerRadius="10" Padding="8,3"><TextBlock Text="{x:Bind Status}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Style="{StaticResource MeowFilm.MutedText}" Margin="0"/></Border>
+        <Border Style="{StaticResource MeowFilm.ImportStatusBadge}" Visibility="{x:Bind NewVisibility}" CornerRadius="10" Padding="8,3"><TextBlock Text="{x:Bind Status}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Style="{StaticResource MeowFilm.AccentText}" Margin="0"/></Border>
+        <TextBlock Text="{x:Bind Detail}" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0" TextWrapping="Wrap"/>
        </StackPanel>
-       <Border Grid.Column="2" Style="{StaticResource MeowFilm.ImportStatusBadge.Existing}"
-               Visibility="{x:Bind ExistingVisibility}" CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
-        <TextBlock Text="{x:Bind Status}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}"
-                   Style="{StaticResource MeowFilm.MutedText}" Margin="0"/>
-       </Border>
-       <Border Grid.Column="2" Style="{StaticResource MeowFilm.ImportStatusBadge}"
-               Visibility="{x:Bind NewVisibility}" CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
-        <TextBlock Text="{x:Bind Status}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Style="{StaticResource MeowFilm.AccentText}" Margin="0"/>
-       </Border>
+       </StackPanel>
       </Grid>
      </Border>
     </DataTemplate>
    </ListView.ItemTemplate>
   </ListView>
-  <TextBlock x:Name="ErrorsText" Style="{StaticResource Capability.Muted}" FontSize="12"
+  <TextBlock x:Name="ErrorsText" Style="{StaticResource MeowFilm.ErrorText}" FontSize="12"
              TextWrapping="Wrap" Margin="0" Visibility="Collapsed"/>
  </StackPanel>
 </UserControl>

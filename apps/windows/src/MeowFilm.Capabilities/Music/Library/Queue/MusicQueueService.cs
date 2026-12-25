@@ -25,8 +25,8 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         recommendationSession = MusicRecommendationStore.ReadSession(db, scope);
         checkpoints = MusicRecommendationStore.ReadCheckpoints(db, scope).ToDictionary(row => row.CheckpointId, StringComparer.Ordinal);
     }
-    public Task<MusicQueueStateRecord> ReadQueueAsync(CancellationToken token = default) => database.WriteAsync(db => { Load(db); return queue!; }, token);
-    public Task<MusicQueueSnapshot> ReadSnapshotAsync(CancellationToken token = default) => database.WriteAsync(db =>
+    public Task<MusicQueueStateRecord> ReadQueueAsync(CancellationToken token = default) => database.ReadSnapshotAsync(db => { Load(db); return queue!; }, token);
+    public Task<MusicQueueSnapshot> ReadSnapshotAsync(CancellationToken token = default) => database.ReadSnapshotAsync(db =>
     {
         Load(db);
         return new MusicQueueSnapshot(queue!, (int)(MusicSettingsStore.ReadPlaybackMode(db, scope)?.Mode ?? 1), recommendationSession, checkpoints.Values.ToArray());
@@ -62,10 +62,12 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         MusicPlayContextStore.PruneOrphans(db);
         MusicSongService.PruneUnreferencedSongs(db);
     }
-    public Task FlushDurableStateAsync(CancellationToken token = default) => database.WriteAsync(db =>
-    {
-        Load(db); Persist(db, queue!, recommendationSession, checkpoints); return true;
-    }, token);
+    public Task FlushDurableStateAsync(CancellationToken token = default) => queue is null
+        ? Task.CompletedTask
+        : database.WriteAsync(db =>
+        {
+            Load(db); Persist(db, queue!, recommendationSession, checkpoints); return true;
+        }, token);
 
     public Task<MusicQueueStateRecord> ReplaceQueueAsync(IReadOnlyList<MusicSongRecord> songs, int index,
         MusicPlayContextRecord? context = null, MusicQueueSourceRecord? queueSource = null,

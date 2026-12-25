@@ -53,7 +53,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     private readonly MusicRecommendationCoordinator recommendations;
     private readonly OwnerDispatcher dispatcher;
     private MusicQueueStateRecord? state;
-    internal async Task InitializeAsync() { state = await queue.ReadQueueAsync(); RaisePropertyChanged(""); }
+    internal async Task InitializeAsync() { state = await queue.ReadQueueAsync(); RaisePropertyChanged(nameof(CurrentEntryId)); RaisePropertyChanged(nameof(QueueSurfaceCountText)); }
     private MusicRecommendationSnapshot? recommendation;
     private bool open;
     public MusicQueueProjection(MusicQueueService queue, MusicSongService songs, MusicCollectionService collections,
@@ -117,9 +117,12 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         var records = await songs.ReadSongsAsync(entries.Select(item => item.SongId).Distinct().ToArray());
         if (!ReferenceEquals(state, next)) return;
         var retained = QueueSurfaceRows.ToDictionary(item => item.EntryId);
-        var rows = entries.Select(entry => retained.TryGetValue(entry.EntryId, out var row) &&
-            records.TryGetValue(entry.SongId, out var existing) && (ReferenceEquals(row.Song.Record, existing) || row.Song.Record.ContentEquals(existing))
-            ? row : new MusicQueueSurfaceRow(SongRow.FromRecord(records[entry.SongId], entry.EntryId), entry.EntryId == next.CurrentId)).ToArray();
+        var rows = entries.SelectMany(entry =>
+        {
+            if (!records.TryGetValue(entry.SongId, out var existing)) return Array.Empty<MusicQueueSurfaceRow>();
+            if (retained.TryGetValue(entry.EntryId, out var row) && (ReferenceEquals(row.Song.Record, existing) || row.Song.Record.ContentEquals(existing))) return [row];
+            return [new MusicQueueSurfaceRow(SongRow.FromRecord(existing, entry.EntryId), entry.EntryId == next.CurrentId)];
+        }).ToArray();
         var wanted = rows.ToHashSet(ReferenceEqualityComparer.Instance);
         for (int index = QueueSurfaceRows.Count - 1; index >= 0; index--) if (!wanted.Contains(QueueSurfaceRows[index])) QueueSurfaceRows.RemoveAt(index);
         for (int index = 0; index < rows.Length; index++)
@@ -129,7 +132,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
             int previous = QueueSurfaceRows.IndexOf(rows[index]);
             if (previous < 0) QueueSurfaceRows.Insert(index, rows[index]); else if (previous != index) QueueSurfaceRows.Move(previous, index);
         }
-        RaisePropertyChanged("");
+        RaisePropertyChanged(nameof(CurrentEntryId)); RaisePropertyChanged(nameof(QueueSurfaceCountText)); RaisePropertyChanged(nameof(CanClearQueueSurface));
     }
     public Task PlayQueueSurfaceItemAsync(MusicQueueSurfaceRow row) => row.IsCurrent && playback.OwnsCurrent ? playback.TogglePlaybackAsync() : play.SelectAsync(row.EntryId);
     public async Task RemoveQueueSurfaceItemAsync(MusicQueueSurfaceRow row) { var saved = await queue.RemoveQueueEntryAsync(row.EntryId); await playback.RefreshQueueAsync(saved); await RefreshAsync(); }
@@ -156,7 +159,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     }
     public Task ChangePlaybackFmAsync(string mode, string scene, string key) => key == PlaybackFmActionKey
         ? recommendations.StartAsync(new("fm", "wy", mode, scene, Restore: true)) : Task.CompletedTask;
-    private void QueueChanged(MusicQueueStateRecord value) => Observe(dispatcher.EnqueueAsync(async () => { state = value; if (open) await PublishRowsAsync(value); RaisePropertyChanged(""); }));
+    private void QueueChanged(MusicQueueStateRecord value) => Observe(dispatcher.EnqueueAsync(async () => { state = value; if (open) await PublishRowsAsync(value); RaisePropertyChanged(nameof(CurrentEntryId)); RaisePropertyChanged(nameof(QueueSurfaceCountText)); }));
     private void RecommendationChanged(MusicRecommendationSnapshot value) => Observe(dispatcher.EnqueueAsync(() =>
     {
         recommendation = value;
@@ -164,9 +167,9 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         var next = value.Candidates.Select(item => retained.GetValueOrDefault(item.Id) ?? new MusicRecommendationCandidate(value.Id, item.Id, SongRow.FromRecord(item.Song))).ToArray();
         for (int i = RecommendationCandidates.Count - 1; i >= 0; i--) if (!next.Contains(RecommendationCandidates[i])) RecommendationCandidates.RemoveAt(i);
         for (int i = 0; i < next.Length; i++) if (!RecommendationCandidates.Contains(next[i])) RecommendationCandidates.Insert(i, next[i]);
-        RaisePropertyChanged("");
+        RaisePropertyChanged(nameof(RecommendationTitle)); RaisePropertyChanged(nameof(RecommendationLoading)); RaisePropertyChanged(nameof(RecommendationContinue));
     }));
-    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) { foreach (var row in QueueSurfaceRows) row.SetPlaying(row.IsCurrent && playback.IsPlaying); RaisePropertyChanged(""); }
+    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) { foreach (var row in QueueSurfaceRows) row.SetPlaying(row.IsCurrent && playback.IsPlaying); RaisePropertyChanged(nameof(PlaybackSourceActionKey)); }
     private void MetadataChanged(IReadOnlySet<string> ids) => Observe(dispatcher.EnqueueAsync(async () =>
     {
         var matching = QueueSurfaceRows.Select(row => row.Song.Id).Where(ids.Contains).Distinct(StringComparer.Ordinal).ToArray();

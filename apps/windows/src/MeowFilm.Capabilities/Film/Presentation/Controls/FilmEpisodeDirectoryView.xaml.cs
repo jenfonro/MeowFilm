@@ -51,7 +51,7 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
 
     private void OnEpisodeViewSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (e.PreviousSize.Width <= 0 && e.NewSize.Width > 0) SyncActiveEpisode();
+        if (e.PreviousSize.Width != e.NewSize.Width && e.NewSize.Width > 0) SyncActiveEpisode(force: true);
     }
 
     private void Directory_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

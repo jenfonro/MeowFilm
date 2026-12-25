@@ -99,7 +99,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
         var platforms = enabled.Enabled.Concat(installations.Items.Where(item => item.Enabled).SelectMany(item =>
             item.Sites?.Where(site => site.Value.SupportsAction("musicUrl")).Select(site => site.Key) ?? NativeMusicSong.Platforms))
             .Distinct(StringComparer.Ordinal).ToArray();
-        song = await songs.ReadSongAsync(song.SongId) ?? song;
+
         var scriptHistory = await audioFiles.ReadScriptHistoryAsync(song.SongId, CancellationToken.None);
         MusicQualityPolicy.Tier[] playbackTiers = quality is null ? MusicQualityPolicy.Tiers(policy.Settings) :
             MusicQualityPolicy.Exact(quality, policy.Settings) is { } exact ? [exact] : [];

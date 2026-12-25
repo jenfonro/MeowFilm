@@ -20,7 +20,7 @@
  </ResourceDictionary></UserControl.Resources>
  <Grid x:Name="PlayerSurface" Background="Transparent" PointerPressed="Surface_PointerPressed" PointerReleased="Surface_PointerReleased">
   <Grid.RowDefinitions><RowDefinition Height="8"/><RowDefinition Height="72"/></Grid.RowDefinitions>
-  <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="232"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <Grid x:Name="MetadataPanel" Margin="30,0,0,0" HorizontalAlignment="Left"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <Button x:Name="ArtworkButton" Click="Lyrics_Click" Width="60" Height="60" CornerRadius="30" Padding="0" Margin="0,0,12,0" AutomationProperties.Name="打开歌曲与歌词">
      <local:MusicRecordView x:Name="RecordView" Width="60" Height="60" Address="{x:Bind Playback.CurrentArtwork,Mode=OneWay}" ArtworkIdentity="{x:Bind Playback.CurrentArtworkIdentity,Mode=OneWay}" TrackIdentity="{x:Bind Playback.CurrentTrackIdentity,Mode=OneWay}"/>
@@ -33,7 +33,7 @@
     <local:SkipButton x:Name="PreviousButton" Foreground="{ThemeResource MeowFilm.Player.Foreground}" Next="False" Click="Previous_Click" IsEnabled="{x:Bind Playback.CanStep,Mode=OneWay}" AutomationProperties.Name="上一首"/>
     <Button x:Name="PlayButton" Style="{StaticResource MeowFilm.GhostButton}" Click="Play_Click" IsEnabled="{x:Bind Playback.CanTogglePlayback,Mode=OneWay}" Width="40" Height="40" MinWidth="40" MinHeight="40" Padding="0" Margin="8,0" CornerRadius="20" BorderThickness="0" Background="{ThemeResource MeowFilm.Player.ButtonBackground}" Foreground="{ThemeResource MeowFilm.Player.Foreground}" AutomationProperties.Name="播放或暂停">
      <Grid>
-      <desktop:DesktopIcon x:Name="PlayGlyph" Size="20" Foreground="{x:Bind PlayButton.Foreground,Mode=OneWay}" Visibility="{x:Bind Playback.IsPlaybackBusy,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}"/>
+      <desktop:DesktopIcon x:Name="PlayGlyph" Size="20" Foreground="{x:Bind PlayButton.Foreground,Mode=OneWay}" Visibility="Visible"/>
       <ProgressRing x:Name="PlayBufferingRing" Width="22" Height="22" Foreground="{x:Bind PlayButton.Foreground,Mode=OneWay}" IsActive="{x:Bind Playback.IsPlaybackBusy,Mode=OneWay}" Visibility="{x:Bind Playback.IsPlaybackBusy,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" IsHitTestVisible="False" AutomationProperties.Name="正在匹配音源"/>
      </Grid>
     </Button>
@@ -43,7 +43,7 @@
    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,22,0">
     <Button x:Name="QualityButton" Content="{x:Bind Playback.QualityButtonLabel,Mode=OneWay}" Style="{StaticResource MeowFilm.PlayerQualityButton}" Click="Quality_Click" RightTapped="Quality_RightTapped" KeyDown="Quality_KeyDown" Visibility="{x:Bind Playback.HasQualityButton,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind Playback.CanOpenQualityMenu,Mode=OneWay}" AutomationProperties.Name="{x:Bind Playback.QualityButtonLabel,Mode=OneWay}"/>
     <Button x:Name="PlaylistButton" Click="PlaylistMenu_Click" IsEnabled="{x:Bind Playback.CanAddCurrentToPlaylist,Mode=OneWay}" AutomationProperties.Name="收藏到歌单"><desktop:DesktopIcon Kind="Add" Size="16" Foreground="{x:Bind PlaylistButton.Foreground,Mode=OneWay}"/></Button>
-    <Button x:Name="DesktopLyricsButton" Style="{StaticResource MeowFilm.PlayerDesktopLyricsButton}" Click="DesktopLyrics_Click" IsEnabled="{x:Bind Lyrics.CanToggleDesktopLyrics,Mode=OneWay}" AutomationProperties.Name="{x:Bind Lyrics.DesktopLyricsLabel,Mode=OneWay}"><TextBlock Text="桌" FontSize="16" Foreground="{x:Bind DesktopLyricsButton.Foreground,Mode=OneWay}"/></Button>
+    <Button x:Name="DesktopLyricsButton" Style="{StaticResource MeowFilm.PlayerDesktopLyricsButton}" Click="DesktopLyrics_Click" IsEnabled="{x:Bind Lyrics.CanToggleDesktopLyrics,Mode=OneWay}" AutomationProperties.Name="{x:Bind Lyrics.DesktopLyricsLabel,Mode=OneWay}"><desktop:DesktopIcon Kind="DesktopLyrics" Size="16" Foreground="{x:Bind DesktopLyricsButton.Foreground,Mode=OneWay}"/></Button>
     <Button x:Name="VolumeButton" Click="Volume_Click" AutomationProperties.Name="音量"><desktop:DesktopIcon Kind="Volume" Size="16" Foreground="{x:Bind VolumeButton.Foreground,Mode=OneWay}"/></Button>
     <Button x:Name="MoreButton" Click="More_Click" AutomationProperties.Name="更多播放选项"><desktop:DesktopIcon Kind="More" Size="16" Foreground="{x:Bind MoreButton.Foreground,Mode=OneWay}"/></Button>
    </StackPanel>

@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -34,6 +35,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
     private bool locked, closed, sizing, closePending, closeReady, reposition, highContrast, subclassInstalled, rawInputRegistered, unlockRevealed;
     private MusicDesktopLyricsGeometryRecord? geometryAtMove;
     private Task closeWork = Task.CompletedTask;
+    private readonly HashSet<Task> backgroundTasks = [];
     private double minimumHeight = 110;
     internal nint Handle => handle;
     internal bool IsWindowClosed => closed;
@@ -130,7 +132,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
                 if (!AppWindow.IsVisible)
                 {
                     trackingClientMouse = trackingNonClientMouse = false; ClosePopups(); unlockRevealed = false; unlockWindow?.Hide(); ShowHover(false);
-                    if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception) { } rawInputRegistered = false; }
+                    if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "raw_input.cleanup_failed", error: error); } rawInputRegistered = false; }
                 }
                 else if (locked)
                 {
@@ -175,7 +177,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         closed = true;
         trackingClientMouse = trackingNonClientMouse = false;
         ClosePopups();
-        if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception) { } rawInputRegistered = false; }
+        if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "raw_input.cleanup_failed", error: error); } rawInputRegistered = false; }
         unlockWindow?.Close();
         unlockWindow = null;
         childHost.Dispose();
@@ -270,6 +272,17 @@ sealed partial class MusicDesktopLyricsWindow : Window
 
 
     private nint WindowMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+
+    {
+        try { return ProcessWindowMessage(hwnd, message, wParam, lParam, id, data); }
+        catch (Exception error)
+        {
+            DispatcherQueue.TryEnqueue(() => DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "wndproc.failed", error: error));
+            return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
+        }
+    }
+
+    private nint ProcessWindowMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
         // Keep resize capability without restoring a native non-client frame around the transparent surface.
         if (message == 0x0083 && wParam != 0) return 0; // WM_NCCALCSIZE
@@ -512,7 +525,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
             trackingClientMouse = trackingNonClientMouse = false; UpdateNonClientRegions();
             bool clickThroughApplied = false;
             try { MusicDesktopLyricsNative.SetInputStyle(handle, true); clickThroughApplied = true; var unlock = new MusicDesktopLyricsUnlockWindow(this); unlockWindow = unlock; unlock.ApplyHighContrast(highContrast); PlaceUnlock(); unlockRevealed = false; UpdateLockedRawInput(); }
-            catch { if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception) { } rawInputRegistered = false; } unlockWindow?.Close(); unlockWindow = null; locked = false; unlockRevealed = false; if (clickThroughApplied) MusicDesktopLyricsNative.SetInputStyle(handle, false); UpdateNonClientRegions(); throw; }
+            catch { if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "raw_input.cleanup_failed", error: error); } rawInputRegistered = false; } unlockWindow?.Close(); unlockWindow = null; locked = false; unlockRevealed = false; if (clickThroughApplied) MusicDesktopLyricsNative.SetInputStyle(handle, false); UpdateNonClientRegions(); throw; }
         }
         else
         {
@@ -562,17 +575,32 @@ sealed partial class MusicDesktopLyricsWindow : Window
     {
         if (closed || unlockWindow is null || reposition) return;
         reposition = true;
-        if (!DispatcherQueue.TryEnqueue(async () =>
-        {
-            reposition = false; if (closed || closePending) return;
-            try { PlaceUnlock(); }
-            catch (Win32Exception)
-            {
-                await ChangeLockAsync(false);
-                await Lyrics.Notify("无法定位解锁按钮，已尝试解除歌词锁定。");
-            }
-        })) reposition = false;
+        if (!DispatcherQueue.TryEnqueue(() => TrackBackgroundTask(PlaceUnlockAsync()))) reposition = false;
     }
+    private async Task PlaceUnlockAsync()
+    {
+        reposition = false;
+        if (closed || closePending) return;
+        try { PlaceUnlock(); }
+        catch (Win32Exception error)
+        {
+            DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "unlock_placement_failed", error: error);
+            await ChangeLockAsync(false);
+            await Lyrics.Notify("无法定位解锁按钮，已尝试解除歌词锁定。");
+        }
+    }
+
+    private void TrackBackgroundTask(Task task)
+    {
+        backgroundTasks.Add(task);
+        _ = task.ContinueWith(completed =>
+        {
+            backgroundTasks.Remove(completed);
+            if (completed.Exception is { } error)
+                DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "background_task_failed", error: error);
+        }, TaskScheduler.Default);
+    }
+
     private void PlaceUnlock()
     {
         if (unlockWindow is null || !AppWindow.IsVisible) return;
@@ -592,7 +620,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         if (closed) return Task.CompletedTask;
         if (closePending) return closeWork;
         unlockRevealed = false; unlockWindow?.Hide();
-        if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception) { } rawInputRegistered = false; }
+        if (rawInputRegistered) { try { MusicDesktopLyricsNative.SetLockedMouseInputSink(handle, false); } catch (Win32Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "raw_input.cleanup_failed", error: error); } rawInputRegistered = false; }
         closePending = true; LyricsFrame.IsHitTestVisible = false;
         trackingClientMouse = trackingNonClientMouse = false; Lyrics.DesktopLyricsClosing();
         closeWork = CloseWorkAsync(); return closeWork;
@@ -626,7 +654,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
 // belong to its own WinUI root. This is not the in-page video integration path.
 internal sealed class LyricsTransparentBackdrop : SystemBackdrop
 {
-    private static object? systemDispatcher;
+    private object? systemDispatcher;
     private Windows.UI.Composition.Compositor? compositor;
     private Windows.UI.Composition.CompositionColorBrush? brush;
 
@@ -646,7 +674,7 @@ internal sealed class LyricsTransparentBackdrop : SystemBackdrop
         base.OnTargetDisconnected(target);
     }
 
-    private static void EnsureSystemDispatcher()
+    private void EnsureSystemDispatcher()
     {
         if (Windows.System.DispatcherQueue.GetForCurrentThread() is not null) return;
         var options = new DispatcherQueueOptions { Size = Marshal.SizeOf<DispatcherQueueOptions>(), ThreadType = 2, ApartmentType = 2 };

@@ -89,6 +89,7 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
         bool verified = value.GetProperty("qualityVerified").GetBoolean();
         double? duration = value.GetProperty("duration").ValueKind == System.Text.Json.JsonValueKind.Null ? null : value.GetProperty("duration").GetDouble();
         duration ??= recording.Duration is > 0 ? recording.Duration : song.Duration is > 0 ? song.Duration : null;
+        if (duration is { } durationValue && !double.IsFinite(durationValue)) throw new MusicOperationException("INVALID_MEDIA_CANDIDATE");
         long size = value.GetProperty("size").GetInt64();
         bool full = value.GetProperty("full").GetBoolean();
         long? expires = value.GetProperty("expiresAt").ValueKind == System.Text.Json.JsonValueKind.Null ? null : value.GetProperty("expiresAt").GetInt64();
@@ -110,5 +111,5 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
     }
 
     /// <summary>NetEase official receipts already carry a verified actual quality; every other source is header-probed.</summary>
-    private static bool NeedsProbe(string platform, bool verified) => !(platform == "wy" && verified);
+    private static bool NeedsProbe(string platform, bool verified) => !verified;
 }

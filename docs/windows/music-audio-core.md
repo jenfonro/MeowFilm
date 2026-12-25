@@ -12,8 +12,10 @@
 
 ## 输入与安全边界
 
+跨 origin 重定向时移除请求凭据，避免将来源凭据转发到新 origin（``）。断连恢复采用有界重连，不无限重试。
+
 - 本地 URI 只由原生打开为只读文件租约；缓存与授权文件直接转移 `INativeMediaReadLease`，具体约束见[读取租约](scoped-media-resources.md#音乐读取租约)。`GrowingStream` 实现 `ICancellableMediaReadStream`（基于 `ManualResetEventSlim` + `WaitHandle.WaitAny` + `RandomAccess.Read`），由 `AudioDecoderInput` 直接零拷贝同步读取，零额外 CTS 与 `byte[]` 分配。
-- HTTP(S) 经 `NativeAvioHttpTransport`（单流 AVIO `Open`/`Read`/`Seek`，无多句柄字典、无 `_abortVersion`、无自动重试），请求头统一经 `NativeHttpMediaPolicy.NormalizeHeaders` / `ValidateRequest` 校验 RFC 9110 `tchar` 头名、拒绝非法控制字符并按确定性顺序归一化覆盖大小写/同名重复头、剥离传输层自管头。
+- HTTP(S) 经 `NativeAvioHttpTransport`（单流 AVIO `Open`/`Read`/`Seek`，无多句柄字典、无 `_abortVersion`），请求头统一经 `NativeHttpMediaPolicy.NormalizeHeaders` / `ValidateRequest` 校验 RFC 9110 `tchar` 头名、拒绝非法控制字符并按确定性顺序归一化覆盖大小写/同名重复头、剥离传输层自管头。
 - 非播放撤权不打断正在播放的音频输出；活动渐进流脱离索引并继续供流后回收。撤销和取消先中断读取令牌并关闭 HTTP 请求、解除读取阻塞，再等待解码与输出线程退出，最后在 `AudioDecoderInput.Dispose()` 中释放 `INativeMediaReadLease`；暂停不豁免授权撤销，拒绝接收的 read lease 也必须释放。
 - 每次打开/切歌在非 UI 串行执行器上先取消当前会话单一 `CancellationTokenSource` 并等待旧会话物理排空后再起新会话；阻塞式打开、Seek 与释放运行在会话专属可取消后台工作器上。
 

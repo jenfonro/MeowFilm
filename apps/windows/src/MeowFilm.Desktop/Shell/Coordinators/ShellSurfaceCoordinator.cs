@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Desktop;
 
@@ -95,8 +96,9 @@ internal sealed class ShellSurfaceCoordinator : IDisposable
         shell.QueueUi(() => { if (slot.IsOpen && ReferenceEquals(slot.Session, session) && ReferenceEquals(slot.Host.Content, view)) DesktopVisual.FocusFirst(slot.Host); });
         try { await source.ActivateGlobalSurfaceAsync(slot.Kind, activation.Source.Token); }
         catch (OperationCanceledException) when (activation.Source.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception error)
         {
+            DebugLog.Warn(DebugCategories.UiNav, "shell.surface", "activation.failed", error: error);
             if (slot.IsOpen && ReferenceEquals(slot.Activation, activation))
                 shell.SetStatus(ReferenceEquals(slot, Detail) ? "播放器暂时无法加载完整内容" : "播放列表暂时无法加载", error: true);
         }

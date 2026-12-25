@@ -1,12 +1,15 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import * as runtimeTransport from '@meowfilm/runtime-bridge/transport';
 import { fault, requireValue } from './errors.js';
 import { loadCatWebValues } from './native-loader.js';
 import {
   CONTENT_ENCODING_METHODS,
+  MAX_DECOMPRESSED_BYTES,
   REDIRECT_STATUSES,
   parseContentEncodings,
   redirectShouldResetToGet,
+  stripRedirectHeaders,
 } from './http-transport.js';
 
 const { Headers } = loadCatWebValues();
@@ -30,6 +33,7 @@ export function createFetch(node) {
     node.ownerScope().assertOpen();
     const target = new URL(request.url);
     requireValue(['http:', 'https:'].includes(target.protocol), 'PERMISSION_DENIED');
+    requireValue(!runtimeTransport.isProtectedSelfUrl(target.href), 'PERMISSION_DENIED');
     const transport = node.services[target.protocol === 'https:' ? 'https' : 'http'];
     const headers = Object.fromEntries(request.headers);
     if (request.body && bodyLength !== null && !request.headers.has('content-length') &&
@@ -71,9 +75,15 @@ export function createFetch(node) {
       if (REDIRECT_STATUSES.has(incoming.statusCode) && location && request.redirect !== 'manual') {
         requireValue(request.redirect !== 'error' && hops < 20, 'NETWORK_ERROR');
         const next = new URL(location, target);
-        const method = redirectShouldResetToGet(incoming.statusCode, request.method) ? 'GET' : request.method;
+        requireValue(['http:', 'https:'].includes(next.protocol), 'PERMISSION_DENIED');
+        requireValue(!runtimeTransport.isProtectedSelfUrl(next.href), 'PERMISSION_DENIED');
+        const resetToGet = redirectShouldResetToGet(incoming.statusCode, request.method);
+        const method = resetToGet ? 'GET' : request.method;
         const redirectedHeaders = new Headers(request.headers);
-        if (method === 'GET') for (const key of ['content-length', 'content-type']) redirectedHeaders.delete(key);
+        stripRedirectHeaders(redirectedHeaders, target, next, {
+          resetToGet,
+          stripCrossOriginCookie: true,
+        });
         const redirected = new node.web.Request(next, { method, headers: redirectedHeaders,
           signal: request.signal, redirect: request.redirect,
           ...(method !== 'GET' && method !== 'HEAD' && replay?.body
@@ -89,7 +99,8 @@ export function createFetch(node) {
       const encodings = parseContentEncodings(
         incoming.headers['content-encoding'], request.method, incoming.statusCode, { strict: false },
       );
-      const decoders = encodings.map(encoding => node.builtins.zlib[CONTENT_ENCODING_METHODS[encoding]]());
+      const decoders = encodings.map(encoding =>
+        node.builtins.zlib[CONTENT_ENCODING_METHODS[encoding]]({ maxOutputLength: MAX_DECOMPRESSED_BYTES }));
       const decompressed = decoders.length > 0;
       if (decompressed) {
         body = decoders[decoders.length - 1];

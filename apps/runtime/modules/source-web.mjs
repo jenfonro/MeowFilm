@@ -43,6 +43,7 @@ export function createSourceWebBroker() {
         getSnapshot: () => ({ sessionId, sequence, requests: [...pending.values()].map(item => cloneJSONValue(item.value)) }), after, signal });
     },
     respond({ id, result, cancelled }) {
+      if (closed) throw new ScriptHostError('HOST_CLOSED');
       const item = pending.get(id);
       if (!item || item.signal.aborted) throw new ScriptHostError('STALE_SESSION');
       item.finish(cancelled ? new ScriptHostError('CANCELLED') : null, result ?? null);
@@ -57,6 +58,7 @@ export function createSourceWebBroker() {
       }
     },
     close() {
+      if (closed) return;
       closed = true;
       for (const item of [...pending.values()]) item.finish(new ScriptHostError('CANCELLED'));
       for (const listener of [...listeners]) listener();

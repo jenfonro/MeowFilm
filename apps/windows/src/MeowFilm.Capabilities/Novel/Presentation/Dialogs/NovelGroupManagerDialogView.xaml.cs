@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using MeowFilm.Desktop;
+using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -57,14 +58,14 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
     private async void AddGroup_Click(object sender, RoutedEventArgs e)
     {
         try { await EditGroupAsync(null); }
-        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "保存分组失败，请重试"); }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "group.manager", "save.failed", error: error); if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "保存分组失败，请重试"); }
     }
 
     private async void EditGroup_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: string group }) return;
         try { await EditGroupAsync(group); }
-        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "保存分组失败，请重试"); }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "group.manager", "save.failed", error: error); if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "保存分组失败，请重试"); }
     }
 
     private async void DeleteGroup_Click(object sender, RoutedEventArgs e)
@@ -91,15 +92,16 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
                     catch (OperationCanceledException) { return false; }
                     catch (Exception error)
                     {
+                        DebugLog.Warn(DebugCategories.Novel, "group.manager", "delete.failed", error: error);
                         MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "删除分组失败，请重试");
-                        return true;
+                        return false;
                     }
                 }
             };
             await DesktopModalHost.ShowDialogAsync(this, request, token, stack: true);
         }
         catch (OperationCanceledException) { }
-        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "删除分组失败，请重试"); }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "group.manager", "delete.failed", error: error); if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "删除分组失败，请重试"); }
         finally { busy = false; }
     }
 
@@ -139,11 +141,16 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
             await DesktopModalHost.ShowDialogAsync(this, request, token, stack: true);
         }
         catch (OperationCanceledException) { }
-        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "保存分组失败，请重试"); }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "group.manager", "save.failed", error: error); if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "保存分组失败，请重试"); }
         finally { busy = false; }
     }
 
     private void Done_Click(object sender, RoutedEventArgs e)
+    {
+        if (!busy) DesktopModalHost.CloseFor(this, this);
+    }
+
+    private void DialogChrome_CloseRequested(object? sender, EventArgs e)
     {
         if (!busy) DesktopModalHost.CloseFor(this, this);
     }

@@ -137,7 +137,7 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
         Str(el, "id"),
         Str(el, "name"),
         Str(el, "cover"),
-        el.TryGetProperty("count", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetInt64() : 0,
+        el.TryGetProperty("count", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var count) ? count : 0,
         el.TryGetProperty("locator", out var loc) ? SyncLocator.FromElement(loc) : new SyncLocator());
 
     private static SyncMember ParseMember(JsonElement el) => new(
@@ -215,7 +215,6 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     internal void CheckWriteCapability(string operation)
     { if (Platform == "tx" && operation == "order") throw new MusicLibraryException("REMOTE_ORDER_UNSUPPORTED"); }
 
-    internal const int MaxKugouPages = 50;
 
     internal Task CreateAsync(string name) => Write(new { action = "create", name });
     internal Task DeleteAsync(SyncRemote remote) => Write(new { action = "delete", remote = remote.ToWireElement() });
@@ -272,39 +271,4 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     internal string? NativeId(MusicSongSourceRecord source) =>
         source.InfoSource == Platform ? NativeMusicSong.InfoId(source) : null;
 
-    internal string? NativeId(MusicSongRecord song) =>
-        song.Sources.Select(NativeId).FirstOrDefault(id => id is not null);
-
-    internal async Task<MusicSongRecord?> ResolveAsync(MusicSongRecord song,
-        Func<string, bool>? isExcluded = null)
-    {
-        if (NativeMusicSong.Fingerprint(song).Length == 0 || (song.Duration ?? 0) <= 0) return null;
-        var recording = new NativeMusicSong.Recordings(song, token);
-        var matches = new Dictionary<string, MusicSongRecord>(StringComparer.Ordinal);
-        var seenPages = new HashSet<int>();
-        for (int page = 1; page <= MaxKugouPages && seenPages.Add(page);)
-        {
-            var value = await Read("search", new
-            {
-                keyword = MusicSongMatcher.Query(song), page, limit = 30,
-                kind = "songs", refresh = false
-            }).ConfigureAwait(false);
-            int itemCount = 0;
-            foreach (var raw in value.GetProperty("items").EnumerateArray())
-            {
-                itemCount++;
-                var candidate = NativeMusicSong.Normalize(MusicNodeSongCodec.ReadSong(raw));
-                if (!recording.CanMerge(new(candidate), token) || NativeId(candidate) is not { } id) continue;
-                string sourceKey = NativeMusicSong.SourceKey(candidate);
-                if (isExcluded is not null && isExcluded(sourceKey)) continue;
-                matches[id] = candidate;
-            }
-            if (Platform != "kg" || itemCount == 0 || !Bool(value, "more")) break;
-            if (!value.TryGetProperty("continuation", out var continuation) || continuation.ValueKind != JsonValueKind.Object) break;
-            int next = checked((int)RequireIntProp(continuation, "page"));
-            if (next <= page) break;
-            page = next;
-        }
-        return matches.Count == 1 ? matches.Values.Single() : null;
-    }
 }

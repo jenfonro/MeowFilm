@@ -51,14 +51,14 @@ internal static class PlaybackSourceCacheStore
     internal static PlaybackSourceEntry? ReadLatestConfirmedPointer(DatabaseSession db, string songId, long minUpdated, long now)
     {
         if (!db.TryQuerySingle("""
-            SELECT account_scope FROM windows_music_playback_sources
+            SELECT account_scope,signature FROM windows_music_playback_sources
             WHERE entry_kind='pointers' AND song_id=$song AND updated_at_ms>$minUpdated AND expires_until_ms>$now
             ORDER BY updated_at_ms DESC LIMIT 1
-            """, r => r.GetString(0), out var scope, ("$song", songId), ("$minUpdated", minUpdated), ("$now", now))) return null;
-        return ReadEntry(db, scope, songId, "pointers");
+            """, r => (r.GetString(0), r.GetString(1)), out var latest, ("$song", songId), ("$minUpdated", minUpdated), ("$now", now))) return null;
+        return ReadEntry(db, latest.Item1, songId, "pointers", latest.Item2);
     }
 
-    internal static PlaybackSourceEntry? ReadEntry(DatabaseSession db, string scope, string songId, string entryKind)
+    internal static PlaybackSourceEntry? ReadEntry(DatabaseSession db, string scope, string songId, string entryKind, string? signature = null)
     {
         if (!db.TryQuerySingle("""
             SELECT signature,updated_at_ms,expires_until_ms,stored_bytes,
@@ -70,10 +70,12 @@ internal static class PlaybackSourceCacheStore
                    rec_name,rec_singer,rec_album_name,rec_duration,rec_img,rec_quality_known
             FROM windows_music_playback_sources
             WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind
+              AND ($sig IS NULL OR signature=$sig)
+            ORDER BY updated_at_ms DESC LIMIT 1
             """,
             ReadMainRow,
             out var baseEntry,
-            ("$scope", scope), ("$song", songId), ("$kind", entryKind)))
+            ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", signature)))
             return null;
 
         PlaybackRecordingSnapshot? recording = baseEntry.Recording;
@@ -81,23 +83,23 @@ internal static class PlaybackSourceCacheStore
         {
             var artists = db.Query("""
                 SELECT name FROM windows_music_playback_source_rec_artists
-                WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind
+                WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind AND signature=$sig
                 ORDER BY position
-                """, r => r.GetString(0), ("$scope", scope), ("$song", songId), ("$kind", entryKind)).ToArray();
+                """, r => r.GetString(0), ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", baseEntry.Signature)).ToArray();
             var extras = TypedValueNodes.ReadObject(db, "windows_music_playback_source_rec_extras",
-                [("account_scope", scope), ("song_id", songId), ("entry_kind", entryKind)]);
+                [("account_scope", scope), ("song_id", songId), ("entry_kind", entryKind), ("signature", baseEntry.Signature)]);
             recording = recording with { ArtistNames = artists, WireExtras = extras };
         }
 
         return baseEntry with { Recording = recording };
     }
 
-    internal static void DeleteEntry(DatabaseSession db, string scope, string songId, string entryKind)
+    internal static void DeleteEntry(DatabaseSession db, string scope, string songId, string entryKind, string signature)
     {
         db.Execute("""
             DELETE FROM windows_music_playback_sources
-            WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind
-            """, ("$scope", scope), ("$song", songId), ("$kind", entryKind));
+            WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind AND signature=$sig
+            """, ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", signature));
     }
 
     internal static void SaveEntry(DatabaseSession db, string scope, string songId, string entryKind, PlaybackSourceEntry entry)
@@ -120,7 +122,7 @@ internal static class PlaybackSourceCacheStore
                 $idur,$isize,$ifull,$idel,$ireq,
                 $rskey,$rplat,$risrc,$rsm,$rmid,$rnid,$rhash,
                 $rname,$rsinger,$ralbname,$rdur,$rimg,$rqk)
-            ON CONFLICT(account_scope,song_id,entry_kind) DO UPDATE SET
+            ON CONFLICT(account_scope,song_id,entry_kind,signature) DO UPDATE SET
                 signature=excluded.signature,
                 updated_at_ms=excluded.updated_at_ms,
                 expires_until_ms=excluded.expires_until_ms,
@@ -174,19 +176,19 @@ internal static class PlaybackSourceCacheStore
 
         db.Execute("""
             DELETE FROM windows_music_playback_source_rec_artists
-            WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind
-            """, ("$scope", scope), ("$song", songId), ("$kind", entryKind));
+            WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind AND signature=$sig
+            """, ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", entry.Signature));
         if (rec?.ArtistNames is { Length: > 0 } artists)
         {
             for (int i = 0; i < artists.Length; i++)
                 db.Execute("""
-                    INSERT INTO windows_music_playback_source_rec_artists(account_scope,song_id,entry_kind,position,name)
-                    VALUES($scope,$song,$kind,$pos,$name)
-                    """, ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$pos", i), ("$name", artists[i]));
+                    INSERT INTO windows_music_playback_source_rec_artists(account_scope,song_id,entry_kind,signature,position,name)
+                    VALUES($scope,$song,$kind,$sig,$pos,$name)
+                    """, ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", entry.Signature), ("$pos", i), ("$name", artists[i]));
         }
 
         TypedValueNodes.Replace(db, "windows_music_playback_source_rec_extras",
-            [("account_scope", scope), ("song_id", songId), ("entry_kind", entryKind)],
+            [("account_scope", scope), ("song_id", songId), ("entry_kind", entryKind), ("signature", entry.Signature)],
             rec?.WireExtras);
     }
 

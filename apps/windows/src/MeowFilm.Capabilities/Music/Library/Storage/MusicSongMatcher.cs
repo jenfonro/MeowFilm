@@ -91,8 +91,9 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         var known = (await songs.ReadSongAsync(song.SongId).ConfigureAwait(false))!;
         bool found = known.Sources.Any(row => row.Platform == platform);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var previous = states.GetValueOrDefault((song.SongId, platform));
         states[(song.SongId, platform)] = new(error is not null ? "failed" : found ? "matched" : "notFound", now,
-            context, Query(song), error ?? "", found ? now : null);
+            context, Query(song), error ?? "", found ? now : previous?.MatchedAt);
         await PersistAsync(CancellationToken.None).ConfigureAwait(false);
         return new(known, error);
     }
@@ -139,7 +140,7 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         Task[] pending;
         lock (gate) { closed = true; pending = active.Keys.ToArray(); }
         await Task.WhenAll(pending).ConfigureAwait(false);
-        await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+        if (loaded || !states.IsEmpty) await PersistAsync(CancellationToken.None).ConfigureAwait(false);
     }
     public void Dispose() { closed = true; store.Dispose(); storage.Dispose(); }
 }

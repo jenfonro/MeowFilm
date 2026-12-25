@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
 
 namespace MeowFilm.Capabilities;
 
@@ -19,6 +20,7 @@ public sealed partial class CatalogBrowseView : UserControl
     {
         this.controller = controller ?? throw new ArgumentNullException(nameof(controller));
         InitializeComponent();
+        DataItems.BeforeMeasureWidth = ApplyDataCardMetrics;
         renderedDataSection = controller.BrowseActiveData;
         Loaded += (_, _) =>
         {
@@ -54,7 +56,7 @@ public sealed partial class CatalogBrowseView : UserControl
     {
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(ICatalogBrowseController.BrowseActiveData))
             SyncDataScrollReset();
-        ApplyDataCardMetrics();
+        ApplyDataCardMetrics(DataItems.ActualWidth);
     }
 
     private void CatalogShelf_Loaded(object sender, RoutedEventArgs e)
@@ -62,19 +64,19 @@ public sealed partial class CatalogBrowseView : UserControl
         if (sender is CatalogShelf shelf) ApplyCardMetrics(shelf);
     }
 
-    private void DataPanel_Loaded(object sender, RoutedEventArgs e) => ApplyDataCardMetrics();
-    private void DataItems_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyDataCardMetrics();
+    private void DataPanel_Loaded(object sender, RoutedEventArgs e) => ApplyDataCardMetrics(DataItems.ActualWidth);
 
     private void ApplyCardMetrics(CatalogShelf shelf) => shelf.CardMetrics = controller.CardMetrics;
 
-    private void ApplyDataCardMetrics()
+    private void ApplyDataCardMetrics(double width)
     {
-        if (DataItems.ItemsPanelRoot is not AdaptiveCardPanel panel) return;
+        if (DataItems.ItemsPanelRoot is not ItemsWrapGrid panel || !double.IsFinite(width) || width <= 0) return;
         var metrics = controller.CardMetrics;
-        panel.MinimumCardWidth = metrics.MinimumCardWidth;
-        panel.MaximumCardWidth = metrics.MaximumCardWidth;
-        panel.CardGap = metrics.CardGap;
-        panel.RowGap = metrics.RowGap;
+        var (_, cardWidth, sideMargin) = MeasuredGridView.MeasureColumns(width, metrics.MinimumCardWidth, metrics.MaximumCardWidth, metrics.CardGap);
+        DataItems.Padding = new Microsoft.UI.Xaml.Thickness(sideMargin, 0, sideMargin, 0);
+        panel.ItemWidth = cardWidth;
+        panel.ItemHeight = CatalogCard.MeasureHeight(cardWidth, true) + metrics.RowGap;
+        panel.MaximumRowsOrColumns = int.MaxValue;
     }
 
     private void SyncDataScrollReset()
@@ -118,8 +120,8 @@ public sealed partial class CatalogBrowseView : UserControl
     private async void HomeRetry_Click(object sender, RoutedEventArgs e) =>
         await RunGuardedAsync(controller.RetryHomeAsync);
 
-    private async void HomeImport_Click(object sender, RoutedEventArgs e) =>
-        await RunGuardedAsync(() => controller.ImportHomeAsync(this));
+    private async void HomeEmptyAction_Click(object sender, RoutedEventArgs e) =>
+        await RunGuardedAsync(() => controller.InvokeHomeActionAsync(this));
 
     private async void DataRefresh_Click(object sender, RoutedEventArgs e) =>
         await RunGuardedAsync(controller.RefreshDataAsync);
@@ -141,7 +143,7 @@ public sealed partial class CatalogBrowseView : UserControl
 
     private async void Filter_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleButton { Tag: CatalogFilterOption option } button)
+        if (sender is ToggleButton { Tag: CatalogFilterOption option })
         {
             try
             {
@@ -151,7 +153,6 @@ public sealed partial class CatalogBrowseView : UserControl
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
             catch (Exception error) { controller.ReportBrowseError(controller.OperationErrorText(error)); }
-            finally { button.IsChecked = option.IsSelected; }
         }
     }
 

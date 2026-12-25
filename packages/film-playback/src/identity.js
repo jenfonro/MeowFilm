@@ -43,7 +43,7 @@ export const variantParentId = id => typeof id === 'string' && /^[a-f0-9]{64}:[a
   ? id.slice(0, 64) : null;
 export const sourceIdentity = source => identity(source.engine ?? 'cat', source.installationId, source.siteId);
 export const sourceRevision = source => identity(sourceIdentity(source), source.generation);
-export const codeOf = error => typeof error?.code === 'string' && /^[A-Z][A-Z_]+$/.test(error.code)
+export const codeOf = error => typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
   ? error.code : 'UPSTREAM_ERROR';
 
 // Unicode 15.0 Cf + punctuation/whitespace, without \p{...} for ICU-less NodeMobile.

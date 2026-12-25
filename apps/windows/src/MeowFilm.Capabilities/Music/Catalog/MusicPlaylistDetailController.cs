@@ -30,6 +30,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     private readonly Dictionary<(Detail Detail, int Page, string Cursor), Task> flights = [];
     private string active = "";
     private bool isBatchMode;
+    private bool dailyStylePendingVerify;
     private Detail? Current => details.GetValueOrDefault(active);
     public ObservableCollection<MusicCatalogSection> CatalogSections { get; } = [];
     public bool IsSongDetail => Current?.Target.Operation is "playlist" or "daily" or "album" or "artist";
@@ -38,6 +39,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     public string ChartPeriod => Current?.Target.Params.Period ?? "daily";
     public int ChartYear => Current?.Target.Params.Year ?? DateTime.UtcNow.Year;
     public bool IsDailyStyle => Current?.Target is { Operation: "daily", Params.Branch: "style" };
+    public bool IsDailyStylePendingVerification => dailyStylePendingVerify;
     public ObservableCollection<SongRow> CatalogSongsSource { get; } = [];
     public ObservableCollection<SongRow> SelectedSongs { get; } = [];
     internal event Action<string?>? SelectionChanged;
@@ -223,8 +225,20 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     {
         var target = Current?.Target;
         var result = await catalog.SaveDailyStyleAsync(editor, selection);
-        if (result.Status != MusicDailyStyleWriteStatus.Confirmed) throw new MusicOperationException(result.ErrorCode ?? "COMMIT_UNKNOWN");
-        if (target is not null && Current?.Target == target && IsActive) await RefreshAsync();
+        if (result.Status != MusicDailyStyleWriteStatus.Confirmed || result.Readback is not { } readback)
+        {
+            dailyStylePendingVerify = result.Status is MusicDailyStyleWriteStatus.Unknown or MusicDailyStyleWriteStatus.Confirmed;
+            Changed(nameof(IsDailyStylePendingVerification));
+            throw new MusicOperationException(result.ErrorCode ?? "COMMIT_UNKNOWN");
+        }
+        dailyStylePendingVerify = false; Changed(nameof(IsDailyStylePendingVerification));
+        if (target is not null && Current?.Target == target && IsActive)
+        {
+            var sections = MusicCatalogDto.Read(readback, target.Platform, target.Operation, target.Title).ToArray();
+            var detail = Current!; detail.Sections = sections; detail.Songs = sections.SelectMany(section => section.Items)
+                .Where(card => card.Song is not null).Select(card => SongRow.FromRecord(card.Song!.Record, card.MemberId.Length > 0 ? card.Key : null)).ToList();
+            Publish(detail);
+        }
     });
     public Task ChangeChartAsync(string kind, string period, int? year) => Current is { Target.Operation: "chart" } detail
         ? actions.OpenAsync(detail.Target with { Params = detail.Target.Params with { Kind = kind, Period = period, Year = year } }) : Task.CompletedTask;

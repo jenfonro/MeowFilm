@@ -139,3 +139,8 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 `history.get` 是历史页唯一分页入口，接收 `limit` 与 `historyAfter`，完整消费当页后返回 `{history,historyAfter}`；当页任一记录损坏或卡片投影失败，整次请求以 `CORRUPT_STORAGE` 失败，不返回部分卡片或游标。`library.get` 只返回设置资料；iOS 人工匹配显式传 `historyTargetLimit` 时，才返回按原历史顺序读取的轻量 `historyTargets`（仅 `targetId`、`title`），不读取续播详情。
 
 `library.remove` 的历史删除成功返回 `{removed:true}`；屏蔽删除返回设置快照。删除操作不通过再次读取历史确认事务结果。
+
+
+## 播放所有权补充
+
+`film.playback.library` 是播放资料库的 CAS owner，目录与状态写入以其 owner revision 原子提交。`film.play.prefetch` 按方向预取播放候选；短视频维护 `shortVideoNeighbors` 的 `[-1, 0, +1]` 邻居环，替换、切源及关闭会排空被退休邻居。媒体 cleaner 错误通过快照的 `mediaError` 暴露为安全错误码。`stream-cleaner` 的释放须等待已接受请求、流及底层 socket 实际关闭；逻辑取消不代表 drain 完成，模块关闭等待资源排空。

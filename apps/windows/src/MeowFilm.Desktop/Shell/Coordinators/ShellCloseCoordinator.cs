@@ -1,3 +1,5 @@
+using MeowFilm.Core.Debug;
+
 namespace MeowFilm.Desktop;
 
 internal sealed class ShellCloseCoordinator(
@@ -74,7 +76,11 @@ internal sealed class ShellCloseCoordinator(
     private async Task CompleteShutdownAsync()
     {
         try { await _shutdownTask!; ShutdownSucceeded = CleanupCompleted = true; }
-        catch { }
+        catch (Exception error)
+        {
+            ShutdownSucceeded = false; CleanupCompleted = false;
+            DebugLog.Warn(DebugCategories.Lifecycle, "shell", "shutdown.failed", error: error);
+        }
         finally { _shutdownCompletion.TrySetResult(); }
     }
 
@@ -146,8 +152,9 @@ internal sealed class ShellCloseCoordinator(
             if (behavior == WindowCloseBehavior.MinimizeToTray) HideToTray();
             else shell.BeginShutdown();
         }
-        catch
+        catch (Exception error)
         {
+            DebugLog.Warn(DebugCategories.Lifecycle, "shell", "close_preferences.save.failed", error: error);
             if (shell.CloseDialog.IsOpen && !shell.IsClosing && !shell.IsClosed)
                 shell.Notices.Show(shell.CloseDialog, "窗口行为未保存，请重试");
         }
@@ -191,8 +198,41 @@ internal sealed class ShellCloseCoordinator(
         shell.BeginShutdown();
     }
 
-    public async Task<object> HandleDebugCloseRequestAsync()
+    public async Task<object> HandleDebugCloseRequestAsync(bool forceExit = false)
     {
+        if (shell.ResetDialog.IsOpen && !shell.ResetDialog.IsPending && shell.IsUserDataResetStarted)
+        {
+            _ = shell.Dispatcher.EnqueueAsync(shell.OnUserDataResetExit);
+            return new
+            {
+                requested = true,
+                dialogOpen = false,
+                hiddenToTray = _hiddenToTray,
+                isClosing = true
+            };
+        }
+        if (forceExit)
+        {
+            if (shell.IsClosing || shell.IsClosed)
+            {
+                return new
+                {
+                    requested = false,
+                    dialogOpen = false,
+                    hiddenToTray = false,
+                    isClosing = true
+                };
+            }
+            DismissCloseChoice(restoreFocus: false);
+            _ = shell.Dispatcher.EnqueueAsync(ExitFromTray);
+            return new
+            {
+                requested = true,
+                dialogOpen = false,
+                hiddenToTray = false,
+                isClosing = true
+            };
+        }
         if (shell.IsClosing || shell.IsClosed || shell.ResetDialog.IsOpen)
         {
             return new

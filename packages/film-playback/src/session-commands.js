@@ -87,7 +87,11 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
         requireValue(typeof input.enabled === 'boolean');
         requireValue(!input.enabled || session.identity.kind !== 'movie' && !session.candidates.noSources, 'INVALID_REQUEST');
         session.playback.shortVideo = input.enabled;
-        if (!input.enabled) session.playback.shortVideoPrefetchKey = null;
+        if (!input.enabled) {
+          session.playback.shortVideoPrefetchKey = null;
+          const neighbors = session.playback.shortVideoNeighbors;
+          if (neighbors) { session.playback.shortVideoNeighbors = new Map(); await Promise.all([...neighbors.values()].map(entry => entry.release?.())); }
+        }
         runtime.publish(session);
         if (input.enabled && session.playback.stage === 'playing') selection.prefetchNextShortVideo?.(session);
         break;
@@ -124,7 +128,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     const block = { targetId: session.identity.targetId, sourceKey: candidate.source.key,
       detailId: candidate.detailId ?? candidate.source.detailId, ...(wholeItem ? {} : { lineId: candidate.lineId }) };
     await library.addBlock(block);
-    if (session.playback.current !== selected) return snapshot.build(session);
+    if (session.playback.current !== selected) return { blocked: true, snapshot: snapshot.build(session) };
     runtime.excluded(session, candidate);
     if (session.playback.affinity?.sourceKey === candidate.source.key &&
         session.playback.affinity.detailId === (candidate.detailId ?? candidate.source.detailId) &&

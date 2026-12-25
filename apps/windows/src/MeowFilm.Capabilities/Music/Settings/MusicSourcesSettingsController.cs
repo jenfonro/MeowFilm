@@ -38,8 +38,9 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
             .Concat(sources.Items.Select(MusicSourceRow.FromScript)).ToArray();
         for (int i = 0; i < next.Length; i++)
         {
-            var old = Items.FirstOrDefault(row => row.Key == next[i].Key);
-            int index = old is null ? -1 : Items.IndexOf(old);
+            int index = -1;
+            for (int candidate = 0; candidate < Items.Count; candidate++)
+                if (Items[candidate].Key == next[i].Key) { index = candidate; break; }
             if (index < 0) Items.Insert(i, next[i]);
             else { if (index != i) Items.Move(index, i); if (!Items[i].MatchesData(next[i])) Items[i] = next[i]; }
         }
@@ -131,8 +132,8 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
                 updated = MusicSourceRow.BuiltIn(row.Platform!, current?.Enabled ?? row.Enabled, state);
             }
             else updated = MusicSourceRow.FromScript((await scripts.CheckSourceAsync(row.InstallationId!)).Item);
-            var existing = Items.FirstOrDefault(item => item.Key == row.Key);
-            if (existing is not null) Items[Items.IndexOf(existing)] = updated;
+            for (int index = 0; index < Items.Count; index++)
+                if (Items[index].Key == row.Key) { Items[index] = updated; break; }
         }
         finally { row.Checking = false; NotifySelection(); }
     }

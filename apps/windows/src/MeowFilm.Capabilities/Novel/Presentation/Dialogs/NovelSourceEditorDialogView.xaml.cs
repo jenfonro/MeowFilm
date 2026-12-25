@@ -16,7 +16,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
     private readonly Func<CancellationToken, Task> importClipboardAsync;
     private readonly CancellationToken token;
     private readonly List<Task> exports = [];
-    private Task? activeOperation;
+    private readonly DialogTaskScope taskScope = new();
     private NovelSource? source;
     private bool selectingProtocol, busy, continuing;
     private Func<CancellationToken, Task>? importAfterClose;
@@ -38,6 +38,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
         this.importClipboardAsync = importClipboardAsync;
         this.token = token;
         InitializeComponent();
+        DialogChrome.Title = source is null ? "新建书源" : "编辑书源";
 
         Editor.Load(protocol, definition);
         selectingProtocol = true;
@@ -86,25 +87,12 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
         finally
         {
             registration.Dispose();
-            if (dialog.activeOperation is { } running)
-            {
-                try { await running; }
-                catch (OperationCanceledException) { }
-                catch (Exception error)
-                {
-                    DebugLog.Warn(DebugCategories.Novel, "source.editor", "close.drain_error", error: error);
-                }
-            }
-            await Task.WhenAll(dialog.exports);
+            await dialog.taskScope.DrainAsync(error => DebugLog.Warn(DebugCategories.Novel, "source.editor", "close.drain_error", error: error));
         }
         return dialog.importAfterClose;
     }
 
-    private Task Track(Task operation)
-    {
-        activeOperation = operation;
-        return operation;
-    }
+    private Task Track(Task operation) => taskScope.Track(operation);
 
     private void RequestClose() => _ = Track(ContinueWithUnsavedPromptAsync(() => DesktopModalHost.CloseFor(this, this)));
 
@@ -182,7 +170,6 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
         MoreButton.IsEnabled = enabled;
         ImportButton.IsEnabled = enabled;
         ExportButton.IsEnabled = enabled;
-        CloseButton.IsEnabled = enabled;
         SaveButton.IsEnabled = enabled;
         CancelButton.IsEnabled = enabled;
     }
@@ -213,7 +200,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
             DesktopModalHost.CloseFor(this, this);
         }));
 
-    private void ExportDraft_Click(object sender, RoutedEventArgs e) => exports.Add(ExportDraftAsync());
+    private void ExportDraft_Click(object sender, RoutedEventArgs e) => exports.Add(Track(ExportDraftAsync()));
 
     private async Task ExportDraftAsync()
     {
@@ -233,4 +220,29 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
 
     private async void Save_Click(object sender, RoutedEventArgs e) => await Track(SaveCoreAsync());
     private void Cancel_Click(object sender, RoutedEventArgs e) => RequestClose();
+
+    private void DialogChrome_CloseRequested(object? sender, EventArgs e) => RequestClose();
+
+    private sealed class DialogTaskScope
+    {
+        private readonly object gate = new();
+        private readonly HashSet<Task> tasks = [];
+        internal Task Track(Task task)
+        {
+            lock (gate) tasks.Add(task);
+            _ = task.ContinueWith(completed => { lock (gate) tasks.Remove(completed); }, TaskScheduler.Default);
+            return task;
+        }
+        internal async Task DrainAsync(Action<Exception> report)
+        {
+            while (true)
+            {
+                Task[] pending;
+                lock (gate) pending = tasks.ToArray();
+                if (pending.Length == 0) return;
+                try { await Task.WhenAll(pending); }
+                catch (Exception error) { report(error); }
+            }
+        }
+    }
 }

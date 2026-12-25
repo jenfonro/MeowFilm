@@ -44,6 +44,8 @@
 
 ## 真实播放反馈与 Outbox
 
+账号用户名与 VIP 信息旁提供显式刷新入口。歌单下载是单向「下载歌单」操作，不与同步推送混为一体。`Favorites` 与 `Playlists` 分别读取／写回其远端目录；启用同步时空目录直接合并，非空目录要求确认合并或覆盖远端，分别以 `overwrite_favorites` 与 `overwrite_playlists` 记录策略。账号二维码由 `AccountQrBox` 承载，悬停触发刷新提示，不提供二维码保存。同步开关操作不阻塞页面交互。匹配按需由实际歌曲请求触发，不执行周期性全曲库回填。
+
 `MusicFeedbackService` 消费当前选择、真实 `Started` 与进度事实，拥有 occurrence 的计量、逐平台准入及释放。反馈设置由 `MusicPreferencesService`／`MusicFeedbackSettingsStore` 保存在永久库 `music_feedback_platforms`，owner namespace 为 `music.feedback.v1`、scope 为 `device`，三平台默认关闭。平台账号行各自控制反馈开关，同步与反馈互不代替。
 
 平台准入要求当前有效账号、已启用同意和可信录音映射；酷狗另要求正曲长。同一听音可独立交给多个平台，不由最终 URL 交付方独占。连续区间使用真实位置、曲长、播放状态、已知速率及单调时钟分别累计 `Listened` 与 `MediaListened`；暂停、缓冲、seek 不补跳过的时间，账号准入前累计不倒补。来源在 occurrence 选择时固定，推荐须有当前活会话的 `MusicRecommendationFeedback`，持久条目标签不制造 live proof。

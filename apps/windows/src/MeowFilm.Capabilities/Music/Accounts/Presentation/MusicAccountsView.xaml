@@ -19,28 +19,6 @@
     <Setter Property="Text" Value="—"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/>
     <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
    </Style>
-   <DataTemplate x:Key="Music.AccountPerson" x:DataType="local:MusicPlatformSettingsRow">
-    <Grid>
-     <Grid x:Name="Person" Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <Grid Width="32" Height="32" VerticalAlignment="Center" CornerRadius="16" local:CardClip.Radius="16">
-       <art:ArtworkImage Address="{x:Bind Avatar,Mode=OneWay}" Width="32" Height="32" Stretch="UniformToFill"
-                         Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"
-                         AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=头像}">
-        <art:ArtworkImage.Resources>
-         <Style TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}"/>
-        </art:ArtworkImage.Resources>
-       </art:ArtworkImage>
-      </Grid>
-      <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
-       <TextBlock Text="{x:Bind DisplayName,Mode=OneWay}" Style="{StaticResource Settings.Text}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" LineHeight="21" TextTrimming="CharacterEllipsis"/>
-       <TextBlock Text="{x:Bind Membership,Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" LineHeight="19" TextTrimming="CharacterEllipsis"/>
-      </StackPanel>
-     </Grid>
-     <TextBlock x:Name="AccountState" Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}" Text="{x:Bind DisplayName,Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"
-                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-    </Grid>
-   </DataTemplate>
   </ResourceDictionary>
  </UserControl.Resources>
  <Grid x:Name="Root">
@@ -52,11 +30,11 @@
      <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid x:Name="AccountTableHeader" Margin="7,0">
       <Grid.ColumnDefinitions>
-       <ColumnDefinition Width="196"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="168"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="184"/>
       </Grid.ColumnDefinitions>
       <TextBlock Text="平台" Style="{StaticResource Settings.TableHeader}"/>
@@ -73,11 +51,11 @@
         <Border x:Name="AccountTableRow" Style="{StaticResource Settings.TableRow}">
          <Grid x:Name="AccountCells" Loaded="AccountCells_Loaded" Unloaded="AccountCells_Unloaded">
           <Grid.ColumnDefinitions>
-           <ColumnDefinition Width="196"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="168"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="184"/>
           </Grid.ColumnDefinitions>
           <Grid VerticalAlignment="Center">
@@ -86,10 +64,41 @@
                   AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=标志}"/>
            <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{StaticResource Music.AccountPlatformName}"/>
           </Grid>
-          <Grid Grid.Column="2">
-           <ContentControl Content="{x:Bind Source}" ContentTemplate="{StaticResource Music.AccountPerson}"
-                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" IsTabStop="False"
-                           Visibility="{x:Bind IsPublicCatalog,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}"/>
+          <Grid Grid.Column="2" VerticalAlignment="Center">
+           <Grid HorizontalAlignment="Left" VerticalAlignment="Center"
+                 Visibility="{x:Bind IsPublicCatalog,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}">
+            <Grid.ColumnDefinitions>
+             <ColumnDefinition Width="*"/>
+             <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Grid>
+             <Grid x:Name="Person" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid Width="32" Height="32" VerticalAlignment="Center" CornerRadius="16" Background="{ThemeResource MeowFilm.Brush.NoCoverSurface}" local:CardClip.Radius="16">
+               <FontIcon Glyph="&#xE77B;" FontSize="14" Foreground="{ThemeResource MeowFilm.Brush.Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+               <art:ArtworkImage Address="{x:Bind Source.Avatar,Mode=OneWay,FallbackValue=''}" Width="32" Height="32" Stretch="UniformToFill"
+                                 Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"
+                                 AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=头像}">
+                <art:ArtworkImage.Resources>
+                 <Style TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}"/>
+                </art:ArtworkImage.Resources>
+               </art:ArtworkImage>
+               <Ellipse Width="32" Height="32" Stroke="{ThemeResource MeowFilm.Brush.Border}" StrokeThickness="1" IsHitTestVisible="False"/>
+              </Grid>
+              <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
+               <TextBlock Text="{x:Bind Source.DisplayName,Mode=OneWay,FallbackValue=''}" Style="{StaticResource Settings.Text}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" LineHeight="21" TextTrimming="CharacterEllipsis"/>
+               <TextBlock Text="{x:Bind Source.Membership,Mode=OneWay,FallbackValue=''}" Style="{StaticResource Settings.Subtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" LineHeight="19" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+             </Grid>
+             <TextBlock x:Name="AccountState" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Collapsed}" Text="{x:Bind Source.DisplayName,Mode=OneWay,FallbackValue=''}" Style="{StaticResource Settings.Subtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"
+                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </Grid>
+            <Button Grid.Column="1" Margin="4,0,0,0" Tag="{x:Bind Source}" Click="RefreshDetails_Click" Style="{StaticResource Settings.QuietButton}" Padding="8,0"
+                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"
+                    desktop:DesktopButton.IsBusy="{x:Bind Source.IsRefreshing,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="刷新资料">
+             <desktop:DesktopIcon Kind="Refresh" Size="16"/>
+            </Button>
+           </Grid>
            <TextBlock Text="无需登录" Style="{StaticResource Settings.Subtitle}" VerticalAlignment="Center"
                       Visibility="{x:Bind IsPublicCatalog,Converter={StaticResource MeowFilm.Visible}}"/>
           </Grid>
@@ -114,10 +123,8 @@
           <Grid Grid.Column="10">
            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
-            <Button Tag="{x:Bind Source}" Click="RefreshDetails_Click" Style="{StaticResource MeowFilm.ManagementRowButton.Primary}" Content="刷新资料"
-                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}"
-                    desktop:DesktopButton.IsBusy="{x:Bind Source.IsRefreshing,Mode=OneWay,FallbackValue=False}"
-                    AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=刷新资料}"/>
+            <Button Content="下载歌单" Tag="{x:Bind Source}" Click="DownloadPlaylists_Click" Style="{StaticResource MeowFilm.ManagementRowButton}"
+                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=下载歌单}"/>
             <Button Content="退出登录" Tag="{x:Bind Source}" Click="Logout_Click" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Margin="8,0,0,0"
                     IsEnabled="{x:Bind Source.CanLogout,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=退出账号}"/>
            </StackPanel>

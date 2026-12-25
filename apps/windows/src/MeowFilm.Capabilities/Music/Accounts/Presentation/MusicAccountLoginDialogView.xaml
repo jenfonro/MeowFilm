@@ -17,22 +17,9 @@
    </Border>
    <Grid Grid.Row="1">
     <StackPanel x:Name="QrPanel" HorizontalAlignment="Center">
-     <Border Style="{StaticResource Account.QrFrame}">
-      <Grid>
-       <Image x:Name="AccountQrImage" Source="{x:Bind Accounts.AccountQrImage,Mode=OneWay}" Stretch="Uniform"
-              AutomationProperties.Name="{x:Bind Accounts.AccountQrAccessibleName,Mode=OneWay,TargetNullValue=''}"/>
-       <ProgressRing x:Name="AccountQrLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
-                     IsActive="{x:Bind Accounts.IsAccountQrLoading,Mode=OneWay}" Visibility="{x:Bind Accounts.IsAccountQrLoading,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"
-                     IsHitTestVisible="False" AutomationProperties.Name="正在加载二维码"/>
-      </Grid>
-     </Border>
-     <Button Content="刷新二维码" Click="RefreshQr_Click" HorizontalAlignment="Center" Margin="0,14,0,0"
-             Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Accounts.CanBeginAccountQr,Mode=OneWay,FallbackValue=False}"/>
+     <local:AccountQrBox Image="{x:Bind Accounts.AccountQrImage,Mode=OneWay}" IsLoading="{x:Bind Accounts.IsAccountQrLoading,Mode=OneWay}" IsRefreshPromptVisible="{x:Bind Accounts.IsAccountQrRefreshRequired,Mode=OneWay}" RefreshRequested="RefreshQr_Click"/>
      <TextBlock Text="{x:Bind Accounts.AccountStatus,Mode=OneWay,TargetNullValue=''}" Style="{StaticResource Settings.Subtitle}"
                 HorizontalAlignment="Center" Margin="0,8,0,0" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"/>
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
-      <Button x:Name="SaveQrButton" Content="保存二维码" Click="SaveQr_Click" Style="{StaticResource Settings.Button}" IsEnabled="{x:Bind Accounts.CanSaveAccountQr,Mode=OneWay,FallbackValue=False}"/>
-     </StackPanel>
     </StackPanel>
    <StackPanel x:Name="SmsPanel" Visibility="Collapsed" VerticalAlignment="Center">
      <StackPanel.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>

@@ -1,190 +1,18 @@
-import { isUtf8 } from 'node:buffer';
-import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import {
-  createScriptHost, createNodeNetwork, createSourceDownload, parseLXHeader, PrivateSources, ScriptHostError,
-} from '@meowfilm/script-host';
+import { createScriptHost, createNodeNetwork, ScriptHostError } from '@meowfilm/script-host';
 import { BridgeError } from '@meowfilm/runtime-bridge';
-import { isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { contracts } from '../contracts.mjs';
-import { canonicalJSON as canonical } from './json-canonical.mjs';
 import { SourceCandidates, InstallationOperations } from './source-candidates.mjs';
-import { createMusicStorage } from './storage/music-storage.mjs';
+import { createMusicCatalog } from './music-script/catalog.mjs';
+import { createMusicImporter, sourceURL } from './music-script/import.mjs';
+import {
+  createMusicInvoker, errorCode, Failure, fields, installation, lxInfo, lxValue,
+  mediaCandidate, musicPlatforms, object, plainText, requireValue, sitePattern,
+  storageError, uuidPattern,
+} from './music-script/invoke.mjs';
 
 const musicScriptContract = contracts.music.contract;
-/** Platforms an LX source can resolve for the native music catalog. */
-const musicPlatforms = Object.freeze(['wy', 'tx', 'kw', 'kg', 'mg']);
-const downloadTimeout = 30000;
-const checkTimeout = 15000;
-// Public catalog identifiers of one well-known recording per platform. A pass
-// means "this sample resolved", never "every song or quality is playable".
-const checkSamples = Object.freeze({
-  wy: Object.freeze({ name: '海阔天空', singer: 'Beyond', songmid: '347230' }),
-  tx: Object.freeze({ name: '晴天', singer: '周杰伦', songmid: '0039MnYb0qxYhV' }),
-  kw: Object.freeze({ name: '晴天', singer: '周杰伦', songmid: '838607' }),
-  kg: Object.freeze({ name: '晴天', singer: '周杰伦', hash: '30ece05c17d4e9ec8ba0ef9f96e7a07c' }),
-  mg: Object.freeze({ name: '晴天', singer: '周杰伦', songmid: '69984639', copyrightId: '69984639' }),
-});
-const checkQualities = ['128k', '192k', '320k', 'flac', 'flac24bit', 'master'];
-const restrictedMedia = ['freeTrialInfo', 'trial', 'preview', 'drm', 'encrypted', 'requiresLicense', 'licenseRequired'];
-const forbiddenHeaders = new Set(['host', 'range', 'accept-encoding', 'connection', 'keep-alive', 'te',
-  'trailer', 'transfer-encoding', 'upgrade', 'expect', 'content-length']);
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const sitePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-class Failure extends Error {
-  constructor(code) { super(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'SCRIPT_FAILURE'); this.code = this.message; }
-}
-const requireValue = (condition, code = 'INVALID_REQUEST') => { if (!condition) throw new Failure(code); };
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const digest = value => createHash('sha256').update(value).digest('hex');
-const scalars = value => [...value].length;
-const control = /[\u0000-\u001f\u007f]/;
-function fields(value, required) {
-  requireValue(object(value) && required.every(key => Object.hasOwn(value, key)));
-}
-function integer(value, min = 0) {
-  requireValue(Number.isSafeInteger(value) && value >= min);
-}
-function installation(value) {
-  requireValue(typeof value === 'string' && uuidPattern.test(value));
-}
-const plainText = (value, max, empty = true) => typeof value === 'string' &&
-  (empty || value.length > 0) && (max === undefined || scalars(value) <= max) && !control.test(value);
-// LX consumes JavaScript Numbers; never replace the exact stored JSON with this projection.
-function lxValue(value) {
-  if (value === null || typeof value !== 'object') return value;
-  if (isRawJSON(value)) return Number(value.rawJSON);
-  let copy;
-  for (const key of Object.keys(value)) {
-    const child = value[key], next = lxValue(child);
-    if (next !== child) {
-      copy ??= Array.isArray(value) ? [...value] : { ...value };
-      Object.defineProperty(copy, key, { value: next, enumerable: true, configurable: true, writable: true });
-    }
-  }
-  return copy ?? value;
-}
-function decode(bytes) {
-  requireValue(isUtf8(bytes), 'SCRIPT_ENCODING');
-  const source = bytes.toString('utf8');
-  requireValue(source.trim().length > 0, 'SCRIPT_ENCODING');
-  return source;
-}
-function clean(value) {
-  const trimmed = value.trim();
-  if (!trimmed || control.test(trimmed)) return '';
-  return trimmed;
-}
-/** Leading LX comment metadata. It describes the file; it never authorizes anything. */
-function describe(source, basename) {
-  const header = parseLXHeader(source);
-  const fallback = clean(basename.replace(/\.js$/i, ''));
-  return {
-    name: clean(header.name) || fallback || 'LX 音源',
-    version: clean(header.version) || '1',
-    author: clean(header.author),
-    description: clean(header.description),
-    homepage: clean(header.homepage),
-  };
-}
-function sourceURL(value) {
-  requireValue(typeof value === 'string', 'INVALID_SOURCE_URL');
-  const input = value.trim();
-  requireValue(input.length > 0 && !/[\u0000-\u0020\u007f]/.test(input),
-    'INVALID_SOURCE_URL');
-  let url;
-  try { url = new URL(input); } catch { throw new Failure('INVALID_SOURCE_URL'); }
-  requireValue(['http:', 'https:'].includes(url.protocol) && url.hostname.length > 0 && !url.username && !url.password,
-    'INVALID_SOURCE_URL');
-  url.hash = '';
-  return url.href;
-}
-function sourceBasename(url) {
-  try {
-    const name = decodeURIComponent(new URL(url).pathname.split('/').pop());
-    return name.length > 0 && name.length <= 255 && !/[\\/:*?"<>|\u0000-\u001f]/.test(name) ? name : 'source.js';
-  } catch { return 'source.js'; }
-}
-function errorCode(error) {
-  if (error instanceof Failure) return error.code;
-  if (error instanceof BridgeError) return 'INVALID_REQUEST';
-  if (error instanceof ScriptHostError) return ({
-    INVALID_ARGUMENT: 'INVALID_REQUEST', HOST_CLOSED: 'CLOSED', CANCELLED: 'CANCELLED',
-    TIMEOUT: 'TIMEOUT', STALE_SESSION: 'STALE_SOURCE', DISABLED: 'SOURCE_DISABLED',
-    NOT_FOUND: 'SOURCE_NOT_FOUND', ALREADY_EXISTS: 'STALE_SOURCE',
-    CAPABILITY_UNAVAILABLE: 'CAPABILITY_UNAVAILABLE', PERMISSION_DENIED: 'PERMISSION_DENIED',
-    NATIVE_ARTIFACT_INVALID: 'CAPABILITY_UNAVAILABLE', NATIVE_ABI_MISMATCH: 'CAPABILITY_UNAVAILABLE',
-    RESOURCE_LIMIT: 'LIMIT', NETWORK_ERROR: 'NETWORK_ERROR', STORAGE_ERROR: 'STORAGE_ERROR',
-    STORAGE_CONFLICT: 'STORAGE_ERROR', CORRUPT_STORAGE: 'CORRUPT_STORAGE', SCRIPT_CLEANUP: 'SCRIPT_CLEANUP',
-    UPSTREAM_HTTP_ERROR: 'UPSTREAM_HTTP', HTTP_ERROR: 'UPSTREAM_HTTP', INVALID_JSON: 'UPSTREAM_FORMAT',
-    SCRIPT_PROTOCOL_ERROR: 'SCRIPT_PROTOCOL_ERROR', ROLLBACK_UNAVAILABLE: 'ROLLBACK_UNAVAILABLE',
-  })[error.code] ?? 'SCRIPT_FAILURE';
-  if (['STORAGE_CORRUPT', 'STORAGE_SCHEMA'].includes(error?.code)) return 'CORRUPT_STORAGE';
-  if (['STORAGE_BUSY', 'STORAGE_CLOSED', 'STORAGE_CONFIGURATION', 'STORAGE_CONFLICT',
-    'STORAGE_CONSTRAINT', 'STORAGE_DRIVER_REQUIRED', 'STORAGE_ERROR', 'STORAGE_FULL',
-    'STORAGE_IO', 'STORAGE_READONLY', 'STORAGE_RESULT_LIMIT', 'UNSAFE_PATH'].includes(error?.code))
-    return 'STORAGE_ERROR';
-  return error?.name === 'AbortError' ? 'CANCELLED' : 'SCRIPT_FAILURE';
-}
-function storageError(code) {
-  return new ScriptHostError(({
-    PERMISSION_DENIED: 'PERMISSION_DENIED', STALE_SOURCE: 'STALE_SESSION',
-    CANCELLED: 'CANCELLED', CLOSED: 'HOST_CLOSED', TIMEOUT: 'TIMEOUT',
-    LIMIT: 'RESOURCE_LIMIT', INVALID_REQUEST: 'INVALID_ARGUMENT', CORRUPT_STORAGE: 'CORRUPT_STORAGE',
-  })[code] ?? 'STORAGE_ERROR');
-}
-const truthy = value => value !== null && value !== undefined &&
-  (typeof value === 'object' || Boolean(value));
-function mediaHeaders(value) {
-  if (value === undefined || value === null) return {};
-  requireValue(object(value), 'INVALID_MEDIA_CANDIDATE');
-  const seen = new Set(), headers = {};
-  for (const [name, item] of Object.entries(value)) {
-    const lower = name.toLowerCase();
-    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || typeof item !== 'string' ||
-        !/^[\u0020-\u007e]*$/.test(item)) throw new Failure('INVALID_MEDIA_CANDIDATE');
-    if (seen.has(lower) || forbiddenHeaders.has(lower) || lower.startsWith('proxy-')) continue;
-    seen.add(lower);
-    headers[name] = item;
-  }
-  return headers;
-}
-/** The one musicUrl result contract shared by playback and checks. */
-function mediaCandidate(raw, expected) {
-  requireValue(raw !== null && raw !== undefined && !(typeof raw === 'string' && raw.trim().length === 0),
-    'MEDIA_UNAVAILABLE');
-  const candidate = typeof raw === 'string' ? { url: raw } : raw;
-  requireValue(object(candidate), 'INVALID_MEDIA_CANDIDATE');
-  const url = candidate.url;
-  requireValue(typeof url === 'string' && url.length > 0 &&
-    !/[\u0000-\u0020\u007f]/.test(url), 'INVALID_MEDIA_CANDIDATE');
-  let parsed;
-  try { parsed = new URL(url); } catch { throw new Failure('INVALID_MEDIA_CANDIDATE'); }
-  requireValue(['http:', 'https:'].includes(parsed.protocol) && parsed.hostname.length > 0 &&
-    !parsed.username && !parsed.password, 'INVALID_MEDIA_CANDIDATE');
-  requireValue(!restrictedMedia.some(flag => truthy(candidate[flag])), 'INVALID_MEDIA_CANDIDATE');
-  let expiresAt = null;
-  if (candidate.expiresAt !== undefined && candidate.expiresAt !== null) {
-    requireValue(typeof candidate.expiresAt === 'number' && Number.isFinite(candidate.expiresAt),
-      'INVALID_MEDIA_CANDIDATE');
-    requireValue(candidate.expiresAt > Date.now(), 'EXPIRED_MEDIA_CANDIDATE');
-    expiresAt = Math.floor(candidate.expiresAt);
-  }
-  for (const [field, value] of Object.entries(expected))
-    requireValue(candidate[field] === undefined || candidate[field] === value, 'TARGET_CHANGED');
-  const candidateDuration = typeof candidate.duration === 'number' && Number.isFinite(candidate.duration) && candidate.duration > 0
-    ? candidate.duration : null;
-  return { url, headers: mediaHeaders(candidate.headers), expiresAt, duration: candidateDuration };
-}
-/** LX musicInfo with the conventional mm:ss interval derived from a known duration. */
-function lxInfo(musicInfo) {
-  const info = { ...musicInfo };
-  if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration >= 0) {
-    const pad = value => String(Math.floor(value)).padStart(2, '0');
-    info.interval = `${pad(info.duration / 60)}:${pad(info.duration % 60)}`;
-  }
-  return info;
-}
+
 /**
  * Shared LX music source management and execution. This module is the only
  * writer of music installation facts, declarations/checks and private KV in the
@@ -194,39 +22,46 @@ function lxInfo(musicInfo) {
  */
 export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) {
   const activeNetwork = createNodeNetwork({ debug, debugCategory: 'music-playback', debugSub: 'music.script.http' });
-  const download = createSourceDownload({ debug, debugCategory: 'music-playback', debugSub: 'music.script.download' });
-  requireValue(typeof dataRoot === 'string' &&
-    typeof activeNetwork === 'function');
-  let sourceFiles;
-  try { sourceFiles = new PrivateSources(dataRoot, 'music'); }
-  catch { throw new Failure('INVALID_REQUEST'); }
-  const persistence = createMusicStorage(dataRoot, openDatabase);
-  let catalogWrites = Promise.resolve();
-  const ready = persistence.load().then(value => { cached = value; });
-  ready.catch(() => {});
+  requireValue(typeof dataRoot === 'string' && typeof activeNetwork === 'function');
   const failures = new Map(), temporaryUse = new Map(), observations = new Map();
   const adapterTasks = new Set(), proposals = new Map(), active = new Map(), retirements = new Map();
   const sources = new SourceCandidates({ module: 'music', fail: code => new Failure(code) });
   const operations = new InstallationOperations();
   const lifetime = new AbortController();
-  let closed = false, closing, cached = null;
+  let closed = false, closing;
+
   function track(input, promise, kind = 'network') {
     const task = { installationId: input.installationId, generation: input.generation, kind, promise };
     adapterTasks.add(task);
     promise.finally(() => adapterTasks.delete(task)).catch(() => {});
     return promise;
   }
+
   const host = createScriptHost({
     network: input => track(input.scope, Promise.resolve().then(() => activeNetwork(input))),
     storage: Object.fromEntries(['get', 'set', 'delete'].map(operation =>
       [operation, input => storage(operation, input)])),
     debug,
   });
+
+  const live = id => host.list().find(record => record.installationId === id);
+
+  const catalogApi = createMusicCatalog({
+    dataRoot,
+    openDatabase,
+    debug,
+    proposals,
+    failures,
+    observations,
+    active,
+    live,
+  });
+
   function guard(signal) {
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
   }
-  const live = id => host.list().find(record => record.installationId === id);
+
   function retire(id) {
     const existing = retirements.get(id);
     if (existing) return existing;
@@ -236,11 +71,13 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     result.finally(() => { if (retirements.get(id) === result) retirements.delete(id); }).catch(() => {});
     return result;
   }
+
   function cleanup(id, keepGeneration) {
     requireValue(!host.stats().cleanupIssues.some(issue => issue.installationId === id) &&
       ![...adapterTasks].some(task => task.installationId === id && task.kind === 'network' &&
         task.generation !== keepGeneration), 'SCRIPT_CLEANUP');
   }
+
   // Admission targets the captured operation/initializer, never a future successor.
   function interrupt(id) {
     const stop = host.captureInitialization(id);
@@ -248,6 +85,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     if (owner) { owner.superseded = true; owner.controller.abort(); }
     stop?.();
   }
+
   function locked(id, signal, body) {
     return operations.run(id, async () => {
       guard(signal);
@@ -265,114 +103,6 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       } finally { if (active.get(id) === owner) active.delete(id); }
     });
   }
-  function catalog() {requireValue(cached, 'STORAGE_ERROR');return cached;}
-  function find(id) {
-    const matches = catalog().installations.filter(entry => entry?.id === id);
-    requireValue(matches.length > 0, 'SOURCE_NOT_FOUND');
-    requireValue(matches.length === 1, 'CORRUPT_STORAGE');
-    return matches[0];
-  }
-  /** Serialize catalog changes and publish only after the typed transaction commits. */
-  function commit(change) {
-    const work = catalogWrites.then(async () => {
-      await ready;
-      // Nested installation snapshots are replaced as units; keep unconsumed declarations intact.
-      const current = catalog();
-      const next = {...current, installations:current.installations.map(item => ({...item}))};
-      if (change(next) === false) return;
-      const before = new Map(current.installations.map((item, index) => [item.id, { item, index }]));
-      const after = new Map(next.installations.map((item, index) => [item.id, { item, index }]));
-      const removed = [...before.keys()].filter(id => !after.has(id));
-      const mutations = [];
-      for (const id of removed) mutations.push(() => persistence.removeInstallation(id));
-      const reordered = removed.length === 0 && before.size === after.size &&
-        [...before.keys()].some(id => before.get(id).index !== after.get(id).index);
-      if (reordered) mutations.push(() => persistence.reorderInstallations([...after.keys()]));
-      for (const [id, value] of after) {
-        const old = before.get(id);
-        if (!old) mutations.push(() => persistence.upsertInstallation(value.item, value.index));
-        else if (old.item !== value.item) {
-          const previous = old.item, next = value.item;
-          const headerChanged = previous.name !== next.name || previous.enabled !== next.enabled ||
-            canonical(previous.origin) !== canonical(next.origin) ||
-            canonical(previous.current) !== canonical(next.current) ||
-            canonical(previous.previous) !== canonical(next.previous) || (!reordered && old.index !== value.index);
-          const declarationChanged = canonical(previous.declared) !== canonical(next.declared);
-          const checkChanged = canonical(previous.check) !== canonical(next.check);
-          if (headerChanged) mutations.push(() => persistence.updateHeader(id, next, value.index));
-          if (declarationChanged) mutations.push(() => persistence.upsertInstallation(next, value.index, {
-            updateDeclared: true, updateChecks: false,
-          }));
-          if (checkChanged) mutations.push(() => persistence.updateCheck(id, next.check));
-          if (!headerChanged && !declarationChanged && !checkChanged) continue;
-        } else if (!reordered && old.index !== value.index) mutations.push(() => persistence.updateHeader(id, value.item, value.index));
-      }
-      if (mutations.length) await persistence.applyMutations(mutations);
-      next.revision = current.revision + 1;
-      cached = next;
-    });
-    catalogWrites = work.catch(() => {});
-    return work;
-  }
-  function edit(id, change) {
-    return commit(next => {
-      const target = next.installations.find(entry => entry?.id === id);
-      requireValue(target, 'SOURCE_NOT_FOUND');return change(target);
-    });
-  }
-  /** Source files no installation references any more. An orphan grants nothing. */
-  function collect() {
-    try {
-      const referenced = new Set([...proposals.keys()].map(hash => `sources/${hash}.js`));
-      for (const item of catalog().installations)
-        for (const version of [item.current, item.previous])
-          if (version) referenced.add(`sources/${version.contentHash}.js`);
-      for (const name of sourceFiles.list('sources'))
-        if (!referenced.has(name)) sourceFiles.remove(name);
-    } catch { /* The next completed management command retries collection. */ }
-  }
-  function prepare(bytes, basename, trustedHash) {
-    requireValue(bytes.length > 0, 'SCRIPT_ENCODING');
-    const header = describe(decode(bytes), basename);
-    const contentHash = trustedHash ?? digest(bytes), name = `sources/${contentHash}.js`;
-    const existing = sourceFiles.read(name);
-    if (!existing?.equals(bytes)) sourceFiles.write(name, bytes);
-    proposals.set(contentHash, (proposals.get(contentHash) ?? 0) + 1);
-    return { name: header.name, version: { contentHash, bytes: bytes.length, version: header.version,
-      author: header.author, description: header.description, homepage: header.homepage } };
-  }
-  function releaseSource(version) {
-    const count = proposals.get(version.contentHash);
-    if (count > 1) proposals.set(version.contentHash, count - 1);
-    else proposals.delete(version.contentHash);
-    collect();
-  }
-  function readSource(version) {
-    const bytes = sourceFiles.read(`sources/${version.contentHash}.js`);
-    return decode(bytes);
-  }
-  async function fetchSource(url, signal, id) {
-    const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), downloadTimeout);
-    try { timer?.unref?.(); } catch { /* The active timer still bounds the download. */ }
-    let response;
-    try {
-      response = await track({ installationId: id }, Promise.resolve().then(() => download({
-        url, options: { followRedirect: true },
-        signal: AbortSignal.any([signal, timeout.signal]), validateURL: sourceURL,
-      })), 'download');
-      guard(signal);
-      requireValue(!timeout.signal.aborted, 'TIMEOUT');
-    } catch (error) {
-      if (signal.aborted) throw new Failure('CANCELLED');
-      if (timeout.signal.aborted) throw new Failure('TIMEOUT');
-      if (error instanceof ScriptHostError && error.code === 'RESOURCE_LIMIT') throw new Failure('LIMIT');
-      throw new Failure('SOURCE_DOWNLOAD_FAILED');
-    } finally { clearTimeout(timer); }
-    requireValue(response?.statusCode === 200 && Buffer.isBuffer(response.body) && response.body.length > 0,
-      'SOURCE_DOWNLOAD_FAILED');
-    return response.body;
-  }
 
   /** Guest KV permission is checked both before enqueueing and before commit. */
   async function storage(operation, input) {
@@ -385,9 +115,9 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
           typeof input.isCurrent === 'function' && input.isCurrent() === true, 'STALE_SOURCE');
         const record = live(input.installationId);
         requireValue(record?.state === 'ready' && record.generation === input.generation, 'STALE_SOURCE');
-        requireValue(Object.hasOwn(record.capabilities,input.siteId),'PERMISSION_DENIED');
+        requireValue(Object.hasOwn(record.capabilities, input.siteId), 'PERMISSION_DENIED');
       };
-      const value = await persistence.kv(operation,input,check);
+      const value = await catalogApi.persistence.kv(operation, input, check);
       return operation === 'get' ? lxValue(value) : null;
     } catch (error) {
       if (error instanceof ScriptHostError) throw error;
@@ -397,303 +127,32 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     }
   }
 
-  function declaredOf(record) {
-    return { contentHash: record.contentHash, capabilities: record.capabilities };
-  }
-  function sameDeclaration(previous, next) {
-    try { return canonical(persistence.readDeclaration(previous) ?? null) === canonical(next); }
-    catch (error) {
-      // An unreadable old declaration is replaced by the live one, not required for its admission.
-      if (error?.code === 'STORAGE_CORRUPT' || error instanceof BridgeError) return false;
-      throw error;
-    }
-  }
-  function platformSites(capabilities) {
-    const sites = {};
-    for (const platform of musicPlatforms) {
-      const capability = capabilities[platform];
-      if (capability) sites[platform] = { actions: [...capability.actions], qualitys: [...(capability.qualitys ?? [])] };
-    }
-    return sites;
-  }
-  /** Cold startup is lazy; only an explicit management command may retry a failed owner. */
-  async function ensureLoaded(item, signal, explicit = false) {
-    const current = live(item.id);
-    if (current?.state === 'ready' && current.contentHash === item.current.contentHash) return current;
-    const failed = failures.get(item.id);
-    if (!explicit) {
-      requireValue(!current, 'SOURCE_DISABLED');
-      if (failed?.contentHash === item.current.contentHash) throw new Failure(failed.code);
-    }
-    try {
-      guard(signal);
-      cleanup(item.id, current?.generation);
-      const spec = { installationId: item.id, protocol: 'lx', enabled: true, source: readSource(item.current),
-        contentHash: item.current.contentHash, version: item.current.version,
-        config: {}, permissions: { storage: ['read', 'write'] } };
-      if (current?.state === 'ready') await host.update(item.id, spec, { signal });
-      else {
-        if (current) await retire(item.id);
-        cleanup(item.id);
-        await host.install(spec, { signal });
-      }
-      guard(signal);
-      const next = live(item.id);
-      requireValue(next?.state === 'ready' && next.contentHash === item.current.contentHash &&
-        next.version === item.current.version && next.protocol === 'lx', 'SCRIPT_INTEGRITY');
-      cleanup(item.id, next.generation);
-      failures.delete(item.id);
-      return next;
-    } catch (error) {
-      if (!closed) {
-        const owner = catalog().installations.find(entry => entry?.id === item.id);
-        const remaining = live(item.id);
-        const retained = current?.state === 'ready' && remaining?.state === 'ready' &&
-          remaining.generation === current.generation && remaining.contentHash === owner?.current.contentHash;
-        if (!retained) {
-          observations.delete(item.id);
-          // Keep a failure marker against the attempted version: never poison an unrelated previous version.
-          failures.set(item.id, { contentHash: item.current.contentHash,
-            code: errorCode(error) });
-          if (remaining) await retire(item.id);
-        }
-        cleanup(item.id, retained ? remaining.generation : undefined);
-      }
-      throw error;
-    }
-  }
-  async function remember(item, record) {
-    const declared = declaredOf(record);
-    await edit(item.id, target => {
-      if (target.current.contentHash !== record.contentHash ||
-          sameDeclaration(target.declared, declared)) return false;
-      target.declared = declared;
-    });
-    observations.set(item.id, host.observe(item.id));
-  }
-  function summary(check) {
-    if (check.failure) return 'abnormal';
-    const sites = Object.values(check.sites).filter(site => site.state !== 'unsupported');
-    const passed = sites.filter(site => site.state === 'ok').length;
-    return passed === 0 ? 'abnormal' : passed === sites.length ? 'normal' : 'partial';
-  }
-  function view(item, { full = false, isolateCorrupt = false } = {}) {
-    const record = observations.get(item.id)?.() ?? live(item.id);
-    const ready = item.enabled && record?.state === 'ready' && record.contentHash === item.current.contentHash;
-    const failure = failures.get(item.id);
-    const failed = record?.state === 'failed' ? errorCode(new ScriptHostError(record.lastFailure ?? 'DISABLED'))
-      : failure?.contentHash === item.current.contentHash ? failure.code : null;
-    const liveCapabilities = record?.contentHash === item.current.contentHash && record.state === 'ready';
-    let corrupt = false;
-    let declaration = null;
-    if (!liveCapabilities && item.declared?.contentHash === item.current.contentHash) {
-      try {
-        declaration = persistence.readDeclaration(item.declared);
-      } catch (error) {
-        if (isolateCorrupt && ['CORRUPT_STORAGE', 'STORAGE_CORRUPT', 'STORAGE_SCHEMA'].includes(error?.code)) {
-          corrupt = true;
-        } else throw error;
-      }
-    }
-    const check = item.check?.contentHash === item.current.contentHash ? item.check : null;
-    const capabilities = liveCapabilities ? record.capabilities : declaration?.capabilities ?? null;
-    const result = {
-      installationId: item.id, name: item.name, version: item.current.version,
-      author: item.current.author, description: item.current.description, homepage: item.current.homepage,
-      origin: item.origin.kind === 'network'
-        ? { kind: 'network', host: new URL(item.origin.url).hostname, url: item.origin.url } : { kind: 'file' },
-      enabled: item.enabled,
-      state: !item.enabled ? 'disabled' : ready ? 'ready' : failed ? 'failed' : active.has(item.id) ? 'starting' : 'idle',
-      generation: ready ? record.generation : 0,
-      contentHash: item.current.contentHash,
-      executionHash: digest(canonical({ id: item.id, contentHash: item.current.contentHash,
-        version: item.current.version })),
-      rollbackAvailable: item.previous != null,
-      // null: never declared for this content. Execution re-checks the live declaration.
-      capabilities,
-      sites: capabilities === null ? null : platformSites(capabilities),
-      check: check && { checkedAt: check.checkedAt, failure: check.failure, summary: summary(check),
-        sites: check.sites },
-      lastFailure: item.enabled ? failed : null,
-      ...(corrupt ? { errorCode: 'CORRUPT_STORAGE' } : {}),
-    };
-    return result;
-  }
-  /** Caller owns this installation's operation; catalog publication is synchronous. */
-  async function replace(id, current, previous, signal) {
-    guard(signal);
-    const item = find(id);
-    if (item.current.contentHash === current.contentHash) return { item: view(item) };
-    const priorLive = live(id);
-    const hadHealthyPrevious = priorLive?.state === 'ready' && priorLive.contentHash === item.current.contentHash;
-    const candidate = { ...item, current, previous };
-    let record;
-    try {
-      if (item.enabled) record = await ensureLoaded(candidate, signal, true);
-      else if (live(id)) {
-        temporaryUse.delete(id); observations.delete(id);
-        await retire(id);
-        cleanup(id);
-      }
-      guard(signal);
-      await edit(id, target => {
-        Object.assign(target, { current, previous, declared: record ? declaredOf(record) : null, check: null });
-      });
-      if (record) observations.set(id, host.observe(id));
-    } catch (error) {
-      if (record && !closed) {
-        failures.set(id, { contentHash: current.contentHash, code: errorCode(error) });
-        const remaining = live(id);
-        if (hadHealthyPrevious && remaining?.contentHash === current.contentHash) {
-          let restored = null;
-          try {
-            await host.rollback(id);
-            restored = live(id);
-          } catch { restored = null; }
-          if (restored?.state === 'ready' && restored.contentHash === item.current.contentHash) {
-            observations.set(id, host.observe(id));
-            cleanup(id, restored.generation);
-          } else {
-            observations.delete(id);
-            await retire(id);
-            cleanup(id);
-          }
-        } else if (remaining && remaining.contentHash !== item.current.contentHash) {
-          observations.delete(id);
-          await retire(id);
-          cleanup(id);
-        }
-      }
-      throw error;
-    }
-    failures.delete(id);
-    return { item: view(find(id)) };
-  }
-  async function run(id, siteId, operation, payload, signal, accept) {
-    const record = await locked(id, signal, async scoped => {
-      const item = find(id);
-      requireValue(item.enabled, 'SOURCE_DISABLED');
-      const loaded = await ensureLoaded(item, scoped);
-      await remember(item, loaded);
-      return loaded;
-    });
-    const invocation = host.invoke({ installationId: id, generation: record.generation, siteId,
-      operation, payload });
-    invocation.catch(() => {});
-    let onAbort, value;
-    try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
-      onAbort = () => reject(new Failure('CANCELLED'));
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    })]) : await invocation; }
-    finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
-    guard(signal);
-    const now = live(id), item = find(id);
-    requireValue(item.enabled && now?.state === 'ready' && now.generation === record.generation &&
-      item.current.contentHash === record.contentHash, 'STALE_SOURCE');
-    return accept(value ?? null, record);
-  }
-  function releaseTemporary(id, generation) {
-    const use = temporaryUse.get(id);
-    if (use?.generation !== generation) return false;
-    if (use.count > 1) { use.count--; return false; }
-    return temporaryUse.delete(id);
-  }
-  /** Light check: one public sample per declared platform, its basic declared quality,
-   * the musicUrl result contract only. Never downloads audio or changes enablement. */
-  async function check(id, signal) {
-    let loaded;
-    try {
-      loaded = await locked(id, signal, async scoped => {
-        guard(scoped);
-        const item = find(id);
-        const record = await ensureLoaded(item, scoped);
-        try { await remember(item, record); }
-        catch (error) {
-          if (!item.enabled && !temporaryUse.has(id)) {
-            await retire(id);
-            cleanup(id);
-          }
-          throw error;
-        }
-        if (!item.enabled) {
-          const use = temporaryUse.get(id);
-          temporaryUse.set(id, { generation: record.generation,
-            count: use?.generation === record.generation ? use.count + 1 : 1 });
-        }
-        return { item, record };
-      });
-    } catch (error) {
-      const code = errorCode(error);
-      if (['CANCELLED', 'CLOSED', 'STALE_SOURCE', 'SOURCE_NOT_FOUND', 'CORRUPT_STORAGE', 'STORAGE_ERROR', 'SCRIPT_CLEANUP'].includes(code)) throw error;
-      const item = find(id);
-      const outcome = { contentHash: item.current.contentHash, checkedAt: Date.now(), failure: code, sites: {} };
-      await edit(id, target => {
-        if (target.current.contentHash !== outcome.contentHash) return false;
-        target.check = outcome;
-      });
-      return { item: view(find(id)) };
-    }
-    const { item, record } = loaded;
-    const checkedAt = Date.now();
-    let results;
-    try {
-      results = await Promise.all(musicPlatforms.map(async platform => {
-        const capability = record.capabilities[platform];
-        const qualitys = Array.isArray(capability?.qualitys) ? capability.qualitys : [];
-        const quality = capability?.actions?.includes('musicUrl') && qualitys.length > 0
-          ? checkQualities.find(type => qualitys.includes(type)) ?? qualitys[0] ?? null : null;
-        if (!quality) return [platform, { state: 'unsupported', quality: null, sample: null, code: null }];
-        const { name, singer, ...locator } = checkSamples[platform];
-        const sample = `${platform}:${locator.songmid ?? locator.hash}`;
-        try {
-          const invocation = host.invoke({ installationId: id, generation: record.generation, siteId: platform,
-            operation: 'musicUrl', payload: { type: quality, musicInfo: { name, singer, ...locator } } },
-          );
-          invocation.catch(() => {});
-          invocation.catch(() => {});
-          let timer, onAbort;
-          const value = await Promise.race([
-            invocation,
-            new Promise((_, reject) => {
-              timer = setTimeout(() => reject(new Failure('TIMEOUT')), 15_000);
-              onAbort = () => reject(signal.reason ?? new Failure('CANCELLED'));
-              signal?.addEventListener('abort', onAbort, { once: true });
-              if (signal?.aborted) onAbort();
-            }),
-          ]).finally(() => {
-            clearTimeout(timer);
-            signal?.removeEventListener('abort', onAbort);
-          });
-          mediaCandidate(value ?? null, { installationId: id, siteKey: platform, requestedQuality: quality });
-          return [platform, { state: 'ok', quality, sample, code: null }];
-        } catch (error) {
-          if (signal.aborted || closed) throw error;
-          return [platform, { state: 'failed', quality, sample, code: errorCode(error) }];
-        }
-      }));
-    } finally {
-      if (!closed) await operations.run(id, async () => {
-        const now = live(id);
-        const owner = catalog().installations.find(entry => entry?.id === id);
-        if (releaseTemporary(id, record.generation) && now?.generation === record.generation && !owner?.enabled) {
-          observations.delete(id);
-          await retire(id);
-          cleanup(id);
-        }
-        // Another lifecycle command replaced this generation: its results are not this content's facts.
-        if (results) requireValue(now?.state === 'ready' && now.generation === record.generation, 'STALE_SOURCE');
-      });
-    }
-    guard(signal);
-    const outcome = { contentHash: record.contentHash, checkedAt, failure: null, sites: Object.fromEntries(results) };
-    await edit(id, target => {
-      if (target.current.contentHash !== outcome.contentHash) return false;
-      target.check = outcome;
-      if (target.declared?.contentHash !== record.contentHash) target.declared = declaredOf(record);
-    });
-    return { item: view(find(item.id)) };
-  }
+  const invoker = createMusicInvoker({
+    host,
+    catalogApi,
+    operations,
+    failures,
+    temporaryUse,
+    observations,
+    live,
+    retire,
+    cleanup,
+    locked,
+    guard,
+    isClosed: () => closed,
+  });
+
+  const importer = createMusicImporter({
+    debug,
+    track,
+    guard,
+    catalogApi,
+    invoker,
+    sources,
+    locked,
+    interrupt,
+  });
+
   const success = value => ({ ok: true, contract: musicScriptContract, value });
   const failure = error => ({ ok: false, contract: musicScriptContract, code: errorCode(error) });
   function business(allowed, required, body) {
@@ -702,8 +161,9 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         requireValue(object(context));
         const { signal } = context;
         requireValue(signal === undefined || signal instanceof AbortSignal);
-        await ready;
-        guard(signal); fields(parameters, required ?? allowed);
+        await catalogApi.ready;
+        guard(signal);
+        fields(parameters, required ?? allowed);
         const captured = Object.fromEntries(allowed
           .filter(key => Object.hasOwn(parameters, key)).map(key => [key, parameters[key]]));
         const result = await body(captured, lifetime.signal);
@@ -715,23 +175,26 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       }
     };
   }
+
   async function upload(input, bytes, { signal } = {}) {
     try { guard(signal); installation(input?.installationId); return success(sources.put(input, bytes, signal)); }
     catch (error) { return failure(error); }
   }
+
   async function shutdown() {
     if (closing) return closing;
-    closed = true; lifetime.abort(); sources.close();
+    closed = true;
+    lifetime.abort();
+    sources.close();
     closing = (async () => {
       let result, cleanupFailure;
       try { result = await host.close(); } catch (error) { cleanupFailure = error; }
       finally {
         await operations.drain();
-        await download.close?.();
+        await importer.close();
         // Downloads have no guest session to drain them; wait for the actual adapter.
         await Promise.allSettled([...adapterTasks].filter(task => task.kind === 'download').map(task => task.promise));
-        await Promise.allSettled([ready,catalogWrites]);
-        await persistence.close();
+        await catalogApi.drainAndClose();
         failures.clear(); temporaryUse.clear(); observations.clear();
       }
       requireValue(!cleanupFailure && result?.cleanupComplete && adapterTasks.size === 0, 'SCRIPT_CLEANUP');
@@ -739,120 +202,60 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     })();
     return closing;
   }
+
   async function close(debugHook) {
     try { return success(await shutdown()); }
     catch (error) { debugHook?.onError?.(error); return failure(error); }
   }
-  async function add(id, prepared, origin) {
-    await commit(next => {
-      requireValue(!next.installations.some(item => item?.id === id), 'STALE_SOURCE');
-      next.installations.push({ id, name: prepared.name, origin, enabled: false,
-        current: prepared.version, previous: null, declared: null, check: null });
-    });
-    return { item: view(find(id)) };
-  }
+
   const methods = {
     'music.script.sources.list': business([], undefined, () => {
-      const value = catalog();
-      return { revision: value.revision, items: value.installations.map(item => view(item, { isolateCorrupt: true })) };
+      const value = catalogApi.catalog();
+      return { revision: value.revision, items: value.installations.map(item => catalogApi.view(item, { isolateCorrupt: true })) };
     }),
     'music.script.sources.detail': business(['installationId'], undefined, params => {
       installation(params.installationId);
-      return { item: view(find(params.installationId), { full: true }) };
+      return { item: catalogApi.view(catalogApi.find(params.installationId)) };
     }),
-    'music.script.sources.add': business(['installationId', 'sourceRevision'], undefined, (params, signal) => {
-      installation(params.installationId); integer(params.sourceRevision, 1);
-      return locked(params.installationId, signal, async scoped => {
-        guard(scoped);
-        requireValue(!catalog().installations.some(item => item?.id === params.installationId), 'STALE_SOURCE');
-        const input = sources.take(params.installationId, params.sourceRevision);
-        const bytes = Buffer.from(input.source);
-        let prepared, published = false;
-        try {
-          prepared = prepare(bytes, input.basename, input.contentHash);
-          const result = await add(params.installationId, prepared, { kind: 'file' });
-          published = true;
-          return result;
-        } finally {
-          sources.finish(input, published);
-          if (prepared) releaseSource(prepared.version);
-        }
-      });
-    }),
-    'music.script.sources.download': business(['url'], undefined, async (params, signal) => {
-      const url = sourceURL(params.url), id = randomUUID();
-      const bytes = await fetchSource(url, signal, id);
-      let prepared;
-      try {
-        guard(signal);
-        prepared = prepare(bytes, sourceBasename(url));
-        return await add(id, prepared, { kind: 'network', url });
-      } finally { if (prepared) releaseSource(prepared.version); }
-    }),
+    'music.script.sources.add': business(['installationId', 'sourceRevision'], undefined, importer.addFromUpload),
+    'music.script.sources.download': business(['url', 'installationId'], ['url'], importer.downloadSource),
     'music.script.sources.edit': business(['installationId', 'name', 'url'], ['installationId'], (params, signal) => {
       installation(params.installationId);
       requireValue(params.name !== undefined || params.url !== undefined);
       if (params.name !== undefined) requireValue(plainText(params.name, undefined, false) && params.name.trim().length > 0);
       const url = params.url === undefined ? undefined : sourceURL(params.url);
-      requireValue(url === undefined || find(params.installationId).origin.kind === 'network');
+      requireValue(url === undefined || catalogApi.find(params.installationId).origin.kind === 'network');
       return locked(params.installationId, signal, async () => {
-        await edit(params.installationId, target => {
+        await catalogApi.edit(params.installationId, target => {
           if (params.name !== undefined) target.name = params.name.trim();
           if (url !== undefined) target.origin = { kind: 'network', url };
         });
-        return { item: view(find(params.installationId), { full: true }) };
+        return { item: catalogApi.view(catalogApi.find(params.installationId)) };
       });
     }),
-    'music.script.sources.update': business(['installationId', 'sourceRevision'], ['installationId'], (params, signal) => {
-      installation(params.installationId);
-      const admitted = find(params.installationId);
-      if (admitted.origin.kind === 'file') {
-        integer(params.sourceRevision, 1);
-        sources.peek(params.installationId, params.sourceRevision);
-      }
-      interrupt(params.installationId);
-      return locked(params.installationId, signal, async scoped => {
-        const item = find(params.installationId);
-        let input, prepared, published = false;
-        try {
-          let bytes;
-          if (item.origin.kind === 'network') bytes = await fetchSource(item.origin.url, scoped, item.id);
-          else {
-            input = sources.take(item.id, params.sourceRevision);
-            bytes = Buffer.from(input.source);
-          }
-          guard(scoped);
-          prepared = prepare(bytes, input?.basename ?? sourceBasename(item.origin.url), input?.contentHash);
-          const result = await replace(item.id, prepared.version, item.current, scoped);
-          published = true;
-          return result;
-        } finally {
-          if (input) sources.finish(input, published);
-          if (prepared) releaseSource(prepared.version);
-        }
-      });
-    }),
+    'music.script.sources.update': business(['installationId', 'sourceRevision'], ['installationId'], importer.updateSource),
     'music.script.sources.rollback': business(['installationId'], undefined, (params, signal) => {
       installation(params.installationId);
-      const item = find(params.installationId);
+      const item = catalogApi.find(params.installationId);
       requireValue(item.previous, 'ROLLBACK_UNAVAILABLE');
       interrupt(params.installationId);
       return locked(params.installationId, signal, scoped => {
-        const item = find(params.installationId);
-        requireValue(item.previous, 'ROLLBACK_UNAVAILABLE');
-        return replace(item.id, item.previous, item.current, scoped);
+        const current = catalogApi.find(params.installationId);
+        requireValue(current.previous, 'ROLLBACK_UNAVAILABLE');
+        return invoker.replace(current.id, current.previous, current.current, scoped);
       });
     }),
     'music.script.sources.enable': business(['installationId'], undefined, (params, signal) => {
-      installation(params.installationId); find(params.installationId);
+      installation(params.installationId);
+      catalogApi.find(params.installationId);
       return locked(params.installationId, signal, async scoped => {
-        const item = find(params.installationId);
-        const record = await ensureLoaded(item, scoped, true);
+        const item = catalogApi.find(params.installationId);
+        const record = await invoker.ensureLoaded(item, scoped, true);
         try {
           guard(scoped);
-          await edit(item.id, target => {
-            const declared = declaredOf(record);
-            if (target.enabled && sameDeclaration(target.declared, declared)) return false;
+          await catalogApi.edit(item.id, target => {
+            const declared = catalogApi.declaredOf(record);
+            if (target.enabled && catalogApi.sameDeclaration(target.declared, declared)) return false;
             target.enabled = true; target.declared = declared;
           });
           observations.set(item.id, host.observe(item.id));
@@ -865,42 +268,42 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
           }
           throw error;
         }
-        return { item: view(find(item.id)) };
+        return { item: catalogApi.view(catalogApi.find(item.id)) };
       });
     }),
     'music.script.sources.disable': business(['installationId'], undefined, (params, signal) => {
       installation(params.installationId);
-      const admitted = find(params.installationId);
+      const admitted = catalogApi.find(params.installationId);
       interrupt(params.installationId);
       if (admitted.enabled) failures.set(admitted.id, { contentHash: admitted.current.contentHash, code: 'SOURCE_DISABLED' });
       const retiring = retire(params.installationId);
       retiring.catch(() => {});
       return locked(params.installationId, signal, async () => {
-        const item = find(params.installationId);
+        const item = catalogApi.find(params.installationId);
         sources.remove(item.id); temporaryUse.delete(item.id); observations.delete(item.id);
         let cleanupFailure;
         try { await retiring; await retire(item.id); } catch (error) { cleanupFailure = error; }
-        await edit(item.id, target => { if (!target.enabled) return false; target.enabled = false; });
+        await catalogApi.edit(item.id, target => { if (!target.enabled) return false; target.enabled = false; });
         requireValue(!cleanupFailure && !live(item.id), 'SCRIPT_CLEANUP');
         cleanup(item.id);
         failures.delete(item.id);
-        return { item: view(find(item.id)) };
+        return { item: catalogApi.view(catalogApi.find(item.id)) };
       });
     }),
     'music.script.sources.remove': business(['installationId'], undefined, (params, signal) => {
       installation(params.installationId);
-      const admitted = find(params.installationId);
+      const admitted = catalogApi.find(params.installationId);
       interrupt(params.installationId);
       if (admitted.enabled) failures.set(admitted.id, { contentHash: admitted.current.contentHash, code: 'SOURCE_DISABLED' });
       const retiring = retire(params.installationId);
       retiring.catch(() => {});
       return locked(params.installationId, signal, async () => {
-        const item = find(params.installationId);
+        const item = catalogApi.find(params.installationId);
         sources.remove(item.id); temporaryUse.delete(item.id); observations.delete(item.id);
         let cleanupFailure;
         try { await retiring; await retire(item.id); } catch (error) { cleanupFailure = error; }
-        await commit(next => { next.installations = next.installations.filter(entry => entry?.id !== item.id); });
-        failures.delete(item.id); collect();
+        await catalogApi.commit(next => { next.installations = next.installations.filter(entry => entry?.id !== item.id); });
+        failures.delete(item.id); catalogApi.collect();
         requireValue(!cleanupFailure && !live(item.id), 'SCRIPT_CLEANUP');
         cleanup(item.id);
         return { removed: true };
@@ -908,7 +311,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     }),
     'music.script.sources.check': business(['installationId'], undefined, (params, signal) => {
       installation(params.installationId);
-      return check(params.installationId, signal);
+      return invoker.check(params.installationId, signal);
     }),
     'music.script.resolve': business(['installationId', 'platform', 'quality', 'musicInfo'], undefined,
       (params, signal) => {
@@ -918,11 +321,11 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         const expected = { installationId: params.installationId, siteKey: params.platform,
           requestedQuality: params.quality };
         const musicInfo = lxInfo(lxValue(params.musicInfo));
-        return run(params.installationId, params.platform, 'musicUrl',
+        return invoker.run(params.installationId, params.platform, 'musicUrl',
           { type: params.quality, musicInfo }, signal, (value, record) => ({
             installationId: params.installationId, generation: record.generation, contentHash: record.contentHash,
             platform: params.platform, quality: params.quality,
-            ...mediaCandidate(value, expected, musicInfo.duration),
+            ...mediaCandidate(value, expected),
           }));
       }),
     'music.script.invoke': business(['installationId', 'siteId', 'operation', 'payload'], undefined,
@@ -932,10 +335,11 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
           typeof params.operation === 'string' && sitePattern.test(params.operation) && object(params.payload));
         const payload = lxValue(params.payload);
         const info = object(payload.musicInfo) ? lxInfo(payload.musicInfo) : undefined;
-        return run(params.installationId, params.siteId, params.operation,
+        return invoker.run(params.installationId, params.siteId, params.operation,
           info ? { ...payload, musicInfo: info } : payload, signal, value => value);
       }),
   };
+
   if (debug) {
     for (const [name, handler] of Object.entries(methods)) {
       const op = name.slice('music.script.'.length);
@@ -961,14 +365,15 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       };
     }
   }
+
   return Object.freeze({
     id: 'music',
-    ready,
+    ready: catalogApi.ready,
     version: contracts.music.version,
     contract: musicScriptContract,
     diagnostics: () => ({
       closed,
-      installations: cached?.installations?.length ?? 0,
+      installations: catalogApi.count(),
       activeOperations: active.size,
       pendingAdapterTasks: adapterTasks.size,
       host: host.stats(),

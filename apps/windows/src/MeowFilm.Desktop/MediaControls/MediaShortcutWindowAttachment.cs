@@ -25,6 +25,9 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
     private readonly Dictionary<int, Retirement> retiring = [];
     private readonly HashSet<Key> held = [];
     private readonly HashSet<Task> running = [];
+    private readonly HashSet<nint> trustedWindows = [];
+    public void RegisterTrustedWindow(DesktopWindow secondary) => trustedWindows.Add(secondary.Handle);
+    public void UnregisterTrustedWindow(DesktopWindow secondary) => trustedWindows.Remove(secondary.Handle);
     private MediaControlPreferences? observedPreferences;
     private bool observedAvailable, observedRecording;
     private bool stopped, finished, destroyed;
@@ -171,7 +174,7 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
     {
         if (!down) return held.Remove(key);
         if (stopped || !settings.IsAvailable || settings.IsRecording ||
-            MediaShortcutNative.ForegroundWindow != hwnd || MediaShortcutNative.HasMenuOrChildFocus(hwnd, root) ||
+            !trustedWindows.Contains(MediaShortcutNative.ForegroundWindow) && MediaShortcutNative.ForegroundWindow != hwnd || MediaShortcutNative.HasMenuOrChildFocus(hwnd, root) ||
             !MediaShortcutInput.AllowsLocal(root, target)) return false;
         if (held.Contains(key)) return true;
         var gesture = new MediaShortcutGesture(key, modifiers);

@@ -33,7 +33,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private readonly MusicCatalogSectionDisplayCollection detailDisplay = new();
     private readonly Action onPageLoaded;
     private void OptionalReadError(Exception error) => (route == "catalog-home" ? (MusicContentController)Home : Explore).ReportUiError(error);
-    private readonly DesktopHeaderAction refreshAction, renamePlaylistAction, deletePlaylistAction;
+    private readonly DesktopHeaderAction refreshAction;
     private bool refreshing;
     private bool descriptionOpen;
     private string descriptionIdentity = "";
@@ -51,7 +51,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     internal DesktopNavigationGroupAction CreatePlaylistAction { get; }
     public event EventHandler? HeaderChanged;
     public DesktopHeaderContribution Header => new("", "", SearchVisible: true, SearchEnabled: true,
-        Actions: !route.StartsWith("catalog-", StringComparison.Ordinal) && Library.IsCollectionPage && Library.CanDeleteCollection ? [renamePlaylistAction, deletePlaylistAction] : route.StartsWith("catalog-", StringComparison.Ordinal) ? [refreshAction] : []) { SearchTargetId = "music" };
+        Actions: route.StartsWith("catalog-", StringComparison.Ordinal) ? [refreshAction] : []) { SearchTargetId = "music" };
 
     internal MusicView(MusicLibraryController library, MusicHomeController home, MusicExploreController explore,
         MusicPlaylistDetailController detail, MusicDiscoveryController discovery, MusicNativeCatalogOwner catalog,
@@ -61,8 +61,6 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         (Library, Home, Explore, Detail, Discovery, Search, Playback, Queue, Preferences, this.optionalReads, CreatePlaylistAction, this.onPageLoaded) =
             (library, home, explore, detail, discovery, search, playback, queue, preferences, optionalReads, createPlaylistAction, onPageLoaded);
         refreshAction = new("music.refresh", "刷新", _ => RefreshAsync(), automationName: "刷新首页", glyph: "\uE72C");
-        renamePlaylistAction = new("music.playlist.rename", "重命名", RenamePlaylistNameAsync, () => Library.CanDeleteCollection);
-        deletePlaylistAction = new("music.playlist.delete", "删除", DeletePlaylistAsync, () => Library.CanDeleteCollection);
         InitializeComponent();
         detailDisplay.SetContext(new(library, detail.OpenCardAsync, detail.PlayCardAsync, detail.AppendCardAsync,
             detail.ReportUiError, detail.SelectSectionTab, PlaybackState: detail.CatalogPlayback));
@@ -95,7 +93,8 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     {
         if (string.IsNullOrEmpty(args.PropertyName) ||
             args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey) or
-                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy))
+                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy) or
+                nameof(MusicPlaybackCoordinator.DesiredPlaying) or nameof(MusicPlaybackCoordinator.CurrentQueueSource))
         {
             var previous = activeSongItem;
             activeSongItem = !string.IsNullOrEmpty(Playback.CurrentSongId) && realizedSongItems.TryGetValue(Playback.CurrentSongId, out var current) ? current : null;
@@ -305,6 +304,9 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         HistoryPicker.Visibility = route == "history" ? Visibility.Visible : Visibility.Collapsed;
         SaveNetworkButton.Visibility = detailPage && Detail.CanSaveNetworkPlaylist ? Visibility.Visible : Visibility.Collapsed;
         ImportButton.Visibility = !catalog && !detailPage && Library.IsCollectionPage ? Visibility.Visible : Visibility.Collapsed;
+        var playlistActionsVisible = !catalog && !detailPage && Library.IsCollectionPage && Library.CanDeleteCollection;
+        RenamePlaylistIconButton.Visibility = playlistActionsVisible ? Visibility.Visible : Visibility.Collapsed;
+        DeletePlaylistIconButton.Visibility = playlistActionsVisible ? Visibility.Visible : Visibility.Collapsed;
         DailyBranchButton.Visibility = detailPage && Detail.Target?.Operation == "daily" ? Visibility.Visible : Visibility.Collapsed;
         DailyStyleButton.Visibility = detailPage && Detail.IsDailyStyle ? Visibility.Visible : Visibility.Collapsed;
         BatchButton.Visibility = detailPage && Detail.IsSongDetail ? Visibility.Visible : Visibility.Collapsed;
@@ -337,6 +339,8 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     }
     private Task RefreshAsync() => route == "catalog-home" ? Home.RefreshAsync() : route == "catalog-discovery" ? Discovery.RefreshDiscoveryAsync()
         : detailPage ? Detail.RefreshAsync() : route == "catalog-channels" || route.StartsWith("catalog-channel/", StringComparison.Ordinal) ? Explore.RefreshAsync() : Library.RefreshAsync();
+    private void RenamePlaylistIcon_Click(object sender, RoutedEventArgs args) => RunUiAction(() => RenamePlaylistNameAsync(CancellationToken.None));
+    private void DeletePlaylistIcon_Click(object sender, RoutedEventArgs args) => RunUiAction(() => DeletePlaylistAsync(CancellationToken.None));
     private async Task DeletePlaylistAsync(CancellationToken token)
     {
         var request = new DesktopDialogRequest { Title = "删除歌单", Message = "删除此歌单？", PrimaryButtonText = "删除", CloseButtonText = "取消" };
@@ -427,8 +431,9 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void RefreshPlayAllButton()
     {
         bool matches = PlayAllMatchesCurrent();
-        bool playing = matches && Playback.IsPlaying;
-        PlayAllText.Text = !matches ? "播放全部" : playing ? "暂停" : "继续播放";
+        bool playing = matches && Playback.DesiredPlaying;
+        PlayAllText.Text = !matches ? "播放全部" : playing ? "暂停播放" : "继续播放";
+        AutomationProperties.SetName(PlayAllButton, PlayAllText.Text);
         PlayAllGlyph.Kind = playing ? DesktopIconKind.Pause : DesktopIconKind.Play;
     }
     private void Chart_Changed(object sender, SelectionChangedEventArgs args)

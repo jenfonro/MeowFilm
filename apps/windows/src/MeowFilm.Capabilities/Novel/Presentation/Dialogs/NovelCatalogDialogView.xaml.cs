@@ -32,19 +32,25 @@ public sealed class NovelCatalogChapterItem : INotifyPropertyChanged
     {
         Chapter = chapter;
         IsCurrent = isCurrent;
-        CardBackground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentSoftColor(appearance) : NovelTextStyle.PanelCellColor(appearance));
-        CardBorderBrush = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : Windows.UI.Color.FromArgb(0, 0, 0, 0));
+        var selectedCardBg = NovelTextStyle.IsDark(appearance)
+            ? Windows.UI.Color.FromArgb(255, 0x36, 0x3A, 0x40)
+            : Windows.UI.Color.FromArgb(255, 0xFF, 0xFA, 0xEE);
+        CardBackground = new SolidColorBrush(isCurrent ? selectedCardBg : NovelTextStyle.PanelCellColor(appearance));
+        CardBorderBrush = new SolidColorBrush(isCurrent ? NovelTextStyle.PanelBorderColor(appearance) : Windows.UI.Color.FromArgb(0, 0, 0, 0));
         CardBorderThickness = new Thickness(isCurrent ? 1 : 0);
-        TitleForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelForeground(appearance));
+        TitleForeground = new SolidColorBrush(NovelTextStyle.PanelForeground(appearance));
     }
 
     internal void ApplyTheme(NovelAppearance appearance, bool isCurrent)
     {
         IsCurrent = isCurrent;
-        CardBackground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentSoftColor(appearance) : NovelTextStyle.PanelCellColor(appearance));
-        CardBorderBrush = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : Windows.UI.Color.FromArgb(0, 0, 0, 0));
+        var selectedCardBg = NovelTextStyle.IsDark(appearance)
+            ? Windows.UI.Color.FromArgb(255, 0x36, 0x3A, 0x40)
+            : Windows.UI.Color.FromArgb(255, 0xFF, 0xFA, 0xEE);
+        CardBackground = new SolidColorBrush(isCurrent ? selectedCardBg : NovelTextStyle.PanelCellColor(appearance));
+        CardBorderBrush = new SolidColorBrush(isCurrent ? NovelTextStyle.PanelBorderColor(appearance) : Windows.UI.Color.FromArgb(0, 0, 0, 0));
         CardBorderThickness = new Thickness(isCurrent ? 1 : 0);
-        TitleForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelForeground(appearance));
+        TitleForeground = new SolidColorBrush(NovelTextStyle.PanelForeground(appearance));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBackground)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderBrush)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderThickness)));
@@ -60,8 +66,8 @@ public sealed partial class NovelCatalogDialogView : UserControl
     private NovelCatalogChapterItem[] descending;
     private NovelCatalogChapterItem? selectedItem;
     private NovelCatalogChapterItem? currentItem;
-    private ItemsWrapGrid? wrapGrid;
     private CancellationToken lifetimeToken;
+    private Action? requestClose;
     private bool accepted;
     private bool refreshing;
     private bool isDescending;
@@ -83,13 +89,39 @@ public sealed partial class NovelCatalogDialogView : UserControl
         ascending = chapters.Select(c => new NovelCatalogChapterItem(c, c.Index == currentIndex, appearance)).ToArray();
         descending = ascending.Reverse().ToArray();
         currentItem = ascending.FirstOrDefault(c => c.Index == currentIndex);
-        CountText.Text = $"({ascending.Length})";
+        CountText.Text = ascending.Length == 0 ? "" : $"({ascending.Length})";
+            UpdateEmptyActions();
         RefreshButton.Visibility = refresh is null ? Visibility.Collapsed : Visibility.Visible;
         ChapterList.ItemsSource = ascending;
         ApplyTheme();
 
         Loaded += Dialog_Loaded;
         Unloaded += Dialog_Unloaded;
+    }
+
+    internal int? AcceptedIndex => accepted && !lifetimeToken.IsCancellationRequested ? selectedItem?.Index : null;
+
+    internal static NovelCatalogDialogView CreateSheet(
+        NovelCapability module,
+        IReadOnlyList<NovelChapter> chapters,
+        int currentIndex,
+        CancellationToken token,
+        Action requestClose,
+        Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh = null)
+    {
+        token.ThrowIfCancellationRequested();
+        return new NovelCatalogDialogView(module, chapters, currentIndex, refresh)
+        {
+            lifetimeToken = token,
+            requestClose = requestClose
+        };
+    }
+
+    internal void OnSheetOpened()
+    {
+        if (currentItem is not null)
+            ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
+        ChapterList.Focus(FocusState.Programmatic);
     }
 
     internal static async Task<int?> ShowAsync(
@@ -109,7 +141,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
             dismissOnOutside: true,
             onOpened: () =>
             {
-                dialog.UpdateItemWidth();
                 if (dialog.currentItem is not null)
                     dialog.ChapterList.ScrollIntoView(dialog.currentItem, ScrollIntoViewAlignment.Leading);
                 dialog.ChapterList.Focus(FocusState.Programmatic);
@@ -130,9 +161,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
             module.Library.Changed += Library_Changed;
         }
         ApplyTheme();
-        UpdateItemWidth();
-        if (currentItem is not null)
-            ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
     }
 
     private void Dialog_Unloaded(object sender, RoutedEventArgs e)
@@ -160,31 +188,16 @@ public sealed partial class NovelCatalogDialogView : UserControl
         CountText.Foreground = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(a));
 
         var cellBg = new SolidColorBrush(NovelTextStyle.PanelCellColor(a));
-        var accentFg = new SolidColorBrush(NovelTextStyle.AccentColor(a));
+        var fgBrush = new SolidColorBrush(NovelTextStyle.PanelForeground(a));
+        var mutedBrush = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(a));
         foreach (var btn in new[] { SortToggleButton, TopButton, BottomButton, RefreshButton })
         {
             btn.Background = cellBg;
-            btn.Foreground = accentFg;
+            btn.Foreground = btn == RefreshButton && refreshing ? mutedBrush : fgBrush;
         }
 
         foreach (var item in ascending)
             item.ApplyTheme(a, item.Index == currentIndex);
-    }
-
-    private void WrapGrid_Loaded(object sender, RoutedEventArgs e)
-    {
-        wrapGrid = sender as ItemsWrapGrid;
-        UpdateItemWidth();
-    }
-
-    private void ChapterList_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateItemWidth();
-
-    private void UpdateItemWidth()
-    {
-        if (wrapGrid is null) return;
-        double width = ChapterList.ActualWidth;
-        if (width <= 0) return;
-        wrapGrid.ItemWidth = Math.Max(140, Math.Floor((width - 8) / 2));
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
@@ -193,6 +206,7 @@ public sealed partial class NovelCatalogDialogView : UserControl
         refreshing = true;
         RefreshButton.IsEnabled = false;
         RefreshButton.Content = "正在加载";
+        RefreshButton.Foreground = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(module.Library.ReadingAppearance));
         try
         {
             var updated = await refresh(lifetimeToken);
@@ -200,20 +214,22 @@ public sealed partial class NovelCatalogDialogView : UserControl
             ascending = updated.Select(c => new NovelCatalogChapterItem(c, c.Index == currentIndex, a)).ToArray();
             descending = ascending.Reverse().ToArray();
             currentItem = ascending.FirstOrDefault(c => c.Index == currentIndex);
-            CountText.Text = $"({ascending.Length})";
+            CountText.Text = ascending.Length == 0 ? "" : $"({ascending.Length})";
+            UpdateEmptyActions();
             ChapterList.ItemsSource = isDescending ? descending : ascending;
             if (currentItem is not null)
                 ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
         }
         catch (OperationCanceledException) { }
-        catch (Exception error)
+        catch (Exception)
         {
-            NoticeOutlet.Post(this, $"刷新目录失败：{error.Message}");
+            NoticeOutlet.Post(this, "刷新目录失败，请重试");
         }
         finally
         {
             refreshing = false;
             RefreshButton.Content = "刷新";
+            RefreshButton.Foreground = new SolidColorBrush(NovelTextStyle.PanelForeground(module.Library.ReadingAppearance));
             RefreshButton.IsEnabled = true;
         }
     }
@@ -223,8 +239,12 @@ public sealed partial class NovelCatalogDialogView : UserControl
         isDescending = !isDescending;
         SortToggleButton.Content = isDescending ? "顺序" : "倒序";
         ChapterList.ItemsSource = isDescending ? descending : ascending;
-        if (currentItem is not null)
-            ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
+    }
+
+    private void UpdateEmptyActions()
+    {
+        var visibility = ascending.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SortToggleButton.Visibility = visibility; TopButton.Visibility = visibility; BottomButton.Visibility = visibility;
     }
 
     private void ScrollTop_Click(object sender, RoutedEventArgs e)
@@ -244,6 +264,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
         if (e.ClickedItem is not NovelCatalogChapterItem item) return;
         selectedItem = item;
         accepted = true;
-        DesktopModalHost.CloseFor(this, this);
+        (requestClose ?? (() => DesktopModalHost.CloseFor(this, this)))();
     }
 }

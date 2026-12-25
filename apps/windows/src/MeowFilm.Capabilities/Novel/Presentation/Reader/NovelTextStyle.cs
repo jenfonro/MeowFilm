@@ -1,12 +1,9 @@
-using Microsoft.Graphics.Canvas.Text;
 using Windows.UI;
 
 namespace MeowFilm.Capabilities;
 
 internal static class NovelTextStyle
 {
-    internal static string[] FontFamilies() => CanvasTextFormat.GetSystemFontFamilies().Order().ToArray();
-
     internal static Color Color(string value) => NovelAppearance.TryParseColor(value, out byte a, out byte r, out byte g, out byte b)
         ? Windows.UI.Color.FromArgb(a, r, g, b)
         : throw new FormatException("INVALID_COLOR");
@@ -30,7 +27,7 @@ internal static class NovelTextStyle
     internal static Color PanelColor(NovelAppearance value)
     {
         var popup = PopupColor(value);
-        return Windows.UI.Color.FromArgb(248, popup.R, popup.G, popup.B);
+        return Windows.UI.Color.FromArgb(255, popup.R, popup.G, popup.B);
     }
 
     internal static Color PanelForeground(NovelAppearance value) =>
@@ -65,18 +62,8 @@ internal static class NovelTextStyle
             ? Windows.UI.Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)
             : Windows.UI.Color.FromArgb(0x2E, 0x78, 0x68, 0x4B);
 
-    internal static Color AccentColor(NovelAppearance value) =>
-        IsDark(value)
-            ? Windows.UI.Color.FromArgb(255, 0x64, 0xD2, 0xFF)
-            : Windows.UI.Color.FromArgb(255, 0x00, 0x7A, 0xFF);
-
-    internal static Color AccentSoftColor(NovelAppearance value) =>
-        IsDark(value)
-            ? Windows.UI.Color.FromArgb(0x2A, 0x64, 0xD2, 0xFF)
-            : Windows.UI.Color.FromArgb(0x1A, 0x00, 0x7A, 0xFF);
-
-    internal static Color DangerColor => Windows.UI.Color.FromArgb(255, 255, 59, 48);
-
-    internal static Color DangerSoftColor(NovelAppearance value) =>
-        Windows.UI.Color.FromArgb((byte)(IsDark(value) ? 52 : 32), 255, 59, 48);
+    internal static Color AccentColor(NovelAppearance value) => NovelReaderPalette.Resolve("MeowFilm.Brush.Accent", Windows.UI.Color.FromArgb(255, 37, 99, 235));
+    internal static Color AccentSoftColor(NovelAppearance value) => NovelReaderPalette.Resolve("MeowFilm.Brush.AccentSoft", Windows.UI.Color.FromArgb(51, 37, 99, 235));
+    internal static Color DangerColor => NovelReaderPalette.Resolve("MeowFilm.Brush.Error", Windows.UI.Color.FromArgb(255, 182, 37, 53));
+    internal static Color DangerSoftColor(NovelAppearance value) => NovelReaderPalette.Resolve("MeowFilm.Brush.ErrorSurface", Windows.UI.Color.FromArgb(32, 182, 37, 53));
 }

@@ -97,14 +97,16 @@ public sealed class DatabaseSession
 
     public StorageRevision CommitRevision(string owner, StorageRevision expected)
     {
+        if (transaction is null) throw new InvalidOperationException("CommitRevision requires a transaction.");
         if (expected.Revision < 0)
             throw new StorageException(StorageError.InvalidRequest);
         if (Revision(owner) != expected) throw new StorageException(StorageError.Conflict);
-        var next = new StorageRevision(expected.Revision + 1);
-        Execute("""
+        var next = new StorageRevision(checked(expected.Revision + 1));
+        var changed = Execute("""
             INSERT INTO owner_revisions(owner,revision) VALUES($owner,$revision)
-            ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision
-            """, ("$owner", owner), ("$revision", next.Revision));
+            ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision WHERE owner_revisions.revision=$expected
+            """, ("$owner", owner), ("$revision", next.Revision), ("$expected", expected.Revision));
+        if (changed != 1) throw new StorageException(StorageError.Conflict);
         return next;
     }
 

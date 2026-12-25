@@ -5,6 +5,7 @@ using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Platform.Debug;
 using MeowFilm.Core.Runtime;
 
 namespace MeowFilm.Platform.Runtime;
@@ -133,6 +134,7 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
         }
         catch { throw new BridgeException("INVALID_MESSAGE"); }
         var sessionId = Guid.NewGuid().ToString("D");
+        var sessionToken = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var pipeName = "meowfilm-" + Guid.NewGuid().ToString("D");
         NamedPipeServerStream? server = null;
         Process? child = null;
@@ -159,7 +161,10 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
                 RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
                 WorkingDirectory = bundle.DirectoryPath
             };
-            foreach (var argument in new[] { bundle.EntryPath, "--meow-pipe", pipeName, "--meow-session", sessionId })
+            start.Environment.Clear();
+            foreach (var key in new[] { "SystemRoot", "TEMP", "TMP", "PATH" })
+                if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+            foreach (var argument in new[] { bundle.EntryPath, "--meow-pipe", pipeName })
                 start.ArgumentList.Add(argument);
             child = Process.Start(start) ?? throw new BridgeException("CLOSED");
             string? stdoutLog = debugLogger is not null ? Path.Combine(debugLogger.SessionDir, "logs", "runtime-node.stdout.log") : null;
@@ -190,20 +195,21 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
                     sessionDir = h.SessionDir,
                     inlineLimit = h.InlineLimit,
                     eventBytesLimit = h.EventBytesLimit,
-                    modules = h.Modules
+                    modules = h.Modules,
+                    controlPort = debugLogger is DebugSession ds && ds.Port > 0 ? ds.Port : (int?)null
                 };
-                handshakePayload = new { sessionId, dataRoot, debug = debugObj };
+                handshakePayload = new { sessionId, sessionToken, dataRoot, debug = debugObj };
             }
             else
             {
-                handshakePayload = new { sessionId, dataRoot };
+                handshakePayload = new { sessionId, sessionToken, dataRoot };
             }
             var config = BridgeCodec.EncodeJSONValue(handshakePayload);
             await server.WriteAsync(config, deadline.Token).ConfigureAwait(false);
             await server.WriteAsync(NewLine, deadline.Token).ConfigureAwait(false);
             await server.FlushAsync(deadline.Token).ConfigureAwait(false);
             var ready = await ReadReadyAsync(server, deadline.Token).ConfigureAwait(false);
-            client = new RuntimeHttpClient(ready);
+            client = new RuntimeHttpClient(ready, sessionToken);
             runtime = new NodeRuntime(child, server, client, output, error, exited, job,
                 ready, ownerRevoked);
             var description = await client.DescribeAsync(deadline.Token).ConfigureAwait(false);
@@ -329,7 +335,6 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
                     try
                     {
                         await file.WriteAsync(bytes.AsMemory(0, read)).ConfigureAwait(false);
-                        await file.FlushAsync().ConfigureAwait(false);
                     }
                     catch
                     {
@@ -344,6 +349,7 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
                     FlushStderrLines(lineBuffer);
                 }
             }
+            if (file is not null) await file.FlushAsync().ConfigureAwait(false);
             if (lineBuffer is { Length: > 0 })
             {
                 if (decoder is not null && charBuf is not null)

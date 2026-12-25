@@ -87,9 +87,9 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
 
     private async Task RunRoundAsync(Query query, bool refresh)
     {
-        query.Loading = true; query.Round++;
         lock (gate)
         {
+            query.Loading = true; query.Round++;
             foreach (var provider in query.Providers)
             {
                 if (IsRateLimited(provider.Platform))
@@ -133,11 +133,13 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
                     chunks.Add(ReadChunkAsync(query, provider.Platform, page, count, refresh));
                 }
                 var receipts = await Task.WhenAll(chunks).ConfigureAwait(false);
+                Exception? firstFailure = null;
                 lock (gate)
                 {
                     foreach (var (page, receipt) in receipts.OrderBy(receipt => receipt.Page))
                     {
-                        if (receipt is null || !provider.More || page != provider.Page) break;
+                        if (receipt is null) { firstFailure ??= new InvalidOperationException("Search page failed."); break; }
+                        if (!provider.More || page != provider.Page) break;
                         var known = provider.Items.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
                         provider.Items.AddRange(receipt.Items.Where(item => known.Add(item.Key)));
                         provider.Page = receipt.Next; provider.More = receipt.More;
@@ -152,6 +154,7 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
                         else query.Playlists = MusicRankFusion.FusePlaylists(candidates, query.Order, CancellationToken.None);
                     }
                 }
+                if (firstFailure is not null) throw firstFailure;
                 remaining -= batch;
                 Publish(query);
             }

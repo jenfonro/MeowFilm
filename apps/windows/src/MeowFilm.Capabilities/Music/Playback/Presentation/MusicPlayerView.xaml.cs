@@ -153,6 +153,18 @@ public partial class MusicPlayerView : UserControl
         }
         finally { openingOverlay = false; if (!shown) menuInput?.Closed(QualityButton); }
     }
+    internal async Task<bool> SetDebugSourcePickerOpenAsync(bool open)
+    {
+        if (!open)
+        {
+            if (sourceHost is { } activeHost) activeHost.RequestClose();
+            return false;
+        }
+        await Playback.EnsureSourceSessionForMenuAsync();
+        if (sourcePicker is not null && sourceHost?.IsOpen == true) return true;
+        await OpenSourcesAsync();
+        return sourcePicker is not null && sourceHost?.IsOpen == true;
+    }
     private void OpenMode()
     {
         ModeMenuItems.Children.Clear(); string key = Playback.PlaybackPresentationKey;
@@ -207,11 +219,14 @@ public partial class MusicPlayerView : UserControl
         var result = await collections.ListCollectionsAsync();
         if (!IsLoaded || menuInput?.IsCurrent(PlaylistButton) != true || song != Playback.CurrentSongId) return;
         var next = result.Items.Where(item => item.Kind == "playlist").Select(item => new PlaylistRow(item.Id, item.Name, item.Kind, item.Revision, item.Count)).ToArray();
-        for (int i = Playlists.Count - 1; i >= 0; i--) if (!next.Any(item => item.Id == Playlists[i].Id)) Playlists.RemoveAt(i);
-        foreach (var item in next)
+        var keyed = Playlists.Select((item, index) => (item.Id, index)).ToDictionary(item => item.Id, item => item.index);
+        for (int i = Playlists.Count - 1; i >= 0; i--) if (!keyed.ContainsKey(Playlists[i].Id)) Playlists.RemoveAt(i);
+        keyed = Playlists.Select((item, index) => (item.Id, index)).ToDictionary(item => item.Id, item => item.index);
+        for (int i = 0; i < next.Length; i++)
         {
-            int index = Playlists.ToList().FindIndex(existing => existing.Id == item.Id);
-            if (index < 0) Playlists.Add(item); else if (Playlists[index] != item) Playlists[index] = item;
+            var item = next[i];
+            if (keyed.TryGetValue(item.Id, out var index)) { if (Playlists[index] != item) Playlists[index] = item; }
+            else { Playlists.Add(item); keyed[item.Id] = Playlists.Count - 1; }
         }
         if (next.Length == 0) { NoticeOutlet.Post(this, "暂无自建歌单", Playback); return; }
         Show(PlaylistPopup, PlaylistButton);

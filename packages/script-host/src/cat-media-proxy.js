@@ -2,7 +2,9 @@ import { afterCloseDispatch, closeResource, ignoreError } from './resource-close
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { fault, requireValue } from './errors.js';
-import { createDecompressor } from './http-transport.js';
+import { createDecompressor, MAX_MANIFEST_BYTES } from './http-transport.js';
+
+const MAX_MANIFEST_MAPPINGS = 256;
 import { compileDASHTemplate, createHLSVariables, decodeManifest, hlsAttributes, hlsAttributeLine, manifestFormat, rewriteDASH,
   serializeXMLChunks } from '@meowfilm/runtime-bridge/media-manifest';
 
@@ -48,7 +50,8 @@ function replayProxy(chunks, stream, resources) {
 export async function proxyPlaylistInput(upstream, target, resources) {
   let format = manifestFormat(target.href, String(upstream.headers['content-type'] ?? ''));
   const encoding = String(upstream.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
-  const decoder = encoding && encoding !== 'identity' ? createDecompressor(encoding) : null;
+  const decoder = encoding && encoding !== 'identity'
+    ? createDecompressor(encoding, { maxOutputLength: MAX_MANIFEST_BYTES }) : null;
   if (encoding && encoding !== 'identity' && !decoder) return { stream: upstream, format: null };
   if (!decoder) {
     if (format) return { stream: upstream, format };
@@ -103,11 +106,12 @@ export async function proxyPlaylistInput(upstream, target, resources) {
   return { stream: replayProxy(decoded, decoder, resources), format };
 }
 
-export async function readProxyPlaylist(upstream) {
+export async function readProxyPlaylist(upstream, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of upstream) {
     bytes += chunk.byteLength;
+    requireValue(bytes <= maxBytes, 'RESOURCE_LIMIT');
     chunks.push(chunk);
   }
   try { return decodeManifest(Buffer.concat(chunks, bytes)); }
@@ -129,15 +133,38 @@ function manifestError(error) {
   return error;
 }
 
+export function clearProxyManifests(entry) {
+  const mappings = entry?.manifestMappings;
+  if (!mappings) return;
+  mappings.keys.clear();
+  mappings.contexts.clear();
+  delete entry.manifestMappings;
+}
+
 function registerManifest(entry, resources, proxyRoot) {
   const mappings = entry.manifestMappings ??= {
     prefix: `/proxy/${randomBytes(24).toString('base64url')}/`, keys: new Map(), contexts: new Map(),
   };
   const key = JSON.stringify(resources);
   let id = mappings.keys.get(key);
-  if (!id) {
+  if (id) {
+    const existing = mappings.contexts.get(id);
+    if (existing) {
+      mappings.keys.delete(key);
+      mappings.keys.set(key, id);
+      mappings.contexts.delete(id);
+      mappings.contexts.set(id, existing);
+    }
+  } else {
+    while (mappings.contexts.size >= MAX_MANIFEST_MAPPINGS) {
+      const oldestId = mappings.contexts.keys().next().value;
+      const oldest = mappings.contexts.get(oldestId);
+      mappings.contexts.delete(oldestId);
+      if (oldest) mappings.keys.delete(oldest.key);
+    }
     id = randomBytes(24).toString('base64url');
     const context = {
+      key,
       base: resources.find(resource => resource.path === '').url,
       exact: new Map(resources.filter(resource => !resource.template).map(resource => [resource.path, resource])),
       templates: resources.filter(resource => resource.template)
@@ -155,8 +182,13 @@ export function resolveProxyManifest(entry, path, search = '') {
   const mappings = entry.manifestMappings;
   if (!mappings || !path.startsWith(mappings.prefix)) return undefined;
   const rest = path.slice(mappings.prefix.length), slash = rest.indexOf('/');
-  const context = slash < 0 ? undefined : mappings.contexts.get(rest.slice(0, slash));
+  const id = slash < 0 ? undefined : rest.slice(0, slash);
+  const context = id ? mappings.contexts.get(id) : undefined;
   requireValue(context, 'STALE_SESSION');
+  mappings.contexts.delete(id);
+  mappings.contexts.set(id, context);
+  mappings.keys.delete(context.key);
+  mappings.keys.set(context.key, id);
   const suffix = rest.slice(slash + 1), exact = context.exact.get(suffix);
   let target;
   try {
@@ -261,6 +293,9 @@ export class CatProxyResources {
       timeoutMs: this.timeoutMs,
     });
   }
+  unclosed() {
+    return [...this.resources.values()].filter(state => !state.closed).map(state => state.target);
+  }
   async close() {
     this.closing = true;
     let states, results;
@@ -268,7 +303,9 @@ export class CatProxyResources {
       states = [...this.resources.values()];
       results = await Promise.all(states.map(state => this.retire(state)));
     } while (states.length !== this.resources.size);
-    this.resources.clear();
+    for (const [target, state] of this.resources) {
+      if (state.closed) this.resources.delete(target);
+    }
     const failure = results.find(result => result.error);
     if (failure) throw failure.error;
   }

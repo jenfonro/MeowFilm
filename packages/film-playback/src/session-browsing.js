@@ -5,7 +5,7 @@ import { qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 
 const SMART_BATCH_SIZE = 4;
-const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '2k', '1080p', '720p'];
+import { SERVER_QUALITY_ORDER as QUALITY_ORDER } from '@meowfilm/film-rules/quality';
 const QUALITY_RANK = new Map(QUALITY_ORDER.map((key, index) => [key, QUALITY_ORDER.length - index]));
 const movieQualityRank = quality => QUALITY_RANK.get(qualityKey(quality)) ?? 0;
 

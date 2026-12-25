@@ -73,7 +73,9 @@ export class LXAdapterOwner {
 
   async drainAdapters() {
     if (!this.adapterTasks.size) return;
-    await waitWithTimeout(this.whenAdaptersIdle(), this.limits.cleanupTimeoutMs);
+    const cleanupTimeoutMs = this.limits?.cleanupTimeoutMs;
+    requireValue(Number.isSafeInteger(cleanupTimeoutMs) && cleanupTimeoutMs > 0);
+    await waitWithTimeout(this.whenAdaptersIdle(), cleanupTimeoutMs);
     if (this.adapterTasks.size) this.cleanupError ??= 'SCRIPT_CLEANUP';
   }
 
@@ -198,8 +200,11 @@ export class LXAdapterOwner {
   async request({ id, url, options, scopeId }) {
     requireValue(Number.isSafeInteger(id) && id > 0 && !this.networks.has(id));
     requireValue(options && typeof options === 'object' && !Array.isArray(options));
+    const maxTimeout = this.limits?.requestTimeoutMs;
+    requireValue(Number.isSafeInteger(maxTimeout) && maxTimeout > 0);
     if (options.timeout !== undefined) requireValue(Number.isFinite(options.timeout) && options.timeout > 0);
-    const timeout = Math.min(options.timeout ?? this.limits.requestTimeoutMs, this.limits.requestTimeoutMs);
+    const timeout = Math.min(options.timeout ?? maxTimeout, maxTimeout);
+    requireValue(Number.isFinite(timeout) && timeout > 0);
     const child = new ResourceScope(this.root.signal, timeout);
     this.networks.set(id, child);
     const metadata = this.invocations.get(scopeId) ?? this.root;

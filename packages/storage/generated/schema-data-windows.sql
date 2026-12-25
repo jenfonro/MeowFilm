@@ -1208,7 +1208,7 @@ CREATE TABLE music_accounts (
 -- Windows desktop shell appearance, window close behavior, media shortcut bindings, and file grants.
 CREATE TABLE windows_app_appearance (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    theme_color TEXT NOT NULL
+    theme_color TEXT NOT NULL CHECK (theme_color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]')
 ) STRICT;
 
 CREATE TABLE windows_app_window (
@@ -1236,14 +1236,14 @@ CREATE TABLE windows_app_media_bindings (
 CREATE TABLE windows_file_grants (
     grant_id TEXT PRIMARY KEY NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
-    file_path TEXT NOT NULL,
+    file_path TEXT NOT NULL CHECK (length(trim(file_path)) > 0),
     title TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX idx_windows_file_grants_order ON windows_file_grants(position, grant_id);
 
 CREATE TABLE windows_app_search_history (
-    query_text TEXT PRIMARY KEY NOT NULL,
+    query_text TEXT PRIMARY KEY NOT NULL CHECK (length(trim(query_text)) > 0),
     used_at_ms INTEGER NOT NULL CHECK (used_at_ms >= 0)
 ) STRICT;
 
@@ -1256,7 +1256,7 @@ CREATE TABLE windows_novel_book_extras (
     position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
     chapter_count INTEGER NOT NULL DEFAULT 0 CHECK (chapter_count >= 0),
     content_signature TEXT NOT NULL DEFAULT '',
-    book_revision INTEGER NOT NULL DEFAULT 0,
+    book_revision INTEGER NOT NULL DEFAULT 0 CHECK (book_revision >= 0),
     subline_ratio REAL NOT NULL DEFAULT 0 CHECK (subline_ratio >= 0 AND subline_ratio <= 1),
     in_title_zone INTEGER NOT NULL DEFAULT 0 CHECK (in_title_zone IN (0, 1))
 ) STRICT;
@@ -1284,9 +1284,9 @@ CREATE TABLE windows_novel_click_area_actions (
 ) STRICT;
 
 CREATE TABLE windows_novel_search_clean_rules (
-    rule_id TEXT PRIMARY KEY NOT NULL CHECK (length(rule_id) > 0),
+    rule_id TEXT PRIMARY KEY NOT NULL CHECK (length(trim(rule_id)) > 0),
     position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
-    pattern TEXT NOT NULL CHECK (length(pattern) > 0),
+    pattern TEXT NOT NULL CHECK (length(trim(pattern)) > 0),
     replacement TEXT NOT NULL DEFAULT '',
     is_regex INTEGER NOT NULL DEFAULT 1 CHECK (is_regex IN (0, 1)),
     is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
@@ -1308,7 +1308,7 @@ CREATE TABLE windows_music_fm_preferences (
 CREATE TABLE windows_music_feedback_outbox (
     playback_id TEXT PRIMARY KEY NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
-    consent_revision INTEGER NOT NULL,
+    consent_revision INTEGER NOT NULL CHECK (consent_revision >= 0),
     recording_id TEXT NOT NULL,
     source TEXT,
     source_id TEXT,
@@ -1318,19 +1318,21 @@ CREATE TABLE windows_music_feedback_outbox (
     account_scope TEXT NOT NULL,
     account_user_id TEXT NOT NULL,
     start_event_id TEXT,
-    start_at_ms INTEGER,
+    start_at_ms INTEGER CHECK (start_at_ms IS NULL OR start_at_ms >= 0),
     start_inflight INTEGER CHECK (start_inflight IS NULL OR start_inflight IN (0, 1)),
-    start_position_sec REAL,
-    start_realtime_sec REAL,
+    start_position_sec REAL CHECK (start_position_sec IS NULL OR start_position_sec >= 0),
+    start_realtime_sec REAL CHECK (start_realtime_sec IS NULL OR start_realtime_sec >= 0),
     start_reason TEXT,
-    start_rate REAL,
+    start_rate REAL CHECK (start_rate IS NULL OR start_rate > 0),
     end_event_id TEXT,
-    end_at_ms INTEGER,
+    end_at_ms INTEGER CHECK (end_at_ms IS NULL OR end_at_ms >= 0),
     end_inflight INTEGER CHECK (end_inflight IS NULL OR end_inflight IN (0, 1)),
-    end_position_sec REAL,
-    end_realtime_sec REAL,
+    end_position_sec REAL CHECK (end_position_sec IS NULL OR end_position_sec >= 0),
+    end_realtime_sec REAL CHECK (end_realtime_sec IS NULL OR end_realtime_sec >= 0),
     end_reason TEXT,
-    end_rate REAL
+    end_rate REAL CHECK (end_rate IS NULL OR end_rate > 0),
+    CHECK ((start_event_id IS NULL AND start_at_ms IS NULL AND start_inflight IS NULL AND start_position_sec IS NULL AND start_realtime_sec IS NULL AND start_reason IS NULL AND start_rate IS NULL) OR (start_event_id IS NOT NULL AND start_at_ms IS NOT NULL)),
+    CHECK ((end_event_id IS NULL AND end_at_ms IS NULL AND end_inflight IS NULL AND end_position_sec IS NULL AND end_realtime_sec IS NULL AND end_reason IS NULL AND end_rate IS NULL) OR (end_event_id IS NOT NULL AND end_at_ms IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX idx_windows_music_feedback_order ON windows_music_feedback_outbox(position);
@@ -1343,8 +1345,8 @@ CREATE TABLE windows_music_network_playlists (
     remote_id TEXT NOT NULL,
     name TEXT NOT NULL,
     cover TEXT NOT NULL DEFAULT '',
-    song_count INTEGER NOT NULL DEFAULT 0,
-    revision INTEGER NOT NULL DEFAULT 0,
+    song_count INTEGER NOT NULL DEFAULT 0 CHECK (song_count >= 0),
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
     present INTEGER NOT NULL DEFAULT 1 CHECK (present IN (0, 1)),
     sub_account_id TEXT,
     sub_present INTEGER CHECK (sub_present IS NULL OR sub_present IN (0, 1)),
@@ -1374,13 +1376,17 @@ CREATE TABLE windows_music_sync_state (
     pending_locator_creator_list_id TEXT,
     confirmation_token TEXT,
     confirmation_code TEXT,
-    confirmation_count INTEGER,
+    confirmation_count INTEGER CHECK (confirmation_count IS NULL OR confirmation_count >= 0),
     approved_token TEXT,
     approved_code TEXT,
-    approved_count INTEGER,
+    approved_count INTEGER CHECK (approved_count IS NULL OR approved_count >= 0),
     status_phase TEXT,
     status_at_ms INTEGER,
-    status_code TEXT
+    status_code TEXT,
+    CHECK ((pending_platform IS NULL AND pending_account_id IS NULL AND pending_collection_id IS NULL AND pending_remote_id IS NULL AND pending_operation IS NULL AND pending_before_present IS NULL AND pending_desired_present IS NULL AND pending_name IS NULL AND pending_locator_list_id IS NULL AND pending_locator_creator_id IS NULL AND pending_locator_creator_list_id IS NULL) OR (pending_platform IS NOT NULL AND pending_account_id IS NOT NULL AND pending_collection_id IS NOT NULL AND pending_remote_id IS NOT NULL AND pending_operation IS NOT NULL)),
+    CHECK ((confirmation_token IS NULL AND confirmation_code IS NULL AND confirmation_count IS NULL) OR (confirmation_token IS NOT NULL AND confirmation_code IS NOT NULL AND confirmation_count IS NOT NULL AND confirmation_count >= 0)),
+    CHECK ((approved_token IS NULL AND approved_code IS NULL AND approved_count IS NULL) OR (approved_token IS NOT NULL AND approved_code IS NOT NULL AND approved_count IS NOT NULL AND approved_count >= 0)),
+    CHECK ((status_phase IS NULL AND status_at_ms IS NULL AND status_code IS NULL) OR (status_phase IS NOT NULL AND status_at_ms IS NOT NULL AND status_at_ms >= 0))
 ) STRICT;
 
 CREATE TABLE windows_music_sync_platforms (
@@ -1389,6 +1395,8 @@ CREATE TABLE windows_music_sync_platforms (
     favorites INTEGER NOT NULL CHECK (favorites IN (0, 1)),
     playlists INTEGER NOT NULL CHECK (playlists IN (0, 1)),
     account_id TEXT,
+    overwrite_favorites INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_favorites IN (0, 1)),
+    overwrite_playlists INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_playlists IN (0, 1)),
     PRIMARY KEY (scope, platform)
 ) STRICT;
 
@@ -1419,14 +1427,20 @@ CREATE TABLE windows_music_policy_revisions (
 CREATE TABLE windows_music_desktop_lyrics (
     scope TEXT PRIMARY KEY NOT NULL,
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991),
-    layout TEXT NOT NULL,
+    layout TEXT NOT NULL CHECK (layout IN ('single', 'double')),
     normal_color TEXT NOT NULL,
     highlight_color TEXT NOT NULL,
     geom_monitor TEXT,
     geom_x REAL,
     geom_y REAL,
     geom_width REAL,
-    geom_height REAL
+    geom_height REAL,
+    CHECK ((geom_monitor IS NULL AND geom_x IS NULL AND geom_y IS NULL AND geom_width IS NULL AND geom_height IS NULL) OR (geom_monitor IS NOT NULL AND geom_x IS NOT NULL AND geom_y IS NOT NULL AND geom_width IS NOT NULL AND geom_height IS NOT NULL))
+) STRICT;
+
+CREATE TABLE windows_music_lyric_preferences (
+    scope TEXT PRIMARY KEY NOT NULL CHECK (length(trim(scope)) > 0),
+    show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1))
 ) STRICT;
 
 CREATE TABLE windows_music_song_local_files (

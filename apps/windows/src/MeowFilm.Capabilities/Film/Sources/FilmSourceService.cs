@@ -9,7 +9,7 @@ using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities;
 
-public sealed class FilmSourceService : IAsyncDisposable
+public sealed partial class FilmSourceService : IAsyncDisposable
 {
     public const string StorageOwner = "film.video-sources";
     private readonly IStorageDatabase database;
@@ -251,6 +251,8 @@ public sealed class FilmSourceService : IAsyncDisposable
                 var configured = await settings.RemoveAsync(installationId, ct)
                     .ConfigureAwait(false);
                 ApplyConfiguration(configured);
+                await CommitAsync(Cats, Videos.Where(v => v.Key.InstallationId != installationId),
+                    document.Deleted.Where(k => k.InstallationId != installationId), ct).ConfigureAwait(false);
                 change = RuntimeSettingsChange.CatSources(sections: ["scripts"], scripts: [installationId]);
             }, token).ConfigureAwait(false);
             await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
@@ -612,22 +614,20 @@ public sealed class FilmSourceService : IAsyncDisposable
                     IReadOnlyList<CatSourceConfiguration> nextScripts = current.Scripts;
                     if (scripts is not null)
                     {
-                        var seenIds = new HashSet<string>(StringComparer.Ordinal);
-                        var normalizedScripts = new List<CatSourceConfiguration>();
+                        var seenIds = new HashSet<string>(current.Scripts.Where(x => x.SourceType == "local").Select(x => x.InstallationId), StringComparer.Ordinal);
+                        var normalizedScripts = current.Scripts.Where(x => x.SourceType == "local").ToList();
                         foreach (var item in scripts)
                         {
                             string name = (item.Name ?? "").Trim();
                             string url = (item.SourceUrl ?? "").Trim();
-                            if (name.Length == 0 || name.Any(char.IsControl)) continue;
+                            if (name.Length == 0 || name.Any(char.IsControl)) throw new FilmSourceException("INVALID_ARGUMENT");
                             if (url.Length == 0 || url.Any(char.IsControl) ||
                                 !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                                uri.Scheme is not ("http" or "https"))
-                                continue;
-                            string id = !string.IsNullOrWhiteSpace(item.InstallationId) &&
-                                        Regex.IsMatch(item.InstallationId, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z") &&
-                                        !seenIds.Contains(item.InstallationId)
-                                ? item.InstallationId
-                                : Guid.NewGuid().ToString("N");
+                                uri.Scheme is not ("http" or "https")) throw new FilmSourceException("INVALID_ARGUMENT");
+                            if (string.IsNullOrWhiteSpace(item.InstallationId) ||
+                                !Regex.IsMatch(item.InstallationId, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z") || !seenIds.Add(item.InstallationId))
+                                throw new FilmSourceException("INVALID_ARGUMENT");
+                            string id = item.InstallationId;
                             seenIds.Add(id);
                             long rev = item.InputRevision is >= 1 and <= BridgeCodec.MaximumSafeInteger ? item.InputRevision : 1;
                             normalizedScripts.Add(new CatSourceConfiguration(id, name, "network", url, null, null, item.Enabled, rev));

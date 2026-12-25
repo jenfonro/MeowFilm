@@ -140,9 +140,12 @@ public static class MusicLyricTiming
             }
         }
         lines = lines.OrderBy(l => l.Time).ToList();
-        for (int i = 0; i < lines.Count; i++)
+        double? nextDistinct = null;
+        for (int i = lines.Count - 1; i >= 0; i--)
         {
-            var line = lines[i]; double? next = lines.Skip(i + 1).FirstOrDefault(l => l.Time > line.Time)?.Time;
+            var line = lines[i];
+            double? next = nextDistinct;
+            if (line.Time < (nextDistinct ?? double.PositiveInfinity)) nextDistinct = line.Time;
             double time = Math.Max(0, line.Time);
             double? wordEnd = line.End ?? next;
             double? end = wordEnd ?? (duration > time ? duration : (double?)null);

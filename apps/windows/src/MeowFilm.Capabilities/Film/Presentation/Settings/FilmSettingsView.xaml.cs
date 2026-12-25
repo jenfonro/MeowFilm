@@ -19,12 +19,15 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private readonly FilmSourceService sources;
     private readonly FilmMetadataService? metadata;
     private readonly PanAccounts panAccounts;
-    private readonly FilmPlaybackSettingsView? siteCleanSettings;
+    private readonly FilmPlaybackSettings? businessSettings;
     private readonly FilmPlaybackSettingsView? playbackSettings;
     private string section = "rules";
     internal string CurrentDebugSection => section;
     private bool initialized;
     private IDisposable? visibility;
+    private readonly HashSet<string> materializedSections = [];
+    private FilmMetadataSettings? preloadedMetadata;
+    private FilmDoubanSettings? preloadedDouban;
     private readonly OwnerDispatcher dispatcher;
     private CancellationTokenSource? popupLifetime;
 
@@ -35,29 +38,62 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         this.rules = rules ?? throw new ArgumentNullException(nameof(rules));
         this.sources = sources ?? throw new ArgumentNullException(nameof(sources));
         this.metadata = metadata;
+        businessSettings = business;
         this.panAccounts = panAccounts;
         dispatcher = panAccounts.Dispatcher;
         InitializeComponent();
-        PanPage.DataContext = panAccounts;
-        CatNameBox.Style = CatUrlBox.Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox");
-        CatTypeBox.Style = (Style)DesktopVisual.Resource(this, "MeowFilm.SettingsComboBox");
-        CatTypeBox.HorizontalAlignment = HorizontalAlignment.Stretch;
-        CatFileButton.Style = (Style)DesktopVisual.Resource(this, "Settings.Button");
+        EnsureSectionMaterialized("rules");
         if (business is not null)
         {
-            siteCleanSettings = new(business, targetId, dispatcher, "clean");
-            SiteCleanHost.Content = siteCleanSettings;
             playbackSettings = new(business, targetId, dispatcher, "preferences");
-            BusinessPage.Content = playbackSettings;
-            BusinessNavigation.Visibility = Visibility.Visible;
+            if (BusinessNavigation is not null) BusinessNavigation.Visibility = Visibility.Visible;
         }
         foreach (var editor in RuleEditors)
         {
             editor.ActionRequested += Rule_ActionRequested;
             editor.DraftChanged += (_, _) => InvalidateRuleResults();
         }
-        ConfigureSourceLists();
         initialized = true;
+    }
+
+    private void EnsureSectionMaterialized(string key)
+    {
+        if (!materializedSections.Add(key)) return;
+        switch (key)
+        {
+            case "cats":
+                FindName("CatsPage");
+                if (CatsList is not null)
+                {
+                    CatNameBox.Style = CatUrlBox.Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox");
+                    CatTypeBox.Style = (Style)DesktopVisual.Resource(this, "MeowFilm.SettingsComboBox");
+                    CatTypeBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    CatFileButton.Style = (Style)DesktopVisual.Resource(this, "Settings.Button");
+                    ConfigureCatsList();
+                    if (sourcesLoaded) SynchronizeSources();
+                }
+                break;
+            case "videos":
+                FindName("VideosPage");
+                if (VideosList is not null)
+                {
+                    ConfigureVideosList();
+                    if (sourcesLoaded) SynchronizeSources();
+                }
+                break;
+            case "metadata":
+                FindName("MetadataPage");
+                if (preloadedMetadata is not null && preloadedDouban is not null)
+                {
+                    ReplaceMetadata(preloadedMetadata); ReplaceDouban(preloadedDouban);
+                    metadataLoaded = true; MetadataStateChanged();
+                    preloadedMetadata = null; preloadedDouban = null;
+                }
+                break;
+            case "pan": FindName("PanPage"); if (PanPage is not null) PanPage.DataContext = panAccounts; break;
+            case "pan-routing": FindName("PanInterceptionPage"); break;
+            case "preferences": FindName("BusinessPage"); if (BusinessPage is not null) BusinessPage.Content = playbackSettings; break;
+        }
     }
 
     public DesktopHeaderContribution Header => new("设置", SearchVisible: false, SearchEnabled: false);
@@ -81,7 +117,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         sourcesLoaded = false;
         panInterception = null;
         playbackSettings?.InvalidateCache();
-        siteCleanSettings?.InvalidateCache();
         if (Active)
         {
             if (section == "pan") await panAccounts.ReloadAsync();
@@ -109,33 +144,33 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
 
     private void Deactivate()
     {
-        siteCleanSettings?.Deactivate();
         playbackSettings?.Deactivate();
         ClosePopup();
     }
     internal Task PreparePlaybackSettingsShutdownAsync() => Task.WhenAll(
-        siteCleanSettings?.PrepareShutdownAsync() ?? Task.CompletedTask,
         playbackSettings?.PrepareShutdownAsync() ?? Task.CompletedTask,
         panAccounts.PrepareShutdownAsync());
 
     internal void HydratePreloaded()
     {
         if (rules.TryGetSavedSnapshot() is { } savedRules) { ReplaceRules(savedRules); rulesLoaded = true; RulesStateChanged(); }
-        if (metadata?.Settings is { } tmdb && metadata.DoubanSettings is { } douban) { ReplaceMetadata(tmdb); ReplaceDouban(douban); metadataLoaded = true; MetadataStateChanged(); }
-        if (sources.IsLoaded) { sourcesLoaded = true; SynchronizeSources(); }
+        if (metadata?.Settings is { } tmdb && metadata.DoubanSettings is { } douban)
+        { preloadedMetadata = tmdb; preloadedDouban = douban; }
+        if (sources.IsLoaded) { sourcesLoaded = true; }
         if (sources.CachedPanInterception is { } panMap) ReplacePanInterception(panMap);
-        playbackSettings?.HydrateLocalPreferences(); siteCleanSettings?.HydrateLocalPreferences();
+        playbackSettings?.HydrateLocalPreferences();
     }
 
     private async Task ActivateCurrentAsync()
     {
         if (!Active) return;
+        EnsureSectionMaterialized(section);
         if (section == "pan-routing") { if (panInterception is null && !SourcesBusy && !SourcesFailed) await LoadPanInterceptionAsync(); }
         else if (section == "rules")
         {
             var rulesLoad = (!RulesLoaded || rulesReloadPending) && !RulesBusy && !RulesFailed
                 ? LoadRulesAsync() : Task.CompletedTask;
-            await Task.WhenAll(rulesLoad, PresentPlaybackSettingsAsync("clean"));
+            await Task.WhenAll(rulesLoad, PresentSiteCleanAsync());
         }
         else if (section == "metadata")
         {
@@ -154,20 +189,20 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     }
     private async Task PresentPlaybackSettingsAsync(string area)
     {
-        var view = area == "clean" ? siteCleanSettings : playbackSettings;
-        if (view is null) return;
-        await view.ShowAsync(area);
+        if (playbackSettings is null) return;
+        await playbackSettings.ShowAsync(area);
     }
 
     private void ApplySectionVisibility(string key)
     {
+        EnsureSectionMaterialized(key);
         RulesPage.Visibility = key == "rules" ? Visibility.Visible : Visibility.Collapsed;
-        CatsPage.Visibility = key == "cats" ? Visibility.Visible : Visibility.Collapsed;
-        VideosPage.Visibility = key == "videos" ? Visibility.Visible : Visibility.Collapsed;
-        MetadataPage.Visibility = key == "metadata" ? Visibility.Visible : Visibility.Collapsed;
-        PanPage.Visibility = key == "pan" ? Visibility.Visible : Visibility.Collapsed;
-        PanInterceptionPage.Visibility = key == "pan-routing" ? Visibility.Visible : Visibility.Collapsed;
-        BusinessPage.Visibility = key is "rules" or "cats" or "videos" or "metadata" or "pan" or "pan-routing"
+        if (CatsPage is not null) CatsPage.Visibility = key == "cats" ? Visibility.Visible : Visibility.Collapsed;
+        if (VideosPage is not null) VideosPage.Visibility = key == "videos" ? Visibility.Visible : Visibility.Collapsed;
+        if (MetadataPage is not null) MetadataPage.Visibility = key == "metadata" ? Visibility.Visible : Visibility.Collapsed;
+        if (PanPage is not null) PanPage.Visibility = key == "pan" ? Visibility.Visible : Visibility.Collapsed;
+        if (PanInterceptionPage is not null) PanInterceptionPage.Visibility = key == "pan-routing" ? Visibility.Visible : Visibility.Collapsed;
+        if (BusinessPage is not null) BusinessPage.Visibility = key is "rules" or "cats" or "videos" or "metadata" or "pan" or "pan-routing"
             ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -238,14 +273,16 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (section != "pan") await SelectDebugSectionAsync("pan");
         await panAccounts.ActivateAsync();
-        return await PanPage.DebugAccountLoginAsync(platform, close, mode, cancellationToken);
+        EnsureSectionMaterialized("pan");
+        return PanPage is null ? throw new InvalidOperationException("Pan settings are unavailable") : await PanPage.DebugAccountLoginAsync(platform, close, mode, cancellationToken);
     }
 
     internal async Task<object> DebugPanAccountLogoutAsync(string? platform, bool close, bool confirm, CancellationToken cancellationToken)
     {
         if (section != "pan") await SelectDebugSectionAsync("pan");
         await panAccounts.ActivateAsync();
-        return await PanPage.DebugAccountLogoutAsync(platform, close, confirm, cancellationToken);
+        EnsureSectionMaterialized("pan");
+        return PanPage is null ? throw new InvalidOperationException("Pan settings are unavailable") : await PanPage.DebugAccountLogoutAsync(platform, close, confirm, cancellationToken);
     }
 
     private RadioButton[] VisibleSectionAnchors() => SettingsNavigation.Children.OfType<RadioButton>()
@@ -414,107 +451,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     }
     private void ClosePopup() => popupLifetime?.Cancel();
 
-    private FilmDoubanSettings? savedDouban;
-    private bool metadataLoaded, metadataBusy, metadataFailed;
-    private string? metadataProvider;
-    public bool HasMetadataSettings => metadata is not null;
-    public bool MetadataLoaded => metadataLoaded;
-    public bool MetadataBusy => metadataBusy;
-    public bool MetadataIdle => !metadataBusy;
-    public bool MetadataFailed => metadataFailed;
-    public bool TmdbSaving => metadataBusy && metadataProvider == "tmdb";
-    public bool DoubanSaving => metadataBusy && metadataProvider == "douban";
-    public sealed record MetadataRoute(string Id, string Label, string Base, string Proxy = "");
-    public IReadOnlyList<MetadataRoute> DoubanDataRoutes => FilmSettingsLogic.DoubanDataRoutes;
-    public IReadOnlyList<MetadataRoute> DoubanImageRoutes => FilmSettingsLogic.DoubanImageRoutes;
-    private void MetadataStateChanged()
-    {
-        foreach (string name in new[] { nameof(MetadataLoaded), nameof(MetadataBusy), nameof(MetadataIdle),
-            nameof(MetadataFailed), nameof(TmdbSaving), nameof(DoubanSaving) }) Changed(name);
-    }
-    private void ReplaceMetadata(FilmMetadataSettings value)
-    {
-        MetadataApiBase.Text = value.ApiBase == FilmMetadataSettingsStore.TmdbDefaults.ApiBase ? "" : value.ApiBase;
-        MetadataImageBase.Text = value.ImageBase == FilmMetadataSettingsStore.TmdbDefaults.ImageBase ? "" : value.ImageBase;
-        MetadataApiToken.Text = value.ApiToken;
-        MetadataLanguage.Text = value.Language;
-        MetadataRegion.Text = value.Region;
-        MetadataIncludeAdult.IsChecked = value.IncludeAdult;
-    }
-    private void ReplaceDouban(FilmDoubanSettings value)
-    {
-        savedDouban = value;
-        DoubanDataProxy.SelectedValue = FilmSettingsLogic.ResolveDoubanDataRouteId(value);
-        DoubanImageProxy.SelectedValue = FilmSettingsLogic.ResolveDoubanImageRouteId(value);
-        DoubanDataAddress.Text = value.ApiProxy;
-        DoubanImageAddress.Text = value.ImageProxy;
-        DoubanCookie.Text = value.Cookie;
-    }
-    private void DoubanRoute_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (DoubanDataAddressField is null || DoubanImageAddressField is null) return;
-        DoubanDataAddressField.Visibility = Equals(DoubanDataProxy.SelectedValue, "custom") ? Visibility.Visible : Visibility.Collapsed;
-        DoubanImageAddressField.Visibility = Equals(DoubanImageProxy.SelectedValue, "custom") ? Visibility.Visible : Visibility.Collapsed;
-    }
-    private Task LoadMetadataAsync() => RunMetadataAsync(null);
-    private async Task RunMetadataAsync(string? provider)
-    {
-        if (!Active || metadata is null || MetadataBusy || provider is not null && !MetadataLoaded) return;
-        using var operation = new CancellationTokenSource();
-        metadataBusy = true; metadataProvider = provider; metadataFailed = false;
-        MetadataStateChanged();
-        try
-        {
-            if (provider == "tmdb")
-            {
-                var patch = FilmSettingsLogic.BuildTmdbPatch(
-                    MetadataApiBase.Text, MetadataImageBase.Text, MetadataApiToken.Text,
-                    MetadataLanguage.Text, MetadataRegion.Text, MetadataIncludeAdult.IsChecked == true);
-                var saved = await metadata.SaveSettingsAsync(patch, operation.Token);
-                if (Active) ReplaceMetadata(saved);
-                else metadataLoaded = false;
-            }
-            else if (provider == "douban")
-            {
-                var patch = FilmSettingsLogic.BuildDoubanPatch(
-                    savedDouban,
-                    DoubanDataProxy.SelectedItem as MetadataRoute, DoubanDataAddress.Text,
-                    DoubanImageProxy.SelectedItem as MetadataRoute, DoubanImageAddress.Text,
-                    DoubanCookie.Text);
-                var saved = await metadata.SaveDoubanSettingsAsync(patch, operation.Token);
-                if (Active) ReplaceDouban(saved);
-                else metadataLoaded = false;
-            }
-            else
-            {
-                var tmdbRead = metadata.GetSettingsAsync(operation.Token);
-                var doubanRead = metadata.GetDoubanSettingsAsync(operation.Token);
-                await Task.WhenAll(tmdbRead, doubanRead);
-                if (Active)
-                {
-                    ReplaceMetadata(await tmdbRead); ReplaceDouban(await doubanRead);
-                    metadataLoaded = true;
-                }
-            }
-            if (Active && provider is not null) Notify("设置已保存");
-        }
-        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
-        catch
-        {
-            if (Active)
-            {
-                metadataFailed = !metadataLoaded;
-                Notify("数据源设置操作失败");
-            }
-        }
-        finally
-        {
-            metadataBusy = false; metadataProvider = null; MetadataStateChanged();
-        }
-    }
-    private async void MetadataSave_Click(object sender, RoutedEventArgs e)
-    { if (sender is Button { Tag: string provider }) await RunMetadataAsync(provider); }
-    private async void MetadataRetry_Click(object sender, RoutedEventArgs e) => await LoadMetadataAsync();
 
     private FilmSettingsRuleEditor[]? ruleEditors;
     private bool rulesLoaded, rulesBusy, rulesFailed, replacingRules, rulesReloadPending;
@@ -754,443 +690,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     }
     private async void RulesRetry_Click(object sender, RoutedEventArgs e) => await LoadRulesAsync();
 
-    private bool sourcesLoaded, sourcesBusy, sourcesFailed;
-    private bool detectingSelectedVideos;
-    private IReadOnlyDictionary<string, bool>? panInterception;
-    public bool CanEditPanInterception => panInterception is not null && !sourcesBusy;
-    public bool DetectingSelectedVideos => detectingSelectedVideos;
-    public ObservableCollection<FilmSettingsCatRow> CatRows { get; } = [];
-    public ObservableCollection<FilmSettingsVideoRow> VideoRows { get; } = [];
-    public bool SourcesLoaded => sourcesLoaded;
-    public bool SourcesBusy => sourcesBusy;
-    public bool SourcesIdle => !sourcesBusy;
-    public bool SourcesFailed => sourcesFailed;
-    public bool CanEditSources => sourcesLoaded && !sourcesBusy;
-    public bool CanDeleteCats => CanEditSources && CatRows.Any(row => row.Selected);
-    public bool CanDeleteVideos => CanEditSources && VideoRows.Any(row => row.Selected && !row.IsBuiltin);
-    public bool CanDetectVideos => sourcesLoaded && VideoRows.Any(row => row.Selected && !row.IsBuiltin) &&
-        VideoRows.Where(row => row.Selected && !row.IsBuiltin).All(row => row.CanDetect) && (!sourcesBusy || detectingSelectedVideos);
-
-    private void SourceStateChanged()
-    {
-        foreach (string name in new[] { nameof(SourcesLoaded), nameof(SourcesBusy), nameof(SourcesIdle),
-            nameof(SourcesFailed), nameof(CanEditSources),
-            nameof(CanDeleteCats), nameof(CanDeleteVideos), nameof(CanDetectVideos),
-            nameof(CanEditPanInterception), nameof(DetectingSelectedVideos) }) Changed(name);
-    }
-
-    public IReadOnlyList<FilmPanRoute> PanRoutes { get; } = [new("baidu", "百度网盘"), new("quark", "夸克网盘"), new("uc", "UC 网盘"), new("tianyi", "天翼云盘"), new("yidong", "移动云盘")];
-
-    private void ReplacePanInterception(IReadOnlyDictionary<string, bool> saved)
-    {
-        panInterception = saved;
-        foreach (var route in PanRoutes) route.SetEnabled(saved[route.Id]);
-    }
-
-    private Task LoadPanInterceptionAsync() => RunSourcesAsync(async token =>
-    {
-        var saved = await sources.ReadPanInterceptionAsync(token);
-        ReplacePanInterception(saved);
-    });
-
-    private async void PanInterception_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Active || section != "pan-routing" || !CanEditPanInterception || sender is not CheckBox { Tag: string provider } control) return;
-        bool enabled = control.IsChecked == true;
-        var previous = panInterception is not null && panInterception.TryGetValue(provider, out var value) && value;
-        try { await RunSourcesAsync(async token => ReplacePanInterception(await sources.SavePanInterceptionAsync(provider, enabled, token))); }
-        finally { if (panInterception is not null) ReplacePanInterception(panInterception); else control.IsChecked = previous; }
-    }
-
-    private Task LoadSourcesAsync() => RunSourcesAsync(async token =>
-    {
-        await sources.InitializeAsync(token);
-        sourcesLoaded = true;
-    });
-
-    private async Task RunSourcesAsync(Func<CancellationToken, Task> work, string? success = null)
-    {
-        if (!Active || SourcesBusy) return;
-        using var operation = new CancellationTokenSource();
-        bool loading = !sourcesLoaded;
-        sourcesBusy = true; sourcesFailed = false;
-        SourceStateChanged();
-        try
-        {
-            await work(operation.Token);
-            if (!operation.IsCancellationRequested && Active && success is not null) Notify(success);
-        }
-        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
-        catch (OperationCanceledException)
-        {
-            if (Active) Notify("来源状态已变化，操作已取消");
-        }
-        catch (Exception error)
-        {
-            if (Active)
-            {
-                if (loading && !sourcesLoaded) sourcesFailed = true;
-                Notify("来源操作失败：" + error.Message);
-            }
-        }
-        finally
-        {
-            sourcesBusy = false;
-            if (Active && sourcesLoaded) SynchronizeSources();
-            else SourceStateChanged();
-        }
-    }
-
-    private void Sources_Changed(object? sender, EventArgs e)
-    {
-        _ = dispatcher.EnqueueAsync(() =>
-        {
-            if (Active && sourcesLoaded && !SourcesBusy) SynchronizeSources();
-        });
-    }
-
-    private void SynchronizeSources()
-    {
-        var cats = sources.Cats;
-        var videos = sources.Videos;
-        Synchronize(CatRows, cats, row => row.Source.InstallationId, value => value.InstallationId,
-            value => new(value), (row, value) => row.Update(value));
-        bool Detectable(FilmVideoSource video) => cats.Any(cat => cat.InstallationId == video.Key.InstallationId && cat.CanDetect);
-        Synchronize(VideoRows, videos.OrderBy(value => value.Order).ToArray(), row => row.Source.Key, value => value.Key,
-            value => new(value, Detectable(value)), (row, value) => row.Update(value, Detectable(value)));
-        RenderSourceLists();
-        SourceStateChanged();
-    }
-
-    private static void Synchronize<TRow, TValue, TKey>(ObservableCollection<TRow> rows, IReadOnlyList<TValue> values,
-        Func<TRow, TKey> rowKey, Func<TValue, TKey> valueKey, Func<TValue, TRow> create, Action<TRow, TValue> update)
-        where TRow : FilmSettingsSourceRow where TKey : notnull
-    {
-        var remaining = values.Select(valueKey).ToHashSet();
-        foreach (var row in rows.Where(row => !remaining.Contains(rowKey(row))).ToArray())
-            rows.Remove(row);
-        var byKey = rows.ToDictionary(rowKey);
-        for (int index = 0; index < values.Count; index++)
-        {
-            var value = values[index];
-            if (byKey.TryGetValue(valueKey(value), out var row))
-            {
-                update(row, value);
-                int oldIndex = rows.IndexOf(row);
-                if (oldIndex != index) rows.Move(oldIndex, index);
-            }
-            else
-            {
-                rows.Insert(index, create(value));
-            }
-        }
-    }
-
-    private static readonly ManagementColumn[] CatColumns = [
-        new("名称", new(1, GridUnitType.Star), 88, Alignment: HorizontalAlignment.Left),
-        new("类型", new(1, GridUnitType.Star), 64),
-        new("启用", new(1, GridUnitType.Star), 52),
-        new("状态", new(1, GridUnitType.Star), 76),
-        new("修改时间", new(1, GridUnitType.Star), 128),
-        new("更新状态", new(1, GridUnitType.Star), 76),
-        new("操作", new(1, GridUnitType.Star), 196)];
-    private static readonly ManagementColumn[] VideoColumns = [
-        new("站源名称", new(1, GridUnitType.Star), 80, Alignment: HorizontalAlignment.Left),
-        new("检测状态", new(1, GridUnitType.Star), 76),
-        new("启用", new(1, GridUnitType.Star), 52),
-        new("首页显示", new(1, GridUnitType.Star), 68),
-        new("搜索启用", new(1, GridUnitType.Star), 68),
-        new("操作", new(1, GridUnitType.Star), 148)];
-
-    private readonly HashSet<Grid> catRowGrids = [];
-    private readonly HashSet<Grid> videoRowGrids = [];
-    private void CatRow_Loaded(object sender, RoutedEventArgs e) { if (sender is Grid grid) { grid.Unloaded -= CatRow_Unloaded; grid.Unloaded += CatRow_Unloaded; catRowGrids.Add(grid); SyncRow(grid, CatsList, CatColumns); } }
-    private void VideoRow_Loaded(object sender, RoutedEventArgs e) { if (sender is Grid grid) { grid.Unloaded -= VideoRow_Unloaded; grid.Unloaded += VideoRow_Unloaded; videoRowGrids.Add(grid); SyncRow(grid, VideosList, VideoColumns); } }
-    private void CatRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) catRowGrids.Remove(grid); }
-    private void VideoRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) videoRowGrids.Remove(grid); }
-    private bool? catsWide, videosWide;
-    private void SourceList_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        var list = (ManagementList)sender;
-        var definitions = list == CatsList ? CatColumns : VideoColumns;
-        var grids = list == CatsList ? catRowGrids : videoRowGrids;
-        bool wide = e.NewSize.Width >= 720;
-        ref bool? previousWide = ref (list == CatsList ? ref catsWide : ref videosWide);
-        if (previousWide != wide)
-        {
-            previousWide = wide;
-            list.SetColumns(wide ? definitions : definitions.Select(column => column with
-            {
-                Width = new GridLength(1, GridUnitType.Star), MinWidth = 0
-            }).ToArray());
-        }
-        foreach (var grid in grids.ToArray()) SyncRow(grid, list, definitions);
-    }
-    private static void SyncRow(Grid grid, ManagementList list, ManagementColumn[] definitions)
-    {
-        bool wide = list.ActualWidth >= 720;
-        for (int i = 0; i < grid.ColumnDefinitions.Count; i++)
-        {
-            var column = grid.ColumnDefinitions[i];
-            column.Width = wide ? definitions[i].Width : new GridLength(1, GridUnitType.Star);
-            column.MinWidth = wide ? definitions[i].MinWidth : 0;
-        }
-    }
-
-    private void ConfigureSourceLists()
-    {
-        CatsList.ShowToolbar = VideosList.ShowToolbar = false;
-        CatsList.ShowBulkActions = VideosList.ShowBulkActions = false;
-        CatsList.HorizontalAlignment = VideosList.HorizontalAlignment = HorizontalAlignment.Stretch;
-        CatsList.SetColumns(CatColumns);
-        VideosList.SetColumns(VideoColumns);
-        CatsList.SelectionChanged += () =>
-        {
-            foreach (var row in CatRows) row.Selected = CatsList.Selected.Contains(row.Source.InstallationId);
-            SourceStateChanged();
-        };
-        VideosList.SelectionChanged += () =>
-        {
-            foreach (var row in VideoRows) row.Selected = VideosList.Selected.Contains(VideoId(row));
-            SourceStateChanged();
-        };
-        VideosList.EnableRowDrag = true;
-        VideosList.OrderChanged += async order =>
-        {
-            if (!Active || section != "videos" || !CanEditSources) return;
-            var byId = VideoRows.ToDictionary(VideoId, row => row.Source.Key);
-            if (!FilmSettingsLogic.TryResolveVideoOrder(order, byId, out var keys)) return;
-            try { await SaveVideoOrderAsync(keys); }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception error) { if (Active) Notify("排序保存失败：" + error.Message); }
-        };
-    }
-
-    private static string VideoId(FilmSettingsVideoRow row) => System.Text.Json.JsonSerializer.Serialize(row.Source.Key);
-    private void RenderSourceLists()
-    {
-        var cats = CatRows.Select(row => new ManagementRow(row.Source.InstallationId, row.Name, "", row.Enabled,
-            () => { }, _ => { }, Item: row)).ToArray();
-        var videos = VideoRows.Select(row => new ManagementRow(VideoId(row), row.Name, "", row.Enabled,
-            () => { }, _ => { }, Item: row)).ToArray();
-        CatsList.SetRows(cats, cats.Length, cats.Select(row => row.Id), "暂无猫源");
-        VideosList.SetRows(videos, videos.Length, videos.Select(row => row.Id), "暂无视频源");
-        foreach (var row in CatRows) row.Selected = CatsList.Selected.Contains(row.Source.InstallationId);
-        foreach (var row in VideoRows) row.Selected = VideosList.Selected.Contains(VideoId(row));
-    }
-
-    private async void VideoAggregate_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is ToggleMenuFlyoutItem item && item.Tag is FilmSourceKey key && VideoRows.FirstOrDefault(row => row.Source.Key == key) is { } row)
-        {
-            await SetAggregateImagesAsync(row);
-            item.IsChecked = VideoRows.FirstOrDefault(r => r.Source.Key == key)?.AggregateImages ?? row.AggregateImages;
-        }
-    }
-
-    private bool CurrentCat(FrameworkElement element, FilmSettingsCatRow row) =>
-        Active && section == "cats" && CanEditSources && DesktopVisual.IsVisible(element) && element is Control { IsEnabled: true } &&
-        ReferenceEquals(element.DataContext, row) && CatRows.Contains(row);
-    private bool CurrentVideo(FrameworkElement element, FilmSettingsVideoRow row) =>
-        Active && section == "videos" && CanEditSources && DesktopVisual.IsVisible(element) && element is Control { IsEnabled: true } &&
-        ReferenceEquals(element.DataContext, row) && VideoRows.Contains(row);
-
-    private async void SourcesRetry_Click(object sender, RoutedEventArgs e)
-    {
-        if (section == "pan-routing") await LoadPanInterceptionAsync();
-        else await LoadSourcesAsync();
-    }
-
-    private void ImportLocal_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Active || !CanEditSources || sender is not Button anchor) return;
-        OpenPopup(anchor, "添加本地文件", "", "添加", () =>
-        {
-            string name = CatNameBox.Text, path = catFilePath!;
-            return RunSourcesAsync(async token =>
-                await sources.ImportLocalAsync(name, path, cancellationToken: token), "猫源已添加");
-        }, edit: true, importType: "local");
-    }
-
-    private void ImportNetwork_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Active || !CanEditSources || sender is not Button anchor) return;
-        OpenPopup(anchor, "添加网络源", "", "添加", () =>
-        {
-            string name = CatNameBox.Text, url = CatUrlBox.Text;
-            return RunSourcesAsync(async token =>
-                await sources.ImportNetworkAsync(name, url, cancellationToken: token), "猫源已添加");
-        }, edit: true, importType: "network");
-    }
-
-    private void EditCat_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: FilmSettingsCatRow row } anchor || !CurrentCat(anchor, row)) return;
-        string id = row.Source.InstallationId;
-        OpenPopup(anchor, "编辑猫源", "", "保存", () =>
-        {
-            string name = CatNameBox.Text, type = CatInputType, url = CatUrlBox.Text;
-            string? path = catFilePath;
-            return RunSourcesAsync(async token =>
-                await sources.EditCatAsync(id, name, type, type == "network" ? url : null,
-                    type == "local" ? path : null, token), "猫源已保存");
-        }, edit: true, cat: row.Source);
-    }
-
-    private async void CatEnabled_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not CheckBox { DataContext: FilmSettingsCatRow row } box) return;
-        bool enabled = box.IsChecked == true;
-        if (CurrentCat(box, row))
-            await RunSourcesAsync(async token =>
-                await sources.EnableCatAsync(row.Source.InstallationId, enabled, token), enabled ? "猫源已启用" : "猫源已停用");
-        box.IsChecked = row.Enabled;
-    }
-
-    private async void UpdateCat_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: FilmSettingsCatRow row } anchor || !CurrentCat(anchor, row)) return;
-        string? path = null;
-        if (row.Source.SourceType == "local")
-        {
-            try { path = await CapabilityFilePicker.OpenAsync(this, "更新猫源", ".js"); }
-            catch (OperationCanceledException) { return; }
-            catch (Exception) { if (Active) Notify("选择文件失败"); return; }
-            if (path is null || !Active || section != "cats" || !CanEditSources || !CatRows.Contains(row))
-                return;
-        }
-        row.SetUpdating(true);
-        try
-        {
-            await RunSourcesAsync(async token =>
-            {
-                await sources.UpdateCatAsync(row.Source.InstallationId, path, token);
-            }, "猫源更新完成");
-        }
-        finally { row.SetUpdating(false); }
-    }
-
-    private async void RestartCat_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: FilmSettingsCatRow row } anchor || !CurrentCat(anchor, row) || !row.CanRestart) return;
-        row.SetRestarting(true);
-        try
-        {
-            await RunSourcesAsync(async token =>
-                await sources.RestartCatAsync(row.Source.InstallationId, token), "猫源已重启");
-        }
-        finally { row.SetRestarting(false); }
-    }
-
-    private void DeleteCat_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: FilmSettingsCatRow row } anchor && CurrentCat(anchor, row))
-            ConfirmDeleteCats(anchor, [row]);
-    }
-    private void DeleteSelectedCats_Click(object sender, RoutedEventArgs e)
-    {
-        if (CanDeleteCats && sender is Button anchor) ConfirmDeleteCats(anchor, CatRows.Where(row => row.Selected).ToArray());
-    }
-    private void ConfirmDeleteCats(FrameworkElement anchor, FilmSettingsCatRow[] rows)
-    {
-        var ids = rows.Select(row => row.Source.InstallationId).ToArray();
-        string names = string.Join("、", rows.Select(row => row.Name));
-        OpenPopup(anchor, "删除猫源", $"删除“{names}”及其对应的视频源？", "删除", () =>
-            RunSourcesAsync(async token =>
-            {
-                foreach (string id in ids)
-                {
-                    if (!Active || section != "cats") break;
-                    await sources.DeleteCatAsync(id, token);
-                }
-            }, "猫源已删除"));
-    }
-
-    private async void VideoOption_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not CheckBox { DataContext: FilmSettingsVideoRow row, Tag: string option } box) return;
-        bool enabled = box.IsChecked == true;
-        if (CurrentVideo(box, row))
-        {
-            var options = FilmSettingsLogic.ApplyVideoOption(row.Source.Options, option, enabled);
-            await RunSourcesAsync(token =>
-                sources.SaveVideoOptionsAsync(row.Source.Key, options, cancellationToken: token), "视频源设置已保存");
-        }
-        box.IsChecked = option switch { "enabled" => row.Enabled, "home" => row.HomeVisible, _ => row.SearchEnabled };
-    }
-
-    private async Task SetAggregateImagesAsync(FilmSettingsVideoRow row)
-    {
-        if (!Active || section != "videos" || !CanEditSources || !VideoRows.Contains(row) || row.AggregateImages) return;
-        await RunSourcesAsync(token => sources.SaveVideoOptionsAsync(
-            row.Source.Key, row.Source.Options with { AggregateImages = true }, cancellationToken: token), "聚合图片来源已保存");
-    }
-
-    private Task SaveVideoOrderAsync(IReadOnlyList<FilmSourceKey> order) =>
-        RunSourcesAsync(token => sources.ReorderVideosAsync(order, token), "排序已保存");
-
-    private void VideoStatus_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: FilmSettingsVideoRow row } anchor ||
-            !CurrentVideo(anchor, row) || !row.HasDiagnostics) return;
-        OpenPopup(anchor, row.Name + "：检测详情", row.Diagnostics);
-    }
-
-    private async void DetectVideo_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: FilmSettingsVideoRow row } anchor && CurrentVideo(anchor, row) && row.CanDetect)
-            await DetectVideosAsync([row]);
-    }
-    private async void DetectSelectedVideos_Click(object sender, RoutedEventArgs e)
-    {
-        if (detectingSelectedVideos || !CanDetectVideos) return;
-        detectingSelectedVideos = true; SourceStateChanged();
-        try { await DetectVideosAsync(VideoRows.Where(row => row.Selected && !row.IsBuiltin).ToArray()); }
-        finally { detectingSelectedVideos = false; SourceStateChanged(); }
-    }
-    private Task DetectVideosAsync(FilmSettingsVideoRow[] rows)
-    {
-        var keys = rows.Select(row => row.Source.Key).ToArray();
-        return RunSourcesAsync(async token =>
-        {
-            foreach (var row in rows) row.SetDetecting(true);
-            try
-            {
-                foreach (var key in keys)
-                {
-                    if (!Active || section != "videos") break;
-                    await sources.DetectAsync(key, token);
-                }
-            }
-            finally
-            {
-                foreach (var row in rows) row.SetDetecting(false);
-            }
-        }, "视频源检测完成");
-    }
-    private void DeleteVideo_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: FilmSettingsVideoRow row } anchor && CurrentVideo(anchor, row))
-            ConfirmDeleteVideos(anchor, [row]);
-    }
-    private void DeleteSelectedVideos_Click(object sender, RoutedEventArgs e)
-    {
-        if (CanDeleteVideos && sender is Button anchor) ConfirmDeleteVideos(anchor, VideoRows.Where(row => row.Selected && !row.IsBuiltin).ToArray());
-    }
-    private void ConfirmDeleteVideos(FrameworkElement anchor, FilmSettingsVideoRow[] rows)
-    {
-        var keys = rows.Select(row => row.Source.Key).ToArray();
-        OpenPopup(anchor, "删除视频源", $"删除“{string.Join("、", rows.Select(row => row.Name))}”？", "删除", () =>
-            RunSourcesAsync(async token =>
-            {
-                foreach (var key in keys)
-                {
-                    if (!Active || section != "videos") break;
-                    await sources.DeleteVideoAsync(key, token);
-                }
-            }, "视频源已删除"));
-    }
 }
 
 public sealed class FilmPanRoute(string id, string title) : INotifyPropertyChanged

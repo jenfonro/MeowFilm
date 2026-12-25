@@ -21,6 +21,7 @@ public sealed class NativeAvioHttpTransport : IDisposable
     private readonly bool _ownsClient;
     private readonly CancellationTokenSource _lifetime;
     private readonly CancellationToken _lifetimeToken;
+    private readonly CancellationTokenSource _readDeadline;
     private readonly byte[] _buffer = new byte[BufferCapacity];
 
     private HttpResponseMessage? _response;
@@ -32,7 +33,10 @@ public sealed class NativeAvioHttpTransport : IDisposable
     private bool _rangeSupported;
     private bool _cancelled;
     private bool _disposed;
+    private int _consecutiveReconnects;
     private string? _error;
+    private EntityTagHeaderValue? _entityTag;
+    private DateTimeOffset? _lastModified;
 
     public string? LastErrorCode => Volatile.Read(ref _error);
     public bool Cancelled => _lifetimeToken.IsCancellationRequested || Volatile.Read(ref _cancelled);
@@ -47,6 +51,7 @@ public sealed class NativeAvioHttpTransport : IDisposable
         _address = root;
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         _lifetimeToken = _lifetime.Token;
+        _readDeadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken);
         (_client, _ownsClient) = _options.AcquireClient();
     }
 
@@ -158,21 +163,25 @@ public sealed class NativeAvioHttpTransport : IDisposable
 
     public void Dispose()
     {
-        Cancel();
-        bool shouldDispose = false;
-        lock (_gate)
+        lock (_io)
         {
-            if (!_disposed)
+            Cancel();
+            bool shouldDispose = false;
+            lock (_gate)
             {
-                _disposed = true;
-                shouldDispose = true;
-                _lifetime.Dispose();
+                if (!_disposed)
+                {
+                    _disposed = true;
+                    shouldDispose = true;
+                    _readDeadline.Dispose();
+                    _lifetime.Dispose();
+                }
             }
-        }
-        if (shouldDispose)
-        {
-            if (_ownsClient) { try { _client.Dispose(); } catch { } }
-            _headers.Clear();
+            if (shouldDispose)
+            {
+                if (_ownsClient) { try { _client.Dispose(); } catch { } }
+                _headers.Clear();
+            }
         }
     }
 
@@ -204,6 +213,8 @@ public sealed class NativeAvioHttpTransport : IDisposable
         for (int hop = 0; ; hop++)
         {
             token.ThrowIfCancellationRequested();
+            _headers.Remove("Referer");
+            _headers.Remove("Origin");
             lock (_gate)
             {
                 if (_disposed) throw new PlaybackException(PlaybackError.ReadFailed);
@@ -220,9 +231,12 @@ public sealed class NativeAvioHttpTransport : IDisposable
             };
             foreach (var (name, value) in _headers)
                 request.Headers.TryAddWithoutValidation(name, value);
+            NativeHttpMediaPolicy.SanitizeRedirectHeaders(request, currentUri, currentUri);
             NativeHttpMediaOptions.ApplyUserInfo(request);
             request.Headers.AcceptEncoding.ParseAdd("identity");
             request.Headers.Range = new RangeHeaderValue(_position, null);
+            if (_entityTag is { IsWeak: false } etag) request.Headers.IfRange = new RangeConditionHeaderValue(etag);
+            else if (_lastModified is { } modified) request.Headers.IfRange = new RangeConditionHeaderValue(modified);
 
             var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                 .ConfigureAwait(false);
@@ -242,7 +256,15 @@ public sealed class NativeAvioHttpTransport : IDisposable
                         throw new PlaybackException(PlaybackError.HttpRedirectFailed);
                     var next = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
                     NativeHttpMediaOptions.ValidateSyntax(next);
-                    if (initial || status is 301 or 308) _address = next;
+                    bool changed = !string.Equals(currentUri.Scheme, next.Scheme, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(currentUri.Host, next.Host, StringComparison.OrdinalIgnoreCase) || currentUri.Port != next.Port;
+                    if (changed)
+                        foreach (var name in _headers.Keys.Where(name => name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+                            name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) || name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
+                            name.Contains("auth", StringComparison.OrdinalIgnoreCase) || name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+                            name.Contains("secret", StringComparison.OrdinalIgnoreCase)).ToArray())
+                            _headers.Remove(name);
+                    if (status is 301 or 308) _address = next;
                     currentUri = next;
                     response.Dispose();
                     continue;
@@ -269,6 +291,13 @@ public sealed class NativeAvioHttpTransport : IDisposable
                 if (response.Content.Headers.ContentType?.MediaType?.StartsWith("multipart/",
                     StringComparison.OrdinalIgnoreCase) == true)
                     throw new PlaybackException(PlaybackError.HttpInvalidRange);
+                string mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+                if (mediaType.Contains("mpegurl", StringComparison.Ordinal) || mediaType.Contains("dash", StringComparison.Ordinal) ||
+                    mediaType.Contains("vnd.ms-sstr", StringComparison.Ordinal))
+                    throw new PlaybackException(PlaybackError.UnsupportedAdaptive);
+                if (!initial && (_entityTag is not null && response.Headers.ETag != _entityTag ||
+                    _lastModified is not null && response.Content.Headers.LastModified != _lastModified))
+                    throw new PlaybackException(PlaybackError.HttpRepresentationChanged);
 
                 long? total;
                 long? responseEnd;
@@ -294,6 +323,8 @@ public sealed class NativeAvioHttpTransport : IDisposable
                     throw new PlaybackException(PlaybackError.HttpRepresentationChanged);
                 if (initial)
                 {
+                    _entityTag = response.Headers.ETag is { IsWeak: false } strong ? strong : null;
+                    _lastModified = response.Content.Headers.LastModified;
                     Length = total;
                     bool acceptsBytes = response.Headers.AcceptRanges.Any(v =>
                         v.Equals("bytes", StringComparison.OrdinalIgnoreCase));
@@ -346,6 +377,9 @@ public sealed class NativeAvioHttpTransport : IDisposable
             {
                 if (!CanSeek && !_rangeSupported) throw new PlaybackException(PlaybackError.HttpTruncated);
                 AbortStream();
+                if (++_consecutiveReconnects > 5)
+                    throw new PlaybackException(PlaybackError.HttpTruncated);
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(2000, 100 * (1 << Math.Min(_consecutiveReconnects, 4)))), token).ConfigureAwait(false);
                 try
                 {
                     await OpenAsync(initial: false, token).ConfigureAwait(false);
@@ -366,13 +400,14 @@ public sealed class NativeAvioHttpTransport : IDisposable
             int count = destination.Length;
             if (_responseEnd is { } limit) count = (int)Math.Min(count, limit - _position);
 
-            using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, token);
-            readDeadline.CancelAfter(_options.ReadTimeout);
+            _readDeadline.TryReset();
+            _readDeadline.CancelAfter(_options.ReadTimeout);
 
             int read;
             try
             {
-                read = await body.ReadAsync(destination[..count], readDeadline.Token).ConfigureAwait(false);
+                using var readLink = CancellationTokenSource.CreateLinkedTokenSource(_readDeadline.Token, token);
+                read = await body.ReadAsync(destination[..count], readLink.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested && !Cancelled)
             {
@@ -383,6 +418,11 @@ public sealed class NativeAvioHttpTransport : IDisposable
             {
                 AbortStream();
                 throw;
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && !_lifetimeToken.IsCancellationRequested)
+            {
+                AbortStream();
+                throw new PlaybackException(PlaybackError.HttpDeadline);
             }
             catch (Exception ex) when (ex is IOException or HttpRequestException &&
                 CanSeek && _position > _responseStart && !Cancelled && !token.IsCancellationRequested)
@@ -401,6 +441,7 @@ public sealed class NativeAvioHttpTransport : IDisposable
                 throw new PlaybackException(PlaybackError.HttpTruncated);
             }
             _position += read;
+            if (read > 0) _consecutiveReconnects = 0;
             return read;
         }
     }

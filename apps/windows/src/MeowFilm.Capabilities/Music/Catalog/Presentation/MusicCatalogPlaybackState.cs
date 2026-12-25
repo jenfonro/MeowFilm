@@ -80,7 +80,11 @@ internal sealed class MusicCatalogPlaybackState : IDisposable
 
     private async Task RunStartAsync(TaskCompletionSource currentFlight, Func<Task> start)
     {
-        try { await start(); }
+        try
+        {
+            if (!ReferenceEquals(preparingFlight, currentFlight.Task)) return;
+            await start();
+        }
         finally
         {
             currentFlight.TrySetResult();

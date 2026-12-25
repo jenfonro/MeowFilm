@@ -196,7 +196,7 @@ export function createSyncWriteOperations(prepared) {
             if (!Array.isArray(ids)) fail('INVALID_REQUEST');
             const requested = ids.map(hash => {
               hash = input(hash);
-              try { return { hash, hint: songs[hash]?.sources?.find(row => row.source === 'kg')?.musicInfo ?? songs[hash] ?? {} }; }
+              try { return { hash, hint: songs[hash]?.musicInfo ?? songs[hash]?.sources?.find(row => row.source === 'kg')?.musicInfo ?? songs[hash] ?? {} }; }
               catch { fail('INVALID_REQUEST'); }
             });
             path = '/cloudlist.service/v6/add_song'; router = null;

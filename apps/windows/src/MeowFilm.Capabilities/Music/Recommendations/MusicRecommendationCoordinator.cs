@@ -17,6 +17,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
     private readonly ConcurrentDictionary<string, int> emptyBatches = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> prefetchedEntry = new(StringComparer.Ordinal);
     private bool closed, subscribed;
+    private readonly object owner = new();
     public event Action<MusicRecommendationSnapshot>? Changed;
     public event Action<Exception>? Failed;
     public Task<MusicRecommendationSnapshot> GetAsync(string? id = null, CancellationToken cancellationToken = default)
@@ -95,22 +96,30 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         await queue.SaveRecommendationSessionAsync(null, cancellationToken);
         Publish(); return Snapshot();
     }
-    public MusicRecommendationFeedback? GetFeedback(string entryId) => session is { Active: true } active ? active.Feedback.GetValueOrDefault(entryId) : null;
+    public MusicRecommendationFeedback? GetFeedback(string entryId)
+    { lock (owner) return session is { Active: true } active ? active.Feedback.GetValueOrDefault(entryId) : null; }
     public void Invalidate(string? platform = null)
-    { if (session is { } active && (platform is null || active.Request.Platform == platform)) { active.Active = false; Publish(); } }
+    { lock (owner) if (session is { } active && (platform is null || active.Request.Platform == platform)) { active.Active = false; _ = queue.SaveRecommendationSessionAsync(null); Publish(); } }
     private void QueueChanged(MusicQueueStateRecord saved)
     {
-        if (session is not { Active: true } active) return;
-        if (active.Queue?.Source?.Id == active.Id && saved.Source?.Id != active.Id || saved.Entries.Length == 0)
-        { active.Active = false; Publish(); return; }
-        MaybePrefetch(active);
+        lock (owner)
+        {
+            if (session is not { Active: true } active) return;
+            if (active.Queue?.Source?.Id == active.Id && saved.Source?.Id != active.Id || saved.Entries.Length == 0)
+            { active.Active = false; _ = queue.SaveRecommendationSessionAsync(null); Publish(); return; }
+            if (saved.Source?.Id == active.Id) active.Queue = saved;
+            MaybePrefetch(active);
+        }
     }
     public void ObservePlayback(MusicRecommendationPlaybackState state)
     {
-        if (session is not { Active: true } active || !state.HasStarted) return;
-        MaybePrefetch(active);
-        if (active.Started) return;
-        active.Started = true; Publish();
+        lock (owner)
+        {
+            if (session is not { Active: true } active || !state.HasStarted) return;
+            MaybePrefetch(active);
+            if (active.Started) return;
+            active.Started = true; Publish();
+        }
     }
     /// <summary>Non-blocking lookahead while fewer than three unplayed roaming entries remain.</summary>
     private void MaybePrefetch(MusicRecommendationSession active)
@@ -127,10 +136,13 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         ? SetContinueAsync(active.Id, false) : Task.CompletedTask;
     private Task LoadAsync(MusicRecommendationSession active, bool initial)
     {
-        if (active.Flight is { IsCompleted: false } flight) return flight;
-        var task = LoadCoreAsync(active, initial); active.Flight = task; operations.TryAdd(task, 0);
-        _ = task.ContinueWith(done => { _ = done.Exception; operations.TryRemove(task, out _); }, TaskScheduler.Default);
-        return task;
+        lock (owner)
+        {
+            if (active.Flight is { IsCompleted: false } flight) return flight;
+            var task = LoadCoreAsync(active, initial); active.Flight = task; operations.TryAdd(task, 0);
+            _ = task.ContinueWith(done => { _ = done.Exception; operations.TryRemove(task, out _); }, TaskScheduler.Default);
+            return task;
+        }
     }
     private async Task LoadCoreAsync(MusicRecommendationSession active, bool initial)
     {
@@ -168,7 +180,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
                 active.Attempted.Add(firstId);
                 records = new[] { first }.Concat(records.Where(item => RecommendationJson.NativeId(item) != firstId)).ToArray();
             }
-            active.Offset = request.Kind == "queue" ? response.GetProperty("offset").GetInt32() : active.Offset + records.Length;
+            active.Offset = request.Kind == "queue" && response.TryGetProperty("offset", out var offset) && offset.ValueKind == JsonValueKind.Number && offset.TryGetInt32(out var parsedOffset) ? parsedOffset : active.Offset + records.Length;
             bool upstreamExhausted = request.Kind == "queue" && !response.GetProperty("hasMore").GetBoolean();
             if (records.Length == 0)
             {
@@ -182,9 +194,9 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
             }
             if (request.Kind == "heartbeat" && response.TryGetProperty("context", out var context))
             {
-                active.Heartbeat = new(context.GetProperty("playlistId").GetString()!, context.GetProperty("startMusicId").GetString()!,
-                    context.GetProperty("accountId").GetString()!, context.GetProperty("count").GetInt64());
-                active.HeartbeatSongId = records.LastOrDefault() is { } last ? RecommendationJson.NativeId(last) : context.GetProperty("songId").GetString();
+                if (context.TryGetProperty("playlistId", out var playlist) && context.TryGetProperty("startMusicId", out var start) && context.TryGetProperty("accountId", out var account) && context.TryGetProperty("count", out var count))
+                    active.Heartbeat = new(playlist.GetString()!, start.GetString()!, account.GetString()!, count.GetInt64());
+                active.HeartbeatSongId = records.LastOrDefault() is { } last ? RecommendationJson.NativeId(last) : context.TryGetProperty("songId", out var songId) ? songId.GetString() : null;
             }
             if (!ReferenceEquals(session, active) || !active.Active || closed) return;
             if (records.Length == 0)
@@ -248,12 +260,18 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         var request = new MusicRecommendationStartRequest(saved.Kind, saved.Platform, SourceIds: saved.SourceIds,
             SourceType: saved.SourceType, Entry: saved.HeartbeatEntry, SongId: saved.Seed, Restore: saved.Restore,
             Continue: saved.ContinueEnabled, Play: false);
+        MusicPlatformSession? heartbeatOwner = null;
         if (request.Kind == "fm" && await accounts.AcquireAsync(request.Platform, cancellationToken) is { } owner)
         {
+            heartbeatOwner = owner;
             var selection = await fmPreferences.ReadAsync(owner.UserId, cancellationToken);
             request = request with { Mode = selection.Mode, Submode = selection.Submode, RuleId = selection.RuleId, TabTagId = selection.TabTagId };
         }
         if (session is not null || closed) return;
+        var activeAccount = heartbeatOwner ?? await accounts.AcquireAsync(request.Platform, cancellationToken);
+        if (saved.HeartbeatAccountId is { } heartbeatAccountId && (activeAccount is null || activeAccount.UserId != heartbeatAccountId) ||
+            saved.HeartbeatPlaylistId is not null && snapshot.Queue.Source?.Id != saved.SessionId)
+        { await queue.SaveRecommendationSessionAsync(null, cancellationToken); return; }
         var checkpoint = snapshot.RecommendationCheckpoints.FirstOrDefault(item => item.CheckpointId == saved.CheckpointId)?.Queue;
         var restored = new MusicRecommendationSession(request, checkpoint) { Id = saved.SessionId,
             Queue = snapshot.Queue, Offset = saved.OffsetVal, Batch = saved.Batch,
@@ -295,6 +313,8 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
     private MusicRecommendationSession Require(string id) => session is { } active && active.Id == id ? active : throw new RecommendationException("SESSION_NOT_FOUND");
     private MusicRecommendationSnapshot Snapshot()
     {
+        lock (owner)
+        {
         var active = session; var request = active?.Request;
         return new(active?.Id ?? "", active?.Batch ?? 0, request?.Kind ?? "", request?.Platform ?? "", active?.Active == true,
             active?.Loading == true ? "loading" : "ready", active?.Loading == true, active?.Continue == true, request?.Play == true,
@@ -302,6 +322,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
             active?.Queue?.Revision ?? 0, active?.Queue?.CurrentId ?? "", "", active?.Queue?.Entries.Length ?? 0, 0,
             active?.Candidates ?? [], active?.Exhausted == true, request?.SourceType ?? "", request?.SongId ?? "", active?.Started == true,
             active?.Offset ?? 0, active?.Heartbeat?.PlaylistId ?? "", request?.Mode ?? "default", request?.Submode ?? "", request?.RuleId ?? "", request?.TabTagId ?? "", request?.OriginKey);
+        }
     }
     private void Publish() => Changed?.Invoke(Snapshot());
     public async Task PrepareShutdownAsync(CancellationToken token = default)

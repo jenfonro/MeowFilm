@@ -28,6 +28,8 @@ public sealed partial class MusicLibraryController
         int destination = LibrarySongsSource.IndexOf(target);
         if (origin < 0 || destination < 0) return;
         LibrarySongsSource.Move(origin, destination + (after && origin > destination ? 1 : !after && origin < destination ? -1 : 0));
-        collection = PlaylistRow.FromSummary(result); NotifyAll();
+        collection = PlaylistRow.FromSummary(result);
+        await RefreshPlaylists();
+        NotifyAll();
     });
 }

@@ -23,21 +23,21 @@ public sealed class MusicHistoryService
             value => MusicHistoryStore.ReadDay(db, scope, value.DayDate)!, StringComparer.Ordinal);
     }
     public Task<IReadOnlyList<MusicHistoryPlaylistSummaryRecord>> ReadPlaylistsAsync(CancellationToken token = default) =>
-        database.WriteAsync<IReadOnlyList<MusicHistoryPlaylistSummaryRecord>>(db =>
+        database.ReadSnapshotAsync<IReadOnlyList<MusicHistoryPlaylistSummaryRecord>>(db =>
         {
             Load(db); return playlists!.Values.OrderByDescending(value => value.PlayedAtMs).Select((value, index) =>
                 new MusicHistoryPlaylistSummaryRecord(value.PlaylistId, index, value.PlayedAtMs, value.Title, value.CurrentId, value.Source, value.Entries.Length)).ToArray();
         }, token);
     public Task<MusicHistoryPlaylistRecord?> ReadPlaylistAsync(string id, CancellationToken token = default) =>
-        database.WriteAsync(db => { Load(db); return playlists!.GetValueOrDefault(id); }, token);
+        database.ReadSnapshotAsync(db => { Load(db); return playlists!.GetValueOrDefault(id); }, token);
     public Task<IReadOnlyList<MusicHistoryDaySummaryRecord>> ReadDaysAsync(CancellationToken token = default) =>
-        database.WriteAsync<IReadOnlyList<MusicHistoryDaySummaryRecord>>(db =>
+        database.ReadSnapshotAsync<IReadOnlyList<MusicHistoryDaySummaryRecord>>(db =>
         {
             Load(db); return days!.Values.OrderByDescending(value => value.DayDate, StringComparer.Ordinal).Select((value, index) =>
                 new MusicHistoryDaySummaryRecord(value.DayDate, index, value.Songs.Length)).ToArray();
         }, token);
     public Task<MusicHistoryDayRecord?> ReadDayAsync(string date, CancellationToken token = default) =>
-        database.WriteAsync(db => { Load(db); return days!.GetValueOrDefault(date); }, token);
+        database.ReadSnapshotAsync(db => { Load(db); return days!.GetValueOrDefault(date); }, token);
     private static MusicHistoryPlaylistRecord? PersistentPlaylist(DatabaseSession db, MusicHistoryPlaylistRecord value)
     {
         var queue = MusicQueueService.PersistentQueue(db, new(value.CurrentId, 0, 0, value.Source, value.Entries, value.Priority));
@@ -116,13 +116,15 @@ public sealed class MusicHistoryService
         playlists![archive.PlaylistId] = archive; pendingArchive = null;
     }
     internal void RollbackArchive() => pendingArchive = null;
-    public Task FlushDurableStateAsync(CancellationToken token = default) => database.WriteAsync(db =>
-    {
-        Load(db);
-        int ordinal = 0;
-        foreach (var value in playlists!.Values.OrderByDescending(value => value.PlayedAtMs)) SavePlaylist(db, value, ordinal++);
-        ordinal = 0;
-        foreach (var value in days!.Values.OrderByDescending(value => value.DayDate, StringComparer.Ordinal)) SaveDay(db, value, ordinal++);
-        MusicPlayContextStore.PruneOrphans(db); return true;
-    }, token);
+    public Task FlushDurableStateAsync(CancellationToken token = default) => playlists is null && days is null
+        ? Task.CompletedTask
+        : database.WriteAsync(db =>
+        {
+            Load(db);
+            int ordinal = 0;
+            foreach (var value in playlists!.Values.OrderByDescending(value => value.PlayedAtMs)) SavePlaylist(db, value, ordinal++);
+            ordinal = 0;
+            foreach (var value in days!.Values.OrderByDescending(value => value.DayDate, StringComparer.Ordinal)) SaveDay(db, value, ordinal++);
+            MusicPlayContextStore.PruneOrphans(db); return true;
+        }, token);
 }

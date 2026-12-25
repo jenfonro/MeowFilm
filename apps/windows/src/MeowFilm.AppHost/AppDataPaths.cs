@@ -23,7 +23,7 @@ public sealed record AppDataPaths(string Documents)
                         if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
                         else File.Delete(entry);
                     }
-                    catch { }
+                    catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "paths", "temp-entry-delete-failed", error: error); }
                 }
             }
             else
@@ -31,7 +31,7 @@ public sealed record AppDataPaths(string Documents)
                 Directory.CreateDirectory(Temp);
             }
         }
-        catch { }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "paths", "temp-sweep-failed", error: error); }
     }
 
     public static AppDataPaths Resolve(DebugLaunchOptions? debugOptions) =>

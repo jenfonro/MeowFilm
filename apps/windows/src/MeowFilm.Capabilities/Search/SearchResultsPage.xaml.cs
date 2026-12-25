@@ -18,6 +18,8 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     private int filmColumns = 1;
     private bool filmLoadingMore, novelLoadingMore, suppressFilmSentinel, suppressNovelSentinel;
+    private static readonly Vector2 FilmReorderEasingControlPoint1 = new(0.2f, 0f);
+    private static readonly Vector2 FilmReorderEasingControlPoint2 = new(0f, 1f);
     private readonly HashSet<GridViewItem> animatedFilmContainers = [];
     private Dictionary<string, int> lastFilmIndexById = new(StringComparer.Ordinal);
     private ObservableCollection<FilmSearchCardItem>? observedFilmCards;
@@ -29,8 +31,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         this.page = page;
         InitializeComponent();
-        var musicResults = new MusicSearchResultsView(page.Music.Search, page.Music.Library, page.Music.Playback);
-        MusicHost.Content = musicResults;
 
         ArtworkItemsScope.SetItemKeySelector(NovelBooks, item => ((NovelSearchDisplay)item).DisplayKey);
         ArtworkItemsScope.SetItemResourcesSelector(NovelBooks, item => ((NovelSearchDisplay)item).ArtworkResources);
@@ -67,13 +67,35 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     internal void RestoreFilmScroll(double offset)
     {
+        FilmItems.LayoutUpdated -= RestoreFilmScrollAfterLayout;
+        FilmItems.LayoutUpdated += RestoreFilmScrollAfterLayout;
+        pendingFilmScrollOffset = offset;
+    }
+
+    internal void RestoreNovelScroll(double offset)
+    {
+        NovelBooks.LayoutUpdated -= RestoreNovelScrollAfterLayout;
+        NovelBooks.LayoutUpdated += RestoreNovelScrollAfterLayout;
+        pendingNovelScrollOffset = offset;
+    }
+
+    private double? pendingFilmScrollOffset, pendingNovelScrollOffset;
+
+    private void RestoreFilmScrollAfterLayout(object? sender, object e)
+    {
+        FilmItems.LayoutUpdated -= RestoreFilmScrollAfterLayout;
+        if (pendingFilmScrollOffset is not { } offset) return;
+        pendingFilmScrollOffset = null;
         if (FilmScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
         SuppressFilmSentinelUntilLayout();
         scroll.ChangeView(null, offset, null, true);
     }
 
-    internal void RestoreNovelScroll(double offset)
+    private void RestoreNovelScrollAfterLayout(object? sender, object e)
     {
+        NovelBooks.LayoutUpdated -= RestoreNovelScrollAfterLayout;
+        if (pendingNovelScrollOffset is not { } offset) return;
+        pendingNovelScrollOffset = null;
         if (NovelScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
         SuppressNovelSentinelUntilLayout();
         scroll.ChangeView(null, offset, null, true);
@@ -83,12 +105,14 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         if (NovelBooks.ItemsPanelRoot is not ItemsWrapGrid panel) return;
         double scale = XamlRoot?.RasterizationScale ?? 1d;
-        var metrics = CatalogCardMetrics.Film;
+        var metrics = CatalogCardMetrics.Portrait;
         double gap = metrics.CardGap;
         var (columns, rawPitch) = Shelf.MeasureCards(Math.Min(1490d, Math.Max(0d, availableWidth - 80d)), metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
         rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
         double pitch = Math.Floor(rawPitch * scale) / scale;
         double height = CatalogCard.MeasureHeight(Math.Max(0, pitch - gap), true, scale, NovelBooks.UseLayoutRounding) + gap;
+        double outerPadding = Math.Max(40d, Math.Floor((availableWidth - columns * pitch + gap) / 2d));
+        NovelBooks.Padding = new Thickness(outerPadding, 0, outerPadding, 16);
         if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
     }
@@ -97,7 +121,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel) return;
         double scale = XamlRoot?.RasterizationScale ?? 1d;
-        var metrics = CatalogCardMetrics.Film;
+        var metrics = CatalogCardMetrics.Portrait;
         double gap = metrics.CardGap;
         double contentWidth = Math.Min(1490d, Math.Max(0d, availableWidth - 80d));
         var (columns, rawPitch) = Shelf.MeasureCards(contentWidth, metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
@@ -105,6 +129,8 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         double pitch = Math.Floor(rawPitch * scale) / scale;
         double width = Math.Max(0, pitch - gap);
         double height = CatalogCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
+        double outerPadding = Math.Max(40d, Math.Floor((availableWidth - columns * pitch + gap) / 2d));
+        FilmItems.Padding = new Thickness(outerPadding, 0, outerPadding, 24);
         if (panel.ItemWidth == pitch && panel.ItemHeight == height && filmColumns == columns) return;
         bool columnsChanged = filmColumns != columns;
 
@@ -196,11 +222,13 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
         filmReorderPending = false;
-        if (FilmItems.ItemsPanelRoot is ItemsWrapGrid panel && filmColumns > 0)
+        if (FilmItems.ItemsPanelRoot is ItemsWrapGrid panel && filmColumns > 0 && FilmScroll is { } scroll)
         {
             var cards = page.Cards;
             var previous = lastFilmIndexById;
-            for (int index = 0; index < cards.Count; index++)
+            int firstVisible = Math.Max(0, (int)Math.Floor(scroll.VerticalOffset / panel.ItemHeight) * filmColumns);
+            int lastVisible = Math.Min(cards.Count - 1, (int)Math.Ceiling((scroll.VerticalOffset + scroll.ViewportHeight) / panel.ItemHeight) * filmColumns - 1);
+            for (int index = firstVisible; index <= lastVisible; index++)
             {
                 string id = cards[index].Id;
                 if (!previous.TryGetValue(id, out int oldIndex) || oldIndex == index) continue;
@@ -214,7 +242,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
                 visual.Properties.InsertVector3("Translation", Vector3.Zero);
                 var animation = visual.Compositor.CreateVector3KeyFrameAnimation();
                 animation.Duration = TimeSpan.FromMilliseconds(260);
-                var easing = visual.Compositor.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0f), new Vector2(0f, 1f));
+                var easing = visual.Compositor.CreateCubicBezierEasingFunction(FilmReorderEasingControlPoint1, FilmReorderEasingControlPoint2);
                 animation.InsertKeyFrame(0f, new Vector3(dx, dy, 0f));
                 animation.InsertKeyFrame(1f, Vector3.Zero, easing);
                 visual.StartAnimation("Translation", animation);
@@ -236,6 +264,8 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         bool novel = page.SelectedTab == "novel";
         if (film || novel) page.Music.Search.Deactivate();
         else page.Music.Search.Activate();
+        if (!film && !novel && MusicHost.Content is null)
+            MusicHost.Content = new MusicSearchResultsView(page.Music.Search, page.Music.Library, page.Music.Playback);
         MusicHost.Visibility = film || novel ? Visibility.Collapsed : Visibility.Visible;
         FilmBody.Visibility = film ? Visibility.Visible : Visibility.Collapsed;
         FilmTools.Visibility = film || novel ? Visibility.Visible : Visibility.Collapsed;

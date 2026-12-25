@@ -66,6 +66,7 @@ class PortableSourceSession {
         guestSource,
         guestHelpers: ['bridge', 'utility'],
         signal: this.lifecycle.signal,
+        timeoutMs: this.limits.initTimeoutMs,
         cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         onHostCall: (...args) => this.hostCall(...args),
         onEvent: (name, value, scope) => {
@@ -106,7 +107,7 @@ class PortableSourceSession {
         limits: {
           cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         },
-      }], { scope: 0, signal: this.lifecycle.signal });
+      }], { scope: 0, signal: this.lifecycle.signal, timeoutMs: this.limits.initTimeoutMs });
       requireValue(this.live, 'STALE_SESSION');
       this.capabilities = { source: description };
       return this;
@@ -122,7 +123,7 @@ class PortableSourceSession {
 
   async activate() {
     requireValue(this.live && this.engine, 'STALE_SESSION');
-    await this.engine.call('activate');
+    await this.engine.call('activate', [], { timeoutMs: this.limits.initTimeoutMs, signal: this.lifecycle.signal });
     requireValue(this.live, 'STALE_SESSION');
     this.activated = true;
   }
@@ -137,7 +138,7 @@ class PortableSourceSession {
     'PERMISSION_DENIED');
     const input = Object.fromEntries(keys.map((key, index) => [key, values[index]]));
     if (name === 'storage.set') input.value = parseJSONText(input.value);
-    if (name === 'reader.values.apply') input.entries = parseJSONText(input.entries, -2);
+    if (name === 'reader.values.apply') input.entries = parseJSONText(input.entries, { maxDepth: 66 });
     const controller = new AbortController();
     const abort = () => controller.abort(hostError(signal.reason));
     if (signal.aborted) abort();
@@ -160,9 +161,12 @@ class PortableSourceSession {
     return task;
   }
 
-  async invoke(request, { signal } = {}) {
+  async invoke(request, { signal, timeoutMs } = {}) {
     requireValue(this.live && this.activated, 'STALE_SESSION');
     requireValue(request?.siteId === 'source');
+    const effectiveTimeout = timeoutMs ?? this.limits.requestTimeoutMs;
+    requireValue(Number.isSafeInteger(effectiveTimeout) && effectiveTimeout > 0 &&
+      effectiveTimeout <= this.limits.requestTimeoutMs);
     const scope = ++this.nextScope;
     const controller = new AbortController();
     this.calls.set(scope, controller);
@@ -170,7 +174,7 @@ class PortableSourceSession {
       if (controller.signal.aborted) throw controller.signal.reason ?? fault('CANCELLED');
       const pending = this.engine.call('invoke', [
         request.operation, request.payload ?? {},
-      ], { scope, signal: controller.signal });
+      ], { scope, signal: controller.signal, timeoutMs: effectiveTimeout });
       pending.catch(() => {});
       const result = await raceSignal(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
         pending, 'CANCELLED');
@@ -245,7 +249,8 @@ class PortableSourceSession {
   }
 
   async drainAdapters(timeoutMs = this.stopping ? 0 : this.limits.cleanupTimeoutMs) {
-    if (!this.adapterTasks.size || timeoutMs <= 0) return;
+    if (!this.adapterTasks.size) return;
+    if (timeoutMs <= 0) { this.cleanupError ??= 'SCRIPT_CLEANUP'; return; }
     await waitWithTimeout(Promise.allSettled([...this.adapterTasks]), timeoutMs);
     if (this.adapterTasks.size) this.cleanupError ??= 'SCRIPT_CLEANUP';
   }

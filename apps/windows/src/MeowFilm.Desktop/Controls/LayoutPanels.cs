@@ -24,7 +24,9 @@ public sealed class DesktopPageHeaderPanel : Panel
                 ? availableSize.Width - 2 * symmetricPad
                 : Math.Max(0, availableSize.Width - (left > 0 ? left + Gap : 0) - (right > 0 ? right + Gap : 0));
         Children[1].Measure(new Size(centerWidth, availableSize.Height));
-        return new Size(left + right + Children[1].DesiredSize.Width + (left > 0 ? Gap : 0) + (right > 0 ? Gap : 0),
+        return new Size(Children[1].DesiredSize.Width +
+            (!double.IsFinite(availableSize.Width) || availableSize.Width - 2 * symmetricPad >= 200
+                ? 2 * symmetricPad : (left > 0 ? left + Gap : 0) + (right > 0 ? right + Gap : 0)),
             Math.Max(Children[1].DesiredSize.Height, Math.Max(Children[0].DesiredSize.Height, Children[2].DesiredSize.Height)));
     }
 

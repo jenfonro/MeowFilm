@@ -51,10 +51,10 @@ internal static class FilmPreferencesStore
     internal static Task<(FilmPreferences Preferences, bool Changed)> UpdateAsync(
         IStorageDatabase database,
         Func<FilmPreferences, FilmPreferences> update,
-        CancellationToken token) =>
+        CancellationToken token, long? expectedRevision = null) =>
         database.WriteAsync(db =>
         {
-            var expected = db.Revision(Owner);
+            var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(Owner);
             var current = Read(db);
             var baseline = current ?? FilmPreferences.Defaults;
             var next = update(baseline);

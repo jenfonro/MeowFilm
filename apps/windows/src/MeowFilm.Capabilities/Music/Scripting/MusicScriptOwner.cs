@@ -37,7 +37,9 @@ public sealed record MusicScriptSourceItem(
     string ExecutionHash,
     IReadOnlyDictionary<string, MusicScriptSiteCapability>? Sites,
     IReadOnlyDictionary<string, MusicScriptSiteCapability>? Capabilities,
-    MusicScriptCheckInfo? Check);
+    MusicScriptCheckInfo? Check,
+    string? ErrorCode = null,
+    string? LastFailure = null);
 
 public sealed record MusicScriptSourceSnapshot(long Revision, MusicScriptSourceItem[] Items);
 
@@ -146,11 +148,12 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             return ReadDetail(await ScriptAsync("sources.detail", new { installationId }, token).ConfigureAwait(false));
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> DownloadAsync(string url, CancellationToken cancellationToken = default) =>
+    public Task<MusicScriptSourceDetail> DownloadAsync(string url, CancellationToken cancellationToken = default, string? installationId = null) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(url, null));
-            var detail = ReadDetail(await ScriptAsync("sources.download", new { url }, token).ConfigureAwait(false));
+            object parameters = installationId is null ? new { url } : new { url, installationId };
+            var detail = ReadDetail(await ScriptAsync("sources.download", parameters, token).ConfigureAwait(false));
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -381,7 +384,9 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             ExecutionHash: ReadString(value, "executionHash"),
             Sites: sites,
             Capabilities: capabilities,
-            Check: check);
+            Check: check,
+            ErrorCode: ReadOptionalString(value, "errorCode"),
+            LastFailure: ReadOptionalString(value, "lastFailure"));
     }
 
     private static IReadOnlyDictionary<string, MusicScriptSiteCapability>? ReadCapabilities(JsonElement element)
@@ -432,8 +437,11 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         return list.ToArray();
     }
 
-    private static string ReadString(JsonElement obj, string prop) =>
-        obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() ?? "" : "";
+    private static string ReadString(JsonElement obj, string prop)
+    {
+        MusicRules.Require(obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String, "INVALID_RESPONSE");
+        return el.GetString()!;
+    }
 
     private static string? ReadOptionalString(JsonElement obj, string prop) =>
         obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
@@ -528,6 +536,7 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(url)) continue;
             arr.Add(new JsonObject
             {
+                ["installationId"] = item.InstallationId,
                 ["name"] = item.Name,
                 ["sourceUrl"] = url,
                 ["enabled"] = item.Enabled
@@ -538,41 +547,40 @@ public sealed class MusicScriptOwner : IAsyncDisposable
     }
     public async Task ImportNetworkTransferJsonAsync(JsonElement scriptsEl, CancellationToken ct = default)
     {
-        var current = await ListSourcesAsync(ct);
-        var oldNetworkIds = current.Items.Where(item => item.Origin.Kind == "network").Select(item => item.InstallationId).ToArray();
-        var addedIds = new List<string>();
-
-        var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+        MusicRules.Require(scriptsEl.ValueKind == JsonValueKind.Array, "INVALID_REQUEST");
+        var entries = scriptsEl.EnumerateArray().Select(item =>
+        {
+            MusicRules.Require(item.ValueKind == JsonValueKind.Object, "INVALID_REQUEST");
+            MusicRules.Require(TryGetString(item, "sourceUrl", out var raw) && Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https", "INVALID_REQUEST");
+            string? normalizedId = TryGetString(item, "installationId", out var id) && Guid.TryParse(id.Trim(), out var parsedId)
+                ? parsedId.ToString("D")
+                : null;
+            return (Item: item, Url: raw.Trim(), Id: normalizedId,
+                Name: TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : null,
+                Enabled: !TryGetBool(item, "enabled", out var en) || en);
+        }).ToArray();
+        var current = await ListSourcesAsync(ct); var locals = current.Items.Where(i => i.Origin.Kind == "network").ToList();
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var addedIds = new List<string>(); var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static string Norm(string raw) { var u = new Uri(raw); var b = new UriBuilder(u) { Fragment = "" }; if ((u.Scheme == "http" && u.Port == 80) || (u.Scheme == "https" && u.Port == 443)) b.Port = -1; return b.Uri.ToString().ToLowerInvariant(); }
         try
         {
-        foreach (var item in scriptsEl.EnumerateArray())
-        {
-            ct.ThrowIfCancellationRequested();
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            string url = TryGetString(item, "sourceUrl", out var u) ? u.Trim() : "";
-            if (url.Length == 0 || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                uri.Scheme is not ("http" or "https") || !seenUrls.Add(url))
-                continue;
-            string? desiredName = TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : null;
-            bool enabled = !TryGetBool(item, "enabled", out bool en) || en;
-            var downloaded = await DownloadAsync(url, ct);
-            string id = downloaded.Item.InstallationId;
-            addedIds.Add(id);
-            if (desiredName is not null && desiredName != downloaded.Item.Name)
+            foreach (var e in entries)
             {
-                await EditAsync(id, name: desiredName, includeUrl: false, cancellationToken: ct);
+                ct.ThrowIfCancellationRequested(); var existing = locals.FirstOrDefault(i => !claimed.Contains(i.InstallationId) && e.Id is not null && i.InstallationId.Equals(e.Id, StringComparison.OrdinalIgnoreCase));
+                existing ??= locals.FirstOrDefault(i => !claimed.Contains(i.InstallationId) && i.Origin.Url is not null && Norm(i.Origin.Url) == Norm(e.Url));
+                MusicScriptSourceDetail detail;
+                if (existing is not null)
+                {
+                    claimed.Add(existing.InstallationId); retained.Add(existing.InstallationId);
+                    if (existing.Origin.Url is not null && Norm(existing.Origin.Url) == Norm(e.Url)) detail = new(existing);
+                    else detail = await DownloadAsync(e.Url, ct, existing.InstallationId);
+                    if (e.Name is not null && e.Name != detail.Item.Name) detail = await EditAsync(detail.Item.InstallationId, e.Name, cancellationToken: ct);
+                    if (e.Enabled != detail.Item.Enabled) await SetEnabledAsync(detail.Item.InstallationId, e.Enabled, cancellationToken: ct);
+                }
+                else { detail = await DownloadAsync(e.Url, ct, e.Id is not null && !locals.Any(i => i.InstallationId.Equals(e.Id, StringComparison.OrdinalIgnoreCase)) ? e.Id : null); addedIds.Add(detail.Item.InstallationId); }
             }
-            if (enabled != downloaded.Item.Enabled)
-            {
-                await SetEnabledAsync(id, enabled: enabled, cancellationToken: ct);
-            }
+            foreach (var old in locals) if (!retained.Contains(old.InstallationId)) await RemoveAsync(old.InstallationId, ct);
         }
-        foreach (string id in oldNetworkIds) { ct.ThrowIfCancellationRequested(); await RemoveAsync(id, ct); }
-        }
-        catch
-        {
-            foreach (string id in addedIds) { try { await RemoveAsync(id, CancellationToken.None); } catch { } }
-            throw;
-        }
+        catch { foreach (var id in addedIds) { try { await RemoveAsync(id, CancellationToken.None); } catch { } } throw; }
     }
 }

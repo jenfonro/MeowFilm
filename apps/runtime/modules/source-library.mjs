@@ -4,6 +4,7 @@ import { ScriptHostError } from '@meowfilm/script-host';
 import { normalizeSourceDefinition } from '@meowfilm/source-runtime';
 import { stringifyJSONValue, cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
+import { canonicalJSON } from './json-canonical.mjs';
 import { InstallationOperations } from './source-candidates.mjs';
 import { SourceStorage } from './storage/source-storage.mjs';
 
@@ -12,11 +13,15 @@ const emptyPrivate = () => ({ cookies: [], storage: [] });
 const profile = (id, generation) => `source:${id}:${generation}:`;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const MAX_IDLE_ENGINES = 16;
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 128;
 const LIBRARY_LOCK = Symbol('library');
 const STORAGE_LOCK = Symbol('library:storage');
 const EVICTION_LOCK = Symbol('library:eviction');
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const isCorruptStorage = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
+const same = (a, b) => a === b || (a !== undefined && b !== undefined && canonicalJSON(a) === canonicalJSON(b));
 
 /** Lazy shared native source definitions, sessions, and runtime-owned private state. */
 export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
@@ -26,6 +31,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   const records = new Map(), states = new Map(), images = new Map(), streams = new Set();
   const operations = new InstallationOperations();
   const memoryReaderValues = disk ? null : new Map();
+  let knownPrivateIds = new Set();
   let privateRecords = new Map();
   let usageClock = 0, pendingWakeSlots = 0;
   let readFailure, imageBytes = 0;
@@ -38,6 +44,24 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     if (revision !== undefined) require(item.revision === revision, 'STALE_SOURCE');
     return item;
   }
+  async function ensurePrivateLoaded(id) {
+    if (privateRecords.has(id)) return privateRecords.get(id);
+    if (!disk) {
+      const value = emptyPrivate();
+      privateRecords.set(id, value);
+      return value;
+    }
+    let loaded;
+    try { loaded = await disk.loadInstallation(id); }
+    catch (error) {
+      throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
+    }
+    const value = loaded.private;
+    privateRecords.set(id, value);
+    const current = records.get(id);
+    if (current && current.private === undefined) current.private = value;
+    return value;
+  }
   function persist(next = records, removed = [], basePrivate = undefined) {
     return operations.run(STORAGE_LOCK, () => persistPrivate(next, removed, basePrivate ?? privateRecords));
   }
@@ -45,37 +69,77 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     if (readFailure) throw readFailure;
     if (!disk) return;
     const nextPrivate = new Map(basePrivate);
-    {
-      for (const id of removed) nextPrivate.delete(id);
-      for (const item of next.values()) nextPrivate.set(item.installationId, item.private);
+    const profileUpdates = [];
+    for (const id of removed) nextPrivate.delete(id);
+    for (const [id, item] of next) {
+      if (item.private === undefined) continue;
+      nextPrivate.set(id, item.private);
     }
-    try {
-      for (const id of removed) await disk.removeInstallationState(id);
-      for (const id of nextPrivate.keys()) {
-        const before = privateRecords.get(id), after = nextPrivate.get(id);
-        if (same(before, after)) continue;
-        const oldCookies = new Map(before?.cookies ?? []), newCookies = new Map(after.cookies ?? []);
-        const oldStorage = new Map(before?.storage ?? []), newStorage = new Map(after.storage ?? []);
-        for (const suffix of new Set([...oldCookies.keys(), ...newCookies.keys(), ...oldStorage.keys(), ...newStorage.keys()])) {
-          const a = new Map(oldCookies.get(suffix) ?? []), b = new Map(newCookies.get(suffix) ?? []);
-          await disk.savePrivateProfile({ installationId: id, suffix,
-            cookieUpserts: [...b.values()].filter(cookie => !same(a.get(`${cookie.domain}\0${cookie.path}\0${cookie.name}`), cookie)),
-            cookieRemovals: [...a.values()].filter(cookie => !b.has(`${cookie.domain}\0${cookie.path}\0${cookie.name}`)),
-            kvUpserts: (newStorage.get(suffix) ?? []).map((entry, position) => ({ entry, position }))
-              .filter(({ entry }) => entry.length >= 2)
-              .map(({ entry: [key, value], position }) => ({ key, value, position })),
-            kvRemovals: (oldStorage.get(suffix) ?? []).map(([key]) => key).filter(key => !new Map(newStorage.get(suffix) ?? []).has(key)),
-          });
+    for (const id of nextPrivate.keys()) {
+      const before = privateRecords.get(id), after = nextPrivate.get(id);
+      if (same(before, after)) continue;
+      const oldCookies = new Map(before?.cookies ?? []), newCookies = new Map(after.cookies ?? []);
+      const oldStorage = new Map(before?.storage ?? []), newStorage = new Map(after.storage ?? []);
+      for (const suffix of new Set([...oldCookies.keys(), ...newCookies.keys(), ...oldStorage.keys(), ...newStorage.keys()])) {
+        const oldCookieMap = new Map(oldCookies.get(suffix) ?? []);
+        const newCookieMap = new Map(newCookies.get(suffix) ?? []);
+        const cookieUpserts = [...newCookieMap.values()].filter(cookie =>
+          !same(oldCookieMap.get(`${cookie.domain}\0${cookie.path}\0${cookie.name}`), cookie));
+        const cookieRemovals = [...oldCookieMap.values()].filter(cookie =>
+          !newCookieMap.has(`${cookie.domain}\0${cookie.path}\0${cookie.name}`));
+
+        const oldEntries = new Map();
+        const oldList = oldStorage.get(suffix) ?? [];
+        for (let position = 0; position < oldList.length; position++) {
+          const entry = oldList[position];
+          oldEntries.set(entry[0], { hasValue: entry.length >= 2, value: entry[1], position });
+        }
+        const newList = newStorage.get(suffix) ?? [];
+        const newKeys = new Set();
+        const kvUpserts = [];
+        for (let position = 0; position < newList.length; position++) {
+          const entry = newList[position];
+          const key = entry[0];
+          newKeys.add(key);
+          if (entry.length < 2) continue;
+          const value = entry[1];
+          const prev = oldEntries.get(key);
+          if (prev && prev.hasValue && prev.position === position && same(prev.value, value)) continue;
+          kvUpserts.push({ key, value, position });
+        }
+        const kvRemovals = [];
+        for (const key of oldEntries.keys()) {
+          if (!newKeys.has(key)) kvRemovals.push(key);
+        }
+        if (cookieUpserts.length || cookieRemovals.length || kvUpserts.length || kvRemovals.length) {
+          profileUpdates.push({ installationId: id, suffix, cookieUpserts, cookieRemovals, kvUpserts, kvRemovals });
         }
       }
     }
-    catch (error) {
-      if (error.code === 'STORAGE_CONFLICT') readFailure = fail('STORAGE_ERROR');
+    try {
+      await disk.savePrivateBatch({ removedIds: removed, profileUpdates });
+    } catch (error) {
+      if (error?.code === 'STORAGE_CONFLICT') {
+        const affected = [...new Set([...removed, ...profileUpdates.map(item => item.installationId)])];
+        disk.invalidateInstallations(affected);
+        for (const id of affected) privateRecords.delete(id);
+        for (const id of affected) {
+          if (!records.has(id)) continue;
+          try {
+            const reloaded = await disk.loadInstallation(id);
+            privateRecords.set(id, reloaded.private);
+          } catch {
+            // Next admission or read reloads and exposes any persistent storage error directly.
+          }
+        }
+        throw fail('STORAGE_CONFLICT');
+      }
       throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
     }
     privateRecords = nextPrivate;
+    for (const id of removed) knownPrivateIds.delete(id);
+    for (const update of profileUpdates) knownPrivateIds.add(update.installationId);
   }
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   async function runtimeDefinition(item) {
     let definition;
     try { definition = await disk.definition(item.installationId, item.revision); }
@@ -101,6 +165,16 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     imageBytes = Math.max(0, imageBytes - item.body.byteLength);
     item.controller.abort();
     return item;
+  }
+  function evictImagesFor(neededBytes) {
+    if (imageBytes + neededBytes <= MAX_IMAGE_CACHE_BYTES) return;
+    const inUse = new Set([...streams].map(stream => stream.reference));
+    for (const reference of [...images.keys()]) {
+      if (imageBytes + neededBytes <= MAX_IMAGE_CACHE_BYTES) break;
+      if (inUse.has(reference)) continue;
+      dropImage(reference);
+    }
+    require(imageBytes + neededBytes <= MAX_IMAGE_CACHE_BYTES, 'LIMIT');
   }
   function releaseImages(id) {
     for (const [reference, item] of [...images]) {
@@ -165,8 +239,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   }
   const ready = Promise.resolve().then(async () => {
     try {
-      const saved = await disk?.load();
-      for (const [id, item] of saved ?? []) privateRecords.set(id, item.private);
+      knownPrivateIds = (await disk?.load()) ?? new Set();
     } catch (error) {
       readFailure = fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
       throw readFailure;
@@ -194,18 +267,33 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
         states.delete(id);
       });
     }
-    const removed = [...privateRecords.keys()].filter(id => !next.has(id));
-    for (const id of removed) {
-      await operations.run(STORAGE_LOCK, () => disk.removeInstallationState(id));
-      privateRecords.delete(id);
-      memoryReaderValues?.delete(id);
+    const removed = [...new Set([...knownPrivateIds, ...privateRecords.keys()])].filter(id => !next.has(id));
+    if (removed.length > 0) {
+      await operations.run(STORAGE_LOCK, async () => {
+        try {
+          await disk.savePrivateBatch({ removedIds: removed });
+        } catch (error) {
+          if (error?.code === 'STORAGE_CONFLICT') throw fail('STORAGE_CONFLICT');
+          throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
+        }
+        for (const id of removed) {
+          knownPrivateIds.delete(id);
+          privateRecords.delete(id);
+          memoryReaderValues?.delete(id);
+        }
+      });
     }
     for (const id of records.keys()) if (!next.has(id)) records.delete(id);
     for (const [id, input] of next) {
       const prior = records.get(id);
       if (prior?.revision === input.revision && prior.enabled === input.enabled) {
         Object.assign(prior, input);
-      } else records.set(id, { ...input, private: privateRecords.get(id) ?? emptyPrivate() });
+      } else {
+        records.set(id, {
+          ...input,
+          private: privateRecords.get(id),
+        });
+      }
     }
   }
   async function hibernate(id) {
@@ -286,9 +374,17 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
         require(item.enabled, 'SOURCE_DISABLED');
         let state = states.get(id);
         if (!state) {
+          item.private = await ensurePrivateLoaded(id);
           state = stage(item);
           try {
-            await operations.run(STORAGE_LOCK, () => disk?.ensureReader(id));
+            await operations.run(STORAGE_LOCK, async () => {
+              try { await disk?.ensureReader(id); }
+              catch (error) {
+                if (error?.code === 'STORAGE_CONFLICT') throw fail('STORAGE_CONFLICT');
+                throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
+              }
+              knownPrivateIds.add(id);
+            });
             await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
             require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
             await release(id, state.generation);
@@ -310,9 +406,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
           }
         } else if (state.hibernated) {
           require(state.accepting && !state.controller.signal.aborted, state.errorCode ?? 'STALE_SOURCE');
+          item.private = await ensurePrivateLoaded(id);
           state.waking = true;
           state.generation = undefined;
-          state.private = item.private === undefined ? emptyPrivate() : cloneJSONValue(item.private);
+          state.private = cloneJSONValue(item.private);
           try {
             await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
             require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
@@ -402,7 +499,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
         }
       };
       for (const [id, item] of records) {
-        emit(id, typeof item.sourceUrl === 'string' ? item.sourceUrl : '', item.private);
+        const privateState = knownPrivateIds.has(id) || privateRecords.has(id)
+          ? await ensurePrivateLoaded(id)
+          : item.private;
+        emit(id, typeof item.sourceUrl === 'string' ? item.sourceUrl : '', privateState);
       }
       return { items };
     }),
@@ -459,7 +559,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
           });
         }
       }
-      const mergePrivate = (id, prevPrivate) => {
+      const nextRecords = new Map();
+      for (const [id, item] of records) {
+        if (!knownPrivateIds.has(id) && !privateRecords.has(id) && !grouped.has(id)) continue;
+        const prevPrivate = await ensurePrivateLoaded(id);
         const storage = cloneJSONValue(prevPrivate?.storage ?? []);
         const suffixes = grouped.get(id);
         const allSuffixes = new Set([
@@ -469,16 +572,13 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
         const cookies = [...allSuffixes].map(suffix => [suffix, [...(suffixes?.get(suffix) ?? [])]]);
         const storageMap = new Map(storage);
         const nextStorage = [...allSuffixes].map(suffix => [suffix, storageMap.get(suffix) ?? []]);
-        return { cookies, storage: nextStorage };
-      };
-      const nextRecords = new Map();
-      for (const [id, item] of records) {
-        nextRecords.set(id, { ...item, private: mergePrivate(id, item.private) });
+        nextRecords.set(id, { ...item, private: { cookies, storage: nextStorage } });
       }
-      const basePrivate = new Map();
-      await persist(nextRecords, [], basePrivate);
-      for (const [id, item] of records) {
-        item.private = nextRecords.get(id).private;
+      await persist(nextRecords, [], privateRecords);
+      for (const [id, nextItem] of nextRecords) {
+        const item = records.get(id);
+        if (!item) continue;
+        item.private = nextItem.private;
         const state = states.get(id);
         if (!state) continue;
         if (state.private !== undefined) state.private = cloneJSONValue(item.private);
@@ -496,18 +596,26 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
           payload: { url: params.url, bookUrl: params.bookUrl, kind: params.kind } }, call.signal, call);
         let body = value?.body;
         if (typeof body === 'string') {
-          const data = /^data:(image\/[A-Za-z0-9.+-]+);base64,([\s\S]*)$/.exec(body);
-          if (data) body = Buffer.from(data[2], 'base64');
-          else if (/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body)) {
-            body = Buffer.from(body, 'base64');
+          require(body.length <= MAX_IMAGE_BASE64_LENGTH, 'LIMIT');
+          let base64;
+          if (body.startsWith('data:')) {
+            const comma = body.indexOf(',');
+            require(comma > 0 && comma <= 128 && /^data:image\/[A-Za-z0-9.+-]+;base64$/.test(body.slice(0, comma)), 'INVALID_RESPONSE');
+            base64 = body.slice(comma + 1);
+          } else {
+            require(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body), 'INVALID_RESPONSE');
+            base64 = body;
           }
-          else throw fail('INVALID_RESPONSE');
+          require(base64.length <= MAX_IMAGE_BASE64_LENGTH, 'LIMIT');
+          body = Buffer.from(base64, 'base64');
         }
         require(body instanceof Uint8Array && body.byteLength > 0, 'INVALID_RESPONSE');
+        require(body.byteLength <= MAX_IMAGE_BYTES, 'LIMIT');
         const bytes = Buffer.from(body);
         const type = imageContentType(bytes);
         require(type, 'INVALID_RESPONSE');
         guard(call.signal);
+        evictImagesFor(bytes.byteLength);
         const reference = `/v1/source/images/${randomUUID()}`;
         images.set(reference, { installationId: params.installationId,
           state: call.state, body: bytes, type, controller: new AbortController() });
@@ -538,10 +646,11 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       if (disk) {
         try {
           return reading ? await disk.readReader(id)
-            : await operations.run(STORAGE_LOCK, () => disk.applyReader(id, input, signal));
+            : await operations.run(STORAGE_LOCK, () => disk.applyReader(id, input));
         }
         catch (error) {
           throw new ScriptHostError(error?.code === 'CANCELLED' ? 'CANCELLED'
+            : error?.code === 'STORAGE_CONFLICT' ? 'STORAGE_CONFLICT'
             : isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
         }
       }
@@ -587,7 +696,8 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       await operations.run(STORAGE_LOCK, async () => {
         require(states.get(match[1]) === state && state.accepting && !lifetime.signal.aborted, 'STALE_SOURCE');
         const item = record(match[1]);
-        const nextItem = { ...item, private: { ...item.private, ...owner.snapshotProfiles(prefix) } };
+        const currentPrivate = await ensurePrivateLoaded(match[1]);
+        const nextItem = { ...item, private: { ...currentPrivate, ...owner.snapshotProfiles(prefix) } };
         const next = new Map(records).set(item.installationId, nextItem);
         await persistPrivate(next, [], privateRecords);
         // Keep admitted calls' record identity stable during private writes.
@@ -650,13 +760,12 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
         [...records.keys(), ...states.keys()].some(id => operations.has(`library:${id}`))) {
         await operations.drain();
       }
-      await operations.drain();
       await Promise.allSettled([...streams].map(stream => stream.dispose()));
       const results = await Promise.allSettled([...states.keys()].map(id => release(id)));
       await disk?.close();
       memoryReaderValues?.clear();
       states.clear(); images.clear(); imageBytes = 0;
-      records.clear(); privateRecords.clear();
+      records.clear(); privateRecords.clear(); knownPrivateIds.clear();
       require(results.every(result => result.status === 'fulfilled'), 'SOURCE_CLEANUP');
     },
   };

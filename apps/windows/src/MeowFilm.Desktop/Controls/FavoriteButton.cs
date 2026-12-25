@@ -17,7 +17,6 @@ public sealed class FavoriteButton : Button
         nameof(IconSize), typeof(double), typeof(FavoriteButton),
         new PropertyMetadata(18d, (owner, args) => ((FavoriteButton)owner).icon.FontSize = (double)args.NewValue));
 
-    [ThreadStatic] private static Brush? activeBrush;
     private IDisposable? themeObservation;
     private readonly FontIcon icon = new()
     {
@@ -61,7 +60,7 @@ public sealed class FavoriteButton : Button
             icon.Glyph = "\uEB52";
             icon.Foreground = DesktopTheme.GetIsHighContrast(this)
                 ? Foreground
-                : activeBrush ??= (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.FavoriteActive");
+                : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.FavoriteActive");
         }
         else
         {

@@ -12,6 +12,7 @@ internal sealed class MusicCatalogSectionDisplay : INotifyPropertyChanged, IDisp
     { Section = section; Context = context; Observe(section); ReconcileCards(); }
     public MusicCatalogSection Section { get; private set; }
     internal MusicCatalogContext? Context { get; private set; }
+    public ObservableCollection<MusicCatalogCard> Items { get; } = [];
     public ObservableCollection<MusicCatalogCardView> Cards { get; } = [];
     private readonly Dictionary<string, MusicCatalogCardView> retainedCards = [];
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -30,10 +31,40 @@ internal sealed class MusicCatalogSectionDisplay : INotifyPropertyChanged, IDisp
         Context = value; foreach (var card in retainedCards.Values) card.AttachContext(value);
         PropertyChanged?.Invoke(this, new(nameof(Context)));
     }
+    private static bool UsesRepeater(MusicCatalogSection section)
+    {
+        bool twoColumn = section.Layout == "ranking" || section.Layout == "songs" || section.Id == "search-songs" || section.Layout == "song-list" || section.Layout == "vip-songs";
+        bool albumList = section.Layout == "album" || section.IsAlbumChart || section.Layout == "album-list";
+        return twoColumn || albumList || section.IsGridSection || section.IsArtistSection || section.IsArtistUpdatesSection;
+    }
     private void ReconcileCards()
     {
         var incoming = Section.Items;
         var keys = incoming.Select(card => card.Key).ToHashSet(StringComparer.Ordinal);
+        for (int index = Items.Count - 1; index >= 0; index--)
+            if (!keys.Contains(Items[index].Key)) Items.RemoveAt(index);
+        for (int index = 0; index < incoming.Count; index++)
+        {
+            var card = incoming[index];
+            int found = index;
+            while (found < Items.Count && Items[found].Key != card.Key) found++;
+            if (found == Items.Count) Items.Insert(index, card);
+            else
+            {
+                if (found != index) Items.Move(found, index);
+                if (!MusicContentController.SameCard(Items[index], card)) Items[index] = card;
+            }
+        }
+        if (UsesRepeater(Section) && Context?.PlaylistListView != true)
+        {
+            if (Cards.Count > 0) Cards.Clear();
+            if (retainedCards.Count > 0)
+            {
+                foreach (var view in retainedCards.Values) view.AttachContext(null);
+                retainedCards.Clear();
+            }
+            return;
+        }
         var identities = incoming.Concat(Section.Tabs?.SelectMany(tab => tab.Items) ?? []).Select(card => card.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var key in retainedCards.Keys.Where(key => !identities.Contains(key)).ToArray()) { retainedCards[key].AttachContext(null); retainedCards.Remove(key); }
         for (int index = Cards.Count - 1; index >= 0; index--)
@@ -51,7 +82,7 @@ internal sealed class MusicCatalogSectionDisplay : INotifyPropertyChanged, IDisp
             else { if (found != index) Cards.Move(found, index); if (Cards[index].Card is not { } previous || !MusicContentController.SameCard(previous, card)) Cards[index].UpdateCard(card); }
         }
     }
-    public void Dispose() { Section.PropertyChanged -= SectionChanged; foreach (var card in retainedCards.Values) card.AttachContext(null); retainedCards.Clear(); }
+    public void Dispose() { Section.PropertyChanged -= SectionChanged; foreach (var card in retainedCards.Values) card.AttachContext(null); retainedCards.Clear(); Items.Clear(); Cards.Clear(); }
 }
 
 internal sealed class MusicCatalogSectionDisplayCollection : IDisposable

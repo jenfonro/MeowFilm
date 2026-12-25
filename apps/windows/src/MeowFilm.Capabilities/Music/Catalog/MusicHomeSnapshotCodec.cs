@@ -308,23 +308,26 @@ internal static class MusicHomeSnapshotCodec
         return rec;
     }
 
-    private static JsonElement ActionToElement(HomeActionRecord a)
+    private static JsonElement ActionToElement(HomeActionRecord a) => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
     {
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var w = new Utf8JsonWriter(buffer))
-            WriteAction(w, a);
-        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
-        return doc.RootElement.Clone();
-    }
+        ["type"] = a.Type, ["id"] = a.Id, ["branch"] = a.Branch, ["pageCode"] = a.PageCode,
+        ["provider"] = a.Provider, ["mode"] = a.Mode, ["submode"] = a.Submode, ["ruleId"] = a.RuleId,
+        ["tabTagId"] = a.TabTagId, ["sourceType"] = a.SourceType, ["sourceName"] = a.SourceName,
+        ["entry"] = a.Entry, ["songId"] = a.SongId,
+        ["channel"] = a.Channel is { } ch ? new Dictionary<string, object?>
+        { ["id"] = ch.Id, ["name"] = ch.Name, ["pageCode"] = ch.PageCode, ["channelKind"] = ch.ChannelKind, ["placement"] = ch.Placement } : null,
+        ["locator"] = a.Locator is { } loc ? LocatorValue(loc) : null,
+        ["sourceIds"] = a.SourceIds, ["ids"] = a.Ids
+    });
 
-    private static JsonElement LocatorToElement(HomeLocatorRecord loc)
+    private static JsonElement LocatorToElement(HomeLocatorRecord loc) => JsonSerializer.SerializeToElement(LocatorValue(loc));
+
+    private static Dictionary<string, object?> LocatorValue(HomeLocatorRecord loc) => new()
     {
-        var buffer = new ArrayBufferWriter<byte>(128);
-        using (var w = new Utf8JsonWriter(buffer))
-            WriteLocator(w, loc);
-        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
-        return doc.RootElement.Clone();
-    }
+        ["kind"] = loc.Kind, ["id"] = loc.Id, ["playlistId"] = loc.PlaylistId, ["dirId"] = loc.DirId,
+        ["listId"] = loc.ListId, ["version"] = loc.Version, ["totalVersion"] = loc.TotalVersion,
+        ["creatorId"] = loc.CreatorId, ["creatorListId"] = loc.CreatorListId
+    };
 
     private static void WriteAction(Utf8JsonWriter w, HomeActionRecord a)
     {

@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
 using Windows.Foundation;
 using Windows.System;
@@ -7,6 +9,12 @@ using Windows.System;
 namespace MeowFilm.Desktop;
 
 public enum DesktopDialogResult { None, Primary, Secondary }
+
+/// <summary>Lets an active modal dismiss its own nested picker before the modal itself.</summary>
+public interface IDesktopEscapeInterceptor
+{
+    bool TryHandleEscape();
+}
 
 /// <summary>
 /// Single application-wide in-window modal channel. Perfectly centered in the window with zero
@@ -30,8 +38,10 @@ public sealed class DesktopModalHost : Grid
         public bool ShowScrim;
         public bool ConstrainViewport = true;
         public bool PropagatedDataContext;
+        public bool OriginalIsEnabled;
         public HorizontalAlignment OriginalHorizontalAlignment;
         public VerticalAlignment OriginalVerticalAlignment;
+        public object? OriginalWidth;
         public object? OriginalMinWidth;
         public object? OriginalMaxWidth;
         public object? OriginalMaxHeight;
@@ -63,7 +73,8 @@ public sealed class DesktopModalHost : Grid
     {
         window.Root.SetValue(HostProperty, this);
         window.Deactivated += (_, _) => CancelPress();
-        window.VisibilityChanged += (_, _) => { if (!window.IsVisible) CloseAll(); };
+        // Tray hiding must preserve normal editing modals; real close is handled below.
+
         window.Closed += (_, _) => CloseAll(restoreFocus: false);
     }
 
@@ -116,8 +127,10 @@ public sealed class DesktopModalHost : Grid
             ShowScrim = showScrim,
             ConstrainViewport = constrainViewport,
             PropagatedDataContext = propagated,
+            OriginalIsEnabled = content is not Control originalControl || originalControl.IsEnabled,
             OriginalHorizontalAlignment = content.HorizontalAlignment,
             OriginalVerticalAlignment = content.VerticalAlignment,
+            OriginalWidth = content.ReadLocalValue(WidthProperty),
             OriginalMinWidth = content.ReadLocalValue(MinWidthProperty),
             OriginalMaxWidth = content.ReadLocalValue(MaxWidthProperty),
             OriginalMaxHeight = content.ReadLocalValue(MaxHeightProperty),
@@ -135,11 +148,20 @@ public sealed class DesktopModalHost : Grid
         {
             bool isTop = i == modals.Count - 1;
             modals[i].Content.IsHitTestVisible = isTop;
+            if (modals[i].Content is Control control)
+                control.IsEnabled = isTop || modals[i].OriginalIsEnabled;
+            AutomationProperties.SetAccessibilityView(modals[i].Content, isTop ? AccessibilityView.Control : AccessibilityView.Raw);
             modals[i].Content.Opacity = isTop ? 1 : 0.45;
         }
         SyncBackdrop();
         Visibility = Visibility.Visible;
         ConstrainPanel();
+        if (content is FrameworkElement focusContent)
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(active?.Content, focusContent) && DesktopVisual.Focused(focusContent) is null)
+                    DesktopVisual.FocusFirst(focusContent);
+            });
         OpenStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -250,6 +272,8 @@ public sealed class DesktopModalHost : Grid
             double availWidth = Math.Max(0, ActualWidth - Math.Max(32, margin.Left + margin.Right));
             double maxHeight = availHeight;
             double maxWidth = availWidth;
+            if (current.OriginalWidth is double targetWidth && double.IsFinite(targetWidth))
+                current.Content.Width = Math.Min(targetWidth, availWidth);
             double? minWidth = null;
             if (current.OriginalMinWidth is double origMinW && !double.IsNaN(origMinW) && !double.IsPositiveInfinity(origMinW))
                 minWidth = Math.Min(origMinW, availWidth);
@@ -276,6 +300,7 @@ public sealed class DesktopModalHost : Grid
     public bool HandleEscape(VirtualKey key)
     {
         if (!IsOpen || key != VirtualKey.Escape) return false;
+        if (active?.Content is IDesktopEscapeInterceptor interceptor && interceptor.TryHandleEscape()) return true;
         RequestClose();
         return true;
     }
@@ -373,9 +398,16 @@ public sealed class DesktopModalHost : Grid
         modals.RemoveAt(index);
         Children.Remove(current.Content);
         current.Content.IsHitTestVisible = true;
+        if (current.Content is Control currentControl)
+            currentControl.IsEnabled = current.OriginalIsEnabled;
+        AutomationProperties.SetAccessibilityView(current.Content, AccessibilityView.Control);
         current.Content.Opacity = 1;
         current.Content.HorizontalAlignment = current.OriginalHorizontalAlignment;
         current.Content.VerticalAlignment = current.OriginalVerticalAlignment;
+        if (current.OriginalWidth == DependencyProperty.UnsetValue)
+            current.Content.ClearValue(WidthProperty);
+        else if (current.OriginalWidth is double restoredWidth)
+            current.Content.Width = restoredWidth;
         if (current.OriginalMinWidth == DependencyProperty.UnsetValue)
             current.Content.ClearValue(MinWidthProperty);
         else if (current.OriginalMinWidth is double restoredMinW)
@@ -394,6 +426,9 @@ public sealed class DesktopModalHost : Grid
         {
             var top = modals[^1];
             top.Content.IsHitTestVisible = true;
+            if (top.Content is Control topControl)
+                topControl.IsEnabled = top.OriginalIsEnabled;
+            AutomationProperties.SetAccessibilityView(top.Content, AccessibilityView.Control);
             top.Content.Opacity = 1;
             SyncBackdrop();
         }

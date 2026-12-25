@@ -105,9 +105,6 @@ public sealed class ArtworkService : IAsyncDisposable
         }
     }
 
-    private static string NormalizeAddress(string address) =>
-        address.StartsWith("meowfilm-novel-cover://", StringComparison.OrdinalIgnoreCase)
-            ? new Uri(address).PathAndQuery : address;
 
     private Task<byte[]> ReadTrustedAsync(string address, CancellationToken token)
     {
@@ -121,8 +118,7 @@ public sealed class ArtworkService : IAsyncDisposable
     public IArtworkLease? TryAcquireCached(string address, ArtworkPixelTier tier = ArtworkPixelTier.Regular)
     {
         if (string.IsNullOrWhiteSpace(address)) return null;
-        address = NormalizeAddress(address);
-        bool trusted = address.StartsWith("/", StringComparison.Ordinal);
+                bool trusted = address.StartsWith("/", StringComparison.Ordinal);
         Uri? uri;
         try { uri = trusted ? null : ArtworkHttp.Parse(address); }
         catch (ArtworkException) { return null; }
@@ -140,8 +136,7 @@ public sealed class ArtworkService : IAsyncDisposable
     public async Task<IArtworkLease> AcquireAsync(string address, CancellationToken cancellationToken = default, ArtworkPixelTier tier = ArtworkPixelTier.Regular)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        address = NormalizeAddress(address);
-        bool trusted = address.StartsWith("/", StringComparison.Ordinal);
+                bool trusted = address.StartsWith("/", StringComparison.Ordinal);
         var uri = trusted ? null : ArtworkHttp.Parse(address);
         var key = new ArtworkKey(uri?.AbsoluteUri ?? address, tier);
         for (;;)
@@ -280,7 +275,11 @@ public sealed class ArtworkService : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            lock (gate) if (closed) throw new ArtworkException("ARTWORK_CLOSED");
+            lock (gate)
+            {
+                if (closed) throw new ArtworkException("ARTWORK_CLOSED");
+                if (flight.Retired) throw new ArtworkException("ARTWORK_CLEARED");
+            }
             throw new ArtworkException(request.IsCancellationRequested ? "ARTWORK_TIMEOUT" : "ARTWORK_FAILED");
         }
         catch (ArtworkException) { throw; }
@@ -302,8 +301,7 @@ public sealed class ArtworkService : IAsyncDisposable
             foreach (var entry in cache.Values.Concat(leased.Values).Distinct()) entry.Image.Invalidated = true;
             lru.Clear();
             cache.Clear();
-            leased.Clear();
-            bytes = 0;
+            bytes = leased.Values.Sum(entry => entry.Cost);
         }
     }
 

@@ -35,13 +35,21 @@ public static class SelectedScriptSnapshot
     {
         try
         {
-            var data = await SelectedFileSnapshot.ReadAsync(selectedPath, ".js", cancellationToken)
+            var data = await SelectedFileSnapshot.ReadAsync(selectedPath, ".js", cancellationToken, 16 * 1024 * 1024)
                 .ConfigureAwait(false);
             return new SelectedScriptSnapshotData(data.Bytes, data.Basename);
         }
         catch (SelectedFileSnapshotException error)
         {
-            throw new SelectedScriptSnapshotException((SelectedScriptSnapshotError)error.Error);
+            var mapped = error.Error switch
+            {
+                SelectedFileSnapshotError.InvalidPath => SelectedScriptSnapshotError.InvalidPath,
+                SelectedFileSnapshotError.Unavailable => SelectedScriptSnapshotError.Unavailable,
+                SelectedFileSnapshotError.TooLarge => SelectedScriptSnapshotError.TooLarge,
+                SelectedFileSnapshotError.InUse => SelectedScriptSnapshotError.InUse,
+                _ => SelectedScriptSnapshotError.ReadFailed
+            };
+            throw new SelectedScriptSnapshotException(mapped);
         }
     }
 }

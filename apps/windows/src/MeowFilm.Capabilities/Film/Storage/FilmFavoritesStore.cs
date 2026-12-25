@@ -120,6 +120,13 @@ internal static class FilmFavoritesStore
             row.GetNullableString(19) ?? "", row.GetNullableString(20) ?? "", row.GetNullableString(21) ?? "");
     }
 
+    private static int? ReadInt32(Microsoft.Data.Sqlite.SqliteDataReader row, int ordinal)
+    {
+        if (row.IsDBNull(ordinal)) return null;
+        long value = row.GetInt64(ordinal);
+        return value is < int.MinValue or > int.MaxValue ? throw new InvalidDataException("INTEGER_OUT_OF_RANGE") : (int)value;
+    }
+
     private static FilmFavoriteRecord ReadRow(Microsoft.Data.Sqlite.SqliteDataReader row)
     {
         string favoriteId = row.GetString(0);
@@ -130,9 +137,9 @@ internal static class FilmFavoritesStore
         string textBadge = row.GetString(5);
         string subtitle = row.GetString(6);
         string? contentKind = row.GetNullableString(7);
-        int? year = row.GetNullableInt32(8);
+        int? year = ReadInt32(row, 8);
         string? tmdbKind = row.GetNullableString(9);
-        int? tmdbId = row.GetNullableInt32(10);
+        int? tmdbId = ReadInt32(row, 10);
         string? doubanKind = row.GetNullableString(11);
         string? doubanId = row.GetNullableString(12);
         long addedAtMs = row.GetInt64(13);

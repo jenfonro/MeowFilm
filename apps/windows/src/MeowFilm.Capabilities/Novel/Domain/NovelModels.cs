@@ -294,7 +294,7 @@ public sealed record NovelAppearance
     public double Margin { get; init; } = 20;
     public double TopMargin { get; init; } = 0;
     public double BottomMargin { get; init; } = 0;
-    public double ContentWidth { get; init; } = 800;
+    public double ContentWidth { get; init; } = 540;
     public string Conversion { get; init; } = "none";
     public int Theme { get; init; }
     public string StageColor { get; init; } = "";
@@ -395,7 +395,7 @@ public sealed record NovelAppearance
             Margin = Nonnegative(Margin) && double.IsFinite(Margin * 2) ? Margin : fallback.Margin,
             TopMargin = Nonnegative(TopMargin) ? TopMargin : fallback.TopMargin,
             BottomMargin = Nonnegative(BottomMargin) ? BottomMargin : fallback.BottomMargin,
-            ContentWidth = Positive(ContentWidth) ? ContentWidth : fallback.ContentWidth,
+            ContentWidth = Positive(ContentWidth) ? Math.Clamp(ContentWidth, 420, 580) : fallback.ContentWidth,
             AutoSpeed = double.IsFinite(AutoSpeed) && AutoSpeed is >= 1 and <= 10 ? AutoSpeed : fallback.AutoSpeed,
             AutoReadMode = AutoReadMode is "paged" or "scroll" ? AutoReadMode : fallback.AutoReadMode,
             ClickAreaMode = ClickAreaMode is "three-zone" or "nine-grid" ? ClickAreaMode : fallback.ClickAreaMode,

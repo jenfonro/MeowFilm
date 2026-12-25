@@ -32,6 +32,7 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
     public event Action<MusicDeviceSettingsRecord>? DeviceSettingsChanged;
     public event Action<MusicOnlineSettingsRecord>? OnlineSettingsChanged;
     public event Action<MusicFeedbackSettings>? FeedbackSettingsChanged;
+    public event Action<bool>? ShowTranslationChanged;
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
     private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null)
     {
@@ -44,6 +45,24 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         return saved.Result;
     }
     private static void InvokeSafe<T>(Action<T>? listeners, T value) => listeners?.Invoke(value);
+
+    public Task<bool> GetShowTranslationAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(doc => MusicSettingsStore.ReadShowTranslation(doc, scope), cancellationToken);
+
+    public async Task<bool> SaveShowTranslationAsync(bool value, CancellationToken cancellationToken = default)
+    {
+        bool mutated = false;
+        var changed = await WriteAsync(doc =>
+        {
+            bool current = MusicSettingsStore.ReadShowTranslation(doc, scope);
+            if (current == value) return (current, false);
+            MusicSettingsStore.WriteShowTranslation(doc, scope, value);
+            mutated = true;
+            return (value, true);
+        }, cancellationToken).ConfigureAwait(false);
+        if (mutated) ShowTranslationChanged?.Invoke(value);
+        return changed;
+    }
 
     private static readonly MusicAppearanceRecord DefaultAppearance =
         new(0, "grid", "starlight", "song", "lilac");

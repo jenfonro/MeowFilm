@@ -19,7 +19,7 @@ internal sealed partial class AudioEndpointMonitor : IDisposable
     private const int ErrorNotFound = unchecked((int)0x80070490);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void EndpointCallback(uint eventKind, IntPtr deviceId, IntPtr userData);
+    private delegate void EndpointCallback(uint eventKind, IntPtr deviceId, uint stateFlags, IntPtr userData);
 
     [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
     private static extern int meow_audio_endpoint_monitor_create(
@@ -57,24 +57,10 @@ internal sealed partial class AudioEndpointMonitor : IDisposable
         lock (_gate)
         {
             if (_disposed || _monitor != IntPtr.Zero) return;
-            try
-            {
-                AudioNativeLibrary.EnsureLoaded();
-                int hr = meow_audio_endpoint_monitor_create(_callback, IntPtr.Zero, out var monitor);
-                if (hr < 0 || monitor == IntPtr.Zero)
-                {
-                    if (DebugLog.IsEnabled)
-                        DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "endpoint_monitor.start_failed",
-                            new { hresult = hr });
-                    return;
-                }
-                _monitor = monitor;
-            }
-            catch (Exception ex)
-            {
-                if (DebugLog.IsEnabled)
-                    DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "endpoint_monitor.start_failed", error: ex);
-            }
+            AudioNativeLibrary.EnsureLoaded();
+            int hr = meow_audio_endpoint_monitor_create(_callback, IntPtr.Zero, out var monitor);
+            Marshal.ThrowExceptionForHR(hr);
+            _monitor = monitor;
         }
     }
 
@@ -91,10 +77,11 @@ internal sealed partial class AudioEndpointMonitor : IDisposable
         if (toDestroy != IntPtr.Zero)
         {
             meow_audio_endpoint_monitor_destroy(toDestroy);
+            GC.KeepAlive(_callback);
         }
     }
 
-    private void OnEndpointEvent(uint eventKind, IntPtr deviceIdPtr, IntPtr userData)
+    private void OnEndpointEvent(uint eventKind, IntPtr deviceIdPtr, uint stateFlags, IntPtr userData)
     {
         if (Volatile.Read(ref _disposed)) return;
         string? deviceId = deviceIdPtr == IntPtr.Zero ? null : Marshal.PtrToStringUni(deviceIdPtr);
@@ -104,9 +91,14 @@ internal sealed partial class AudioEndpointMonitor : IDisposable
                 DefaultRenderDeviceChanged?.Invoke(deviceId);
                 break;
             case EventStateChanged:
-            case EventAdded:
                 if (!string.IsNullOrEmpty(deviceId))
-                    RenderDeviceAvailable?.Invoke(deviceId);
+                {
+                    if ((stateFlags & 1) != 0) RenderDeviceAvailable?.Invoke(deviceId);
+                    else RenderDeviceUnavailable?.Invoke(deviceId);
+                }
+                break;
+            case EventAdded:
+                // Added does not imply ACTIVE; CoreAudio reports the actual state separately.
                 break;
             case EventRemoved:
                 if (!string.IsNullOrEmpty(deviceId))

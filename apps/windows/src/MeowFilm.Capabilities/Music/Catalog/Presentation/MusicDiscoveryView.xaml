@@ -16,7 +16,7 @@
      <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <Border Width="56" Height="56" Margin="0,0,12,0" Visibility="{x:Bind Cover,Converter={StaticResource MeowFilm.Visible}}"><art:ArtworkImage Address="{x:Bind Cover}" Stretch="UniformToFill" AutomationProperties.Name="{x:Bind Name}"/></Border>
       <StackPanel Grid.Column="1"><TextBlock Text="{x:Bind Name}" Style="{StaticResource MeowFilm.SectionHeading}"/><TextBlock Text="{x:Bind Creator}" Style="{StaticResource Capability.Muted}" Margin="0,4,0,0"/><TextBlock Text="{x:Bind CountText}" Style="{StaticResource Capability.Muted}" Margin="0,6,0,0"/></StackPanel>
-      <Button Grid.Column="2" Content="打开歌单" Tag="{x:Bind}" Click="Chart_Click"/>
+      <Button Grid.Column="2" AutomationProperties.Name="打开歌单" Content="打开歌单" Tag="{x:Bind}" Click="Chart_Click"/>
      </Grid>
      <ItemsControl ItemsSource="{x:Bind Songs}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicDiscoverySong">
       <Grid desktop:DesktopCursor.Shape="Hand" x:Name="DiscoverySongRow" Margin="0,4" CornerRadius="6" Padding="6,4" Loaded="SongRow_Loaded" Unloaded="SongRow_Unloaded" DoubleTapped="Song_DoubleTapped">

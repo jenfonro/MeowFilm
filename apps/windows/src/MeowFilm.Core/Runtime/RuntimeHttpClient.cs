@@ -14,6 +14,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
     private readonly HttpClient client;
     private readonly HttpClient imageClient;
     private readonly Uri endpoint;
+    private readonly string? sessionToken;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object gate = new();
     private readonly HashSet<TaskCompletionSource> pending = [];
@@ -21,20 +22,21 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
     public string EndpointUrl => endpoint.AbsoluteUri;
     public int ActiveRequestCount { get { lock (gate) return pending.Count; } }
 
-    public RuntimeHttpClient(string baseUrl) : this(RuntimeHttpProtocol.ValidateEndpoint(baseUrl)) { }
+    public RuntimeHttpClient(string baseUrl, string? sessionToken = null) : this(RuntimeHttpProtocol.ValidateEndpoint(baseUrl), sessionToken) { }
 
-    public RuntimeHttpClient(Uri endpoint)
+    public RuntimeHttpClient(Uri endpoint, string? sessionToken = null)
     {
         this.endpoint = endpoint;
+        this.sessionToken = sessionToken;
         client = new(new SocketsHttpHandler
         {
             UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2), MaxConnectionsPerServer = 64
         }) { Timeout = Timeout.InfiniteTimeSpan };
         imageClient = new(new SocketsHttpHandler
         {
             UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
-            MaxResponseDrainSize = 0
+            MaxResponseDrainSize = 0, MaxConnectionsPerServer = 64
         }) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -116,7 +118,19 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
 
     private static async Task<byte[]> ReadImageBodyAsync(HttpResponseMessage response, CancellationToken token)
     {
-        var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+        const int maxBytes = 16 * 1024 * 1024;
+        if (response.Content.Headers.ContentLength is > maxBytes) throw new BridgeException("INVALID_RESPONSE");
+        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        using var output = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+            if (read == 0) break;
+            if (output.Length + read > maxBytes) throw new BridgeException("INVALID_RESPONSE");
+            output.Write(buffer, 0, read);
+        }
+        var bytes = output.ToArray();
         if (bytes.Length == 0)
             throw new BridgeException("INVALID_RESPONSE");
         return bytes;
@@ -226,6 +240,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
             Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact
         };
         request.Headers.Add("X-Meow-Request-Id", requestId);
+        if (!string.IsNullOrEmpty(sessionToken)) request.Headers.Add("X-Meow-Session-Token", sessionToken);
         if (!string.IsNullOrEmpty(opId)) request.Headers.Add("X-Meow-Debug-Op", opId);
         if (!string.IsNullOrEmpty(traceId)) request.Headers.Add("X-Meow-Debug-Trace", traceId);
         return request;
@@ -261,7 +276,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
                     using var doc = JsonDocument.Parse(payloadBytes);
                     parsed = doc.RootElement.Clone();
                 }
-                catch { }
+                catch (JsonException) { }
             }
             int status = (int)response.StatusCode;
             bool methodNotFound = status == 404 ||
@@ -336,7 +351,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
                     using var doc = JsonDocument.Parse(payloadBytes);
                     parsed = doc.RootElement.Clone();
                 }
-                catch { }
+                catch (JsonException) { }
             }
             if (debug)
             {
@@ -415,6 +430,9 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue(raw ? "application/octet-stream" : "application/json");
             }
             using var response = await transport.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            if (!response.Headers.TryGetValues("X-Meow-Request-Id", out var ids)
+                || ids.Count() != 1 || !string.Equals(ids.Single(), requestId, StringComparison.Ordinal))
+                throw new BridgeException("INVALID_RESPONSE");
             if ((int)response.StatusCode is >= 300 and < 400)
                 throw new BridgeException("INVALID_RESPONSE");
             var result = await read(response, deadline.Token).ConfigureAwait(false);

@@ -23,7 +23,7 @@ public static class SelectedLyricSnapshot
             throw new SelectedLyricSnapshotException(SelectedLyricSnapshotError.InvalidPath);
         try
         {
-            var snapshot = await SelectedFileSnapshot.ReadAsync(selectedPath, extension, cancellationToken).ConfigureAwait(false);
+            var snapshot = await SelectedFileSnapshot.ReadAsync(selectedPath, extension, cancellationToken, 8 * 1024 * 1024).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var bytes = snapshot.Bytes.AsSpan();
             string text;
@@ -41,7 +41,17 @@ public static class SelectedLyricSnapshot
             return new(text);
         }
         catch (SelectedFileSnapshotException error)
-        { throw new SelectedLyricSnapshotException((SelectedLyricSnapshotError)error.Error); }
+        {
+            var mapped = error.Error switch
+            {
+                SelectedFileSnapshotError.InvalidPath => SelectedLyricSnapshotError.InvalidPath,
+                SelectedFileSnapshotError.Unavailable => SelectedLyricSnapshotError.Unavailable,
+                SelectedFileSnapshotError.TooLarge => SelectedLyricSnapshotError.TooLarge,
+                SelectedFileSnapshotError.InUse => SelectedLyricSnapshotError.InUse,
+                _ => SelectedLyricSnapshotError.ReadFailed
+            };
+            throw new SelectedLyricSnapshotException(mapped);
+        }
         catch (DecoderFallbackException)
         { throw new SelectedLyricSnapshotException(SelectedLyricSnapshotError.InvalidEncoding); }
     }

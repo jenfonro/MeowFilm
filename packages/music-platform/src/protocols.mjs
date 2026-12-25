@@ -29,8 +29,8 @@ export function responseCookies(rows, allowed, previous = {}, host) {
 export function createMusicTransport({ debug } = {}) {
   const inner = createTransport({ error: (code, meta) => { const err = new MusicPlatformError(code); if (meta?.cause !== undefined) err.cause = meta.cause; return err; }, strictEncoding: false, timeoutMs: 25_000, debug });
   async function request(options = {}) {
-    const { long, json = true, ...requestOptions } = options;
-    const response = await inner.request({ ...requestOptions, timeoutMs: requestOptions.timeoutMs ?? (long ? 60_000 : 25_000), follow: 0 });
+    const { json = true, ...requestOptions } = options;
+    const response = await inner.request({ ...requestOptions, timeoutMs: requestOptions.timeoutMs ?? 25_000, follow: 0 });
     if (!(response.status >= 200 && response.status < 300 || options.allowRedirect && response.status >= 300 && response.status < 400)) {
       const error = new MusicPlatformError(({401:'AUTH_REQUIRED',403:'FORBIDDEN',429:'RATE_LIMITED'})[response.status] ?? 'UPSTREAM_ERROR');
       error.status = response.status;

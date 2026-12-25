@@ -1,4 +1,5 @@
 <UserControl xmlns:desktop="using:MeowFilm.Desktop" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:artwork="using:MeowFilm.Desktop.Artwork" xmlns:local="using:MeowFilm.Capabilities" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="MeowFilm.Capabilities.CatalogCard" x:Name="Card" HorizontalAlignment="Stretch" VerticalAlignment="Top">
+ <UserControl.Resources><Style TargetType="ToolTip" BasedOn="{StaticResource DefaultToolTipStyle}"><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Caption}"/></Style></UserControl.Resources>
  <Button x:Name="HitButton" Background="Transparent" BorderThickness="0" Padding="0" MinWidth="0" MinHeight="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" UseSystemFocusVisuals="True" Template="{StaticResource MeowFilm.ContentButtonTemplate}" Click="Activate_Click" AutomationProperties.Name="{x:Bind CardTitle}" local:CardMotion.Enabled="True">
   <StackPanel IsHitTestVisible="False">
    <local:AspectRatioDecorator IsHitTestVisible="False" AspectRatio="176,264">
@@ -6,20 +7,20 @@
      <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
      <Grid IsHitTestVisible="False" x:Name="PosterFrame" Grid.ColumnSpan="2" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="14" RenderTransformOrigin=".5,0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.03">
       <artwork:ArtworkImage IsHitTestVisible="False" ShowRetry="False" NoCoverTemplate="{StaticResource MeowFilm.Artwork.NoCoverTemplate}" x:Name="Poster" DisplayIdentity="{x:Bind CardId}" Address="{x:Bind PosterAddress}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.05" />
-      <local:FilmHoverShade IsHitTestVisible="False" x:Name="HoverShade" Opacity="0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
-      <local:FilmPlayMark IsHitTestVisible="False" x:Name="PlayMark" Opacity="0" Visibility="{x:Bind PlayMarkVisibility}" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
-      <Border IsHitTestVisible="False" x:Name="ScoreBadge" RenderTransformOrigin=".5,.5" Background="{ThemeResource Film.Brush.ScoreBadge}" Width="32" Height="32" CornerRadius="16" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.1" Visibility="{x:Bind ScoreBadgeVisibility}">
-       <TextBlock IsHitTestVisible="False" x:Name="ScoreText" Text="{x:Bind CardScore}" Foreground="{ThemeResource Film.Brush.BadgeForeground}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
+      <local:CardHoverShade IsHitTestVisible="False" x:Name="HoverShade" Opacity="0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
+      <local:CardPlayMark IsHitTestVisible="False" x:Name="PlayMark" Opacity="0" Visibility="{x:Bind PlayMarkVisibility}" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
+      <Border IsHitTestVisible="False" x:Name="ScoreBadge" RenderTransformOrigin=".5,.5" Background="{ThemeResource Catalog.Brush.ScoreBadge}" Width="32" Height="32" CornerRadius="16" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.1" Visibility="{x:Bind ScoreBadgeVisibility}">
+       <TextBlock IsHitTestVisible="False" x:Name="ScoreText" Text="{x:Bind CardScore}" Foreground="{ThemeResource Catalog.Brush.BadgeForeground}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
       </Border>
      </Grid>
-     <Border IsHitTestVisible="False" x:Name="TextBadge" Grid.Column="1" Background="{ThemeResource Film.Brush.TextBadge}" CornerRadius="8" Padding="8,2" Margin="0,8,8,8" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{x:Bind TextBadgeVisibility}">
-      <TextBlock IsHitTestVisible="False" x:Name="TextBadgeText" Text="{x:Bind CardTextBadge}" Foreground="{ThemeResource Film.Brush.BadgeForeground}" FontSize="12" LineHeight="18" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" />
+     <Border IsHitTestVisible="False" x:Name="TextBadge" Grid.Column="1" Background="{ThemeResource Catalog.Brush.TextBadge}" CornerRadius="8" Padding="8,2" Margin="0,8,8,8" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{x:Bind TextBadgeVisibility}">
+      <TextBlock IsHitTestVisible="False" x:Name="TextBadgeText" Text="{x:Bind CardTextBadge}" Foreground="{ThemeResource Catalog.Brush.BadgeForeground}" FontSize="12" LineHeight="18" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" />
      </Border>
     </Grid>
    </local:AspectRatioDecorator>
    <TextBlock IsHitTestVisible="False" x:Name="TitleText" Text="{x:Bind CardTitle}" Margin="0,8,0,0" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextAlignment="Center" TextTrimming="CharacterEllipsis" IsTextTrimmedChanged="TitleText_IsTextTrimmedChanged" />
-   <Border IsHitTestVisible="False" x:Name="SiteLabel" Background="{ThemeResource Film.Brush.SiteBackground}" BorderBrush="{ThemeResource Film.Brush.SiteBorder}" Margin="0,3,0,0" Padding="8,2" CornerRadius="8" BorderThickness="1" MinHeight="22" HorizontalAlignment="Center" Visibility="{x:Bind SubtitleVisibility}">
-    <TextBlock IsHitTestVisible="False" x:Name="Subtitle" Text="{x:Bind CardSubtitle}" Foreground="{ThemeResource Film.Brush.CardSubtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" LineHeight="15" LineStackingStrategy="BlockLineHeight" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+   <Border IsHitTestVisible="False" x:Name="SiteLabel" Background="{ThemeResource Catalog.Brush.SiteBackground}" BorderBrush="{ThemeResource Catalog.Brush.SiteBorder}" Margin="0,3,0,0" Padding="8,2" CornerRadius="8" BorderThickness="1" MinHeight="22" HorizontalAlignment="Center" Visibility="{x:Bind SubtitleVisibility}">
+    <TextBlock IsHitTestVisible="False" x:Name="Subtitle" Text="{x:Bind CardSubtitle}" Foreground="{ThemeResource Catalog.Brush.CardSubtitle}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" LineHeight="15" LineStackingStrategy="BlockLineHeight" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
    </Border>
   </StackPanel>
  </Button>

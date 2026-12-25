@@ -60,26 +60,15 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             """, ReadRow, ("$provider", provider)).Single();
     }, token);
 
-    internal Task<(long AccountRevision, long RowRevision)> ReadRevisionsAsync(string provider, CancellationToken token) => database.ReadAsync(db =>
-    {
-        ValidateProvider(provider);
-        return db.Query("""
-            SELECT account_revision,row_revision
-            FROM pan_accounts
-            WHERE provider=$provider
-            """, r => (r.GetInt64(0), r.GetInt64(1)), ("$provider", provider)).Single();
-    }, token);
-
     internal Task<(IReadOnlyList<PanAccountRecord> Accounts, long Revision)> SaveAsync(
         string provider,
         PanCredentialsInput credentials,
-        long accountRevision,
-        long rowRevision,
         bool refresh,
         CancellationToken token) => database.WriteAsync(db =>
     {
         ValidateProvider(provider);
-        Save(db, provider, credentials, accountRevision, rowRevision, refresh);
+        var current = db.Query("SELECT account_revision,row_revision FROM pan_accounts WHERE provider=$provider", r => (r.GetInt64(0), r.GetInt64(1)), ("$provider", provider)).Single();
+        Save(db, provider, credentials, current.Item1, current.Item2, refresh);
         return ReadAll(db);
     }, token);
 
@@ -87,7 +76,7 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
         long accountRevision, long rowRevision, bool refresh)
     {
         if (accountRevision < 0 || rowRevision < 0 || refresh && accountRevision == 0)
-            throw new BridgeException("INVALID_REQUEST");
+            throw new StorageException(StorageError.Corrupt);
         if (db.Execute("""
             UPDATE pan_accounts
             SET account_revision=$next, row_revision=row_revision+1,
@@ -114,4 +103,17 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
         if (provider is not ("baidu" or "quark" or "uc" or "tianyi" or "yidong"))
             throw new BridgeException("INVALID_REQUEST");
     }
+
+    internal Task<IReadOnlyList<string>> ImportAsync(IReadOnlyDictionary<string, PanCredentialsInput?> values, CancellationToken token) => database.WriteAsync(db =>
+    {
+        var changed = new List<string>();
+        foreach (var (provider, credentials) in values)
+        {
+            ValidateProvider(provider);
+            var current = db.Query("SELECT account_revision,row_revision FROM pan_accounts WHERE provider=$provider", r => (r.GetInt64(0), r.GetInt64(1)), ("$provider", provider)).Single();
+            Save(db, provider, credentials ?? new(), current.Item1, current.Item2, false);
+            changed.Add(provider);
+        }
+        return (IReadOnlyList<string>)changed;
+    }, token);
 }

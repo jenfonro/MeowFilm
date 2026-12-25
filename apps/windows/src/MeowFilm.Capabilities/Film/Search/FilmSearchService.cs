@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Threading.Channels;
 using MeowFilm.Core.Debug;
 using MeowFilm.Threading;
 using MeowFilm.Core.Runtime;
@@ -230,12 +231,25 @@ public sealed class FilmSearchService : IAsyncDisposable
         var activeConnection = session.Connection!;
         try
         {
-            await foreach (var snapshot in activeConnection.Client.EventsAsync(
-                "film", Guid.Parse(session.Id), Math.Max(0, session.Sequence), token))
+            var frames = Channel.CreateBounded<JsonElement>(new BoundedChannelOptions(1)
+            { SingleWriter = true, SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
+            var reader = Task.Run(async () =>
             {
-                token.ThrowIfCancellationRequested();
+                try
+                {
+                    await foreach (var snapshot in activeConnection.Client.EventsAsync(
+                        "film", Guid.Parse(session.Id), Math.Max(0, session.Sequence), token))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        await frames.Writer.WriteAsync(snapshot, token);
+                    }
+                    frames.Writer.TryComplete();
+                }
+                catch (Exception error) { frames.Writer.TryComplete(error); }
+            }, token);
+            await foreach (var snapshot in frames.Reader.ReadAllAsync(token))
                 await ApplySnapshotAsync(session, snapshot);
-            }
+            await reader;
             if (!token.IsCancellationRequested && CanPublish(session))
                 ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
         }

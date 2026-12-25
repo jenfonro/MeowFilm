@@ -25,7 +25,7 @@ public sealed class DebugDiagnostics : IDisposable
         this.session = session;
         firstChanceEnabled = session.FirstChanceExceptions;
         session.FirstChanceChanged += OnFirstChanceChanged;
-        AppDomain.CurrentDomain.FirstChanceException += OnFirstChanceException;
+        if (firstChanceEnabled) AppDomain.CurrentDomain.FirstChanceException += OnFirstChanceException;
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
     }

@@ -208,6 +208,7 @@ export function createPlaybackService({
       await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
       return library.read();
     },
+    prefetchPlay(input, options) { return selection.prefetchPlay(input, options); },
     async updateManual(input) {
       requireValue(object(input) && ['save', 'remove'].includes(input.action));
       let previous, updated;
@@ -240,10 +241,8 @@ export function createPlaybackService({
           await library.upsertManual(item);
       }
       const affectedTargetIds = new Set([previous?.targetId, updated?.targetId].filter(Boolean));
-      for (const session of sessions.values()) {
-        if (session.playback.released || !affectedTargetIds.has(session.identity.targetId)) continue;
-        await lifecycle.refreshSources();
-      }
+      const affected = [...sessions.values()].some(session => !session.playback.released && affectedTargetIds.has(session.identity.targetId));
+      if (affected) await lifecycle.refreshSources();
       return library.read().manual;
     },
     invalidate: lifecycle.invalidate,

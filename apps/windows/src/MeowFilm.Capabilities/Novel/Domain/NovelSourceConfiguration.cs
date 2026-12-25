@@ -216,15 +216,6 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 ("$enabled", value.Enabled), ("$enabledExplore", value.EnabledExplore), ("$id", value.InstallationId),
                 ("$expectedSourceRev", value.Revision - 1));
             if (changed != 1) throw new BridgeException("STALE_SOURCE");
-            var storedDefinition = NovelSourceStore.LoadDefinition(db, value.InstallationId);
-            var definition = JsonNode.Parse(StorageValueJson.ToJsonString(storedDefinition))!.AsObject();
-            definition["bookSourceName"] = value.Name;
-            definition["bookSourceGroup"] = value.Group;
-            definition["customOrder"] = value.Order;
-            definition["enabled"] = value.Enabled;
-            definition["enabledExplore"] = value.EnabledExplore;
-            TypedValueNodes.Replace(db, "novel_source_definition_nodes",
-                [("installation_id", value.InstallationId)], StorageValueJson.FromJsonElement(JsonSerializer.SerializeToElement(definition)), omitEmptyObject: false);
         }
         return (targets, []);
     }, token);
@@ -311,6 +302,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                     if (value.TryGetProperty(key, out var section) && section.ValueKind == JsonValueKind.Array) { value = section; break; }
             return value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().Select(v => v.GetRawText()).ToArray() : [value.GetRawText()];
         }
+        catch (JsonException) when (input.StartsWith("{") || input.StartsWith("[")) { throw new InvalidDataException("JSON格式无效"); }
         catch (JsonException) { return input.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); }
     }
     private static NovelSourceDefinition Parse(string definition, NovelSourceDefinition? old, int order,

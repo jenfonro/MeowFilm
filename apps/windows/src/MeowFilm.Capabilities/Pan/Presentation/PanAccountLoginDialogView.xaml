@@ -2,7 +2,7 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop">
- <local:AccountLoginSurface Title="{x:Bind Accounts.LoginTitle, Mode=OneWay}" Style="{StaticResource Account.LoginSurface}" CloseRequested="CloseLogin_Click">
+ <desktop:ModalDialogChrome Title="{x:Bind Accounts.LoginTitle, Mode=OneWay}" Width="360" CloseRequested="DialogChrome_CloseRequested"><desktop:ModalDialogChrome.BodyContent>
   <StackPanel Spacing="12">
    <Border Background="{ThemeResource Settings.Brush.Active}" CornerRadius="20" Padding="3" Margin="0,0,0,4" Visibility="{x:Bind Accounts.LoginRow.SupportsQr, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -11,15 +11,7 @@
     </Grid>
    </Border>
    <StackPanel x:Name="QrPanel" Spacing="12" HorizontalAlignment="Center" Visibility="{x:Bind Accounts.QrMode, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-    <Border Style="{StaticResource Account.QrFrame}">
-     <Grid>
-      <Image Source="{x:Bind Accounts.QrImage, Mode=OneWay}" Stretch="Uniform" AutomationProperties.Name="{x:Bind Accounts.QrAccessibleName, Mode=OneWay}"/>
-      <ProgressRing Style="{StaticResource MeowFilm.LoadingRing}" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
-                    IsActive="{x:Bind Accounts.QrLoading, Mode=OneWay}" Visibility="{x:Bind Accounts.QrLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
-                    IsHitTestVisible="False" AutomationProperties.Name="正在加载二维码"/>
-     </Grid>
-    </Border>
-    <Button Content="刷新二维码" Click="Retry_Click" IsEnabled="{x:Bind Accounts.CanRetryQr, Mode=OneWay}" Style="{StaticResource Settings.QuietButton}" HorizontalAlignment="Center"/>
+    <local:AccountQrBox Image="{x:Bind Accounts.QrImage, Mode=OneWay}" IsLoading="{x:Bind Accounts.QrLoading, Mode=OneWay}" IsRefreshPromptVisible="{x:Bind Accounts.IsQrRefreshRequired, Mode=OneWay}" RefreshRequested="Retry_Click"/>
    </StackPanel>
    <StackPanel x:Name="ManualPanel" Spacing="12" Visibility="{x:Bind Accounts.QrMode, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}">
     <StackPanel x:Name="Fields" Spacing="12"/>
@@ -27,6 +19,6 @@
             desktop:DesktopButton.IsBusy="{x:Bind Accounts.ManualSaving, Mode=OneWay}"/>
    </StackPanel>
    <TextBlock x:Name="LoginStatus" Text="{x:Bind Accounts.LoginStatus, Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" HorizontalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-  </StackPanel>
- </local:AccountLoginSurface>
+ </StackPanel>
+ </desktop:ModalDialogChrome.BodyContent></desktop:ModalDialogChrome>
 </UserControl>

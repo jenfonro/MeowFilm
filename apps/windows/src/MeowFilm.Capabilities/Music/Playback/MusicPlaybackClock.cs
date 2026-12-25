@@ -14,13 +14,13 @@ public sealed class MusicPlaybackClock : MusicStateObject
     internal void Update(double positionSeconds, double durationSeconds, double cacheFraction)
     {
         UpdatePosition(positionSeconds);
-        double clampedDuration = Math.Max(1, durationSeconds);
+        double clampedDuration = double.IsFinite(durationSeconds) ? Math.Max(1, durationSeconds) : 1;
         SetField(ref this.durationSeconds, clampedDuration, nameof(DurationSeconds));
         UpdateCacheFraction(cacheFraction);
     }
 
     internal void UpdatePosition(double positionSeconds) =>
-        SetField(ref this.positionSeconds, positionSeconds, nameof(PositionSeconds));
+        SetField(ref this.positionSeconds, double.IsFinite(positionSeconds) && positionSeconds >= 0 ? positionSeconds : 0, nameof(PositionSeconds));
 
     internal void UpdateCacheFraction(double cacheFraction) =>
         SetField(ref playbackCacheFraction, cacheFraction, nameof(PlaybackCacheFraction));

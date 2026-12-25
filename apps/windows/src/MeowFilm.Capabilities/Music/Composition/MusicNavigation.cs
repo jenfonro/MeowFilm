@@ -30,7 +30,13 @@ public sealed partial class MusicCapability
             new("history", "最近播放", "\uE81C", ShowInSidebar: false),
             new("archives", "已播队列", "\uE8D6", ShowInSidebar: false)
         };
-        rows.AddRange(Library.Playlists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8D6", "我的")));
+        rows.AddRange(Library.Playlists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8D6", "我的")
+        {
+            ContextActions = row.Kind is not "favorites" ? [
+                new DesktopNavigationGroupAction("重命名", () => _ = Library.RenamePlaylistAsync(row.Name), () => CanEdit),
+                new DesktopNavigationGroupAction("删除", () => _ = Library.DeletePlaylistAsync(), () => CanEdit)
+            ] : []
+        }));
         rows.AddRange(Library.NetworkPlaylists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8D6", "网络歌单")));
         MusicContentController.Reconcile(Navigation, rows, row => row.Route);
     }

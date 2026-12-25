@@ -54,7 +54,7 @@ internal sealed class MusicChorusCache(IStorageDatabase database)
             db.Execute("DELETE FROM cached_music_chorus WHERE expires_at_ms<=$now",
                 ("$now", now));
             long total = db.Scalar<long>("SELECT coalesce(sum(64+length(CAST(scope AS BLOB))+length(CAST(platform AS BLOB))+length(CAST(native_id AS BLOB))),0) FROM cached_music_chorus");
-            foreach (var row in db.Query("SELECT rowid,64+length(CAST(scope AS BLOB))+length(CAST(platform AS BLOB))+length(CAST(native_id AS BLOB)) FROM cached_music_chorus ORDER BY updated_at_ms,rowid",
+            foreach (var row in db.Query("SELECT rowid,64+length(CAST(scope AS BLOB))+length(CAST(platform AS BLOB))+length(CAST(native_id AS BLOB)) FROM cached_music_chorus ORDER BY updated_at_ms,rowid LIMIT 128",
                 row => (Id: row.GetInt64(0), Bytes: row.GetInt64(1))))
             {
                 if (total <= MaximumBytes) break;
