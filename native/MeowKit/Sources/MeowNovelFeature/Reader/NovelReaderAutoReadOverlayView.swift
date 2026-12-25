@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 final class NovelReaderAutoReadOverlayView: UIView {
     let capsule = UIButton(type: .system), panel = UIView(), mode = UISegmentedControl(items: ["左右翻页", "上下滚屏"]), speed = UISlider(), exit = UIButton(type: .system)
+    private let slowLabel = UILabel(), fastLabel = UILabel()
     private var panelVisible = false
     private var panelAnimationRevision = 0
     var onExpand: (() -> Void)?; var onExit: (() -> Void)?
@@ -17,8 +18,8 @@ final class NovelReaderAutoReadOverlayView: UIView {
         panel.addSubview(mode); speed.minimumValue = 1; speed.maximumValue = 10
         speed.addAction(UIAction { [weak self] _ in guard let self else { return }; onSpeed?(Double(speed.value)) }, for: [.valueChanged, .touchUpInside, .touchUpOutside, .touchCancel])
         panel.addSubview(speed); exit.setTitle("退出自动阅读", for: .normal); exit.titleLabel?.font = .systemFont(ofSize: 14); exit.addAction(UIAction { [weak self] _ in self?.onExit?() }, for: .touchUpInside); panel.addSubview(exit)
-        for (text, leading) in [("慢", true), ("快", false)] {
-            let label = UILabel(); label.text = text; label.font = .systemFont(ofSize: 12); panel.addSubview(label); label.translatesAutoresizingMaskIntoConstraints = false
+        for (label, text, leading) in [(slowLabel, "慢", true), (fastLabel, "快", false)] {
+            label.text = text; label.font = .systemFont(ofSize: 12); panel.addSubview(label); label.translatesAutoresizingMaskIntoConstraints = false
             label.centerYAnchor.constraint(equalTo: speed.centerYAnchor).isActive = true
             if leading { label.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 16).isActive = true }
             else { label.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16).isActive = true }
@@ -80,12 +81,19 @@ final class NovelReaderAutoReadOverlayView: UIView {
     }
     func update(settings: NovelReadingSettings, surface: UIColor, ink: UIColor) {
         let isNight = settings.theme == 6
+        let secondaryInk = ink.withAlphaComponent(0.72)
         mode.selectedSegmentIndex = settings.autoReadMode == .paged ? 0 : 1
         mode.overrideUserInterfaceStyle = isNight ? .dark : .light
         mode.selectedSegmentTintColor = isNight ? ink : .white
-        mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: ink.withAlphaComponent(0.72)], for: .normal)
+        mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: secondaryInk], for: .normal)
         mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: isNight ? surface : ink], for: .selected)
         if !speed.isTracking { speed.value = Float(settings.automaticSpeed) }
+        slowLabel.textColor = secondaryInk
+        fastLabel.textColor = secondaryInk
+        speed.minimumTrackTintColor = ink
+        speed.maximumTrackTintColor = ink.withAlphaComponent(0.20)
+        capsule.setTitleColor(ink, for: .normal)
+        exit.setTitleColor(ink, for: .normal)
         panel.backgroundColor = surface
         capsule.backgroundColor = surface
         capsule.layer.borderColor = ink.withAlphaComponent(0.12).cgColor
