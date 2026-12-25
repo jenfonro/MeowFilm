@@ -676,8 +676,12 @@ public final class MusicPlaybackController: ObservableObject {
         queueSubscription?.cancel()
         queueSubscription = nil
         await sourceSession.waitForRecovery()
-        try await flushPlaybackFacts()
-        try await feedback.finish(reason: .interrupt)
+        if services.songs.dataDatabase.isAvailable {
+            try await flushPlaybackFacts()
+            try await feedback.finish(reason: .interrupt)
+        } else {
+            await factTail?.value
+        }
         byteUpdates?.cancel()
         try await services.playbackSession.cancel()
         isClosed = true

@@ -8,6 +8,7 @@ import MeowStorage
 
 @MainActor
 final class FilmCatEditorController: SettingsFormViewController {
+    override var usesFormCardSurface: Bool { false }
     enum Mode {
         case importLocal, edit(FilmCatSource), updateLocal(FilmCatSource)
     }

@@ -58,7 +58,8 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
         } catch { if !closed { persistenceError = "搜索历史清除失败" } }
     }
     public func flush() async throws {
-        if let database { try await database.flush() }
+        guard let database, database.isAvailable else { return }
+        try await database.flush()
     }
     public func close() async throws {
         closed = true

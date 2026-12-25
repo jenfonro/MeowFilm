@@ -197,7 +197,7 @@ public actor MusicPlaybackSessionService {
         let captureAuthorization = MusicQueueAuthorization()
         var sink: NativeMusicAudioCacheSink?
         do {
-            if let audioFileCache, !["m3u", "m3u8"].contains(audio.url.pathExtension.lowercased()) {
+            if let audioFileCache, audioFileCache.isDatabaseAvailable, !["m3u", "m3u8"].contains(audio.url.pathExtension.lowercased()) {
                 sink = try await audioFileCache.preparePlayback(.init(identity: identity, audio: audio,
                     expectedDuration: song.baselineDuration ?? song.durationSeconds, authorization: captureAuthorization,
                     playbackAuthorization: authorization))

@@ -476,7 +476,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var writeConnection: SQLiteConnection?
     private var readConnection: SQLiteConnection?
     private var commits = 0
-    public let openError: SQLiteStorageError?
+    private var latchedOpenError: SQLiteStorageError?
+    public var openError: SQLiteStorageError? { admission.withLock { latchedOpenError } }
     public var isAvailable: Bool { openError == nil }
 
     public static func openData(dataRoot: URL) throws -> SQLiteDatabase {
@@ -505,7 +506,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
         self.url = dataRoot.appendingPathComponent("storage-v1", isDirectory: true).appendingPathComponent(role.fileName)
         self.writeQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).write", qos: .utility)
         self.readQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).read", qos: .utility)
-        self.openError = error
+        self.latchedOpenError = error
         writeQueue.setSpecific(key: writeQueueKey, value: 1)
         readQueue.setSpecific(key: readQueueKey, value: 1)
     }
@@ -532,7 +533,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
         self.role = role
         self.url = url
         self.dataRoot = dataRoot ?? url.deletingLastPathComponent()
-        self.openError = nil
+        self.latchedOpenError = nil
         self.writeQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).write", qos: .utility)
         self.readQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).read", qos: .utility)
         writeQueue.setSpecific(key: writeQueueKey, value: 1)
@@ -661,8 +662,10 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     private func requireOpen() throws {
-        if let openError { throw openError }
-        guard !admission.withLock({ closing }) else { throw SQLiteStorageError.closed }
+        try admission.withLock {
+            if let latchedOpenError { throw latchedOpenError }
+            guard !closing else { throw SQLiteStorageError.closed }
+        }
     }
 
     private func borrowRead<T>(_ action: (SQLiteConnection) throws -> T) throws -> T {
@@ -805,8 +808,67 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     public func flush() async throws {
+        guard isAvailable else { return }
         try await write { _ in () }
         try await read { _ in () }
+    }
+
+    public func rebuildFaultedCache() async throws {
+        guard role == .cache else { throw SQLiteStorageError.invalidValue }
+        guard !admission.withLock({ closing }) else { throw SQLiteStorageError.closed }
+        await withCheckedContinuation { continuation in
+            readQueue.async {
+                if let db = self.readConnection {
+                    db.releaseStatements()
+                    _ = sqlite3_close_v2(db.handle)
+                    self.readConnection = nil
+                }
+                continuation.resume()
+            }
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            writeQueue.async {
+                do {
+                    guard !self.admission.withLock({ self.closing }) else {
+                        throw SQLiteStorageError.closed
+                    }
+                    if let db = self.writeConnection {
+                        db.releaseStatements()
+                        _ = sqlite3_close_v2(db.handle)
+                        self.writeConnection = nil
+                    }
+                    if let db = self.readConnection {
+                        db.releaseStatements()
+                        _ = sqlite3_close_v2(db.handle)
+                        self.readConnection = nil
+                    }
+                    let fm = FileManager.default
+                    for suffix in ["", "-wal", "-shm", "-journal"] {
+                        let target = self.url.path + suffix
+                        if fm.fileExists(atPath: target) {
+                            try fm.removeItem(atPath: target)
+                        }
+                    }
+                    let resourcesRoot = self.dataRoot.standardizedFileURL.appendingPathComponent("resources-v1", isDirectory: true)
+                    for namespace in ["artwork", "music-audio"] {
+                        let dir = resourcesRoot.appendingPathComponent(namespace, isDirectory: true)
+                        if fm.fileExists(atPath: dir.path) {
+                            for name in try fm.contentsOfDirectory(atPath: dir.path) {
+                                try fm.removeItem(at: dir.appendingPathComponent(name, isDirectory: false))
+                            }
+                        }
+                    }
+                    self.commits = 0
+                    try self.open()
+                    self.admission.withLock { self.latchedOpenError = nil }
+                    continuation.resume()
+                } catch {
+                    let storageError = (error as? SQLiteStorageError) ?? .io
+                    self.admission.withLock { self.latchedOpenError = storageError }
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     private func scheduleMaintenance() {

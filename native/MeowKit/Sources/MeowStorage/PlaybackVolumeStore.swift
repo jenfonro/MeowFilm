@@ -95,7 +95,9 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
     public func close() async {
         closed = true
         await writer?.value
-        _ = try? await database?.flush()
+        if let database, database.isAvailable {
+            _ = try? await database.flush()
+        }
     }
 }
 

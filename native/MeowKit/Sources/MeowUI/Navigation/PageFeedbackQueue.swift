@@ -5,17 +5,23 @@ public struct PageNoticeItem {
     public let key: String
     public let text: String
     public let persistent: Bool
+    public let priority: Int
+    public let onTap: (@MainActor () -> Void)?
     public let acknowledged: (@MainActor () -> Void)?
 
     public init(
         key: String,
         text: String,
         persistent: Bool = false,
+        priority: Int = 0,
+        onTap: (@MainActor () -> Void)? = nil,
         acknowledged: (@MainActor () -> Void)? = nil
     ) {
         self.key = key
         self.text = text
         self.persistent = persistent
+        self.priority = priority
+        self.onTap = onTap
         self.acknowledged = acknowledged
     }
 }
@@ -117,7 +123,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         layer.shadowOffset = CGSize(width: 0, height: 4)
 
         label.font = .systemFont(ofSize: 14)
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         label.lineBreakMode = .byTruncatingTail
         label.lineBreakStrategy = []
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -218,16 +224,40 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
             return
         }
         if let index = queue.firstIndex(where: { $0.key == item.key }) {
-            queue[index] = item
-            return
+            let previous = queue[index]
+            if Self.sortRank(of: previous) == Self.sortRank(of: item) {
+                queue[index] = item
+                return
+            }
+            queue.remove(at: index)
         }
-        if let current, current.persistent, !item.persistent {
-            if !queue.contains(where: { $0.key == current.key }) { queue.append(current) }
+        if let current, Self.shouldPreempt(item, over: current) {
+            if current.persistent, !queue.contains(where: { $0.key == current.key }) {
+                insertByPriority(current)
+            }
             present(item)
             return
         }
-        queue.append(item)
+        insertByPriority(item)
         if current == nil { presentNext() }
+    }
+
+    private static func sortRank(of item: PageNoticeItem) -> (Int, Int) {
+        (item.persistent ? 1 : 0, item.priority)
+    }
+
+    private static func shouldPreempt(_ item: PageNoticeItem, over current: PageNoticeItem) -> Bool {
+        (!item.persistent && current.persistent) ||
+            (item.persistent && (!current.persistent || item.priority > current.priority))
+    }
+
+    private func insertByPriority(_ item: PageNoticeItem) {
+        let rank = Self.sortRank(of: item)
+        if let index = queue.firstIndex(where: { Self.sortRank(of: $0) < rank }) {
+            queue.insert(item, at: index)
+        } else {
+            queue.append(item)
+        }
     }
 
     public func clearNotice(key: String) {
@@ -237,7 +267,17 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         }
     }
 
-    @objc private func dismissTapped() { settle() }
+    @objc private func dismissTapped() {
+        guard let item = current else { return }
+        if let action = item.onTap {
+            action()
+            if !item.persistent, current?.key == item.key {
+                settle()
+            }
+            return
+        }
+        settle()
+    }
 
     private func presentNext() {
         guard current == nil, !queue.isEmpty, superview != nil else {

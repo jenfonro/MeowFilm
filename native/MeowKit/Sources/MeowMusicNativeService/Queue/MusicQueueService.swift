@@ -200,6 +200,10 @@ public actor MusicQueueService {
 
     public func close() throws {
         guard !closed else { return }
+        guard dataDatabase.isAvailable else {
+            closed = true
+            return
+        }
         try flushDurableState()
         closed = true
     }

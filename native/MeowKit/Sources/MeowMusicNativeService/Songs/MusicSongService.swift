@@ -522,7 +522,7 @@ public final class MusicSongService: @unchecked Sendable {
     }
 
     public func close() async throws {
-        try await dataDatabase.write { [self] _ in
+        let retireInMemoryState: @Sendable () -> Void = { [self] in
             temporaryPool.withLock { pool in
                 pool.closed = true
                 pool.removeAll()
@@ -535,5 +535,10 @@ public final class MusicSongService: @unchecked Sendable {
             }
             for observer in active { observer.finish() }
         }
+        guard dataDatabase.isAvailable else {
+            retireInMemoryState()
+            return
+        }
+        try await dataDatabase.write { _ in retireInMemoryState() }
     }
 }

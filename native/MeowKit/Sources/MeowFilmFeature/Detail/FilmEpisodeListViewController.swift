@@ -37,6 +37,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
     private var lastScrollIdentity: ScrollIdentity?
     private var pendingScrollRow: Int?
+    private var renderScheduled = false
 
     public init(
         model: FilmPlaybackModel?,
@@ -59,11 +60,15 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         configureTable()
         configureFooter()
         if let model = filmPlaybackModel {
-            observeDistinct(model.$presentation.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-                self?.render()
+            observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+                self?.scheduleRender()
             }
-            observeDistinct(model.$snapshot.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-                self?.render()
+            observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+                self?.scheduleRender()
             }
             observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.updateVisiblePlaybackState()
@@ -158,6 +163,17 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     private var posterURL: URL? {
         guard let snapshot = filmPlaybackModel?.presentation ?? filmPlaybackModel?.snapshot else { return nil }
         return FilmPlaybackPresentation.artwork(.string(snapshot.work.poster))
+    }
+
+    private func scheduleRender() {
+        guard !renderScheduled else { return }
+        renderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderScheduled = false
+            guard self.isViewLoaded, self.isPageVisible else { return }
+            self.render()
+        }
     }
 
     private func render() {

@@ -159,7 +159,8 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
     public func close() async {
         closed = true
         await tail?.value
-        do { try await database?.flush() }
+        guard let database, database.isAvailable, !hasLoadError else { return }
+        do { try await database.flush() }
         catch { DebugRuntime.logError(.storage, sub: "film.player-preferences", event: "flush.error", error: error) }
     }
 }

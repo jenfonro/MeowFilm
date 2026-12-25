@@ -203,6 +203,7 @@ class FilmPlaybackPreferencesController: SettingsListViewController {
 /// list from carrying site-clean-only state or actions.
 @MainActor
 final class FilmSiteCleanSettingsViewController: SettingsFormViewController {
+    override var usesFormCardSurface: Bool { false }
     private let owner: FilmPlaybackSettingsModel
     private var keywords: SettingsTextField!
     private var saving: Task<Void, Never>?

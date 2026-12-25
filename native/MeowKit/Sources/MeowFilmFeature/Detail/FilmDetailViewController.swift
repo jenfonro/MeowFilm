@@ -68,6 +68,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var noSources: Bool { model?.presentation?.noSources == true || model?.snapshot?.noSources == true }
     var displayedSnapshot: FilmPlaybackSnapshot?
     var playbackActivationRequested = false
+    private var playbackRenderScheduled = false
     let presentationOwner = UUID()
     var summaryExpanded = false
     var summaryMeasuredWidth: CGFloat = 0
@@ -204,14 +205,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         observeDistinct(library.$favorites.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderFavorite() }
         if let model {
             observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
-            observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
-            observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
-            observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
+            observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
+            observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
+            observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             renderPlayback()
         }
         renderFavorite()
@@ -224,6 +225,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         resumeVisibleArtworks()
         presentLibraryError()
         presentPlaybackError()
+        if model != nil { renderPlayback() }
     }
 
     func activatePlaybackIfVisible() {
@@ -797,6 +799,17 @@ extension FilmDetailViewController {
         guard let model, !noSources, model.activeDirectoryErrorMessage == nil else { return false }
         guard let snapshot = model.snapshot else { return true }
         return snapshot.entryResolution == "loading" || (snapshot.directory.loading && snapshot.directory.items.isEmpty)
+    }
+
+    func scheduleRenderPlayback() {
+        guard !playbackRenderScheduled else { return }
+        playbackRenderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.playbackRenderScheduled = false
+            guard self.isViewLoaded, self.isPageVisible else { return }
+            self.renderPlayback()
+        }
     }
 
     func renderPlayback() {

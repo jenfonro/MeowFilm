@@ -394,8 +394,23 @@ final class MeowfilmAssembly: ObservableObject {
         }
     }
 
+    /// Rebuilds only the faulted cache database in place without touching durable user data.
+    func rebuildFaultedCacheStorage() async throws {
+        guard let resources else { throw MusicServiceError.unavailable }
+        try await resources.cacheDatabase.rebuildFaultedCache()
+        URLCache.shared.removeAllCachedResponses()
+        initializedFilmImages?.debugClearMemoryCache()
+        musicImages.debugClearMemoryCache()
+        novel?.images.debugClearMemoryCache()
+        await music?.debugClearMemoryCaches()
+        cacheStorageError = nil
+    }
+
     /// Unified explicit clear across all persistent and in-memory artwork caches.
     func clearAllImageCaches() async throws {
+        if let resources, !resources.cacheDatabase.isAvailable {
+            try await rebuildFaultedCacheStorage()
+        }
         URLCache.shared.removeAllCachedResponses()
         initializedFilmImages?.debugClearMemoryCache()
         musicImages.debugClearMemoryCache()
@@ -408,6 +423,9 @@ final class MeowfilmAssembly: ObservableObject {
     /// Unified explicit clear across all persistent and in-memory music cache domains.
     func clearAllMusicCaches() async throws {
         guard let resources else { throw MusicServiceError.unavailable }
+        if !resources.cacheDatabase.isAvailable {
+            try await rebuildFaultedCacheStorage()
+        }
         URLCache.shared.removeAllCachedResponses()
         try await resources.clearMusicCaches()
         try await appearance.clearSongPalettes()

@@ -107,12 +107,11 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         assembly.$runtimeStartupError.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.showPendingError()
         }.store(in: &observations)
-        assembly.$dataStorageError.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
+        assembly.$dataStorageError.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.showPendingError()
         }.store(in: &observations)
-        assembly.$cacheStorageError.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] code in
-            guard let self, UIApplication.shared.applicationState == .active, self.root.isPageActive else { return }
-            self.root.enqueueNotice(PageNoticeItem(key: "storage.cache.open.failure", text: "缓存数据库不可用（\(code)），可在「我的 → 设置 → 通用 → 缓存管理」清除缓存，或在「数据管理」清除本机数据", persistent: true))
+        assembly.$cacheStorageError.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.showPendingError()
         }.store(in: &observations)
         assembly.$startupFailed.receive(on: RunLoop.main).sink { [weak self] failed in
             guard let self, failed, self.main == nil else { return }
@@ -729,8 +728,34 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     private func showPendingError() {
         guard UIApplication.shared.applicationState == .active, root.isPageActive else { return }
-        if let code = assembly.dataStorageError {
-            root.enqueueNotice(PageNoticeItem(key: "storage.open.failure", text: "本地数据库不可用（\(code)），可在「我的 → 设置 → 通用 → 数据管理」中清除本机数据", persistent: true))
+        if let dataCode = assembly.dataStorageError {
+            root.clearNotice(key: "storage.cache.open.failure")
+            let text: String
+            if let cacheCode = assembly.cacheStorageError {
+                text = "本地数据库不可用（数据：\(dataCode)，缓存：\(cacheCode)），点击前往「数据管理」清除本机数据"
+            } else {
+                text = "本地数据库不可用（\(dataCode)），点击前往「数据管理」清除本机数据"
+            }
+            root.enqueueNotice(PageNoticeItem(
+                key: "storage.open.failure",
+                text: text,
+                persistent: true,
+                priority: 100,
+                onTap: { [weak self] in self?.openDataManagementForRecovery() }
+            ))
+        } else {
+            root.clearNotice(key: "storage.open.failure")
+            if let cacheCode = assembly.cacheStorageError {
+                root.enqueueNotice(PageNoticeItem(
+                    key: "storage.cache.open.failure",
+                    text: "缓存数据库不可用（\(cacheCode)），点击前往「缓存管理」重建缓存，或在「数据管理」清除本机数据",
+                    persistent: true,
+                    priority: 50,
+                    onTap: { [weak self] in self?.openCacheManagementForRecovery() }
+                ))
+            } else {
+                root.clearNotice(key: "storage.cache.open.failure")
+            }
         }
         if assembly.startupFailed, !startupErrorAcknowledged {
             root.enqueueError("本地数据不可用", acknowledged: { [weak self] in
@@ -742,7 +767,32 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             runtimeStartupErrorPresented = true
             root.enqueueError("本地运行器启动失败：\(error)")
         }
+    }
 
+    private func openDataManagementForRecovery() {
+        let navigate: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            if self.navigation.topViewController is MeowfilmDataManagementViewController { return }
+            self.navigation.pushViewController(self.makeDataManagementViewController(), animated: true)
+        }
+        if let modal = root.presentedViewController {
+            modal.dismiss(animated: false, completion: navigate)
+        } else {
+            navigate()
+        }
+    }
+
+    private func openCacheManagementForRecovery() {
+        let navigate: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            if self.navigation.topViewController is MeowfilmCacheManagementViewController { return }
+            self.navigation.pushViewController(self.makeCacheManagementViewController(), animated: true)
+        }
+        if let modal = root.presentedViewController {
+            modal.dismiss(animated: false, completion: navigate)
+        } else {
+            navigate()
+        }
     }
 
     func presenter() -> UIViewController {

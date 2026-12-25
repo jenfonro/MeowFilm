@@ -519,6 +519,10 @@ extension MeowfilmDebugHost {
                 try await assembly.clearAllImageCaches()
                 return .object(["executed": .bool(true), "command": .string(cmd)])
             }
+            if domain == "general" && cmd == "rebuild_cache_storage" {
+                try await assembly.rebuildFaultedCacheStorage()
+                return .object(["executed": .bool(true), "command": .string(cmd)])
+            }
         }
         return nil
     }

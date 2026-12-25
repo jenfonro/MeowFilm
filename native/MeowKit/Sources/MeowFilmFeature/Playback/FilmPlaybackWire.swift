@@ -761,6 +761,31 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         current?.path == other.current?.path && current?.fileName == other.current?.fileName
     }
 
+    public func hasSameDetailPresentation(as other: Self) -> Bool {
+        var lhs = player, rhs = other.player
+        lhs.current = nil; rhs.current = nil
+        let lhsSource = sourceMenu.selectedID.flatMap { id in sourceMenu.options.first { $0.id == id } }
+        let rhsSource = other.sourceMenu.selectedID.flatMap { id in other.sourceMenu.options.first { $0.id == id } }
+        let lhsLine = lineMenu.selectedID.flatMap { id in lineMenu.options.first { $0.id == id } }
+        let rhsLine = other.lineMenu.selectedID.flatMap { id in other.lineMenu.options.first { $0.id == id } }
+        return sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
+        entryResolution == other.entryResolution && stage == other.stage && error == other.error && errorStage == other.errorStage &&
+        reportError == other.reportError && noSources == other.noSources && work == other.work &&
+        sourceMenu.selectedID == other.sourceMenu.selectedID &&
+        lhsSource?.kind == rhsSource?.kind &&
+        lhsSource?.displayTitle == rhsSource?.displayTitle &&
+        lhsSource?.triggerLabel == rhsSource?.triggerLabel &&
+        lineMenu.selectedID == other.lineMenu.selectedID &&
+        lhsLine?.displayTitle == rhsLine?.displayTitle &&
+        lhsLine?.triggerLabel == rhsLine?.triggerLabel &&
+        directory == other.directory &&
+        lhs == rhs && current?.prewarm == other.current?.prewarm &&
+        current?.occurrenceID == other.current?.occurrenceID &&
+        current?.candidateID == other.current?.candidateID &&
+        current?.siteLabel == other.current?.siteLabel && current?.lineLabel == other.current?.lineLabel &&
+        current?.path == other.current?.path && current?.fileName == other.current?.fileName
+    }
+
 }
 
 public struct FilmPlayResolution: Sendable {

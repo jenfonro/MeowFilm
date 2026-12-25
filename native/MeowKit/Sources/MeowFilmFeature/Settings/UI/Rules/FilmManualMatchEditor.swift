@@ -5,6 +5,7 @@ import MeowUI
 
 @MainActor
 final class FilmManualMatchEditor: SettingsFormViewController {
+    override var usesFormCardSurface: Bool { false }
     private let owner: FilmPlaybackSettingsModel
     private let original: FilmManualMatch?
     private let id: String

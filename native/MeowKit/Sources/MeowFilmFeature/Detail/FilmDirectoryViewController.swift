@@ -16,6 +16,7 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
     var displayedEntries: [FilmPlaybackDirectory.Entry]?
     private var displayedState: String?
     private var playbackAvailable = false
+    private var updateScheduled = false
     var onPresentPlayback: (() -> Void)?
 
     init(model: FilmPlaybackModel, sourceID: String, lineID: String?,
@@ -32,12 +33,12 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
         super.viewDidLoad()
         table.accessibilityIdentifier = "film.directory.list"
         observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleUpdate() }
         observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
-        observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleUpdate() }
+        observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleUpdate() }
         update()
     }
 
@@ -48,6 +49,17 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
 
     override func pageDidBecomeHidden() {
         model.setPresentationVisible(false, owner: presentationOwner)
+    }
+
+    private func scheduleUpdate() {
+        guard !updateScheduled else { return }
+        updateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.updateScheduled = false
+            guard self.isViewLoaded, self.isPageVisible else { return }
+            self.update()
+        }
     }
 
     private func update() {

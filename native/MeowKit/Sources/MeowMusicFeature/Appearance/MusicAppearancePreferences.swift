@@ -147,11 +147,15 @@ import Combine
             throw error
         }
         let loadedColors: MusicSongColorCache
-        do {
-            loadedColors = try await cacheDatabase.snapshot { try MusicAppearanceRepository.loadColors($0) }
-        } catch {
+        if cacheDatabase.isAvailable {
+            do {
+                loadedColors = try await cacheDatabase.snapshot { try MusicAppearanceRepository.loadColors($0) }
+            } catch {
+                loadedColors = MusicSongColorCache()
+                persistenceError = "歌曲配色读取失败"
+            }
+        } else {
             loadedColors = MusicSongColorCache()
-            persistenceError = "歌曲配色读取失败"
         }
         guard !closed else { return }
         self.database = database
@@ -294,7 +298,7 @@ import Combine
         // Retain only the latest bounded palette cache, not every sampled cover.
         let retained = Set(cache.colors.map { Data($0[0].utf8) })
         pendingColors = pendingColors.filter { retained.contains($0.key) }
-        guard colorWriter == nil, let cacheDatabase, pendingLast != nil || !pendingColors.isEmpty else { return }
+        guard colorWriter == nil, let cacheDatabase, cacheDatabase.isAvailable, pendingLast != nil || !pendingColors.isEmpty else { return }
         colorWriter = Task {
             while pendingLast != nil || !pendingColors.isEmpty {
                 let last = pendingLast
@@ -313,8 +317,12 @@ import Combine
     public func close() async throws {
         closed = true
         await colorWriter?.value
-        try await cacheDatabase?.flush()
-        try await database?.flush()
+        if let cacheDatabase, cacheDatabase.isAvailable {
+            try await cacheDatabase.flush()
+        }
+        if let database, database.isAvailable, !hasLoadError {
+            try await database.flush()
+        }
     }
 
     public func clearSongPalettes() async throws {
@@ -328,7 +336,7 @@ import Combine
         pendingColors.removeAll()
         pendingLast = nil
         savedLast = nil
-        if let cacheDatabase {
+        if let cacheDatabase, cacheDatabase.isAvailable {
             try await cacheDatabase.transaction { try MusicAppearanceRepository.clearColors($0) }
         }
         publishPalette(animated: false)
@@ -336,7 +344,7 @@ import Combine
 
     public func debugPaletteStats() async throws -> DebugJSONValue {
         let dbCount: Int
-        if let cacheDatabase {
+        if let cacheDatabase, cacheDatabase.isAvailable {
             dbCount = try await cacheDatabase.read { try MusicAppearanceRepository.colorCount($0) }
         } else {
             dbCount = cache.colors.count

@@ -72,9 +72,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
     }
 
     private func applyImportDocument(_ rawData: Data, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+        let payload = rawData.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(rawData.dropFirst(3)) : rawData
         let root: JSONObject.Fields
         do {
-            guard let decoded = try JSONObject.decodeValue(rawData) as? JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFile }
+            guard let decoded = try JSONObject.decodeValue(payload) as? JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFile }
             root = decoded
         } catch is MeowfilmSettingsTransferError { throw MeowfilmSettingsTransferError.invalidFile
         } catch { throw MeowfilmSettingsTransferError.invalidFile }
@@ -182,15 +183,16 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
         if let pan = root.fields("pan"), pan["accounts"] != nil && !(pan["accounts"] is JSONObject.Fields) { throw MeowfilmSettingsTransferError.invalidFormat }
         if let film = root.fields("film") {
-            for key in ["tmdb", "douban", "preferences", "rules"] where film[key] != nil && !(film[key] is JSONObject.Fields) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-            for key in ["cat", "videoSources"] where film[key] != nil && !(film[key] is [Any]) {
+            for key in ["tmdb", "douban", "preferences", "rules", "cat", "videoSources"]
+                where film[key] != nil && !(film[key] is JSONObject.Fields) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
         }
         if let novel = root.fields("novel") {
-            for key in ["sources", "cookies"] where novel[key] != nil && !(novel[key] is [Any]) {
+            if novel["reading"] != nil && !(novel["reading"] is JSONObject.Fields) {
+                throw MeowfilmSettingsTransferError.invalidFormat
+            }
+            for key in ["rules", "sources", "cookies"] where novel[key] != nil && !(novel[key] is [Any]) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
         }
