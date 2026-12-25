@@ -7,9 +7,9 @@ import MeowDebug
 @MainActor
 public struct SettingsListRow {
     public enum LeadingIcon: Equatable {
-        case symbol(String)
-        case asset(String?, fallbackSymbol: String = "music.note")
-        case badge(assetName: String?, fallbackSymbol: String = "music.note", size: CGFloat = 36)
+        case symbol(PageIcon.SystemSymbol)
+        case asset(String?, fallbackSymbol: PageIcon.SystemSymbol = .musicNote)
+        case badge(assetName: String?, fallbackSymbol: PageIcon.SystemSymbol = .musicNote, size: CGFloat = 36)
     }
 
     public enum Accessory {
@@ -21,6 +21,7 @@ public struct SettingsListRow {
         case menu(title: String, menu: PageMenu, enabled: Bool = true)
         case loading(accessibilityLabel: String)
         case hint(String)
+        case statusBadge(SettingsStatusBadge.Status, String)
         case action(title: String, enabled: Bool = true, destructive: Bool = false, onTap: @MainActor () -> Void)
     }
 
@@ -78,6 +79,7 @@ public struct SettingsListRow {
             case menu(String, Bool, [String])
             case loading(String)
             case hint(String)
+            case statusBadge(SettingsStatusBadge.Status, String)
             case action(String, Bool, Bool)
         }
 
@@ -109,6 +111,7 @@ public struct SettingsListRow {
             acc = .menu(title, enabled, menu.signature)
         case .loading(let label): acc = .loading(label)
         case .hint(let text): acc = .hint(text)
+        case .statusBadge(let status, let text): acc = .statusBadge(status, text)
         case .action(let title, let enabled, let destructive, _): acc = .action(title, enabled, destructive)
         }
         return DisplaySignature(
@@ -440,6 +443,9 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
             case .loading(let label):
                 badge = label
             case .hint(let text):
+                badge = text
+                if row.action != nil { actions.append("invoke") }
+            case .statusBadge(_, let text):
                 badge = text
                 if row.action != nil { actions.append("invoke") }
             case .action(let title, let enabled, _, _):

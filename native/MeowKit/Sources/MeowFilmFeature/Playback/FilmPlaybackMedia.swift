@@ -8,7 +8,7 @@ import MeowRuntime
 import UIKit
 #endif
 
-public enum FilmVideoScale: String, CaseIterable, Sendable {
+public enum FilmVideoScale: String, CaseIterable, Codable, Sendable {
     case fit, fill, stretch
     public var title: String {
         switch self { case .fit: "原始比例"; case .fill: "填满"; case .stretch: "拉伸" }
@@ -28,14 +28,14 @@ public struct FilmMediaState: Equatable, Sendable {
     public var videoFPS: Double = 0
     public var engineVersion: String = ""
     public var decodedQuality: FilmResourceQuality? {
-        switch max(videoWidth, videoHeight) {
-        case 7000...: return .uhd8K
-        case 3000...:
+        switch min(videoWidth, videoHeight) {
+        case 3200...: return .uhd8K
+        case 1560...:
             if diagnostics?.isHDR == true || diagnostics?.dolbyVision == true { return .hdr }
             return videoFPS >= 59 ? .highFrameRate : .uhd
-        case 2400...: return .qhd
-        case 1800...: return .fullHD
-        case 1200...: return .hd
+        case 1180...: return .qhd
+        case 780...: return .fullHD
+        case 520...: return .hd
         default: return nil
         }
     }
@@ -81,6 +81,8 @@ public final class FilmPlaybackMedia {
     private var pending: Media?
     private var current: Media?
     private var lastAttempt: PlayAttempt?
+
+    private var warmRecords: [ObjectIdentifier: Media] = [:]
 
     public func debugSnapshot() -> DebugJSONValue {
         .object([
@@ -133,8 +135,15 @@ public final class FilmPlaybackMedia {
             return await self.restoreUI?(sessionID) ?? false
         }
         #endif
+        #if os(iOS)
+        setVideoScale(preferences.preferences.videoScale)
+        #endif
         preferencesObservation = preferences.$preferences.removeDuplicates().sink { [weak self] value in
-            guard let self, let attempt = lastAttempt, playback.isCurrent(attempt) else { return }
+            guard let self else { return }
+            #if os(iOS)
+            self.setVideoScale(value.videoScale)
+            #endif
+            guard let attempt = self.lastAttempt, playback.isCurrent(attempt) else { return }
             _ = playback.setNowPlayingVisible(value.showsControlCenter, attempt: attempt)
         }
     }
@@ -174,6 +183,40 @@ public final class FilmPlaybackMedia {
             }
         }
         throw FilmPlaybackError.from(lastError, defaultCode: "MEDIA_INPUT_INVALID")
+    }
+
+    func prewarmSlot(input: PlaybackVideoInput, sessionID: UUID, occurrenceID: String,
+                     model: FilmPlaybackModel, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws -> PlaybackVideoLease.WarmSlot {
+        let media = try PlaybackVideoMediaLease(attemptID: input.resourceID, input: input) {}
+        let record = Media(sessionID: sessionID, occurrenceID: occurrenceID, playIdentity: input.resourceID, model: model, receive: receive)
+        record.state.activeURL = input.url
+        let slot = try await lease.prewarmSlot(media)
+        warmRecords[ObjectIdentifier(slot)] = record
+        return slot
+    }
+
+    func promoteWarmSlot(_ slot: PlaybackVideoLease.WarmSlot, paused: Bool) async throws -> Bool {
+        guard let record = warmRecords[ObjectIdentifier(slot)] else { return false }
+        pending = record
+        let result = try await lease.promoteWarmSlot(slot, paused: paused, retainCurrentAsWarmSlot: true)
+        record.nativeAttempt = result.attempt
+        current = record
+        pending = nil
+        lastAttempt = result.attempt
+        warmRecords.removeValue(forKey: ObjectIdentifier(slot))
+        return true
+    }
+
+    func suspendActiveToWarmSlot() -> PlaybackVideoLease.WarmSlot? {
+        guard let record = current, let slot = lease.suspendActiveToWarmSlot() else { return nil }
+        current = nil; lastAttempt = nil
+        warmRecords[ObjectIdentifier(slot)] = record
+        return slot
+    }
+
+    func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws {
+        warmRecords.removeValue(forKey: ObjectIdentifier(slot))
+        try await lease.releaseWarmSlot(slot)
     }
 
     private func receive(_ event: PlaybackVideoEvent) {
@@ -283,7 +326,7 @@ public final class FilmPlaybackMedia {
         if current?.sessionID == sessionID && (occurrenceID == nil || current?.occurrenceID == occurrenceID) { try await lease.stop(); current = nil; lastAttempt = nil }
         if pending?.sessionID == sessionID { try await lease.cancelPending(); pending = nil }
     }
-    public func close() async throws { try await lease.close(); pending = nil; current = nil; lastAttempt = nil }
+    public func close() async throws { warmRecords.removeAll(); try await lease.close(); pending = nil; current = nil; lastAttempt = nil }
 
 }
 

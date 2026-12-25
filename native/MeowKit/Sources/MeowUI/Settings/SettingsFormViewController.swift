@@ -163,4 +163,56 @@ open class SettingsFormViewController: PageViewController {
         return field
     }
 }
+public extension SettingsFormViewController {
+    @discardableResult
+    func addCapsuleTextField(label: String, text: String = "", changed: @escaping (String) -> Void = { _ in }) -> SettingsTextField {
+        let field = SettingsTextField(); field.inputAppearance = .capsule; field.text = text
+        field.addAction(UIAction { [weak field] _ in changed(field?.text ?? "") }, for: .editingChanged)
+        let title = UILabel(); title.text = label; title.font = .systemFont(ofSize: 13, weight: .regular); registerMutedLabel(title)
+        let stack = UIStackView(arrangedSubviews: [title, field]); stack.axis = .vertical; stack.spacing = 6
+        form.addSection(stack); registerInteractiveBackExclusion(field); return field
+    }
+
+    @discardableResult
+    func addCapsuleMenuField(label: String, value: String, action: @escaping () -> Void) -> UIButton {
+        let button = capsuleRow(title: value, symbol: "chevron.down", action: action)
+        addCapsuleLabeledRow(label: label, content: button); return button
+    }
+
+    @discardableResult
+    func addCapsuleToggleRow(label: String, isOn: Bool, changed: @escaping (Bool) -> Void) -> UISwitch {
+        let toggle = UISwitch(); toggle.isOn = isOn; toggle.addAction(UIAction { _ in changed(toggle.isOn) }, for: .valueChanged)
+        let row = UIStackView(arrangedSubviews: [capsuleLabel(label), UIView(), toggle]); row.axis = .horizontal; row.alignment = .center
+        row.heightAnchor.constraint(equalToConstant: 42).isActive = true; form.addSection(row); registerInteractiveBackExclusion(toggle); return toggle
+    }
+
+    @discardableResult
+    func addCapsuleActionRow(title: String, action: @escaping () -> Void) -> UIButton {
+        let button = capsuleRow(title: title, action: action); form.addSection(button); return button
+    }
+
+    @discardableResult
+    func addPrimaryCapsuleButton(title: String, isBusy: Bool = false, action: @escaping () -> Void) -> SettingsActionButton {
+        let button = SettingsActionButton(title: title, size: .compactCapsule, theme: theme, action: action)
+        button.isBusy = isBusy; button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        form.addSection(button); registerThemeable(button); return button
+    }
+
+    private func addCapsuleLabeledRow(label: String, content: UIView) {
+        let stack = UIStackView(arrangedSubviews: [capsuleLabel(label), content]); stack.axis = .vertical; stack.spacing = 6; form.addSection(stack)
+    }
+    private func capsuleLabel(_ text: String) -> UILabel {
+        let label = UILabel(); label.text = text; label.font = .systemFont(ofSize: 13, weight: .regular); registerMutedLabel(label); return label
+    }
+    private func capsuleRow(title: String, symbol: String? = nil, action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.plain(); config.contentInsets = .init(top: 0, leading: 16, bottom: 0, trailing: 14)
+        config.title = title; config.image = symbol.flatMap { UIImage(systemName: $0) }; config.imagePlacement = .trailing; config.imagePadding = 8
+        let button = UIButton(configuration: config); button.contentHorizontalAlignment = .fill
+        button.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular); button.backgroundColor = UIColor(theme.settings.surface)
+        button.layer.cornerRadius = 21; button.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth; button.layer.borderColor = UIColor(theme.settings.border).cgColor
+        button.heightAnchor.constraint(equalToConstant: 42).isActive = true; button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        registerInteractiveBackExclusion(button); return button
+    }
+}
+
 #endif

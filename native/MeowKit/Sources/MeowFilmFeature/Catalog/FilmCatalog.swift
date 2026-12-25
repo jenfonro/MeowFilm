@@ -31,6 +31,11 @@ public struct FilmItemIdentity: Hashable, Codable, Sendable {
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
+        if lhs.entry?.siteEntry != nil || rhs.entry?.siteEntry != nil {
+            guard let a = lhs.entry?.siteEntry, let b = rhs.entry?.siteEntry else { return false }
+            return a.sourceKey == b.sourceKey && a.installationId == b.installationId &&
+                a.siteKey == b.siteKey && a.detailId == b.detailId
+        }
         if let a = lhs.targetID, !a.isEmpty, let b = rhs.targetID, !b.isEmpty {
             return a.utf8.elementsEqual(b.utf8)
         }
@@ -40,6 +45,14 @@ public struct FilmItemIdentity: Hashable, Codable, Sendable {
     }
 
     public func hash(into hasher: inout Hasher) {
+        if let site = entry?.siteEntry {
+            hasher.combine("site-entry")
+            hasher.combine(site.sourceKey)
+            hasher.combine(site.installationId)
+            hasher.combine(site.siteKey)
+            hasher.combine(site.detailId)
+            return
+        }
         if let targetID, !targetID.isEmpty {
             hasher.combine(Data(targetID.utf8))
             return
@@ -65,6 +78,22 @@ public struct FilmItem: Equatable, Codable, Sendable {
     public let entry: FilmEntry?
 
     public var targetID: String? { entry?.targetId }
+
+    public func resolvedForPlayback(category: FilmCategory? = nil, kind overrideKind: FilmPlaybackKind? = nil) throws -> FilmItem {
+        if let overrideKind {
+            return withResolvedKind(overrideKind.rawValue)
+        }
+        if let category {
+            return withResolvedKind(category == .movie ? FilmItemKind.movie.rawValue : FilmItemKind.tv.rawValue)
+        }
+        if entry?.siteEntry != nil {
+            return self
+        }
+        if let kind = entry?.kind ?? kind {
+            return withResolvedKind(kind.rawValue)
+        }
+        throw FilmPlaybackError(code: "INVALID_REQUEST", detail: "缺少影片类型")
+    }
 
     public func withResolvedKind(_ kind: String) -> FilmItem {
         let resolved = FilmItemKind(rawValue: kind)

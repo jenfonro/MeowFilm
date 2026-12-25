@@ -53,6 +53,20 @@ public actor MusicLyricService {
                     DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "official.failed", error: error)
                 }
                 if lines.isEmpty {
+                    // A recording may have several platform sources. Try the
+                    // remaining official sources before consulting script rules,
+                    // so an empty primary response does not pin the lyric cache.
+                    for candidate in song.sources where candidate.sourceKey != sourceKey {
+                        do {
+                            let alternate = try await catalog.lyrics(candidate)
+                            let parsed = try MusicLyricParser.parse(alternate, duration: song.durationSeconds)
+                            if !parsed.isEmpty { raw = alternate; lines = parsed; break }
+                        } catch {
+                            DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "alternate.failed", error: error)
+                        }
+                    }
+                }
+                if lines.isEmpty {
                     let declarations: [MusicScriptDeclaration]
                     do { declarations = try await scripts.sources() } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "scripts.failed", error: error); declarations = [] }
                     for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) && declaration.capabilities.contains(where: {

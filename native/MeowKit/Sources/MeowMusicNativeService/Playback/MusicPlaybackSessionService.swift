@@ -1,5 +1,6 @@
 import Foundation
 import MeowMusicPlatform
+import MeowDebug
 
 public struct MusicPlaybackFact: Sendable {
     public enum Kind: Sendable, Equatable { case ready, playing, progress, paused, stopped, ended, failed, seek }
@@ -139,10 +140,14 @@ public actor MusicPlaybackSessionService {
             accounts[platform] = account
             scopes.append(account.scope ?? "guest:" + platform.rawValue)
         }
+        @Sendable func isSourceAllowed(exclusions: MusicExclusionService, songID: String, provider: String, platform: String) -> Bool {
+            do { return try !exclusions.isSourceExcludedSync(songID: songID, provider: provider, platform: platform) }
+            catch { return false }
+        }
         let accepts: @Sendable (MusicAudioFileCacheIdentity) -> Bool = { [exclusions, song, excludedRecordings, settings] id in
             song.sources.contains { $0.sourceKey == id.sourceKey && $0.platform == id.platform } &&
                 !excludedRecordings.contains(id.sourceKey) &&
-                ((try? !exclusions.isSourceExcludedSync(songID: song.songID, provider: id.provider, platform: id.platform)) ?? false) &&
+                isSourceAllowed(exclusions: exclusions, songID: song.songID, provider: id.provider, platform: id.platform) &&
                 (!id.provider.hasPrefix("official:") || MusicAccountPlatform(rawValue: id.platform).map { settings.officialSources.contains($0) } == true)
         }
         if let cached = try await audioFileCache?.latestMetadata(songID: song.songID, scopes: scopes, accepts: accepts) {
@@ -350,10 +355,10 @@ public actor MusicPlaybackSessionService {
         if [.ready, .playing].contains(fact.kind),
            let measured = fact.duration, measured.isFinite, measured > 0,
            active.song.durationSeconds <= 0 {
-            if let _ = try? await songs.recordMeasuredDuration(songID: attempt.songID, durationSeconds: measured),
-               self.active?.source.attemptId == attempt.id {
-                self.active?.song.durationSeconds = measured
-            }
+            do {
+                _ = try await songs.recordMeasuredDuration(songID: attempt.songID, durationSeconds: measured)
+                if self.active?.source.attemptId == attempt.id { self.active?.song.durationSeconds = measured }
+            } catch { DebugRuntime.logError(.musicPlayback, sub: "session", event: "recordDuration.failed", error: error) }
         }
         guard self.attempt?.id == attempt.id else { throw MusicServiceError.targetChanged }
         // No database operation is reachable from the progress-only path.

@@ -316,7 +316,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let previous = selected
         if !kinds.contains(selected) { selected = .songs }
         if previous != selected, let index = allKinds.firstIndex(of: selected) { pager.select(index, animated: false) }
-        for (id, content) in additionalContents where selected != .additional(id) && id == "film" { content.cancel() }
+        // Keep short first-page requests alive when moving between tabs; their
+        // completed snapshots are reused by the selected tab in O(1).
         if case .additional(let id) = selected {
             syncSearchTarget(id)
             results.disappear()
@@ -357,7 +358,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         songRows = Dictionary(uniqueKeysWithValues: results.songs.enumerated().map { (Data($0.element.id.utf8), ($0.element, $0.offset)) })
         for (kind, page) in pages {
             let centeredMessage = emptyStateMessage(kind)
-            let showsEmptySpinner = isEmptyLoading(kind)
+            let showsEmptySpinner = kind != .all && isEmptyLoading(kind)
             if centeredMessage != nil || showsEmptySpinner {
                 let (background, label, spinner) = emptyStateBackground(for: kind, table: page.table)
                 label.text = centeredMessage
@@ -453,9 +454,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     private func isEmptyLoading(_ kind: Kind) -> Bool {
         let songsEmpty = results.songs.isEmpty
         let playlistsEmpty = results.playlists.isEmpty
-        if kind == .all {
-            return songsEmpty && playlistsEmpty && (results.songsLoading || results.playlistsLoading)
-        }
+        if kind == .all { return false }
         let isSongs = kind == .songs
         let empty = isSongs ? songsEmpty : playlistsEmpty
         let loading = isSongs ? results.songsLoading : results.playlistsLoading
@@ -716,7 +715,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         switch pages[Kind.music[tableView.tag]]?.dataSource.itemIdentifier(for: indexPath) {
         case .song: return 72
         case .heading: return 44
-        case .status: return UITableView.automaticDimension
+        case .status(let section):
+            if section == 0, Kind.music[tableView.tag] == .all, results.songsLoading { return 66 }
+            if section == 1, Kind.music[tableView.tag] == .all, results.playlistsLoading { return 176 }
+            return UITableView.automaticDimension
         case .playlists:
             let columns = playlistColumns(tableView)
             return columns == 1 ? 80 : (tableView.bounds.width - 32 - CGFloat(columns - 1) * 12) / CGFloat(columns) + 60
@@ -877,7 +879,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         NSLayoutConstraint.activate([
             spinner.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 32),
+            footer.heightAnchor.constraint(equalToConstant: kind == .all ? (section == 0 ? 66 : 176) : 32),
         ])
         if isPageVisible, selected == kind { spinner.startAnimating() }
         footerSpinnerViews[key] = (footer, spinner)

@@ -381,7 +381,7 @@ private extension FilmSelectionOption {
 public struct FilmWorkSnapshot: Equatable, Sendable {
     public let targetID: String
     public let keyword: String
-    public let kind: FilmPlaybackKind
+    public let kind: FilmPlaybackKind?
     public let title: String
     public let subtitle: String
     public let poster: String
@@ -406,7 +406,12 @@ public struct FilmWorkSnapshot: Equatable, Sendable {
         let fields = try value.filmRequiredObject()
         targetID = fields["targetId"]?.filmText ?? ""
         keyword = fields["keyword"]?.filmText ?? ""
-        kind = fields["kind"]?.filmText == "movie" ? .movie : .tv
+        if let raw = fields["kind"]?.filmText, !raw.isEmpty {
+            guard let parsed = FilmPlaybackKind(rawValue: raw) else { throw FilmPlaybackError.invalidResponse }
+            kind = parsed
+        } else {
+            kind = nil
+        }
         title = fields["title"]?.filmText ?? ""
         subtitle = fields["subtitle"]?.filmText ?? ""
         poster = fields["poster"]?.filmText ?? ""
@@ -850,6 +855,12 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "MEDIA_READ_FAILED": return "媒体读取失败"
         case "MEDIA_SEEK_FAILED", "MEDIA_READ_SEEK_FAILED": return "媒体跳转失败"
         case "MEDIA_DECRYPTION_FAILED": return "媒体解密失败"
+        case "MEDIA_CENC_AUXILIARY_UNAVAILABLE", "MEDIA_CENC_INIT_UNAVAILABLE": return "媒体加密初始化数据不可用"
+        case "MEDIA_CENC_INIT_INVALID", "MEDIA_CENC_INVALID", "MEDIA_CENC_SEGMENT_MALFORMED": return "媒体加密数据无效"
+        case "MEDIA_CENC_KEY_UNAVAILABLE": return "媒体解密密钥不可用"
+        case "MEDIA_CENC_LIMIT": return "媒体加密数据超出处理限制"
+        case "MEDIA_CENC_TRACK_UNAVAILABLE": return "媒体加密轨道不可用"
+        case "MEDIA_CENC_UNSUPPORTED", "MEDIA_CENC_UNSUPPORTED_SCHEME_CENC", "MEDIA_CENC_UNSUPPORTED_SCHEME_CBCS": return "媒体加密方案不受支持"
         case "MEDIA_RELEASE_FAILED": return "媒体关闭失败"
         case "SCRIPT_FAILURE", "CAT_FAILURE": return "脚本执行失败"
         case "SCRIPT_PROTOCOL_ERROR": return "脚本响应格式错误"

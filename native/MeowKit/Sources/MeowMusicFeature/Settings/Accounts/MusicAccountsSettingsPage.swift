@@ -64,24 +64,21 @@ struct MusicAccountSettingsMembership: Equatable {
 
 enum MusicAccountSettingsAction {
     case validate, refreshSession, refreshProfile, logout
-    case favorites(Bool), playlists(Bool), synchronize
+    case favorites(Bool), playlists(Bool), synchronize, downloadPlaylists
 }
 
 @MainActor
-final class MusicAccountsViewController: SettingsListViewController, UIDocumentPickerDelegate {
+final class MusicAccountsViewController: SettingsListViewController {
     let model: MusicFeature
     let accounts: MusicAccountsViewModel
     let sync: MusicLibrarySyncViewModel
     let tempRoot: URL
     var transferBusy = false
     var importPlan: MusicAccountImportPlan?
-    var stagingDirectory: URL?
     private var transferTask: Task<Void, Never>?
     private var committingImport = false
     private var transferRow: TransferRow?
     private let appearance: MusicAppearancePreferencesStore
-    private var filePicker: UIDocumentPickerViewController?
-    private var exportingFile = false
     private weak var router: (any MusicUIRouting)?
     weak var detail: MusicAccountDetailViewController?
 
@@ -132,13 +129,11 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        reconcileDismissedPicker()
         showFailure()
     }
 
     override func pageDidFinishAppearing() {
         super.pageDidFinishAppearing()
-        reconcileDismissedPicker()
     }
 
     override func pageDidBecomeInactive() {
@@ -158,10 +153,6 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     private func dismissPresentedOverlays() {
-        if let picker = filePicker {
-            filePicker = nil
-            dismissPageModal(picker, animated: false)
-        }
         dismissPresentedAlert()
         closeDetail(animated: false)
     }
@@ -223,57 +214,11 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     func openAccountFile() {
         guard canPresentPageAlert, beginSelection() else { return }
         transferRow = .importing
-        exportingFile = false
         render()
-        presentPicker(UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true))
-    }
-    private func saveFile(_ url: URL) {
-        guard isPageActive else {
-            selectionCancelled()
-            return
-        }
-        transferRow = .exporting
-        exportingFile = true
-        render()
-        presentPicker(UIDocumentPickerViewController(forExporting: [url], asCopy: true))
-    }
-    private func presentPicker(_ picker: UIDocumentPickerViewController) {
-        picker.allowsMultipleSelection = false
-        picker.delegate = self
-        filePicker = picker
-        if !presentPageModal(picker) {
-            filePicker = nil
-            selectionCancelled()
-        }
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard controller === filePicker else { dismissPageModal(controller); return }
-        filePicker = nil
-        dismissPageModal(controller)
-        if exportingFile {
-            selectionCancelled()
-            enqueueNotice(title: "已导出平台账号")
-            return
-        }
-        guard isPageActive, let file = urls.first else {
-            selectionCancelled()
-            return
-        }
-        importFile(file)
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        guard controller === filePicker else { dismissPageModal(controller); return }
-        filePicker = nil
-        dismissPageModal(controller)
-        selectionCancelled()
-    }
-
-    private func reconcileDismissedPicker() {
-        guard let picker = filePicker, canPresentPageAlert, picker.presentingViewController == nil else { return }
-        filePicker = nil
-        selectionCancelled()
+        presentImportDocumentPicker(contentTypes: [.json], onPick: { [weak self] urls in
+            guard let self, isPageActive, let file = urls.first else { self?.selectionCancelled(); return }
+            importFile(file)
+        }, onCancel: { [weak self] in self?.selectionCancelled() })
     }
 
     private func confirmImport(_ plan: MusicAccountImportPlan) {
@@ -389,17 +334,55 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         case .refreshSession: accounts.refreshSession(platform)
         case .refreshProfile: accounts.refreshProfile(platform)
         case .logout: accounts.logout(platform)
-        case .favorites(let enabled): sync.select(platform, favorites: enabled)
-        case .playlists(let enabled): sync.select(platform, playlists: enabled)
+        case .favorites(let enabled): requestSyncSelection(platform, kind: .favorites, enabled: enabled)
+        case .playlists(let enabled): requestSyncSelection(platform, kind: .playlist, enabled: enabled)
+        case .downloadPlaylists:
+            detail?.beginSyncAction(.downloadPlaylists)
+            runPageTask { [weak self] in
+                guard let self else { return }
+                if await sync.downloadLibrary(platform: platform) { detail?.noticeHost?.enqueueNotice(.init(key: "music.account.library.downloaded", text: "已下载\(platform.title)歌单")) }
+                else { detail?.enqueueError(sync.error ?? "下载歌单失败") }
+            }
         case .synchronize:
             if sync.needsDestructiveConfirmation { confirmDestructiveSync() }
             else { runPageTask { [sync] in await sync.synchronize() } }
         }
     }
 
+    private func requestSyncSelection(_ platform: MusicAccountPlatform, kind: MusicLibrarySyncKind, enabled: Bool) {
+        guard enabled else {
+            if kind == .favorites { sync.select(platform, favorites: false) }
+            else { sync.select(platform, playlists: false) }
+            return
+        }
+        runPageTask(mapError: { "音乐曲库读取失败：\($0.localizedDescription)" }) { [weak self] in
+            guard let self else { return }
+            let hasContent = try await self.sync.serviceHasLocalContent(kind: kind)
+            guard self.isPageActive else { return }
+            guard hasContent else {
+                if kind == .favorites { self.sync.select(platform, favorites: true) }
+                else { self.sync.select(platform, playlists: true) }
+                return
+            }
+            let merge = PageAlertAction(title: "与平台合并") {
+                if kind == .favorites { self.sync.select(platform, favorites: true, overwriteFavorites: false) }
+                else { self.sync.select(platform, playlists: true, overwritePlaylists: false) }
+            }
+            let overwrite = PageAlertAction(title: "以本地覆盖平台", style: .destructive) {
+                if kind == .favorites { self.sync.select(platform, favorites: true, overwriteFavorites: true) }
+                else { self.sync.select(platform, playlists: true, overwritePlaylists: true) }
+            }
+            self.detail?.render()
+            let cancel = PageAlertAction(title: "取消", style: .cancel)
+            self.presentPageAlert(title: "开启\(platform.title)\(kind == .favorites ? "收藏同步" : "歌单同步")",
+                message: "本地\(kind == .favorites ? "「我的收藏」" : "歌单")不为空，请选择同步方式：", actions: [merge, overwrite, cancel])
+        }
+    }
+
     private func showFailure() {
         guard isPageVisible || detail != nil else { return }
-        syncErrorSource("accounts", message: accounts.error ?? sync.error)
+        let message = ["音乐账号同步", accounts.error ?? sync.error].compactMap { $0 }.joined(separator: "：")
+        syncErrorSource("accounts", message: message)
     }
 
     var destructiveConfirmationSummary: String {
@@ -428,7 +411,6 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         transferTask = nil
         transferBusy = false
         transferRow = nil
-        cleanupExport()
         render()
     }
     func importFile(_ url: URL) {
@@ -477,19 +459,11 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
             do {
                 let payload = try await model.services.accountTransfers.exportAccountDocument()
                 guard isPageActive, transferTask == task, model.accounts.snapshots == access else { return }
-                let directory = tempRoot.appendingPathComponent("music-accounts-export-" + UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let file = directory.appendingPathComponent("meowfilm-music-accounts.json")
-                do {
-                    try payload.write(to: file, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o644))],
-                                                          ofItemAtPath: file.path)
-                } catch {
-                    try? FileManager.default.removeItem(at: directory)
-                    throw error
-                }
-                stagingDirectory = directory
-                saveFile(file)
+                transferRow = .exporting
+                render()
+                presentExportDocumentPicker(fileName: "meowfilm-music-accounts.json", data: payload, tempRootURL: tempRoot,
+                    onComplete: { [weak self] in self?.selectionCancelled(); self?.enqueueNotice(title: "已导出平台账号") },
+                    onCancel: { [weak self] in self?.selectionCancelled() })
             } catch { transferFailed(error) }
         }
         transferTask = task
@@ -497,13 +471,6 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     private func transferFailed(_ error: Error) {
         selectionCancelled()
         enqueueError(error.localizedDescription)
-    }
-    func cleanupExport() {
-        guard let directory = stagingDirectory else { return }
-        do {
-            try FileManager.default.removeItem(at: directory)
-            stagingDirectory = nil
-        } catch { enqueueError(error.localizedDescription) }
     }
 }
 

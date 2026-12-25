@@ -11,7 +11,7 @@ final class NovelRuleEditor: SettingsFormViewController {
     private var timeout: String
     private var savedRule: NovelRule
     private var savedTimeout: String
-    private var saveButton: PageHeaderTextButton?
+    private var saveButton: UIButton?
     init(rule: NovelRule, feature: NovelFeature, themeProvider: any PageThemeProviding) { self.rule = rule; savedRule = rule; self.feature = feature; timeout = String(rule.timeoutMillisecond); savedTimeout = String(rule.timeoutMillisecond); super.init(themeProvider: themeProvider); pageTitle = "替换规则编辑" }
     override func requestsBackConfirmationForNavigationPop() -> Bool { rule != savedRule || timeout != savedTimeout }
     override func requestBackConfirmationForNavigationPop() {
@@ -19,9 +19,7 @@ final class NovelRuleEditor: SettingsFormViewController {
     }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.rule.editor"
-        let save = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"
-        saveButton = save
-        pageHeader.setTrailing([save, PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [PageMenuItem(title: "复制规则") { [weak self] in self?.copy() }, PageMenuItem(title: "粘贴规则") { [weak self] in self?.paste() }]))])
+        pageHeader.setTrailing([PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多", pageMenu: PageMenu(items: [PageMenuItem(title: "复制规则") { [weak self] in self?.copy() }, PageMenuItem(title: "粘贴规则") { [weak self] in self?.paste() }]))])
         render()
     }
     override func applyTheme() { super.applyTheme(); if isViewLoaded { form.applyTheme(theme) } }
@@ -38,6 +36,7 @@ final class NovelRuleEditor: SettingsFormViewController {
         ])
         text("替换范围（scope）", \.scope, id: "scope"); text("排除范围（excludeScope）", \.excludeScope, id: "excludeScope")
         form.text("超时毫秒数（timeoutMillisecond）", value: timeout, id: "novel.rule.field.timeoutMillisecond") { [weak self] in self?.timeout = $0 }
+        let save = addPrimaryCapsuleButton(title: "保存") { [weak self] in self?.save() }; save.accessibilityIdentifier = "novel.rule.save"; saveButton = save
         form.applyTheme(theme)
     }
     private func payload() throws -> NovelRule {
@@ -52,10 +51,9 @@ final class NovelRuleEditor: SettingsFormViewController {
         guard !hasActivePageTask(key: "save") else { return }; view.endEditing(true)
         do {
             let rule = try payload()
-            saveButton?.isEnabled = false; saveButton?.isBusy = true
+            saveButton?.isEnabled = false
             runPageTask(key: "save", onFinally: { [weak self] in
                 self?.saveButton?.isEnabled = true
-                self?.saveButton?.isBusy = false
             }) { [weak self] in
                 guard let self else { return }
                 var next = feature.local.rules

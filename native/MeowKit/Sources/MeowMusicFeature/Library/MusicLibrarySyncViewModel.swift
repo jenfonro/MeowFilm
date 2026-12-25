@@ -11,6 +11,8 @@ import Combine
     @Published public private(set) var state = MusicLibrarySyncState()
     @Published public private(set) var accounts: [MusicAccountStatus] = []
     @Published public private(set) var busy = false
+    @Published public private(set) var savingPreferences = false
+    @Published public private(set) var downloadingPlatform: MusicAccountPlatform?
     @Published public private(set) var isActive = false
     @Published public private(set) var error: String?
     @Published public private(set) var automaticRevision: Int?
@@ -33,25 +35,33 @@ import Combine
         self.onLibraryChanged = onLibraryChanged
     }
     public var canSync: Bool {
-        isActive && !busy && settingsTask == nil && completionTask == nil &&
+        isActive && !busy && !savingPreferences && settingsTask == nil && completionTask == nil &&
             selections.contains { !$0.kinds.isEmpty }
+    }
+    public func serviceHasLocalContent(kind: MusicLibrarySyncKind) async throws -> Bool {
+        try await service.hasLocalContent(for: kind)
     }
     public func selection(_ platform: MusicAccountPlatform) -> MusicLibrarySyncSelection {
         selections.first { $0.platform == platform } ?? .init(platform: platform)
     }
-    public func select(_ platform: MusicAccountPlatform, favorites: Bool? = nil, playlists: Bool? = nil) {
-        guard isActive, !busy, settingsTask == nil,
+    public func select(_ platform: MusicAccountPlatform, favorites: Bool? = nil, playlists: Bool? = nil,
+                       overwriteFavorites: Bool? = nil, overwritePlaylists: Bool? = nil) {
+        guard isActive, !savingPreferences, settingsTask == nil,
               let revision = automaticRevision else { return }
         loadTask = nil // The settings revision owns the explicit choice.
         var value = selection(platform)
         if let favorites { value.favorites = favorites }
         if let playlists { value.playlists = playlists }
+        if let overwriteFavorites { value.overwriteFavorites = overwriteFavorites }
+        if let overwritePlaylists { value.overwritePlaylists = overwritePlaylists }
+        if value.favorites == false { value.overwriteFavorites = false }
+        if value.playlists == false { value.overwritePlaylists = false }
         selections.removeAll { $0.platform == platform }
         if !value.kinds.isEmpty { selections.append(value) }
         let own = automaticRevision, id = UUID(), permission = MusicQueueAuthorization(), service = service
         let preferences = MusicAutomaticLibrarySyncPreferences(revision: revision, selections: selections)
         completionTask?.cancel(); completionTask = nil
-        busy = true; error = nil
+        savingPreferences = true; error = nil
         let task = Task {
             do { return try await service.saveAutomaticLibrarySync(preferences, requestID: id, authorization: permission) }
             catch { permission.revoke(); throw error }
@@ -61,6 +71,7 @@ import Combine
             let result = await task.result
             guard let self, settingsTask == task else { return }
             settingsTask = nil
+            savingPreferences = false
             guard current() else {
                 if isActive {
                     await load()
@@ -71,7 +82,6 @@ import Combine
                 }
                 return
             }
-            busy = false
             switch result {
             case .success(let receipt):
                 selections = receipt.preferences.selections
@@ -149,7 +159,8 @@ import Combine
             automaticRevision = preferences.revision; accounts = rows; error = nil
         } catch {
             guard current(), loadTask == work && automaticRevision == own && selections == selected && !busy else { return }
-            self.error = MusicServiceError.sanitized(error).errorDescription
+            let value = MusicServiceError.sanitized(error)
+            if value != .cancelled { self.error = value.errorDescription }
         }
     }
     public var needsDestructiveConfirmation: Bool {
@@ -204,7 +215,32 @@ import Combine
         } catch {
             guard current(), syncID == id else { return }
             self.error = MusicServiceError.sanitized(error).errorDescription
-            if !Task.isCancelled, current(), let refreshed = try? await service.librarySyncState(), current() { state = refreshed }
+            if !Task.isCancelled, current() {
+                do {
+                    let refreshed = try await service.librarySyncState()
+                    if current() { state = refreshed }
+                } catch {
+                    let refreshError = MusicServiceError.sanitized(error)
+                    if current(), refreshError != .cancelled {
+                        self.error = self.error ?? refreshError.errorDescription
+                    }
+                }
+            }
+        }
+    }
+    @discardableResult public func downloadLibrary(platform: MusicAccountPlatform) async -> Bool {
+        guard isActive, !busy else { return false }
+        busy = true; downloadingPlatform = platform; error = nil
+        defer { busy = false; downloadingPlatform = nil }
+        do {
+            try await service.downloadPlatformPlaylists(platform: platform)
+            state = try await service.librarySyncState()
+            await onLibraryChanged()
+            return true
+        } catch {
+            let value = MusicServiceError.sanitized(error)
+            if value != .cancelled { self.error = value.localizedDescription }
+            return false
         }
     }
     private func finishAutomatic(_ task: Task<MusicLibrarySyncState, Error>, own: Int?, id: UUID,
@@ -222,7 +258,8 @@ import Combine
             state = result
         } catch {
             guard current(), syncID == id else { return }
-            failure = MusicServiceError.sanitized(error).errorDescription
+            let value = MusicServiceError.sanitized(error)
+            if value != .cancelled { failure = value.errorDescription }
         }
         guard current(), syncID == id else { return }
         // Settings can be durable even when the following network round fails.
@@ -237,7 +274,17 @@ import Combine
         } catch {
             guard current(), syncID == id else { return }
             self.error = failure ?? MusicServiceError.sanitized(error).errorDescription
-            if !Task.isCancelled, current(), let refreshed = try? await service.librarySyncState(), current() { state = refreshed }
+            if !Task.isCancelled, current() {
+                do {
+                    let refreshed = try await service.librarySyncState()
+                    if current() { state = refreshed }
+                } catch {
+                    let refreshError = MusicServiceError.sanitized(error)
+                    if current(), refreshError != .cancelled {
+                        self.error = self.error ?? refreshError.errorDescription
+                    }
+                }
+            }
         }
     }
     deinit { eventTask?.cancel() }

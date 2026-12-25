@@ -43,7 +43,7 @@ public struct MusicAppearancePreferences: Codable, Equatable, Sendable {
     public var lyricBackground: Bool
 
     public init(playlistView: MusicPlaylistAppearance = .grid, playerTheme: MusicPlayerAppearance = .starlight,
-                colorMode: MusicColorMode = .song, colorPalette: PagePalette = .preset(.lilac),
+                colorMode: MusicColorMode = .song, colorPalette: PagePalette = .preset(.sky),
                 lockLyric: Bool = true, lyricTranslation: Bool = true, lyricBackground: Bool = true) {
         self.playlistView = playlistView; self.playerTheme = playerTheme
         self.colorMode = colorMode; self.colorPalette = colorPalette; self.lockLyric = lockLyric
@@ -115,8 +115,9 @@ import Combine
 /// notification bus or another persistence authority.
 @MainActor public final class MusicAppearancePreferencesStore: ObservableObject {
     @Published public private(set) var preferences = MusicAppearancePreferences()
-    @Published public private(set) var effectivePalette: PagePalette = .preset(.lilac)
+    @Published public private(set) var effectivePalette: PagePalette = .preset(.sky)
     @Published public private(set) var persistenceError: String?
+    @Published public private(set) var hasLoadError = false
     let nowPlayingArtwork = MusicSystemArtworkState()
     public private(set) var animatesPaletteChanges = false
     private var database: SQLiteDatabase?
@@ -137,8 +138,21 @@ import Combine
     }
     public func bind(database: SQLiteDatabase, cacheDatabase: SQLiteDatabase) async throws {
         guard self.database == nil || self.database === database, !closed else { return }
-        let loadedPreferences = try await database.snapshot { try MusicAppearanceRepository.loadPreferences($0) }
-        let loadedColors = try await cacheDatabase.snapshot { try MusicAppearanceRepository.loadColors($0) }
+        let loadedPreferences: MusicAppearancePreferences
+        do {
+            loadedPreferences = try await database.snapshot { try MusicAppearanceRepository.loadPreferences($0) }
+        } catch {
+            hasLoadError = true
+            persistenceError = "音乐偏好读取失败"
+            throw error
+        }
+        let loadedColors: MusicSongColorCache
+        do {
+            loadedColors = try await cacheDatabase.snapshot { try MusicAppearanceRepository.loadColors($0) }
+        } catch {
+            loadedColors = MusicSongColorCache()
+            persistenceError = "歌曲配色读取失败"
+        }
         guard !closed else { return }
         self.database = database
         self.cacheDatabase = cacheDatabase
@@ -149,12 +163,17 @@ import Combine
     /// Call on foreground if another native preferences owner was used.
     /// A palette read is not a cache touch; matches the reference Map order.
     public func reload() async {
-        guard !closed, let database else { return }
+        guard !closed, !hasLoadError, let database else { return }
         do {
             let next = try await database.read { try MusicAppearanceRepository.loadPreferences($0) }
             guard !closed else { return }
             publishPreferences(next); persistenceError = nil
-        } catch { if !closed { persistenceError = "音乐偏好读取失败" } }
+        } catch {
+            if !closed {
+                hasLoadError = true
+                persistenceError = "音乐偏好读取失败"
+            }
+        }
     }
     private func publishPreferences(_ next: MusicAppearancePreferences) {
         let colorChanged = next.colorMode != preferences.colorMode || next.colorPalette != preferences.colorPalette
@@ -187,6 +206,7 @@ import Combine
     }
 
     public func previewFixedColor(_ rgb: UInt32) {
+        guard !hasLoadError else { return }
         previewPalette = .custom(rgb)
         publishPalette(animated: false)
     }
@@ -198,7 +218,7 @@ import Combine
 
     /// Explicit recovery only; never removes the original export or library.
     public func resetPreferences() async {
-        guard !closed else { return }
+        guard !closed, !hasLoadError else { return }
         do {
             if let database {
                 try await database.transaction { try MusicAppearanceRepository.resetPreferences($0) }
@@ -242,7 +262,7 @@ import Combine
     }
 
     @discardableResult private func edit(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async -> Bool {
-        guard !closed else { return false }
+        guard !closed, !hasLoadError else { return false }
         persistenceError = nil
         do {
             let next: MusicAppearancePreferences
@@ -269,7 +289,7 @@ import Combine
         if effectivePalette != next { effectivePalette = next }
     }
     private func persistColors() {
-        guard !closed else { return }
+        guard !closed, !hasLoadError else { return }
         if cache.last != savedLast { pendingLast = cache.last }
         // Retain only the latest bounded palette cache, not every sampled cover.
         let retained = Set(cache.colors.map { Data($0[0].utf8) })
@@ -298,6 +318,7 @@ import Combine
     }
 
     public func clearSongPalettes() async throws {
+        guard !hasLoadError else { throw SQLiteStorageError.corrupt }
         cache = MusicSongColorCache()
         while let writer = colorWriter {
             pendingColors.removeAll()
@@ -360,6 +381,7 @@ extension MusicAppearancePreferencesStore {
     }
     private func importPreferences(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async throws {
         guard !closed else { throw SQLiteStorageError.closed }
+        guard !hasLoadError else { throw SQLiteStorageError.corrupt }
         let next: MusicAppearancePreferences
         if let database {
             next = try await database.transaction { db in

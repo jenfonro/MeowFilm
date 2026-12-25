@@ -283,7 +283,10 @@ public final class DebugSessionStore: @unchecked Sendable {
 
     public func resolveSessionDirectory(sessionId requested: String?) -> URL? {
         guard let requested, !requested.isEmpty else { return sessionDir }
+        guard !requested.contains(where: { $0 == "/" || $0 == "\\" || $0 == "\0" || $0.isNewline || $0.isWhitespace }), requested != ".." else { return nil }
+        let root = sessionsRoot.resolvingSymlinksInPath().path
         let candidate = sessionsRoot.appendingPathComponent(requested, isDirectory: true).standardizedFileURL
+        guard candidate.resolvingSymlinksInPath().path.hasPrefix(root + "/") else { return nil }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else { return nil }
         return candidate
@@ -292,8 +295,9 @@ public final class DebugSessionStore: @unchecked Sendable {
     public func resolveSessionFile(sessionId requested: String?, relativePath: String) -> (url: URL, contentType: String)? {
         guard let base = resolveSessionDirectory(sessionId: requested) else { return nil }
         let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, !trimmed.contains("\0"), !trimmed.split(separator: "/").contains("..") else { return nil }
         let target = base.appendingPathComponent(trimmed, isDirectory: false); var isDir: ObjCBool = false
+        guard target.resolvingSymlinksInPath().path.hasPrefix(base.resolvingSymlinksInPath().path + "/") else { return nil }
         guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
         return (target, Self.contentType(for: target.pathExtension))
     }

@@ -12,6 +12,13 @@ import AppKit
 
 #if os(iOS)
 @MainActor
+private final class DisplayLinkProxy: NSObject {
+    weak var owner: KSPlayerVideoSession?
+    init(owner: KSPlayerVideoSession) { self.owner = owner }
+    @objc func tick() { owner?.handleDisplayTick() }
+}
+
+@MainActor
 private final class KSPlayerContainerView: UIView {
     private let videoHost = UIView()
     private let subtitleImageView = UIImageView()
@@ -245,6 +252,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var seekContinuation: CheckedContinuation<Double, Error>?
     #if os(iOS)
     private var displayLink: CADisplayLink?
+    private var displayLinkProxy: DisplayLinkProxy?
     #else
     private var progressTimer: Timer?
     #endif
@@ -260,6 +268,14 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     public override init() {
         super.init()
+    }
+
+    nonisolated deinit {
+        #if os(iOS)
+        displayLink?.invalidate()
+        #else
+        progressTimer?.invalidate()
+        #endif
     }
 
     public func setVideoGravity(_ gravity: AVLayerVideoGravity) {
@@ -292,9 +308,13 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         opts.inputFormat = format
         opts.maxBufferDuration = 20
         opts.startPlayTime = confirmedPosition
-        if !headers.isEmpty {
-            opts.appendHeader(headers)
+        let userAgent = headers.first { $0.key.lowercased() == "user-agent" }?.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let userAgent, !userAgent.isEmpty {
+            opts.userAgent = userAgent
+            opts.formatContextOptions["user_agent"] = userAgent
         }
+        let remainingHeaders = headers.filter { $0.key.lowercased() != "user-agent" }
+        if !remainingHeaders.isEmpty { opts.appendHeader(remainingHeaders) }
         opts.formatContextOptions["rw_timeout"] = 15_000_000
         opts.formatContextOptions["tls_verify"] = 1
         opts.formatContextOptions["err_detect"] = "crccheck"
@@ -578,7 +598,9 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private func startClockLoop() {
         #if os(iOS)
         guard displayLink == nil, !cancelled, committed else { return }
-        let link = CADisplayLink(target: self, selector: #selector(handleDisplayTick))
+        let proxy = DisplayLinkProxy(owner: self)
+        displayLinkProxy = proxy
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -594,6 +616,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         #if os(iOS)
         displayLink?.invalidate()
         displayLink = nil
+        displayLinkProxy = nil
         #else
         progressTimer?.invalidate()
         progressTimer = nil
@@ -601,7 +624,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     #if os(iOS)
-    @objc private func handleDisplayTick() {
+    @objc fileprivate func handleDisplayTick() {
         handleClockTick()
     }
     #endif

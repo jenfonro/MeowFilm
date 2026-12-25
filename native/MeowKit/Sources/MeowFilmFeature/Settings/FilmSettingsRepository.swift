@@ -91,7 +91,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     // MARK: - TMDB
 
     public func readTMDB() async throws -> (value: FilmTMDBSettings?, revision: Int64) {
-        try await mapErrors {
+        return try await mapErrors {
             try await database.snapshot { try Self.loadTMDB($0) }
         }
     }
@@ -702,40 +702,33 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     }
 
     public func replaceImportedPanAccounts(_ accounts: [String: ExportedPanAccountRecord?]) async throws {
-        for provider in PanProviderID.allCases {
-            if Task.isCancelled { return }
-            let allowed = Set(PanProvider.all.first { $0.id == provider }!.credentialFields)
-            let entry = accounts[provider.rawValue] ?? nil
-            for (field, value) in [(PanCredentialField.cookie, entry?.cookie), (.username, entry?.username), (.authorization, entry?.authorization)] {
-                if allowed.contains(field), let value, value.utf8.contains(10) || value.utf8.contains(13) {
-                    throw FilmSettingsStorageError.invalidPanCredentials
+        let providers = PanProviderID.allCases.map(\.rawValue)
+        guard Set(accounts.keys).isSubset(of: Set(providers)) else { throw FilmSettingsStorageError.invalidData }
+        _ = try await mapErrors {
+            try await database.transaction { db -> [FilmPanAccountRecord] in
+                for provider in providers {
+                    let entry = accounts[provider] ?? nil
+                    let allowed = Set(PanProvider.all.first { $0.id.rawValue == provider }!.credentialFields)
+                    for (field, value) in [(PanCredentialField.cookie, entry?.cookie), (.username, entry?.username), (.password, entry?.password), (.authorization, entry?.authorization)] {
+                        guard allowed.contains(field), let value else { continue }
+                        if value.utf8.contains(10) || value.utf8.contains(13) || value.utf8.contains(0) { throw FilmSettingsStorageError.invalidPanCredentials }
+                    }
+                    func clean(_ field: PanCredentialField, _ value: String?) -> String? {
+                        guard allowed.contains(field), let value, !value.utf8.contains(0) else { return nil }
+                        let trimmed = FilmInputWhitespace.trim(value); return trimmed.isEmpty ? nil : trimmed
+                    }
+                    let cookie = clean(.cookie, entry?.cookie), username = clean(.username, entry?.username)
+                    let password = clean(.password, entry?.password), authorization = clean(.authorization, entry?.authorization)
+                    let refreshed = allowed.contains(.refreshedAt) ? entry?.refreshedAtMs : nil
+                    try db.execute("INSERT INTO pan_accounts(provider,account_revision,row_revision,cookie,username,password,authorization,refreshed_at_ms) VALUES(?,?,1,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET account_revision=pan_accounts.account_revision+1,row_revision=pan_accounts.row_revision+1,cookie=excluded.cookie,username=excluded.username,password=excluded.password,authorization=excluded.authorization,refreshed_at_ms=excluded.refreshed_at_ms", [.text(provider), .integer(1), .optional(cookie), .optional(username), .optional(password), .optional(authorization), refreshed.map(SQLiteValue.integer) ?? .null])
                 }
+                _ = try Self.advance(db, block: .panAccounts)
+                return try Self.loadPanAccounts(db).accounts
             }
-            func trimmedField(_ field: PanCredentialField, _ raw: String?) -> String? {
-                guard allowed.contains(field), let raw, !raw.utf8.contains(0) else { return nil }
-                let trimmed = FilmInputWhitespace.trim(raw)
-                return trimmed.isEmpty ? nil : trimmed
-            }
-            let cookie = trimmedField(.cookie, entry?.cookie)
-            let username = trimmedField(.username, entry?.username)
-            let password: String? = if allowed.contains(.password), let p = entry?.password, !p.isEmpty,
-                !p.utf8.contains(0) { p } else { nil }
-            let authorization = trimmedField(.authorization, entry?.authorization)
-            let refreshedAtMs: Int64? = if allowed.contains(.refreshedAt), let r = entry?.refreshedAtMs,
-                (0...9_007_199_254_740_991).contains(r) { r } else { nil }
-            let expected = try await readPanRevisions(provider: provider.rawValue)
-            _ = try await replacePan(
-                provider: provider.rawValue,
-                expectedAccountRevision: expected.accountRevision,
-                expectedRowRevision: expected.rowRevision,
-                cookie: cookie,
-                username: username,
-                password: password,
-                authorization: authorization,
-                refreshedAtMs: refreshedAtMs
-            )
         }
+        await changed(.panAccounts(providers: providers, action: "replace"))
     }
+
 }
 
 public struct ExportedPanAccountRecord: Equatable, Sendable {
@@ -777,43 +770,35 @@ extension FilmSettingsRepository {
     public func exportPanTransferFields() async throws -> [String: Any] {
         let accounts = try await exportPanAccountRecords()
         var accountsObj: [String: Any] = [:]
-        for acc in accounts {
+        for provider in PanProviderID.allCases.map(\.rawValue) {
+            guard let acc = accounts.first(where: { $0.provider == provider }) else {
+                accountsObj[provider] = NSNull()
+                continue
+            }
             var creds: [String: Any] = [:]
             if let v = acc.cookie, !v.isEmpty { creds["cookie"] = v }
             if let v = acc.username, !v.isEmpty { creds["username"] = v }
             if let v = acc.password, !v.isEmpty { creds["password"] = v }
             if let v = acc.authorization, !v.isEmpty { creds["authorization"] = v }
             if let v = acc.refreshedAtMs { creds["refreshedAt"] = v }
-            if !creds.isEmpty { accountsObj[acc.provider] = creds }
+            accountsObj[provider] = creds.isEmpty ? NSNull() : creds
         }
 
         return accountsObj
     }
     public func importPanTransferFields(_ accountsObj: JSONObject.Fields) async throws {
+        let providers = Set(PanProviderID.allCases.map(\.rawValue))
+        guard Set(accountsObj.map(\.key)).isSubset(of: providers) else { throw FilmSettingsStorageError.invalidData }
         var map: [String: ExportedPanAccountRecord?] = [:]
-        for provider in ["baidu", "quark", "uc", "tianyi", "yidong"] {
-            guard let creds = JSONObject.dict(accountsObj[provider]) else {
-                map[provider] = nil
-                continue
-            }
-            let cookie = JSONObject.str(creds["cookie"])
-            let username = JSONObject.str(creds["username"])
-            let password = JSONObject.str(creds["password"])
-            let authorization = JSONObject.str(creds["authorization"])
-            let refreshedAt = JSONObject.int64(creds["refreshedAt"])
-            let hasAny = (cookie.map { !FilmInputWhitespace.trim($0).isEmpty } == true) ||
-                (username.map { !FilmInputWhitespace.trim($0).isEmpty } == true) ||
-                (password?.isEmpty == false) || (authorization.map { !FilmInputWhitespace.trim($0).isEmpty } == true) || refreshedAt != nil
-            map[provider] = hasAny ? ExportedPanAccountRecord(
-                provider: provider,
-                cookie: cookie,
-                username: username,
-                password: password,
-                authorization: authorization,
-                refreshedAtMs: refreshedAt
-            ) : nil
+        for provider in providers {
+            guard let raw = accountsObj[provider] else { continue }
+            guard let creds = JSONObject.dict(raw) else { map[provider] = nil; continue }
+            let allowed = Set(PanProvider.all.first { $0.id.rawValue == provider }!.credentialFields.map(\.rawValue))
+            guard Set(creds.map(\.key)).isSubset(of: allowed.union(["refreshedAt"])) else { throw FilmSettingsStorageError.invalidData }
+            let cookie = JSONObject.str(creds["cookie"]), username = JSONObject.str(creds["username"]), password = JSONObject.str(creds["password"]), authorization = JSONObject.str(creds["authorization"]), refreshed = JSONObject.int64(creds["refreshedAt"])
+            let hasAny = [cookie, username, password, authorization].contains { $0?.isEmpty == false } || refreshed != nil
+            map[provider] = hasAny ? ExportedPanAccountRecord(provider: provider, cookie: cookie, username: username, password: password, authorization: authorization, refreshedAtMs: refreshed) : nil
         }
         try await replaceImportedPanAccounts(map)
-
     }
 }

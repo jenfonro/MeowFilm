@@ -2,7 +2,7 @@
 import UIKit
 
 public enum SettingsInputAppearance: Equatable, Sendable {
-    case plain, underline, outlined
+    case plain, underline, outlined, capsule
 }
 
 /// Input geometry belongs to the field, so theme and size changes keep one shell.
@@ -18,11 +18,18 @@ public final class SettingsTextField: UITextField, PageThemeable {
     public override init(frame: CGRect) {
         super.init(frame: frame)
         layer.addSublayer(underline)
+        installFocusActions()
     }
 
     public required init?(coder: NSCoder) {
         super.init(coder: coder)
         layer.addSublayer(underline)
+        installFocusActions()
+    }
+
+    private func installFocusActions() {
+        addAction(UIAction { [weak self] _ in self?.updateAppearance() }, for: .editingDidBegin)
+        addAction(UIAction { [weak self] _ in self?.updateAppearance() }, for: .editingDidEnd)
     }
 
     public override var intrinsicContentSize: CGSize {
@@ -32,6 +39,7 @@ public final class SettingsTextField: UITextField, PageThemeable {
         case .plain: height = ceil(font?.lineHeight ?? 20)
         case .outlined: height = 40
         case .underline: height = max(36, ceil((font?.lineHeight ?? 18) + 14))
+        case .capsule: height = SettingsVisualMetrics.rowHeight
         }
         return CGSize(width: size.width, height: height)
     }
@@ -42,11 +50,27 @@ public final class SettingsTextField: UITextField, PageThemeable {
     }
 
     public override func textRect(forBounds bounds: CGRect) -> CGRect {
-        super.textRect(forBounds: bounds).insetBy(dx: inputAppearance == .outlined ? 10 : 0, dy: 0)
+        super.textRect(forBounds: bounds).insetBy(dx: horizontalTextInset, dy: 0)
     }
 
     public override func editingRect(forBounds bounds: CGRect) -> CGRect {
-        super.editingRect(forBounds: bounds).insetBy(dx: inputAppearance == .outlined ? 10 : 0, dy: 0)
+        super.editingRect(forBounds: bounds).insetBy(dx: horizontalTextInset, dy: 0)
+    }
+
+    private var horizontalTextInset: CGFloat {
+        switch inputAppearance {
+        case .outlined: return 10
+        case .capsule: return 14
+        default: return 0
+        }
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        guard isEnabled, isUserInteractionEnabled, !isFirstResponder,
+              let touch = touches.first,
+              point(inside: touch.location(in: self), with: event) else { return }
+        becomeFirstResponder()
     }
 
     public override func layoutSubviews() {
@@ -70,7 +94,7 @@ public final class SettingsTextField: UITextField, PageThemeable {
             in: self,
             pillCorner: false
         )
-        layer.cornerRadius = cornerRadiusOverride ?? (inputAppearance == .outlined ? 10 : 0)
+        layer.cornerRadius = cornerRadiusOverride ?? (inputAppearance == .capsule ? bounds.height / 2 : (inputAppearance == .outlined ? 10 : 0))
         layer.cornerCurve = .continuous
     }
 }
@@ -186,10 +210,12 @@ private func applySettingsInputChrome(
     pillCorner: Bool
 ) {
     let bounds = view.bounds
-    view.backgroundColor = appearance == .outlined ? UIColor(theme.input) : .clear
-    view.layer.cornerRadius = pillCorner && appearance == .outlined ? min(bounds.width, bounds.height) / 2 : 0
-    view.layer.borderWidth = appearance == .outlined ? 1 : 0
-    view.layer.borderColor = UIColor(theme.inputBorder).cgColor
+    let isCapsule = appearance == .capsule
+    view.backgroundColor = appearance == .outlined ? UIColor(theme.input) : (isCapsule ? UIColor(theme.surface) : .clear)
+    view.layer.cornerRadius = pillCorner && appearance == .outlined ? min(bounds.width, bounds.height) / 2 : (isCapsule ? bounds.height / 2 : 0)
+    view.layer.borderWidth = appearance == .outlined ? 1 : (isCapsule ? SettingsVisualMetrics.cardBorderWidth : 0)
+    let focused = (view as? UITextField)?.isFirstResponder == true
+    view.layer.borderColor = UIColor(isCapsule && focused ? theme.accent : theme.border).cgColor
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     underline.isHidden = appearance != .underline

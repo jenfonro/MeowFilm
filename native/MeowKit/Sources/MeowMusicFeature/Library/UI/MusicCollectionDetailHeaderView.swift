@@ -17,7 +17,7 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
     static let searchHeight: CGFloat = 52
     let play = CircularPlayButton(diameter: 34, iconSize: 16)
     let edit = UIButton(type: .system)
-    let searchField = UITextField()
+    let searchField = PageSearchCapsuleField(placeholder: "歌单内搜索", identifier: "music.collection.searchField")
     var searchVisible = false
     var preferredHeight: CGFloat { Self.actionHeight + (searchVisible ? Self.searchHeight : 0) }
     private let background: WindowGradientView
@@ -32,22 +32,6 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
         edit.setImage(PageIcon.image(.multiSelect, size: 18), for: .normal)
         edit.accessibilityLabel = "多选"
         edit.accessibilityIdentifier = "music.collection.edit"
-        searchField.placeholder = "歌单内搜索"
-        searchField.accessibilityLabel = "歌单内搜索"
-        searchField.accessibilityIdentifier = "music.collection.searchField"
-        searchField.clearButtonMode = .whileEditing
-        searchField.returnKeyType = .done
-        searchField.autocorrectionType = .no
-        searchField.autocapitalizationType = .none
-        searchField.layer.cornerRadius = 20
-        searchField.layer.borderWidth = 1
-        searchField.font = .systemFont(ofSize: 15, weight: .regular)
-        let inset = UIView(frame: CGRect(x: 0, y: 0, width: 36, height: 40))
-        let icon = UIImageView(image: PageIcon.image(.search, size: 16))
-        icon.frame = CGRect(x: 12, y: 12, width: 16, height: 16)
-        inset.addSubview(icon)
-        searchField.leftView = inset
-        searchField.leftViewMode = .always
         searchField.isHidden = true
         for view in [play, edit, searchField] { addSubview(view) }
     }
@@ -58,11 +42,7 @@ final class MusicCollectionDetailActionBar: UIView, PageThemeable {
     func applyTheme(_ theme: PageTheme) {
         play.applyTheme(theme)
         edit.tintColor = UIColor(theme.muted)
-        searchField.tintColor = UIColor(theme.accent)
-        searchField.textColor = UIColor(theme.ink)
-        searchField.backgroundColor = UIColor(theme.control)
-        searchField.layer.borderColor = UIColor(theme.border).cgColor
-        searchField.leftView?.tintColor = UIColor(theme.muted)
+        searchField.applyTheme(theme)
         background.applyTheme()
     }
     override func layoutSubviews() {
@@ -91,7 +71,7 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
     private(set) var hasContent = false
     private(set) var collapseProgress: CGFloat = 0
     var isSearchVisible: Bool { actionBar.searchVisible }
-    var searchField: UITextField { actionBar.searchField }
+    var searchField: UITextField { actionBar.searchField.field }
     var onStyle: (() -> Void)?
     var onPlay: (() -> Void)?
     var onSave: (() -> Void)?
@@ -134,10 +114,10 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageTh
         actionBar.play.addAction(UIAction { [weak self] _ in self?.onPlay?() }, for: .touchUpInside)
         actionBar.edit.addAction(UIAction { [weak self] _ in self?.onEdit?() }, for: .touchUpInside)
         searchField.delegate = self
-        searchField.addAction(UIAction { [weak self] _ in
+        actionBar.searchField.onTextChanged = { [weak self] _ in
             guard let self else { return }
-            onSearchChange?(searchField.text ?? "")
-        }, for: .editingChanged)
+            onSearchChange?(self.searchField.text ?? "")
+        }
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

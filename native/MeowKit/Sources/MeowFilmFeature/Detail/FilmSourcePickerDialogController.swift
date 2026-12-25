@@ -182,6 +182,8 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.isDragging || scrollView.isDecelerating, scrollView.contentOffset.y > 0,
+              scrollView.contentSize.height > 0 else { return }
         guard scrollView === table else { return }
         if scrollView.contentOffset.y + scrollView.bounds.height > scrollView.contentSize.height - 80 { loadMore() }
     }

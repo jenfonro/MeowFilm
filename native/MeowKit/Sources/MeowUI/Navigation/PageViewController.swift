@@ -4,39 +4,48 @@ import PhotosUI
 import Combine
 import MeowContracts
 import ObjectiveC
+import UniformTypeIdentifiers
 
 /// Page resources live until removal; appearance and foreground only control
 /// visibility. Returning to a retained page does not reactivate its content.
 @MainActor
 open class PageViewController: UIViewController {
-    private final class DocumentPickerDismissBridge: NSObject, UIDocumentPickerDelegate {
+    private final class ActiveDocumentPickerSession: NSObject, UIDocumentPickerDelegate {
         weak var host: PageViewController?
         private let cleanupURL: URL?
+        let onPick: ([URL]) -> Void
+        let onCancel: () -> Void
+        weak var picker: UIDocumentPickerViewController?
+        private var settled = false
 
-        init(host: PageViewController, cleanupURL: URL? = nil) {
+        init(host: PageViewController, cleanupURL: URL? = nil, onPick: @escaping ([URL]) -> Void = { _ in }, onCancel: @escaping () -> Void = {}) {
             self.host = host
             self.cleanupURL = cleanupURL
+            self.onPick = onPick
+            self.onCancel = onCancel
         }
 
         nonisolated private func cleanup() {
             if let cleanupURL { try? FileManager.default.removeItem(at: cleanupURL) }
         }
 
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        func attach(_ picker: UIDocumentPickerViewController) { self.picker = picker }
+        func settle(picked urls: [URL]? = nil) {
+            guard !settled else { return }
+            settled = true
+            if let urls { onPick(urls) } else { onCancel() }
             cleanup()
-            host?.dismissPageModal(controller)
+            if let picker { host?.dismissPageModal(picker) }
+            host?.clearDocumentPickerSession(self)
         }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            cleanup()
-            host?.dismissPageModal(controller)
-        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { settle(picked: urls) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { settle() }
 
         deinit { cleanup() }
     }
 
     private static func usesSystemDelayedPresentation(_ controller: UIViewController) -> Bool {
-        controller is UIDocumentPickerViewController || controller is PHPickerViewController || controller is UIActivityViewController
+        controller is UIDocumentPickerViewController || controller is PHPickerViewController
     }
 
     private static var documentPickerBridgeKey: UInt8 = 0
@@ -71,6 +80,13 @@ open class PageViewController: UIViewController {
     /// Explicit controls own their full geometry, including private UIKit subviews.
     open func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
         if interactiveBackExclusions.allObjects.contains(where: { !$0.isHidden && $0.alpha > 0 && $0.window === view.window && $0.point(inside: $0.convert(point, from: view), with: nil) }) { return false }
+        var cursor: UIView? = view
+        while let current = cursor {
+            if let scroll = current as? UIScrollView, scroll.alwaysBounceHorizontal || scroll.contentSize.width > scroll.bounds.width + 1 {
+                return point.x <= 28
+            }
+            cursor = current.superview
+        }
         return true
     }
     private let interactiveBackExclusions = NSHashTable<UIView>.weakObjects()
@@ -99,6 +115,7 @@ open class PageViewController: UIViewController {
     private var themeObservation: AnyCancellable?
     private var observationFactories: [() -> AnyCancellable] = []
     private var subscriptions: [AnyCancellable] = []
+    private var activeDocumentPickerSession: ActiveDocumentPickerSession?
     private let taskScope = KeyedTaskScope()
     private var headerHeight: NSLayoutConstraint?
     private weak var defaultBackButton: PageHeaderButton?
@@ -187,7 +204,7 @@ open class PageViewController: UIViewController {
     open override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool,
                                completion: (() -> Void)? = nil) {
         if let picker = viewControllerToPresent as? UIDocumentPickerViewController, picker.delegate == nil {
-            let bridge = DocumentPickerDismissBridge(host: self)
+            let bridge = ActiveDocumentPickerSession(host: self)
             picker.delegate = bridge
             objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, bridge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
@@ -308,11 +325,11 @@ open class PageViewController: UIViewController {
     }
 
     open func pageDidBecomeActive() {}
-    open func pageDidBecomeInactive() {}
-    open func pageDidBecomeVisible() {}
+    open func pageDidBecomeInactive() { reconcileDocumentPickerSession() }
+    open func pageDidBecomeVisible() { reconcileDocumentPickerSession() }
     open func pageDidBecomeHidden() {}
     /// UI presentation only; this does not activate resources or reload content.
-    open func pageDidFinishAppearing() {}
+    open func pageDidFinishAppearing() { reconcileDocumentPickerSession() }
 
     public var theme: PageTheme {
         PageTheme(colors: themeProvider.pagePalette,
@@ -742,16 +759,54 @@ open class PageViewController: UIViewController {
     }
 
     @discardableResult
-    public func presentExportDocumentPicker(fileURL: URL, cleanupDirectoryURL: URL, animated: Bool = true) -> Bool {
-        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
-        let bridge = DocumentPickerDismissBridge(host: self, cleanupURL: cleanupDirectoryURL)
-        picker.delegate = bridge
-        objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, bridge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        guard presentPageModal(picker, animated: animated) else {
-            try? FileManager.default.removeItem(at: cleanupDirectoryURL)
+    public func presentImportDocumentPicker(contentTypes: [UTType], allowsMultiple: Bool = false, onPick: @escaping ([URL]) -> Void, onCancel: @escaping () -> Void = {}) -> Bool {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
+        picker.allowsMultipleSelection = allowsMultiple
+        let session = ActiveDocumentPickerSession(host: self, onPick: onPick, onCancel: onCancel)
+        session.attach(picker); activeDocumentPickerSession = session; picker.delegate = session
+        objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, session, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        guard presentPageModal(picker) else { session.settle(); return false }
+        return true
+    }
+
+    @discardableResult
+    public func presentExportDocumentPicker(fileName: String, data: Data, tempRootURL: URL, onComplete: @escaping () -> Void = {}, onCancel: @escaping () -> Void = {}) -> Bool {
+        let directory = tempRootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fileURL = directory.appendingPathComponent(fileName)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: fileURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            noticeHost?.enqueueNotice(PageNoticeItem(key: "document-export", text: error.localizedDescription))
             return false
         }
+        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+        let session = ActiveDocumentPickerSession(host: self, cleanupURL: directory, onPick: { _ in onComplete() }, onCancel: onCancel)
+        session.attach(picker); activeDocumentPickerSession = session; picker.delegate = session
+        objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, session, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        guard presentPageModal(picker) else { session.settle(); return false }
         return true
+    }
+
+    @discardableResult
+    public func presentExportDocumentPicker(fileURL: URL, cleanupDirectoryURL: URL, animated: Bool = true) -> Bool {
+        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+        let session = ActiveDocumentPickerSession(host: self, cleanupURL: cleanupDirectoryURL)
+        session.attach(picker); activeDocumentPickerSession = session; picker.delegate = session
+        objc_setAssociatedObject(picker, &Self.documentPickerBridgeKey, session, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        guard presentPageModal(picker, animated: animated) else { session.settle(); return false }
+        return true
+    }
+
+    private func clearDocumentPickerSession(_ session: ActiveDocumentPickerSession) {
+        if activeDocumentPickerSession === session { activeDocumentPickerSession = nil }
+    }
+
+    private func reconcileDocumentPickerSession() {
+        guard let session = activeDocumentPickerSession, let picker = session.picker else { return }
+        if picker.presentingViewController == nil && !picker.isBeingPresented { session.settle() }
     }
 
     /// Present a page inside the unified navigation sheet container.
@@ -858,6 +913,7 @@ open class PageViewController: UIViewController {
                 applyThemeIfNeeded(force: true)
             }
             flushPendingVisibleObservations()
+            reconcileDocumentPickerSession()
             pageDidBecomeVisible()
             finishAppearance()
         } else {
@@ -871,6 +927,7 @@ open class PageViewController: UIViewController {
         completion?()
         guard !isPageInvalidated else { return }
         if canPresentPageAlert {
+            reconcileDocumentPickerSession()
             pageDidFinishAppearing()
         }
     }
@@ -909,6 +966,7 @@ open class PageViewController: UIViewController {
 
     private func invalidatePage() {
         guard !isPageInvalidated else { return }
+        activeDocumentPickerSession?.settle()
         isPageInvalidated = true
         feedbackQueue.clear()
         pendingObservations.removeAll()
@@ -928,7 +986,10 @@ open class PageViewController: UIViewController {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         taskScope.retireAll(); taskScope.cancelAllCancellable()
-        if wasActive { pageDidBecomeInactive() }
+        if wasActive {
+            reconcileDocumentPickerSession()
+            pageDidBecomeInactive()
+        }
     }
 
     // UIKit owners release pages on MainActor. Verify that synchronously rather

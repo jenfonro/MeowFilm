@@ -17,6 +17,7 @@ final class NovelSourceEditor: SettingsFormViewController {
     private let typeLabel = UILabel(), typeButton = UIButton(type: .system)
     private var optionChecks: [UIButton] = []
     private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
+    private var formSaveButton: UIButton?
     private var activeTab = 0
     init(source: NovelSource?, protocol: NovelSourceProtocol, definition: String?, feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) throws {
         self.source = source; self.feature = feature; self.tempRoot = tempRoot; draft = try NovelSourceDraft(protocol: `protocol`, definition: definition)
@@ -25,6 +26,9 @@ final class NovelSourceEditor: SettingsFormViewController {
     override var formHeader: UIView? { panel }
     override var mergesHeaderIntoFormCard: Bool { true }
     override func requestsBackConfirmationForNavigationPop() -> Bool { draft.hasChanges }
+    override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
+        point.x <= 28 || super.shouldBeginInteractiveBack(at: point, in: view)
+    }
     override func requestBackConfirmationForNavigationPop() {
         presentPageConfirmation(title: "放弃未保存的修改？", confirmTitle: "放弃", cancelTitle: "继续编辑", destructive: true) { [weak self] in self?.navigationController?.popViewController(animated: true) }
     }
@@ -51,7 +55,9 @@ final class NovelSourceEditor: SettingsFormViewController {
         }
         typeButton.setPageMenu { [weak self] in
             guard let self else { return nil }
-            let selected = Int((try? self.draft.text(.init(path: "bookSourceType", label: ""))) ?? "") ?? 0
+            let selected: Int
+            do { selected = Int(try draft.text(.init(path: "bookSourceType", label: ""))) ?? 0 }
+            catch { enqueueError(error.localizedDescription); return nil }
             return PageMenu(items: names.enumerated().map { index, title in
                 PageMenuItem(title: title, id: "type.\(index)", isSelected: selected == index) { [weak self] in
                     do { try self?.draft.set(.init(path: "bookSourceType", label: "内容类型", kind: .number), String(index)) }
@@ -143,6 +149,9 @@ final class NovelSourceEditor: SettingsFormViewController {
                     }
                 }
             }
+            let button = addPrimaryCapsuleButton(title: "保存") { [weak self] in self?.save() }
+            button.accessibilityIdentifier = "novel.source.form.save"
+            formSaveButton = button
         } catch { enqueueError(error.localizedDescription) }
         form.setContentOffset(.zero, animated: false)
         form.applyTheme(theme)
@@ -155,9 +164,11 @@ final class NovelSourceEditor: SettingsFormViewController {
         guard !hasActivePageTask(key: "save") else { return }; view.endEditing(true)
         do {
             let definition = try draft.definition(); saveButton.isEnabled = false; saveButton.isBusy = true
+            formSaveButton?.isEnabled = false
             runPageTask(key: "save", onFinally: { [weak self] in
                 self?.saveButton.isEnabled = true
                 self?.saveButton.isBusy = false
+                self?.formSaveButton?.isEnabled = true
             }) { [weak self] in
                 guard let self else { return }
                 if let source { self.source = try await feature.sourcesConfig.save(source, definition: definition) }

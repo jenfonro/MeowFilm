@@ -76,6 +76,7 @@ public struct NovelHomeSection: Identifiable, Equatable, Sendable {
 public final class NovelDiscoverySession: ObservableObject {
     public private(set) unowned var feature: NovelFeature!
     @Published public private(set) var selectedSource: NovelSource?
+    private let webOwner = UUID()
     @Published public private(set) var sections: [NovelHomeSection] = []
     @Published public private(set) var loading = false
     @Published public var error: String?
@@ -109,7 +110,7 @@ public final class NovelDiscoverySession: ObservableObject {
     public func activate() {
         guard !closed, !feature.closed else { return }
         active = true
-        feature.web.resume()
+        feature.web.setActive(true, owner: webOwner, installationIDs: Set(availableSources.map(\.id)))
         feature.start()
         if needsKindsReload && !kindsFailed {
             beginKindsLoad()
@@ -120,7 +121,7 @@ public final class NovelDiscoverySession: ObservableObject {
 
     public func deactivate() {
         active = false
-        feature.web.suspend()
+        feature.web.setActive(false, owner: webOwner)
     }
 
     public func selectSource(id: String) {
@@ -229,7 +230,7 @@ public final class NovelDiscoverySession: ObservableObject {
             sections[index].state = .pending
         }
         syncLoadingFlag()
-        feature.web.suspend()
+        feature.web.setActive(false, owner: webOwner)
     }
 
     private func syncLoadingFlag() {
@@ -241,7 +242,7 @@ public final class NovelDiscoverySession: ObservableObject {
 
     private func beginKindsLoad() {
         guard active, !closed else { return }
-        feature.web.resume()
+        feature.web.setActive(true, owner: webOwner, installationIDs: Set(availableSources.map(\.id)))
         if !initialized {
             guard preparation == nil else { return }
             preparation = Task { [weak self] in
@@ -350,6 +351,7 @@ public final class NovelDiscoverySession: ObservableObject {
     public func close() async {
         closed = true
         active = false
+        feature.web.setActive(false, owner: webOwner)
         sourceObservation = nil
         invalidate()
         let tasks = Array(kindsTasks.values) + Array(sectionTasks.values) + (preparation.map { [$0] } ?? [])

@@ -119,4 +119,82 @@ public final class SettingsSegmentedControl: UISegmentedControl, PageThemeable {
         }
     }
 }
+
+/// Pure UIKit capsule segment control with zero system segmented track tint.
+@MainActor
+public final class SettingsCapsuleSegmentView: UIControl, PageThemeable {
+    public private(set) var items: [String]
+    public var selectedSegmentIndex: Int = 0 {
+        didSet {
+            guard oldValue != selectedSegmentIndex else { return }
+            updateAppearance()
+        }
+    }
+    private let stack = UIStackView()
+    private var buttons: [UIButton] = []
+    private var currentTheme = PageTheme()
+
+    public init(items: [String], theme: PageTheme? = nil) {
+        self.items = items
+        super.init(frame: .zero)
+        layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        stack.axis = .horizontal
+        stack.distribution = .fillEqually
+        stack.spacing = 0
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = .init(top: 0, left: 0, bottom: 0, right: 0)
+        addSubview(stack)
+        stack.pinEdges(to: self)
+        heightAnchor.constraint(equalToConstant: SettingsVisualMetrics.rowHeight).isActive = true
+        rebuildButtons()
+        if let theme { currentTheme = theme }
+        applyTheme(currentTheme)
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func rebuildButtons() {
+        for button in buttons { button.removeFromSuperview() }
+        buttons = items.enumerated().map { index, title in
+            let button = UIButton(type: .custom)
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: PageTypography.size15, weight: .regular)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.accessibilityIdentifier = "segment.\(index)"
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.selectedSegmentIndex != index else { return }
+                self.selectedSegmentIndex = index
+                self.sendActions(for: .valueChanged)
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(button)
+            return button
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        for button in buttons { button.layer.cornerRadius = max(0, (bounds.height - 4) / 2) }
+    }
+
+    public func applyTheme(_ theme: PageTheme) {
+        currentTheme = theme
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let settings = currentTheme.settings
+        backgroundColor = UIColor(settings.surface)
+        layer.borderColor = UIColor(settings.border).cgColor
+        for (index, button) in buttons.enumerated() {
+            let selected = index == selectedSegmentIndex
+            button.backgroundColor = selected ? UIColor(settings.accent) : .clear
+            button.setTitleColor(UIColor(selected ? settings.onAccent : settings.ink), for: .normal)
+            button.accessibilityTraits = selected ? [.button, .selected] : .button
+        }
+    }
+}
 #endif

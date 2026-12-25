@@ -189,14 +189,14 @@ extension MusicSearchSettingsViewController: DebugSettingsListConfigurable {
                 "searchPlaylists": .bool(store.preferences.searchPlaylists),
                 "songPlatforms": .array(store.preferences.songs.platforms.map { .string($0.rawValue) }),
                 "playlistPlatforms": .array(store.preferences.playlists.platforms.map { .string($0.rawValue) }),
-                "platformDialogOrder": platformWindow.map { .array($0.order.map { .string($0.rawValue) }) } ?? .null
+                "platformOrder": platformPage.map { .array($0.order.map { .string($0.rawValue) }) } ?? .null
             ]
     }
     public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         if request.action == "list.item.invoke" { return nil }
         switch request.action {
         case "platform.toggle":
-            guard let window = platformWindow else {
+            guard let window = platformPage else {
                 throw DebugAPIError.invalidState("MusicSearchPlatformsViewController is not open")
             }
             guard let raw = request.params["platform"]?.stringValue,
@@ -209,7 +209,7 @@ extension MusicSearchSettingsViewController: DebugSettingsListConfigurable {
                 "platforms": .array(window.settings.platforms.map { .string($0.rawValue) })
             ])
         case "platform.move":
-            guard let window = platformWindow else {
+            guard let window = platformPage else {
                 throw DebugAPIError.invalidState("MusicSearchPlatformsViewController is not open")
             }
             guard let from = request.params["from"]?.intValue,

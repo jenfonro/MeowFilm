@@ -37,10 +37,7 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
         observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
-        observeDistinct(model.$observationError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
-        observeDistinct(model.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
-        observeDistinct(model.$mediaStopError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
-        observeDistinct(model.$sessionReleaseError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
         update()
     }
 

@@ -281,15 +281,17 @@ extension MusicFullPlayerView {
             guard let lineIndex = indices[index] else {
                 label.text = lines.isEmpty && index == 1 ? lyricStatus.text : nil
                 label.textColor = UIColor(presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
+                label.alpha = 0.56
                 label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
                     for: .systemFont(ofSize: baseSize))
                 continue
             }
             let isActive = lineIndex == activeIndex
             label.text = lines[lineIndex].text
-            label.textColor = UIColor(isActive ? presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).ink : presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
+            label.textColor = UIColor(isActive ? lyricColors.highlight : lyricColors.normal)
+            label.alpha = isActive ? 1 : 0.56
             label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
-                for: .systemFont(ofSize: baseSize))
+                for: .systemFont(ofSize: isActive ? baseSize + 2 : baseSize, weight: .regular))
         }
         lyricPreview.accessibilityValue = indices.compactMap { $0.map { lines[$0].text } }
             .joined(separator: "\n")

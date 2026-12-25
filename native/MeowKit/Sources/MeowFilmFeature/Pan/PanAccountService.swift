@@ -82,21 +82,6 @@ public struct PanAccountService: Sendable {
     }
     public func providers() -> [PanProvider] { PanProvider.all }
     public func accounts() async throws -> [PanAccount] { try await settings.accounts() }
-    /// Mirrors runtime-observed expiry for the exact local account revision; other
-    /// runtime statuses never overwrite the native projection.
-    public func syncRuntimeStatuses() async throws -> [PanAccount] {
-        let value = try await request("settings.get", .object([:]), .seconds(10))
-        guard let entries = value["accounts"].arrayValue else { throw PanAccountError.invalidResponse }
-        let local = Dictionary(uniqueKeysWithValues: try await settings.accounts().map { ($0.provider, $0) })
-        for entry in entries {
-            let account = try PanAccount(entry)
-            guard let revision = account.revision, account.status == .expired,
-                  local[account.provider]?.revision == revision else { continue }
-            let signature = try await settings.signature(account.provider)
-            try await settings.expire(account.provider, expected: signature)
-        }
-        return try await settings.accounts()
-    }
     public func replace(_ provider: PanProviderID, credentials: RuntimeValue) async throws -> PanAccount {
         try await settings.replace(provider, credentials: credentials)
     }

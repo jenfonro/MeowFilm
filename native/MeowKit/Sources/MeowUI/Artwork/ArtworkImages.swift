@@ -41,10 +41,12 @@ public final class ArtworkImages {
             let byteCacheRevision: UUID?
         }
 
-        struct ByteResult: Sendable {
+        struct ByteResult: @unchecked Sendable {
             let data: Data
             let expiresAt: Date?
             let cacheInMemory: Bool
+            let image: UIImage
+            let decodedPixelSize: Int
         }
 
         private var inFlight: [FlightKey: Task<ByteResult, Error>] = [:]
@@ -114,12 +116,14 @@ public final class ArtworkImages {
                 if let saved {
                     let notExpired = saved.expiresAt.map { $0 > Date() } ?? true
                     if notExpired, saved.data.count <= maximumBytes,
-                       ArtworkImageDecoder.decode(saved.data, maxPixelSize: validationMaxPixelSize) != nil {
+                       let decoded = ArtworkImageDecoder.decode(saved.data, maxPixelSize: validationMaxPixelSize) {
                         try Task.checkCancellation()
                         return ByteResult(
                             data: saved.data,
                             expiresAt: saved.expiresAt,
-                            cacheInMemory: saved.data.count <= maximumBytes
+                            cacheInMemory: saved.data.count <= maximumBytes,
+                            image: decoded,
+                            decodedPixelSize: validationMaxPixelSize
                         )
                     }
                     if let revision {
@@ -151,7 +155,7 @@ public final class ArtworkImages {
             }
             try Task.checkCancellation()
             if let byteCache, byteCache.revision != revision { throw CancellationError() }
-            guard ArtworkImageDecoder.decode(data, maxPixelSize: validationMaxPixelSize) != nil else {
+            guard let decoded = ArtworkImageDecoder.decode(data, maxPixelSize: validationMaxPixelSize) else {
                 throw ArtworkLoadError.decodeFailed
             }
             try Task.checkCancellation()
@@ -163,10 +167,18 @@ public final class ArtworkImages {
                 return ByteResult(
                     data: data,
                     expiresAt: saved?.expiresAt,
-                    cacheInMemory: true
+                    cacheInMemory: true,
+                    image: decoded,
+                    decodedPixelSize: validationMaxPixelSize
                 )
             }
-            return ByteResult(data: data, expiresAt: nil, cacheInMemory: cacheable)
+            return ByteResult(
+                data: data,
+                expiresAt: nil,
+                cacheInMemory: cacheable,
+                image: decoded,
+                decodedPixelSize: validationMaxPixelSize
+            )
         }
     }
 
@@ -299,8 +311,14 @@ public final class ArtworkImages {
             validationMaxPixelSize: maxPixelSize
         )
         try Task.checkCancellation()
-        guard let value = ArtworkImageDecoder.decode(fetched.data, maxPixelSize: maxPixelSize) else {
-            throw ArtworkLoadError.decodeFailed
+        let value: UIImage
+        if fetched.decodedPixelSize == maxPixelSize {
+            value = fetched.image
+        } else {
+            guard let decoded = ArtworkImageDecoder.decode(fetched.data, maxPixelSize: maxPixelSize) else {
+                throw ArtworkLoadError.decodeFailed
+            }
+            value = decoded
         }
         try Task.checkCancellation()
         return .init(

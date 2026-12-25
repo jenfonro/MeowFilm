@@ -23,7 +23,7 @@ public final class PageAppearanceStore: ObservableObject, PageThemeProviding {
     public var pageThemeChanges: AnyPublisher<Void, Never> { changesSubject.eraseToAnyPublisher() }
 
     public init(
-        palette: PagePalette = .preset(.lilac),
+        palette: PagePalette = .preset(.sky),
         colorMode: ColorMode = .system,
         animatesColorway: Bool = false
     ) {

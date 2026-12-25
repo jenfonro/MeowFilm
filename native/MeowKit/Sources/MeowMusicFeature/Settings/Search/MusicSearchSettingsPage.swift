@@ -16,12 +16,10 @@ enum MusicSearchSettingsKind: String, CaseIterable {
 @MainActor
 final class MusicSearchSettingsViewController: SettingsListViewController {
     let store: MusicSearchPreferencesStore
-    private let appearance: MusicAppearancePreferencesStore
-    weak var platformWindow: MusicSearchPlatformsViewController?
+    weak var platformPage: MusicSearchPlatformsViewController?
     private var steppers: [String: MusicSearchSettingsStepper] = [:]
 
-    init(appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, store: MusicSearchPreferencesStore) {
-        self.appearance = appearance
+    init(themeProvider: any PageThemeProviding, store: MusicSearchPreferencesStore) {
         self.store = store
         super.init(themeProvider: themeProvider)
         pageTitle = "搜索设置"
@@ -34,10 +32,6 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
             self?.syncErrorSource("search.preferences", message: $0)
         }
         render()
-    }
-    override func pageDidBecomeInactive() {
-        if let window = platformWindow { dismissPageModal(window, animated: false) }
-        super.pageDidBecomeInactive()
     }
 
     private func render() {
@@ -101,113 +95,61 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
     }
 
     func openPlatforms(_ kind: MusicSearchSettingsKind) {
-        let controller = MusicSearchPlatformsViewController(store: store, kind: kind, appearance: appearance, themeProvider: themeProvider)
-        platformWindow = controller
-        if !presentPageModal(controller) { platformWindow = nil }
+        let controller = MusicSearchPlatformsViewController(store: store, kind: kind, themeProvider: themeProvider)
+        platformPage = controller
+        navigationController?.pushViewController(controller, animated: true)
     }
 }
 
 @MainActor
-final class MusicSearchPlatformsViewController: FloatingCardDialogController, UITableViewDelegate {
-    private final class DataSource: UITableViewDiffableDataSource<Int, MusicPlatformID> {
-        weak var owner: MusicSearchPlatformsViewController?
-
-        override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool { owner?.isActive == true }
-        override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool { owner?.isActive == true }
-
-        override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath,
-                                to destinationIndexPath: IndexPath) {
-            owner?.movePlatform(from: sourceIndexPath.row, to: destinationIndexPath.row)
-        }
-    }
-
+final class MusicSearchPlatformsViewController: SettingsListViewController {
     let store: MusicSearchPreferencesStore
     let kind: MusicSearchSettingsKind
     var order: [MusicPlatformID]
     private var mutationTask: Task<Void, Never>?
-    private var isActive = true
     private var observations: Set<AnyCancellable> = []
-    private let table = UITableView(frame: .zero, style: .plain)
-    private var projection = IndexedDiffableProjection<Int, MusicPlatformID, MusicPlatformID>()
-    private var dataSource: DataSource!
 
-    init(store: MusicSearchPreferencesStore, kind: MusicSearchSettingsKind,
-         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+    init(store: MusicSearchPreferencesStore, kind: MusicSearchSettingsKind, themeProvider: any PageThemeProviding) {
         self.store = store
         self.kind = kind
         self.order = (kind == .songs ? store.preferences.songs : store.preferences.playlists).order
-        super.init(title: kind.platformTitle, themeProvider: themeProvider)
+        super.init(themeProvider: themeProvider)
+        pageTitle = kind.platformTitle
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.search.\(kind.rawValue).platformsWindow"
-        table.backgroundColor = .clear
-        table.separatorStyle = .none
-        table.isScrollEnabled = false
-        table.rowHeight = SettingsVisualMetrics.rowHeight
-        table.estimatedRowHeight = SettingsVisualMetrics.rowHeight
-        table.contentInsetAdjustmentBehavior = .never
-        table.delegate = self
-        table.register(SettingsTableCell.self, forCellReuseIdentifier: SettingsTableCell.reuseIdentifier)
         table.accessibilityIdentifier = "music.search.\(kind.rawValue).platformTable"
-        table.heightAnchor.constraint(equalToConstant: SettingsVisualMetrics.rowHeight * CGFloat(MusicPlatformID.allCases.count)).isActive = true
-        addBodyView(table)
-
-        dataSource = DataSource(tableView: table) { [weak self] tableView, indexPath, platform in
-            let cell = tableView.dequeueReusableCell(withIdentifier: SettingsTableCell.reuseIdentifier, for: indexPath) as! SettingsTableCell
-            self?.configure(cell: cell, platform: platform, index: indexPath.row)
-            return cell
-        }
-        dataSource.owner = self
-        dataSource.defaultRowAnimation = .none
-        table.setEditing(true, animated: false)
 
         store.$preferences.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.syncOrderAndRender()
+            self?.render()
         }.store(in: &observations)
         store.$persistenceError.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] message in
-            self?.setErrorMessage(message)
+            self?.syncErrorSource("search.platforms", message: message)
         }.store(in: &observations)
-        setErrorMessage(store.persistenceError)
-        syncOrderAndRender()
+        syncErrorSource("search.platforms", message: store.persistenceError)
+        render()
     }
-
-    override func dialogWillClose() {
-        super.dialogWillClose()
-        isActive = false
-        observations.removeAll()
-    }
-
-    override func applyTheme() {
-        super.applyTheme()
-        guard isViewLoaded, dataSource != nil else { return }
-        for indexPath in table.indexPathsForVisibleRows ?? [] {
-            guard let platform = dataSource.itemIdentifier(for: indexPath),
-                  let cell = table.cellForRow(at: indexPath) as? SettingsTableCell else { continue }
-            configure(cell: cell, platform: platform, index: indexPath.row)
-        }
-    }
+    override func pageDidBecomeInactive() { observations.removeAll(); super.pageDidBecomeInactive() }
 
     private func syncOrderAndRender() {
-        guard isViewLoaded, dataSource != nil else { return }
-        if mutationTask == nil {
-            order = settings.order
-        }
-        let update = projection.update(section: 0, items: order, id: { $0 })
-        let applied = dataSource.applyIfNeeded(update, animatingDifferences: false)
-        if !applied { applyTheme() }
+        order = settings.order
+        render()
     }
 
-    private func configure(cell: SettingsTableCell, platform: MusicPlatformID, index: Int) {
-        let enabled = settings.platforms.contains(platform)
-        let row = SettingsListRow(id: "music.search.\(kind.rawValue).platform.\(platform.rawValue)",
-            title: platform.title, leadingIcon: .asset(platform.settingsLogoName),
-            accessory: .toggle(isOn: enabled, enabled: mutationTask == nil) { [weak self] in
-                self?.setEnabled(platform, enabled: $0)
-            }, canMove: true)
-        cell.configure(row: row, theme: theme, first: index == 0, last: index == order.count - 1)
+    private func render() {
+        guard isViewLoaded else { return }
+        let rows = order.map { platform in
+            SettingsListRow(id: "music.search.\(kind.rawValue).platform.\(platform.rawValue)", title: platform.title,
+                leadingIcon: .asset(platform.settingsLogoName), accessory: .toggle(isOn: settings.platforms.contains(platform), enabled: mutationTask == nil) { [weak self] in
+                    self?.setEnabled(platform, enabled: $0)
+                }, canMove: true)
+        }
+        applySections([SettingsListSection(id: "platforms", rows: rows)])
+        table.setEditing(true, animated: false)
     }
+
 
     var settings: MusicSearchPreferences.Kind {
         kind == .songs ? store.preferences.songs : store.preferences.playlists
@@ -219,8 +161,8 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
             else { value.playlists.platforms = platforms; value.playlists.order = self.order }
             let saved = await store.update(value)
             mutationTask = nil
-            if !saved { setErrorMessage(store.persistenceError) }
-            if isActive { syncOrderAndRender() }
+            if !saved { syncErrorSource("search.platforms", message: store.persistenceError) }
+            if isPageActive { syncOrderAndRender() }
         }
         mutationTask = task
         return task
@@ -228,7 +170,7 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
 
     @discardableResult
     func movePlatform(from source: Int, to destination: Int) -> Task<Void, Never>? {
-        guard isActive, mutationTask == nil, table.window != nil,
+        guard mutationTask == nil, isPageActive,
               order.indices.contains(source), order.indices.contains(destination) else { return nil }
         let platform = order.remove(at: source)
         order.insert(platform, at: destination)
@@ -240,17 +182,17 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
 
     @discardableResult
     func setEnabled(_ platform: MusicPlatformID, enabled: Bool) -> Task<Void, Never>? {
-        guard isActive, mutationTask == nil, table.window != nil else { return nil }
+        guard isPageActive, mutationTask == nil else { return nil }
         let updated = order.filter { $0 == platform ? enabled : settings.platforms.contains($0) }
         return savePlatforms(updated)
     }
 
-    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
-        .none
-    }
-
-    func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
-        false
+    override var allowsRowReordering: Bool { true }
+    override func didMoveRow(from sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard order.indices.contains(sourceIndexPath.row), destinationIndexPath.row <= order.count else { return }
+        let value = order.remove(at: sourceIndexPath.row)
+        order.insert(value, at: min(destinationIndexPath.row, order.count))
+        _ = savePlatforms(settings.platforms)
     }
 }
 

@@ -195,7 +195,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         }
     }
 
-    public let search = UISearchTextField()
+    public let search = PageSearchCapsuleField(identifier: "management.search")
     public let tools = UIStackView()
     private var toolButtons: [UIButton] = []
     public let footerMore = UIButton(type: .system)
@@ -247,18 +247,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         toolbarSpacer.isHidden = true
         toolbar.alignment = .center; toolbar.spacing = 8
         search.placeholder = "搜索"
-        search.borderStyle = .none
-        search.clearButtonMode = .whileEditing
-        search.returnKeyType = .search
-        search.autocorrectionType = .no
-        search.autocapitalizationType = .none
-        search.clipsToBounds = true
-        search.layer.cornerCurve = .continuous
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        search.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        search.addAction(UIAction { [weak self] _ in
-            self?.onSearch?(self?.search.text ?? "")
-        }, for: .editingChanged)
+        search.onTextChanged = { [weak self] text in self?.onSearch?(text) }
         tools.axis = .horizontal; tools.spacing = 8; tools.isHidden = true
 
         table.register(ManagementRowCell.self, forCellReuseIdentifier: ManagementRowCell.reuseIdentifier)
@@ -364,13 +354,6 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         updateFooterLayout()
     }
 
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        if !search.isHidden {
-            search.layer.cornerRadius = min(search.bounds.width, search.bounds.height) / 2
-        }
-    }
-
     private func updateFooterLayout() {
         if footer.isHidden {
             if abs(table.contentInset.bottom) > 0.5 {
@@ -403,8 +386,6 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     }
 
     private func applyFonts() {
-        search.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
-        search.adjustsFontForContentSizeCategory = true
         empty.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
         empty.adjustsFontForContentSizeCategory = true
         for button in [count, inverse, deleteButton] {
@@ -476,7 +457,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         table.layer.borderColor = UIColor(settings.border).cgColor
         table.separatorColor = UIColor(settings.separator)
         empty.textColor = UIColor(settings.muted)
-        settings.apply(to: search)
+        search.applyTheme(theme)
         tintColor = UIColor(settings.ink)
         count.setTitleColor(UIColor(settings.ink), for: .normal)
         for button in [inverse, deleteButton, footerMore] {

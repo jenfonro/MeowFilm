@@ -5,6 +5,7 @@ import MeowStorage
 
 /// SQLite owns the index; only active transfers and read leases live in memory.
 public actor NativeMusicAudioFileCache {
+    private enum ScanStop: Error { case done }
     public struct CachedAudioMetadata: Sendable, Equatable {
         public let identity: MusicAudioFileCacheIdentity
         public let quality: String
@@ -21,6 +22,8 @@ public actor NativeMusicAudioFileCache {
     private let transport = URLSessionNativeMusicAudioCacheTransport()
     private let inspector: NativeMusicAudioCacheInspector
     private var directory: NativeMusicAudioCacheDirectory?
+    private var isOpening = false
+    private var openWaiters: [CheckedContinuation<NativeMusicAudioCacheDirectory, Error>] = []
     private var pending: [UUID: Pending] = [:]
     private var detached: [UUID: Pending] = [:]
     private var activeReadLeases: [String: Int] = [:]
@@ -46,12 +49,14 @@ public actor NativeMusicAudioFileCache {
     public func latestMetadata(songID: String, scopes: [String], accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> CachedAudioMetadata? {
         guard !closed else { throw MusicServiceError.closed }
         let fm = FileManager.default
-        for entry in try rows(" WHERE song_id=? AND expires_at_ms>? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(songID), .epochMillis(Date())])
+        for entry in try await rows(" WHERE song_id=? AND expires_at_ms>? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(songID), .epochMillis(Date())])
             where scopes.contains(entry.identity.scope) && accepts(entry.identity) && !entry.quality.isEmpty &&
                 entry.fileSize > 0 && entry.fileSize <= Self.capacity && NativeMusicAudioCacheDirectory.isMediaFilename(entry.file) {
             let path = rootURL.appendingPathComponent(entry.file, isDirectory: false).path
-            guard let attrs = try? fm.attributesOfItem(atPath: path),
-                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+            let attrs: [FileAttributeKey: Any]
+            do { attrs = try fm.attributesOfItem(atPath: path) }
+            catch { continue }
+            guard (attrs[.type] as? FileAttributeType) == .typeRegular,
                   (attrs[.size] as? NSNumber)?.int64Value == entry.fileSize else {
                 continue
             }
@@ -61,8 +66,8 @@ public actor NativeMusicAudioFileCache {
         }
         return nil
     }
-    private func rows(_ clause: String = "", _ values: [SQLiteValue] = []) throws -> [MusicAudioFileIndexRow] {
-        try database.readSync { try $0.query(MusicAudioFileIndexRow.selectSQL + clause, values) { try MusicAudioFileIndexRow($0) } }
+    private func rows(_ clause: String = "", _ values: [SQLiteValue] = []) async throws -> [MusicAudioFileIndexRow] {
+        try await database.read { try $0.query(MusicAudioFileIndexRow.selectSQL + clause, values) { try MusicAudioFileIndexRow($0) } }
     }
     private func issueReadLease(_ file: String) -> MusicAudioFileReadLease {
         activeReadLeases[file, default: 0] += 1
@@ -77,46 +82,80 @@ public actor NativeMusicAudioFileCache {
             catch { DebugRuntime.logError(.storage, sub: "music.audioCache", event: "deferredDelete.failed", error: error) }
         }
     }
-    private func removeRows(_ rows: [MusicAudioFileIndexRow], directory: NativeMusicAudioCacheDirectory) throws {
-        try database.transactionSync { db in
-            for row in rows { try db.execute("DELETE FROM ios_music_audio_files WHERE cache_key=? AND file=?", [.text(row.key), .text(row.file)]) }
+    private func removeRows(_ rows: [MusicAudioFileIndexRow], directory: NativeMusicAudioCacheDirectory) async throws {
+        let targets = rows.map { ($0.key, $0.file) }
+        if !targets.isEmpty {
+            try await database.transaction { db in
+                for (key, file) in targets {
+                    try db.execute("DELETE FROM ios_music_audio_files WHERE cache_key=? AND file=?", [.text(key), .text(file)])
+                }
+            }
         }
         for row in rows {
             if activeReadLeases[row.file, default: 0] > 0 { pendingDeletes[row.file] = row.fileSize }
             else { try directory.remove(row.file) }
         }
     }
-    private func open() throws -> NativeMusicAudioCacheDirectory {
+    private func open() async throws -> NativeMusicAudioCacheDirectory {
         guard !closed else { throw MusicServiceError.closed }
         if let directory { return directory }
-        let value = try NativeMusicAudioCacheDirectory(url: rootURL)
-        try prune(value)
-        let files = try database.readSync { try $0.query("SELECT file FROM ios_music_audio_files") { try $0.text(0) } }
-        let activeTemps = Set(pending.values.map(\.sink.name)).union(detached.values.map(\.sink.name))
-        try value.recover(keeping: Set(files), activeTemporaries: activeTemps, strict: true)
-        directory = value; return value
-    }
-    private func prune(_ directory: NativeMusicAudioCacheDirectory) throws {
-        try removeRows(rows(" WHERE expires_at_ms<=?", [.epochMillis(Date())]), directory: directory)
-    }
-    private func indexedBytes() throws -> Int64 {
-        try database.readSync { try $0.queryOne("SELECT coalesce(sum(file_size),0) FROM ios_music_audio_files") { try $0.int64(0) }! }
-    }
-    private func makeRoom(_ bytes: Int64, excluding key: String, directory: NativeMusicAudioCacheDirectory) throws {
-        var total = try indexedBytes() + pendingDeletes.values.reduce(0, +) + bytes
-        let pendingKeys = Set(pending.values.map(\.key))
-        for victim in try rows(" ORDER BY last_played_at_ms,cache_key") where total > Self.capacity {
-            if victim.key == key || pendingKeys.contains(victim.key) || activeReadLeases[victim.file, default: 0] > 0 { continue }
-            try removeRows([victim], directory: directory); total -= victim.fileSize
+        if isOpening {
+            return try await withCheckedThrowingContinuation { openWaiters.append($0) }
         }
-        guard total <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
+        isOpening = true
+        do {
+            let value = try NativeMusicAudioCacheDirectory(url: rootURL)
+            try await prune(value)
+            guard !closed else { throw MusicServiceError.closed }
+            let files = try await database.read { try $0.query("SELECT file FROM ios_music_audio_files") { try $0.text(0) } }
+            let activeTemps = Set(pending.values.map(\.sink.name)).union(detached.values.map(\.sink.name))
+            try value.recover(keeping: Set(files), activeTemporaries: activeTemps, strict: true)
+            guard !closed else { throw MusicServiceError.closed }
+            directory = value
+            isOpening = false
+            let waiters = openWaiters; openWaiters.removeAll()
+            for waiter in waiters { waiter.resume(returning: value) }
+            return value
+        } catch {
+            isOpening = false
+            let waiters = openWaiters; openWaiters.removeAll()
+            for waiter in waiters { waiter.resume(throwing: error) }
+            throw error
+        }
+    }
+    private func prune(_ directory: NativeMusicAudioCacheDirectory) async throws {
+        try await removeRows(try await rows(" WHERE expires_at_ms<=?", [.epochMillis(Date())]), directory: directory)
+    }
+    private func indexedBytes() async throws -> Int64 {
+        try await database.read { try $0.queryOne("SELECT coalesce(sum(file_size),0) FROM ios_music_audio_files") { try $0.int64(0) }! }
+    }
+    private func makeRoom(_ bytes: Int64, excluding key: String, directory: NativeMusicAudioCacheDirectory) async throws {
+        let baseTotal = try await indexedBytes() + pendingDeletes.values.reduce(0, +) + bytes
+        let pendingKeys = Set(pending.values.map(\.key))
+        let leasedFiles = Set(activeReadLeases.compactMap { $0.value > 0 ? $0.key : nil })
+        let capacity = Self.capacity
+        let (victims, remainingTotal) = try await database.read { db -> ([MusicAudioFileIndexRow], Int64) in
+            var total = baseTotal
+            var collected: [MusicAudioFileIndexRow] = []
+            do {
+                try db.scan(MusicAudioFileIndexRow.selectSQL + " ORDER BY last_played_at_ms,cache_key") { cursor in
+                    let victim = try MusicAudioFileIndexRow(cursor)
+                    guard total > capacity else { throw ScanStop.done }
+                    if victim.key == key || pendingKeys.contains(victim.key) || leasedFiles.contains(victim.file) { return }
+                    collected.append(victim); total -= victim.fileSize
+                }
+            } catch ScanStop.done { }
+            return (collected, total)
+        }
+        if !victims.isEmpty { try await removeRows(victims, directory: directory) }
+        guard remainingTotal <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
     }
     public func lookup(scope: String, songID: String, authorization: MusicQueueAuthorization,
                        accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> MusicAudioFileCacheEntry? {
         try authorization.check()
-        let directory = try open(); try prune(directory)
-        for entry in try rows(" WHERE scope=? AND song_id=? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(scope), .text(songID)]) where accepts(entry.identity) {
-            guard directory.matches(entry.file, expectedSize: entry.fileSize) else { try removeRows([entry], directory: directory); continue }
+        let directory = try await open(); try await prune(directory)
+        for entry in try await rows(" WHERE scope=? AND song_id=? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(scope), .text(songID)]) where accepts(entry.identity) {
+            guard directory.matches(entry.file, expectedSize: entry.fileSize) else { try await removeRows([entry], directory: directory); continue }
             try authorization.check()
             return .init(identity: entry.identity, fileURL: directory.url.appendingPathComponent(entry.file),
                 duration: entry.inspection.duration, measuredQuality: entry.quality, expiresAt: entry.expiresAt,
@@ -151,7 +190,7 @@ public actor NativeMusicAudioFileCache {
     }
     public func preparePlayback(_ request: MusicAudioFilePlaybackRequest) async throws -> NativeMusicAudioCacheSink {
         try request.authorization.check(); try request.playbackAuthorization.check(); try request.audio.playbackAuthorization?.check()
-        let directory = try open(); try prune(directory)
+        let directory = try await open(); try await prune(directory)
         let id = UUID(), authorization = MusicQueueAuthorization(parent: request.authorization)
         let sink = try NativeMusicAudioCacheSink(id: id, directory: directory, access: authorization,
             playbackAuthorization: request.playbackAuthorization,
@@ -184,7 +223,7 @@ public actor NativeMusicAudioFileCache {
                     let inspection = try await inspector.inspect(file)
                     try authorization.check()
                     if let confirmed = try await sink.firstPlayback() {
-                        version = try self.publish(id, confirmedAt: confirmed, inspection: inspection,
+                        version = try await self.publish(id, confirmedAt: confirmed, inspection: inspection,
                             quality: request.audio.delivery?.quality ?? request.identity.requestedQuality)
                     } else { version = nil }
                 } else { version = nil }
@@ -199,31 +238,40 @@ public actor NativeMusicAudioFileCache {
         }
         pending[id]?.task = task; sink.attach(task); return sink
     }
-    private func reserve(_ id: UUID, bytes: Int64) throws {
+    private func reserve(_ id: UUID, bytes: Int64) async throws {
         if detached[id] != nil { return }
         guard let value = pending[id], value.reserved == 0, bytes > 0, bytes <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
         try value.authorization.check()
-        let directory = try open(); try prune(directory)
-        try makeRoom(bytes + pending.values.reduce(0) { $0 + $1.reserved }, excluding: value.key, directory: directory)
+        let directory = try await open(); try await prune(directory)
+        try await makeRoom(bytes + pending.values.reduce(0) { $0 + $1.reserved }, excluding: value.key, directory: directory)
+        if detached[id] != nil { return }
+        guard let current = pending[id] else { throw NativeMusicAudioCacheFailure.miss }
+        try current.authorization.check()
         pending[id]?.reserved = bytes
     }
-    private func publish(_ id: UUID, confirmedAt: Date, inspection: NativeMusicAudioCacheInspection, quality requested: String) throws -> String? {
+    private func publish(_ id: UUID, confirmedAt: Date, inspection: NativeMusicAudioCacheInspection, quality requested: String) async throws -> String? {
         guard let value = pending[id] else { return nil }
         try value.authorization.check()
         let expires = confirmedAt.addingTimeInterval(Self.lifetime)
         guard confirmedAt <= Date(), expires > Date() else { throw NativeMusicAudioCacheFailure.miss }
-        let directory = try open(), quality = try inspection.quality(for: requested)
+        let directory = try await open(), quality = try inspection.quality(for: requested)
         let name = UUID().uuidString.lowercased() + "." + inspection.container
-        let replaced = try rows(" WHERE cache_key=?", [.text(value.key)])
+        let replaced = try await rows(" WHERE cache_key=?", [.text(value.key)])
+        guard pending[id] != nil else { return nil }
+        try value.authorization.check()
         let size = try value.sink.publish(as: name)
         let entry = MusicAudioFileIndexRow(key: value.key, identity: value.identity, file: name, fileSize: size,
             inspection: inspection, quality: quality, lastPlayedAt: confirmedAt, expiresAt: expires)
+        let entryCells = entry.cells
+        let authorization = value.authorization
         do {
             let replacedBytes = replaced.filter { activeReadLeases[$0.file, default: 0] == 0 }.reduce(0) { $0 + $1.fileSize }
             let reserved = pending.filter { $0.key != id }.values.reduce(0) { $0 + $1.reserved }
-            try makeRoom(size - replacedBytes + reserved, excluding: value.key, directory: directory)
-            try value.authorization.perform {
-                try database.transactionSync { try $0.upsert("ios_music_audio_files", columns: MusicAudioFileIndexRow.columns, values: entry.cells, key: ["cache_key"]) }
+            try await makeRoom(size - replacedBytes + reserved, excluding: value.key, directory: directory)
+            try await database.transaction { db in
+                _ = try authorization.perform {
+                    try db.upsert("ios_music_audio_files", columns: MusicAudioFileIndexRow.columns, values: entryCells, key: ["cache_key"])
+                }
             }
         } catch { try directory.remove(name); throw error }
         for old in replaced {
@@ -234,16 +282,18 @@ public actor NativeMusicAudioFileCache {
     }
     public func touch(_ identity: MusicAudioFileCacheIdentity, version: String, confirmedAt: Date,
                       authorization: MusicQueueAuthorization) async throws {
-        try authorization.perform {
-            try database.transactionSync { db in
+        let key = Self.key(identity)
+        let expiresAt = confirmedAt.addingTimeInterval(Self.lifetime)
+        try await database.transaction { db in
+            try authorization.perform {
                 try db.execute("UPDATE ios_music_audio_files SET last_played_at_ms=max(last_played_at_ms,?),expires_at_ms=max(expires_at_ms,?) WHERE cache_key=? AND file=?",
-                    [.epochMillis(confirmedAt), .epochMillis(confirmedAt.addingTimeInterval(Self.lifetime)), .text(Self.key(identity)), .text(version)])
+                    [.epochMillis(confirmedAt), .epochMillis(expiresAt), .text(key), .text(version)])
             }
         }
     }
     public func remove(_ identity: MusicAudioFileCacheIdentity, version: String) async throws {
-        let directory = try open()
-        try removeRows(rows(" WHERE cache_key=? AND file=?", [.text(Self.key(identity)), .text(version)]), directory: directory)
+        let directory = try await open()
+        try await removeRows(try await rows(" WHERE cache_key=? AND file=?", [.text(Self.key(identity)), .text(version)]), directory: directory)
     }
     private func finished(_ id: UUID) {
         if let value = pending[id] {
@@ -264,17 +314,31 @@ public actor NativeMusicAudioFileCache {
             detached[id] = value
         }
         pending.removeAll()
-        let directory = try open(); try removeRows(rows(), directory: directory)
+        let directory = try await open(); try await removeRows(try await rows(), directory: directory)
         let activeTemps = Set(pending.values.map(\.sink.name)).union(detached.values.map(\.sink.name))
         try directory.recover(keeping: Set(activeReadLeases.keys).union(pendingDeletes.keys), activeTemporaries: activeTemps, strict: true)
     }
     public func clearOfficial() async throws {
+        try await clearOfficial(platform: nil)
+    }
+
+    /// Clears only official captures for the requested account platform. A nil
+    /// platform retains the historical behaviour and clears all official captures.
+    public func clearOfficial(platform: MusicAccountPlatform?) async throws {
         for (id, value) in pending where value.identity.isOfficial {
+            if let platform, !value.identity.provider.hasPrefix("official:\(platform.rawValue):") { continue }
             detached[id] = value
             pending.removeValue(forKey: id)
         }
-        let directory = try open()
-        try removeRows(rows(" WHERE provider LIKE 'official:%'"), directory: directory)
+        let directory = try await open()
+        let clause: String
+        let values: [SQLiteValue]
+        if let platform {
+            clause = " WHERE provider LIKE ?"; values = [.text("official:\(platform.rawValue):%")]
+        } else {
+            clause = " WHERE provider LIKE 'official:%'"; values = []
+        }
+        try await removeRows(try await rows(clause, values), directory: directory)
     }
     public func stats() throws -> MusicAudioFileCacheStats {
         let count = try database.readSync { try $0.queryOne("SELECT count(*) FROM ios_music_audio_files") { try $0.integer(0) }! }

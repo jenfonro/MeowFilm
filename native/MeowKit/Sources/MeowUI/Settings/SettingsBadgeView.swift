@@ -6,7 +6,7 @@ public final class SettingsBadgeView: UIView, PageThemeable {
     private let imageView = UIImageView()
     private let usesAsset: Bool
 
-    public init(assetName: String? = nil, symbol: String = "person.crop.circle", size: CGFloat = 34, theme: PageTheme = PageTheme()) {
+    public init(assetName: String? = nil, symbol: PageIcon.SystemSymbol = .personCropCircle, size: CGFloat = 34, theme: PageTheme = PageTheme()) {
         let asset = assetName.flatMap { UIImage(named: $0) }
         usesAsset = asset != nil
         super.init(frame: .zero)
@@ -20,10 +20,7 @@ public final class SettingsBadgeView: UIView, PageThemeable {
             imageView.image = asset
             imageView.contentMode = .scaleAspectFill
         } else {
-            imageView.image = UIImage(
-                systemName: symbol,
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.45, weight: .regular)
-            )
+            imageView.image = PageIcon.system(symbol, pointSize: size * 0.45)
             imageView.contentMode = .center
         }
         addSubview(imageView)

@@ -26,16 +26,18 @@ public actor MusicSongMatcher {
 
     public func discover(_ song: MusicSong, platforms: [MusicPlatformID], force: Bool = false) async throws -> [MusicSong] {
         guard !closed else { throw MusicServiceError.closed }
-        guard let key = song.recording.lookupKey, song.recording.duration != nil else { return [] }
+        guard let key = song.recording.lookupKey else { return [] }
         var result: [MusicSong] = []
         for platform in platforms where force || !song.sources.contains(where: { $0.platform == platform.rawValue }) {
             if !force, let until = rateLimitedUntil[platform], until > Date() { continue }
             let query = MusicRecordingIdentity.normalize(song.title + " " + song.artistText)
-            let previous = try cacheDatabase.readSync { try MusicSongMatchStore.observations($0, songID: song.songID) }
-            if !force, previous.contains(where: {
-                $0.platform == platform.rawValue && $0.scope == .recording && $0.failureCode == nil &&
-                    Date().timeIntervalSince1970 * 1000 - $0.checkedAt < 30 * 24 * 60 * 60 * 1000
-            }) { continue }
+            let previous = try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: song.songID) }
+            if !force, let cached = previous.first(where: { $0.platform == platform.rawValue && $0.scope == .recording }) {
+                let age = Date().timeIntervalSince1970 * 1000 - cached.checkedAt
+                let ttl: Double = cached.outcome == .found ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000
+                if cached.failureCode == nil && [.found, .notFound].contains(cached.outcome) && age < ttl { continue }
+                if cached.outcome == .failed && age < Self.rateLimitCooldown * 1000 { continue }
+            }
             let observation = begin(platform: platform.rawValue, query: query)
             let page: MusicSongPage
             do { page = try await search(platform: platform, query: query) }
@@ -45,19 +47,20 @@ public actor MusicSongMatcher {
                     rateLimitedUntil[platform] = Date().addingTimeInterval(Self.rateLimitCooldown)
                 }
                 let failed = observation.result(.failed, checkedAt: Date().timeIntervalSince1970 * 1000, failure: failure)
-                try cacheDatabase.transactionSync { try MusicSongMatchStore.record($0, songID: song.songID, observation: failed, sourceKeys: []) }
+                try await cacheDatabase.transaction { try MusicSongMatchStore.record($0, songID: song.songID, observation: failed, sourceKeys: []) }
                 if MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || failure == .verificationRequired || failure.isAuthenticationFailure {
                     DebugRuntime.logError(.musicPlayback, sub: "matcher", event: "discover.platform_failed", error: error)
                     continue
                 }
                 throw error
             }
-            let latest = try cacheDatabase.readSync { try MusicSongMatchStore.observations($0, songID: song.songID) }
+            let latest = try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: song.songID) }
             if latest.contains(where: { $0.platform == platform.rawValue && $0.isNewer(than: observation) }) { continue }
-            let adopted = try songs.adoptSongsSync(page.items, authoritative: true, durable: false, metadataPolicy: preferences.metadataPreferencesSync())
+            let policy = try await preferences.metadataPreferences()
+            let adopted = try await songs.adoptSongs(page.items, authoritative: true, durable: false, metadataPolicy: policy)
             let matches = adopted.filter { $0.recording.lookupKey == key && $0.recording.matches(song.recording) }
             let keys = matches.flatMap { $0.sources.filter { $0.platform == platform.rawValue }.map(\.sourceKey) }
-            try cacheDatabase.transactionSync { db in
+            try await cacheDatabase.transaction { db in
                 try MusicSongMatchStore.record(db, songID: song.songID, observation: observation.result(keys.isEmpty ? .notFound : .found,
                     scope: .recording, checkedAt: Date().timeIntervalSince1970 * 1000), sourceKeys: keys)
             }
@@ -67,51 +70,55 @@ public actor MusicSongMatcher {
     }
 
     @discardableResult
-    public func recordSearchPage(_ page: MusicSongPage, observation: MusicSearchObservation) throws -> [MusicSong] {
+    public func recordSearchPage(_ page: MusicSongPage, observation: MusicSearchObservation) async throws -> [MusicSong] {
         guard !closed else { throw MusicServiceError.closed }
-        let policy = try preferences.metadataPreferencesSync()
+        let policy = try await preferences.metadataPreferences()
         var result: [MusicSong] = []
         for input in page.items {
-            let matches = try songs.matchingSongs(input)
-            let observations = try matches.flatMap { song in
-                try cacheDatabase.readSync { try MusicSongMatchStore.observations($0, songID: song.songID) }
+            let matches = try await songs.matchingSongs(input)
+            var observations: [MusicSearchObservation] = []
+            for song in matches {
+                let songID = song.songID
+                observations += try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: songID) }
             }
             if observations.contains(where: { $0.platform == observation.platform && $0.isNewer(than: observation) }) {
                 result += matches
                 continue
             }
-            result += try songs.adoptSongsSync([input], authoritative: true, metadataPolicy: policy)
+            result += try await songs.adoptSongs([input], authoritative: true, metadataPolicy: policy)
         }
         let found = Set(result.map(\.songID))
-        let known = try songs.songsMatchingQuery(observation.query)
+        let known = try await songs.songsMatchingQuery(observation.query)
         for song in result + known where found.contains(song.songID) || dedicated(observation, song: song) {
             let keys = found.contains(song.songID) ? song.sources.filter { $0.platform == observation.platform }.map(\.sourceKey) : []
             let scope: MusicSearchObservation.Scope = dedicated(observation, song: song) ? .recording : .page
             let outcome: MusicSearchObservation.Outcome = keys.isEmpty ? (scope == .recording ? .notFound : .incomplete) : .found
             let finished = observation.result(outcome, scope: scope, checkedAt: Date().timeIntervalSince1970 * 1000)
-            try cacheDatabase.transactionSync { try MusicSongMatchStore.record($0, songID: song.songID, observation: finished, sourceKeys: keys) }
+            let songID = song.songID
+            try await cacheDatabase.transaction { try MusicSongMatchStore.record($0, songID: songID, observation: finished, sourceKeys: keys) }
         }
         return result
     }
 
-    private func recordSearchPage(_ page: MusicSongPage, observation: MusicSearchObservation, songID: String) throws {
-        let song = try songs.readSongSync(songID)
+    private func recordSearchPage(_ page: MusicSongPage, observation: MusicSearchObservation, songID: String) async throws {
+        let song = try await songs.readSong(songID)
         guard dedicated(observation, song: song) else { return }
-        let previous = try cacheDatabase.readSync { try MusicSongMatchStore.observations($0, songID: songID) }
+        let previous = try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: songID) }
         guard !previous.contains(where: { $0.platform == observation.platform && $0.isNewer(than: observation) }) else { return }
         let matches = page.items.filter { song.recording.matches($0.recording) }
-        let adopted = try songs.adoptSongsSync(matches, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
+        let policy = try await preferences.metadataPreferences()
+        let adopted = try await songs.adoptSongs(matches, authoritative: true, metadataPolicy: policy)
         let keys = adopted.flatMap { $0.sources.filter { $0.platform == observation.platform }.map(\.sourceKey) }
         let current = observation.result(keys.isEmpty ? .notFound : .found, scope: .recording)
-        try cacheDatabase.transactionSync { try MusicSongMatchStore.record($0, songID: songID, observation: current, sourceKeys: keys) }
+        try await cacheDatabase.transaction { try MusicSongMatchStore.record($0, songID: songID, observation: current, sourceKeys: keys) }
     }
 
-    public func observeSearchPages(_ pages: [MusicSongPage], references: [MusicReference]) throws {
+    public func observeSearchPages(_ pages: [MusicSongPage], references: [MusicReference]) async throws {
         guard !closed else { throw MusicServiceError.closed }
         for page in pages {
             guard let observation = page.observation else { continue }
             for reference in references {
-                try recordSearchPage(page, observation: observation, songID: reference.id)
+                try await recordSearchPage(page, observation: observation, songID: reference.id)
             }
         }
     }

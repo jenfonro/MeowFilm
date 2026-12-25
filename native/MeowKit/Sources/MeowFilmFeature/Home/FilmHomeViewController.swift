@@ -112,6 +112,15 @@ public final class FilmHomeViewController: PosterHomeViewController {
     }
 
     static func cardID(for item: FilmItem) -> String {
+        if let site = item.entry?.siteEntry {
+            let detailID: String
+            switch site.detailId {
+            case .string(let value): detailID = "s:" + value
+            case .number(let value): detailID = "n:" + String(value)
+            }
+            return ["site", site.sourceKey, site.installationId ?? "", site.siteKey ?? "", detailID]
+                .map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+        }
         if let targetID = item.targetID, !targetID.isEmpty {
             return targetID
         }

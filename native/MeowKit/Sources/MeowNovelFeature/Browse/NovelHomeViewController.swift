@@ -5,25 +5,20 @@ import MeowDebug
 import MeowUI
 
 @MainActor
-public final class NovelHomeViewController: PageViewController {
+public final class NovelHomeViewController: PosterHomeViewController {
     public var onSelect: ((NovelBook) -> Void)?
     public var onSelectCategory: ((NovelCategoryModel) -> Void)?
     private let feature: NovelFeature
     public var discovery: NovelDiscoverySession { feature.discovery }
-    private lazy var content = NovelDiscoveryContentViewController(owner: self, themeProvider: themeProvider)
 
     public init(feature: NovelFeature, themeProvider: any PageThemeProviding) {
         self.feature = feature
-        super.init(themeProvider: themeProvider)
+        super.init(configuration: PosterHomeConfiguration(pageAccessibilityID: "novel.home", collectionAccessibilityID: "novel.home.sections", moreIdentifierPrefix: "novel.home.more"), themeProvider: themeProvider)
         pageTitle = "小说"
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        view.accessibilityIdentifier = "novel.home"
-        addChild(content); view.addSubview(content.view); content.didMove(toParent: self)
-        content.view.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([content.view.topAnchor.constraint(equalTo: contentTopAnchor), content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor), content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor), content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
         observeDistinct(feature.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         let discoveryChanges = Publishers.MergeMany([
             discovery.$selectedSource.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
@@ -39,7 +34,6 @@ public final class NovelHomeViewController: PageViewController {
     }
 
     public override func pageDidBecomeVisible() {
-        content.noticeHost = noticeHost
         discovery.activate()
         render()
         super.pageDidBecomeVisible()
@@ -56,7 +50,7 @@ public final class NovelHomeViewController: PageViewController {
         super.pageDidBecomeInactive()
     }
 
-    public func didRequestRefresh() {
+    public override func didRequestRefresh() {
         discovery.refresh()
     }
 
@@ -85,12 +79,12 @@ public final class NovelHomeViewController: PageViewController {
         }
     }
 
-    public func didTapSectionMore(sectionID: String) {
+    public override func didTapSectionMore(sectionID: String) {
         guard let category = discovery.categoryModel(sectionID: sectionID) else { return }
         onSelectCategory?(category)
     }
 
-    public func didSelectCard(inSection sectionID: String, cardID: String, index: Int) {
+    public override func didSelectCard(inSection sectionID: String, cardID: String, index: Int) {
         guard let section = discovery.sections.first(where: { $0.id == sectionID }) else { return }
         let book: NovelBook?
         if section.books.indices.contains(index),
@@ -158,8 +152,6 @@ public final class NovelHomeViewController: PageViewController {
 
     public override func applyTheme() {
         super.applyTheme()
-        guard isViewLoaded else { return }
-        content.applyTheme()
     }
 
     private func render() {
@@ -176,7 +168,7 @@ public final class NovelHomeViewController: PageViewController {
             )
         }
         let emptyText = discovery.selectedSource == nil ? "没有可发现书源" : "暂无可用分类"
-        content.applyHomeState(
+        applyHomeState(
             sourceID: discovery.selectedSource?.id,
             sections: projected,
             isLoading: discovery.loading,

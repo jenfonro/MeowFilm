@@ -123,11 +123,11 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 原生 `PanProviderID` 只声明百度、普通夸克、普通 UC、天翼、移动五个平台；登录表单只渲染可编辑凭据字段，不暴露运行器维护的 `refreshedAt` 内部时间字段，而持久化契约仍保留该字段以对齐运行器回执。`PanAccountService` 只消费所选平台的真实 revision 和已知凭据，手动输入先投影本平台凭据，再整份替换所选已知凭据。其他已知平台账号保持不变；设置只接受当前声明的类型字段，不保存未知平台或扩展字段。
 
-`PanAccountsModel.start()` 每次进入（首次冷加载与已加载重进）先非阻塞调用 `pan.settings.get` 同步运行器已判定的 `expired` 状态：仅对 `status == "expired"` 且 `revision` 与本地账号记录一致的项目按本地凭据签名标记失效，使运行期鉴权失效的账号进入设置页即显示「失效」；运行器未连或调用失败时保留已加载的本地 SQLite 行，不清空状态。随后通过后台 SQLite 队列异步读取原生 providers／accounts，并对已配置但未验证的账号发起按 `(provider, accountRevision)` 去重的非阻塞后台 `pan.refresh`：验证期间该行显示信息蓝「验证中」胶囊，结果回写运行器确认的账号状态，瞬时失败只保留原「未验证」状态。`PanAccountService(settingsRepository:connection:)` 的 replace／clear 直接提交同一数据库中所属 provider 的账号行及 account／row revision；仅有配置时显示「未验证」，真实在线观察才可显示已登录／失效。本地已验态缓存按 `(provider, accountRevision, hasConfiguredCredentials)` 绑定账号身份，不绑定原始凭据字节，Node 在相同 revision 下自动轮换 Cookie／token 时不会把已登录账号降回「未验证」。刷新按行拆分忙碌状态，刷新与退出登录各自在对应按钮内显示转圈。
+`PanAccountsModel.start()` 只从本地 SQLite 读取 providers／accounts，并在页面内按已保存 revision 投影状态；进入设置页和保存凭据均不自动发起后台 `pan.refresh`，网络刷新只由用户显式点击。`PanAccountService(settingsRepository:connection:)` 的 replace／clear 直接提交同一数据库中所属 provider 的账号行及 account／row revision；仅有配置时显示「未验证」，真实在线观察才可显示已登录／失效。整机导入的 `pan.accounts` 块保留五个平台的显式键，配置为空以 `null` 标记清除；导入缺省块不改写现值。本地已验态缓存按 `(provider, accountRevision, hasConfiguredCredentials)` 绑定账号身份，不绑定原始凭据字节。刷新按行拆分忙碌状态，刷新与退出登录各自在对应按钮内显示转圈。
 
 单个账号记录损坏时，`PanAccount` 与运行器 `settings.get` 的 `{provider,errorCode:"CORRUPT_STORAGE"}` 对齐；不伪造 revision、configured、fields 或 status。该行显示「账号数据损坏」、不提供账号操作，健康兄弟仍可读取、保存和验证。数据库读取或设置块投影失败仍整体报错；坏账号不自动重置，不覆盖原始记录。错误快照不能成为扫码确认或刷新成功回执，原 provider／session 身份、凭据签名及提交 CAS 约束不变。
 
-扫码、二维码轮询、显式刷新与真实网盘请求仍由运行器执行；新凭据通过受信 `pan.accounts` CAS 写回同一原生 owner。手动保存写入后立即在忙碌态内调用 `pan.refresh` 做真实在线校验：鉴权失败保留浮窗并提示，瞬时网络异常提示未验证但不撤回已保存配置，不冒充已登录。关闭、离页及后台停止扫码轮询，已确认账号不因关闭浮层退出；手动表单仍只有当前草稿、不回显旧 Cookie／密码／token，保存则写入上述原生 SQLite 账号行。
+扫码、二维码轮询、显式刷新与真实网盘请求仍由运行器执行；扫码登录浮窗的「保存二维码」由 `PhotoLibraryImageSaver` 以 PhotoKit `.addOnly` 直接写入系统相册并提示结果，不弹出系统分享面板。新凭据通过受信 `pan.accounts` CAS 写回同一原生 owner。保存凭据只做本地 SQLite 写入并即时更新页面状态，不自动触发 `pan.refresh`；鉴权校验仅由用户显式刷新发起，失败如实提示且不撤销已保存配置。关闭、离页及后台停止扫码轮询，已确认账号不因关闭浮层退出；手动表单仍只有当前草稿、不回显旧 Cookie／密码／token，保存则写入上述原生 SQLite 账号行。
 
 ### 关闭与同进程数据重置
 
@@ -143,3 +143,10 @@ App 关闭先停止接纳规则执行／来源任务；规则适配的 prepare�
 ### 人工匹配的历史选片
 
 设置页的 `library.get` 只读取设置资料；人工匹配编辑器显式请求 `historyTargetLimit: 200`，消费仅含 `targetId` 与 `title` 的 `historyTargets`，不解析历史卡片或续播详情。历史页独立通过 `history.get` 分页，屏蔽区仍消费 `library.get` 返回的设置快照。
+
+
+## 刮削与规则表单底座
+
+`FilmDataSourceSettingsViewController` 使用独立、非灰底的 TMDB／豆瓣完整胶囊切换；所有输入与代理选择均为上方 `13pt` Regular 标签、下方 `42pt` 胶囊输入或 `PageMenu` 胶囊选择框。页面基于 `SettingsFormViewController`，保存为底部居中的 `42pt` 主胶囊。
+
+站点净化设置由 `FilmSiteCleanSettingsViewController` 提供。`FilmRulesViewController` 采用固定底栏与滚动底，超长多分组表单同时保留底部 `42pt` 主色胶囊与页头快捷「保存」入口，二者均提交同一草稿；规则编辑字段遵循 `D-IOS-5`。

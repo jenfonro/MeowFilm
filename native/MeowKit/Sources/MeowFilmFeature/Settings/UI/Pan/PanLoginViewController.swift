@@ -25,9 +25,10 @@ final class PanLoginViewController: FloatingCardDialogController {
     private let closeHandler: () -> Void
     private var qrImage: UIImage?
     private var observation: AnyCancellable?
+    private var observations = Set<AnyCancellable>()
 
-    private let platformMark = SettingsBadgeView(symbol: "externaldrive")
-    private let methodControl = SettingsSegmentedControl(items: ["扫码登录", "Cookie 登录"])
+    private let platformMark = SettingsBadgeView(symbol: .externaldrive)
+    private let methodControl = SettingsCapsuleSegmentView(items: ["扫码登录", "Cookie 登录"])
     private let qrContainer = UIStackView()
     private let qrBox = UIView()
     private let qrImageView = UIImageView()
@@ -35,6 +36,9 @@ final class PanLoginViewController: FloatingCardDialogController {
     private let qrProgressLabel = UILabel()
     private lazy var retryButton = SettingsActionButton(title: "重试", style: .primary, theme: theme) { [weak self] in
         self?.model.retry()
+    }
+    private lazy var saveQRButton = SettingsActionButton(title: "保存二维码", style: .tintedPrimary, size: .dialog) { [weak self] in
+        self?.saveQRCode()
     }
 
     private let manualContainer = UIStackView()
@@ -117,14 +121,16 @@ final class PanLoginViewController: FloatingCardDialogController {
         qrContainer.addArrangedSubview(qrBox)
         qrContainer.addArrangedSubview(qrProgressLabel)
         qrContainer.addArrangedSubview(retryButton)
+        qrContainer.addArrangedSubview(saveQRButton)
         retryButton.widthAnchor.constraint(equalTo: qrContainer.widthAnchor).isActive = true
+        saveQRButton.widthAnchor.constraint(equalTo: qrContainer.widthAnchor).isActive = true
         addBodyView(qrContainer)
 
         manualContainer.axis = .vertical
         manualContainer.spacing = 12
         for field in model.provider.editableCredentialFields {
             let input = SettingsTextField()
-            input.inputAppearance = .outlined
+            input.inputAppearance = .capsule
             input.font = .preferredFont(forTextStyle: .body)
             input.adjustsFontForContentSizeCategory = true
             input.autocapitalizationType = .none
@@ -149,9 +155,9 @@ final class PanLoginViewController: FloatingCardDialogController {
         manualContainer.addArrangedSubview(saveButton)
         addBodyView(manualContainer)
 
-        observation = model.objectWillChange.merge(with: accounts.objectWillChange)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.render() }
+        model.$method.removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$busy.removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        accounts.$rows.removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
         applyTheme()
         render()
     }
@@ -245,6 +251,7 @@ final class PanLoginViewController: FloatingCardDialogController {
             qrProgressLabel.text = model.progress?.title
             qrProgressLabel.isHidden = (model.progress == nil)
             retryButton.isHidden = !model.canRetry
+            saveQRButton.isHidden = qrImage == nil || model.busy
         } else {
             for entry in manualFields {
                 let value = model.draft[entry.field.rawValue] ?? ""
@@ -258,6 +265,20 @@ final class PanLoginViewController: FloatingCardDialogController {
         }
 
         setErrorMessage(model.notice?.message ?? accounts.notice?.message)
+    }
+
+    private func saveQRCode() {
+        guard let image = qrImage, !model.busy else { return }
+        saveQRButton.isBusy = true
+        Task { [weak self] in
+            do {
+                try await PhotoLibraryImageSaver.save(image)
+                self?.noticeHost?.enqueueNotice(.init(key: "pan.login.qr.saved", text: "二维码已保存到相册"))
+            } catch {
+                self?.enqueueError(error.localizedDescription)
+            }
+            self?.saveQRButton.isBusy = false
+        }
     }
 
     // MARK: - DebugDialogControllable

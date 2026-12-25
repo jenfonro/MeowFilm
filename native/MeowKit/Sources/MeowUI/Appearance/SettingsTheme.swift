@@ -8,8 +8,9 @@ public struct SettingsTheme: Equatable, Sendable {
     public init(dark: Bool) {
         ink = .init(rgb: dark ? 0xf5f5f7 : 0x1c1c1e)
         muted = .init(rgb: dark ? 0xb8bac0 : 0x53565c)
-        accent = .init(rgb: dark ? 0x75b5ff : 0x0065c2)
-        onAccent = .init(rgb: dark ? 0x102339 : 0xffffff)
+        let brand = PageColor(rgb: PageBrandTokens.defaultAccentRGB)
+        accent = dark ? brand.mixed(with: PageColor(rgb: 0xffffff), ratio: 0.4) : brand
+        onAccent = .init(rgb: 0xffffff)
         surface = .init(rgb: dark ? 0x242426 : 0xffffff)
         border = .init(rgb: dark ? 0x62646b : 0xaeb4bf)
         separator = .init(rgb: dark ? 0x4a4a50 : 0xd7dadf)

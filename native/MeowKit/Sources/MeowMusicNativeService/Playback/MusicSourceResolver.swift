@@ -47,7 +47,7 @@ public actor MusicSourceResolver {
     private var history: [String: [MusicSourceResult]] = [:]
     private var historyOrder: [String] = []
     private var current: MusicSourceSession?
-    private var sessions: [MusicSourceSession] = []
+    private var sessions: [UUID: MusicSourceSession] = [:]
     private var rateLimitedUntil: [String: Date] = [:]
     private var closed = false
     private static let rateLimitCooldown: TimeInterval = 30
@@ -75,7 +75,7 @@ public actor MusicSourceResolver {
         let session = MusicSourceSession(owner: self, song: try songs.readSongSync(entry.songID),
             target: .playback(occurrenceID: occurrenceID), settings: settings)
         current = session
-        sessions.append(session)
+        sessions[session.id] = session
         return session
     }
     public func inspectSources(for song: MusicSong) async throws -> MusicSourceSession {
@@ -85,7 +85,7 @@ public actor MusicSourceResolver {
         guard !closed else { throw MusicServiceError.closed }
         let session = MusicSourceSession(owner: self, song: song,
             target: .inspection(accounts: access), settings: settings)
-        sessions.append(session)
+        sessions[session.id] = session
         return session
     }
 
@@ -222,14 +222,14 @@ public actor MusicSourceResolver {
             default: return "官方音源"
             }
         }
-        if let declarations = try? await scripts.sources(),
-           let match = declarations.first(where: { $0.item.id == selection.installationId }) {
-            return match.item.name
-        }
-        if let list = try? await scripts.scriptSources(),
-           let source = list.first(where: { $0.id == selection.installationId }) {
-            return source.name
-        }
+        do {
+            let declarations = try await scripts.sources()
+            if let match = declarations.first(where: { $0.item.id == selection.installationId }) { return match.item.name }
+        } catch { }
+        do {
+            let list = try await scripts.scriptSources()
+            if let source = list.first(where: { $0.id == selection.installationId }) { return source.name }
+        } catch { }
         return "音源"
     }
     func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {
@@ -262,7 +262,9 @@ public actor MusicSourceResolver {
         await sourceConfigurationChanged()
     }
     public func sourceConfigurationChanged() async {
-        for session in sessions { await session.close() }
+        let retiring = Array(sessions.values)
+        for session in retiring { await session.close() }
+        for session in retiring { await session.drain() }
         await playbackSession.discardUnarmedSources()
         current = nil
     }
@@ -272,10 +274,13 @@ public actor MusicSourceResolver {
     }
     public func close() async {
         closed = true
-        for session in sessions { await session.close() }
-        for session in sessions { await session.drain() }
+        let retiring = Array(sessions.values)
+        for session in retiring { await session.close() }
+        for session in retiring { await session.drain() }
         sessions.removeAll()
         current = nil
         clear()
     }
+
+    func sessionDrained(_ id: UUID) { sessions.removeValue(forKey: id) }
 }

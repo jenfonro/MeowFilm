@@ -8,9 +8,10 @@ import MeowUI
 class NovelManagementPage: ManagementPageViewController {
     let feature: NovelFeature
     let tempRoot: URL
+    private let webOwner = UUID()
     init(feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) { self.feature = feature; self.tempRoot = tempRoot; super.init(themeProvider: themeProvider) }
-    override func pageDidBecomeVisible() { feature.web.resume() }
-    override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(feature) else { return }; feature.web.suspend() }
+    override func pageDidBecomeVisible() { feature.web.setActive(true, owner: webOwner, installationIDs: Set(feature.sources.map(\.id))) }
+    override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(feature) else { return }; feature.web.setActive(false, owner: webOwner) }
     override func viewDidLoad() {
         super.viewDidLoad()
         observeDistinct(feature.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }

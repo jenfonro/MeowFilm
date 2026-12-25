@@ -35,7 +35,8 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     private weak var activeLease: PlaybackVideoLease?
     private weak var candidateTransport: PlaybackVideoLease.OutputSession?
     private var seekTask: Task<Void, Never>?
-    private var retiringTransports: [Task<Void, Error>] = []
+    private var retiringTransports: [UUID: Task<Void, Error>] = [:]
+    private var retainedTransport: PlaybackVideoLease.OutputSession?
     private var isClosed = false
 
     public init(
@@ -136,8 +137,9 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     }
 
     func commitVideo(
-        _ transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, paused: Bool
+        _ transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, paused: Bool, retainPrevious: Bool = false
     ) async throws -> PlayAttempt {
+        retainedTransport = nil
         guard !isClosed, candidateTransport === transport else {
             throw PlaybackVideoError.staleAttempt
         }
@@ -201,14 +203,33 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         transport.commit(attempt: attempt, rate: 0, volume: Float(controlsVolume))
         transport.installPictureInPicture(lease: lease, coordinator: self, attempt: attempt)
         lease.commitOutput(transport.output)
-        if let previousTransport {
+        if let previousTransport, retainPrevious, !previousTransport.hasActivePictureInPicture {
             previousLease?.detach(previousTransport)
-            retiringTransports.append(Task { try await previousTransport.close() })
+            retainedTransport = previousTransport
+        } else if let previousTransport {
+            previousLease?.detach(previousTransport)
+            let id = UUID(); retiringTransports[id] = Task { [weak self] in defer { Task { @MainActor in self?.retiringTransports.removeValue(forKey: id) } }; try await previousTransport.close() }
         }
         drivePlayback(token: token)
         publish(forceTimeSync: true)
         finishHandoff?()
         return attempt
+    }
+
+    func commitWarmSlot(_ transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, paused: Bool, retainCurrent: Bool) async throws -> (attempt: PlayAttempt, retained: PlaybackVideoLease.OutputSession?) {
+        candidateTransport = transport
+        let attempt = try await commitVideo(transport, lease: lease, paused: paused, retainPrevious: retainCurrent)
+        return (attempt, retainedTransport)
+    }
+
+    func detachActiveTransport() -> PlaybackVideoLease.OutputSession? {
+        guard let transport = activeTransport, !transport.hasActivePictureInPicture else { return nil }
+        let attempt = core.state.attempt
+        activeLease?.detach(transport)
+        activeTransport = nil; activeLease = nil; core.activeToken = nil
+        core.state.stop(); core.systemMetadata.end()
+        if let attempt { Task { [ownership = core.ownership] in await ownership.releaseOwnership(attempt: attempt, deactivateAudio: true) } }
+        return transport
     }
 
     @discardableResult
@@ -306,7 +327,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             activeTransport = nil
             activeLease?.detach(transport)
             activeLease = nil
-            retiringTransports.append(Task { try await transport.close() })
+            let id = UUID(); retiringTransports[id] = Task { [weak self] in defer { Task { @MainActor in self?.retiringTransports.removeValue(forKey: id) } }; try await transport.close() }
         }
         if let stoppedAttempt {
             Task { [ownership = core.ownership] in
@@ -324,7 +345,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             activeLease = nil
             try await transport.close()
         }
-        for task in retiringTransports { _ = try? await task.value }; retiringTransports.removeAll()
+        for task in retiringTransports.values { _ = try? await task.value }; retiringTransports.removeAll()
     }
 
     public func close() async throws {

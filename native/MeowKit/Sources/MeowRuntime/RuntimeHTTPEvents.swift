@@ -8,11 +8,13 @@ public struct RuntimeHTTPEvents: AsyncSequence, Sendable {
     private let lifetime: RuntimeHTTPEventLifetime
     let connection: RuntimeHTTPEventConnection
 
-    init(sessionID: UUID, after: Int64? = nil, drained: @escaping @Sendable () -> Void) {
+    init(sessionID: UUID, after: Int64? = nil, expectedRequestID: String,
+         drained: @escaping @Sendable () -> Void) {
         let (stream, continuation) = AsyncThrowingStream<RuntimeValue, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.stream = stream
-        connection = RuntimeHTTPEventConnection(sessionID: sessionID,
-                                                after: after, continuation: continuation, drained: drained)
+        connection = RuntimeHTTPEventConnection(sessionID: sessionID, after: after,
+                                                expectedRequestID: expectedRequestID,
+                                                continuation: continuation, drained: drained)
         lifetime = RuntimeHTTPEventLifetime(connection)
         continuation.onTermination = { [weak connection] termination in
             if case .cancelled = termination { connection?.cancel() }
@@ -65,6 +67,7 @@ fileprivate final class RuntimeHTTPEventLifetime: @unchecked Sendable {
 final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let after: Int64?
+    private let expectedRequestID: String
     private let continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation
     private let onDrain: @Sendable () -> Void
     private var parser: RuntimeHTTPEventParser
@@ -77,10 +80,11 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
     private var received = false
     private var admissionTimer: DispatchWorkItem?
 
-    init(sessionID: UUID, after: Int64? = nil,
+    init(sessionID: UUID, after: Int64? = nil, expectedRequestID: String,
          continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation,
          drained: @escaping @Sendable () -> Void) {
         self.after = after
+        self.expectedRequestID = expectedRequestID
         self.continuation = continuation
         onDrain = drained
         parser = RuntimeHTTPEventParser(sessionID: sessionID)
@@ -141,6 +145,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let response = response as? HTTPURLResponse,
               response.statusCode == 200,
+              response.value(forHTTPHeaderField: "X-Meow-Request-Id") == expectedRequestID,
               response.mimeType?.lowercased() == "text/event-stream",
               response.value(forHTTPHeaderField: "Content-Encoding") == nil ||
                 response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() == "identity" else {

@@ -131,7 +131,7 @@ struct CatFilmHomeSource: Sendable {
             let remark = row["vod_remarks"].filmText ?? ""
             let ref = FilmSiteEntryRef(sourceKey: sourceKey, installationId: video.key.installationId,
                 siteKey: video.key.siteKey, detailId: vodID, rawTitle: name, remark: remark, poster: poster)
-            let entry = FilmEntry(targetId: "cat:\(sourceKey):\(vodID.display)", keyword: name, title: name,
+            let entry = FilmEntry(targetId: FilmWorkIdentity.workTargetID(keyword: name), keyword: name, title: name,
                 poster: poster, textBadge: remark, siteLabel: video.name, siteEntry: ref)
             let item = FilmItem(sourceID: sourceKey, id: vodID.display, title: name,
                 posterURL: poster.isEmpty ? nil : URL(string: poster), subtitle: remark, entry: entry)

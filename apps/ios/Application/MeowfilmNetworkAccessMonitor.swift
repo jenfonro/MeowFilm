@@ -41,6 +41,9 @@ final class MeowfilmNetworkAccessMonitor {
         initialCheckDone = true
         installRestrictionObserver()
 
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !stopped else { return }
+
         let currentState = cellularData.restrictedState
         lastKnownState = currentState
         if currentState == .notRestricted {

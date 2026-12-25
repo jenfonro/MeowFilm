@@ -191,10 +191,11 @@ public final class MusicSourceSessionController: ObservableObject {
                     let donor = (playback.phase != .ended && playback.terminalAttemptID == nil)
                         ? oldNative.flatMap { transport.isCurrent($0) ? $0 : nil } : nil
                     if let oldNative, donor == nil { transport.stop(attempt: oldNative) }
+                    let wantsPlayback = recoveryWantsPlayback ?? playback.wantsPlayback
                     let mediaTask = Task {
                         if let donor { return try await self.transport.prepareReplacement(resource: resource, replacing: donor) }
                         return try await self.transport.preparePlayback(resource: resource, owner: "music",
-                            autoplay: self.recoveryWantsPlayback ?? autoplay)
+                            autoplay: wantsPlayback)
                     }
                     preparing = mediaTask
                     prepared = try await withTaskCancellationHandler {
@@ -216,7 +217,8 @@ public final class MusicSourceSessionController: ObservableObject {
                     do {
                         let started = try permission.perform { try self.transport.commitReplacement(prepared) }
                         playback.completeAdmission(selected, native: started)
-                        if recoveryWantsPlayback == false || !autoplay { transport.pause(attempt: started) }
+                        let shouldPlay = recoveryWantsPlayback ?? playback.wantsPlayback
+                        if !shouldPlay { transport.pause(attempt: started) }
                         intent = requested
                         committed = true
                         pendingFailure = nil
@@ -368,8 +370,9 @@ public final class MusicSourceSessionController: ObservableObject {
         let previous = playback.candidate
         let resource = try candidate.resource()
         let media: PlaybackPreparedReplacement
+        let wantsPlayback = recoveryWantsPlayback ?? playback.wantsPlayback
         if let old, transport.isCurrent(old) { media = try await transport.prepareReplacement(resource: resource, replacing: old) }
-        else { media = try await transport.preparePlayback(resource: resource, owner: "music", autoplay: autoplay) }
+        else { media = try await transport.preparePlayback(resource: resource, owner: "music", autoplay: wantsPlayback) }
         do {
             guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
             try await services.playbackSession.activateSource(attemptID: candidate.attemptId)
@@ -379,7 +382,8 @@ public final class MusicSourceSessionController: ObservableObject {
             playback.beginAdmission(candidate)
             let native = try transport.commitReplacement(media)
             playback.completeAdmission(candidate, native: native)
-            if !autoplay { transport.pause(attempt: native) }
+            let shouldPlay = recoveryWantsPlayback ?? playback.wantsPlayback
+            if !shouldPlay { transport.pause(attempt: native) }
             observeAuthorization(candidate, native: native)
         } catch {
             media.cancel()
@@ -407,7 +411,6 @@ public final class MusicSourceSessionController: ObservableObject {
         guard recovery != nil || selection != nil else { return false }
         recoveryWantsPlayback = false
         if let native = playback?.nativeAttempt { transport.pause(attempt: native) }
-        if pendingFailure == nil { cancelSelection() }
         return true
     }
 

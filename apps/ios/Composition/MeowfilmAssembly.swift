@@ -35,6 +35,8 @@ final class MeowfilmAssembly: ObservableObject {
         initializedMusicPlayback = created
         return created
     }
+    private nonisolated(unsafe) let filmSessionOwner: FilmPlaybackSessionOwner
+    private nonisolated(unsafe) let musicSystemBinding: MusicSystemBindingCoordinator
     private var initializedVideoPlayback: VideoPlaybackCoordinator?
     var videoPlayback: VideoPlaybackCoordinator {
         if let existing = initializedVideoPlayback { return existing }
@@ -132,8 +134,11 @@ final class MeowfilmAssembly: ObservableObject {
     @Published private(set) var startupFailed = false
     private(set) var shutdownError: String?
     @Published private(set) var runtimeStartupError: String?
+    @Published private(set) var dataStorageError: String?
+    @Published private(set) var cacheStorageError: String?
     private(set) var resources: MeowfilmResources?
     var resourcesDidOpen: (@MainActor () -> Void)?
+    var coordinatorErrorHandler: (@MainActor (String) -> Void)?
     private var startup: Task<Void, Never>?
     var scriptStartup: Task<Void, Never>?
     private var runtimeAvailability: Task<Void, Never>?
@@ -141,47 +146,32 @@ final class MeowfilmAssembly: ObservableObject {
     var loading: Task<Void, Never>?
     var closed = false
     private var observers: [NSObjectProtocol] = []
-    var lease: PlaybackOwnerLease?
-    var commandObservation: AnyCancellable?
-    var commandRefresh: Task<Void, Never>?
-    var navigationCommands: (Bool, Bool)?
-    var systemMetadata: MusicSystemMetadataCoordinator?
-    // Capture teardown while isolated; deinit cannot read the Published getter.
-    var closeMusic: (@MainActor @Sendable () async throws -> Void)?
-    var automaticSync: MusicAutomaticLibrarySync?
+    private var cachePreferencesErrorObservation: AnyCancellable?
     var foreground = UIApplication.shared.applicationState == .active
-    var filmPlayback: FilmPlaybackModel?
-    var filmMedia: FilmPlaybackMedia?
-    var filmMediaPlayback: FilmPlaybackModel? { filmMedia?.currentModel }
-    var filmModels: [FilmPlaybackModel] {
-        var identities = Set<ObjectIdentifier>()
-        return ([filmPlayback].compactMap { $0 } + (filmMedia?.models ?? [])).filter {
-            identities.insert(ObjectIdentifier($0)).inserted
-        }
-    }
-    var activeFilmModels: [FilmPlaybackModel] {
-        filmModels.filter { !$0.canLeave || $0.hasSystemOwner }
-    }
-    var filmBackground: Task<Void, Never>?
-    private var filmBackgroundTaskID = UIBackgroundTaskIdentifier.invalid
+    var filmMediaPlayback: FilmPlaybackModel? { filmSessionOwner.currentModel }
+    var filmMediaForDiagnostics: FilmPlaybackMedia? { filmSessionOwner.media }
+    var filmModels: [FilmPlaybackModel] { filmSessionOwner.models }
+    var activeFilmModels: [FilmPlaybackModel] { filmSessionOwner.activeModels }
     var restoreFilmPlaybackUI: (@MainActor (UUID) async -> Bool)? {
-        didSet { filmMedia?.restoreUI = restoreFilmPlaybackUI }
+        didSet { filmSessionOwner.restoreUI = restoreFilmPlaybackUI }
     }
 
     private func endFilmBackgroundTask(matching expected: UIBackgroundTaskIdentifier? = nil) {
-        if filmBackgroundTaskID != .invalid && (expected == nil || filmBackgroundTaskID == expected) {
-            UIApplication.shared.endBackgroundTask(filmBackgroundTaskID)
-            filmBackgroundTaskID = .invalid
+        if filmSessionOwner.backgroundTaskID != .invalid && (expected == nil || filmSessionOwner.backgroundTaskID == expected) {
+            UIApplication.shared.endBackgroundTask(filmSessionOwner.backgroundTaskID)
+            filmSessionOwner.backgroundTaskID = .invalid
         }
     }
 
     private func cancelFilmBackgroundTask() {
-        filmBackground?.cancel()
-        filmBackground = nil
+        filmSessionOwner.backgroundTask?.cancel()
+        filmSessionOwner.backgroundTask = nil
         endFilmBackgroundTask()
     }
 
     init(dataRootOverride: URL? = nil) {
+        self.filmSessionOwner = FilmPlaybackSessionOwner()
+        self.musicSystemBinding = MusicSystemBindingCoordinator()
         self.dataRootOverride = dataRootOverride
         pageAppearance.applySnapshot(
             palette: appearance.effectivePalette,
@@ -242,15 +232,15 @@ final class MeowfilmAssembly: ObservableObject {
                 guard let self else { return }
                 let models = self.filmModels
                 guard !models.isEmpty else { return }
-                let previous = self.filmBackground
+                let previous = self.filmSessionOwner.backgroundTask
                 self.endFilmBackgroundTask()
                 let taskID = UIApplication.shared.beginBackgroundTask(withName: "film-background") { [weak self] in
                     Task { @MainActor [weak self] in
                         self?.cancelFilmBackgroundTask()
                     }
                 }
-                self.filmBackgroundTaskID = taskID
-                self.filmBackground = Task { [weak self] in
+                self.filmSessionOwner.backgroundTaskID = taskID
+                self.filmSessionOwner.backgroundTask = Task { [weak self] in
                     defer { self?.endFilmBackgroundTask(matching: taskID) }
                     await previous?.value
                     for model in models {
@@ -298,16 +288,23 @@ final class MeowfilmAssembly: ObservableObject {
         self.resources = resources
         initializedFilmHome?.attach(sourceService: resources.filmSourceSettings, connection: { try await resources.scriptSession.connection() })
         resourcesDidOpen?()
-        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
-        do {
-            try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase)
-            try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache)
-            try await volumeStore.bind(database: resources.database)
-            await playerPreferences.bind(database: resources.database)
-            try await filmLibrary.bind(database: resources.database)
-        } catch {
-            DebugRuntime.logError(.lifecycle, sub: "assembly", event: "bind.failed", error: error)
-            failedStartup(); return
+        dataStorageError = resources.database.openError?.code
+        cacheStorageError = resources.cacheDatabase.openError?.code
+        cachePreferencesErrorObservation = cachePreferences.$persistenceError.compactMap { $0 }.sink { [weak self] message in
+            self?.coordinatorErrorHandler?("图片缓存设置失败：\(message)")
+        }
+        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession, storageError: resources.database.openError)
+        do { try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase) }
+        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.bind.failed", error: error) }
+        do { try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache) }
+        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "cachePreferences.bind.failed", error: error) }
+        do { try await volumeStore.bind(database: resources.database) }
+        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "volumeStore.bind.failed", error: error) }
+        await playerPreferences.bind(database: resources.database)
+        do { try await filmLibrary.bind(database: resources.database) }
+        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmLibrary.bind.failed", error: error) }
+        volumeStore.onPersistenceError = { [weak self] message in
+            self?.coordinatorErrorHandler?("本地音量设置保存失败：\(message)")
         }
         DebugRuntime.log(.lifecycle, sub: "assembly", event: "install.ready", data: .object([
             "dataRoot": .string(resources.database.dataRoot.path)
@@ -332,7 +329,7 @@ final class MeowfilmAssembly: ObservableObject {
             try await resources.scriptSession.connection()
         }, pinConnection: false), settingsRepository: resources.filmSettings)
         playbackSettings.playbackSnapshot = { [weak self] in
-            self?.filmMediaPlayback?.snapshot ?? self?.filmPlayback?.snapshot
+            self?.filmSessionOwner.currentModel?.snapshot
         }
         let pan = PanAccountsModel(service: resources.panAccountService)
         let filmSettings = FilmSettingsModel(rules: resources.filmRules, sources: resources.filmSourceSettings,
@@ -348,7 +345,9 @@ final class MeowfilmAssembly: ObservableObject {
             let model = MusicFeature(services: resources.music, transport: musicPlayback,
                 appearance: appearance, artworkImages: musicImages)
             self.musicImages.configure(byteCache: resources.artworkByteCache, sourceResolution: resources.music.songs)
-            await model.preloadLocalSettings()
+            if resources.database.openError == nil {
+                await model.preloadLocalSettings()
+            }
             return model
         })
         _ = await (novelPreload, filmPreload)
@@ -361,30 +360,31 @@ final class MeowfilmAssembly: ObservableObject {
         self.filmSettings = filmSettings
         filmSettings.start()
         guard !closed, !Task.isCancelled else { return }
-        await resources.music.scripts.start()
-        guard !closed, !Task.isCancelled else { return }
-        scriptStartup = Task {
-            // The source owner publishes a failed startup in its observable
-            // snapshot. Node rules are initialized independently by their model.
-            do { try await resources.filmSourceSettings.start() }
-            catch {
-                DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.start.error", error: error)
+        if dataStorageError == nil {
+            await resources.music.scripts.start()
+            guard !closed, !Task.isCancelled else { return }
+            scriptStartup = Task {
+                do { try await resources.filmSourceSettings.start() }
+                catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.start.error", error: error) }
             }
         }
         novel.start()
-        await networkAccess.ensureInitialPermissionSettled()
+        Task { @MainActor [weak self] in await self?.networkAccess.ensureInitialPermissionSettled() }
         guard !closed, !Task.isCancelled else { return }
         music = model
         refreshCommands()
         refreshAutomaticSync()
-        loading = Task {
-            do { try await model.load() }
-            catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "load.failed", error: error) }
+        if dataStorageError == nil {
+            loading = Task {
+                do { try await model.load() }
+                catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "load.failed", error: error) }
+            }
         }
         runtimeStartupError = await runtimeError
     }
 
-    private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession) async -> String? {
+    private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession, storageError: SQLiteStorageError?) async -> String? {
+        if let storageError { return storageError.code }
         do {
             _ = try await session.connection()
             return nil
@@ -430,11 +430,11 @@ final class MeowfilmAssembly: ObservableObject {
             await self.initializedFilmHome?.close()
             await self.filmSettings?.close()
             await self.filmHistory?.close()
-            await self.automaticSync?.close()
+            await self.musicSystemBinding.automaticSync?.close()
             self.runtimeAvailability?.cancel(); self.runtimeAvailability = nil
-            self.startup?.cancel(); self.scriptStartup?.cancel(); self.loading?.cancel(); self.commandRefresh?.cancel()
-            self.systemMetadata?.close(); self.systemMetadata = nil
-            self.commandObservation?.cancel()
+            self.startup?.cancel(); self.scriptStartup?.cancel(); self.loading?.cancel(); self.musicSystemBinding.commandRefresh?.cancel()
+            self.musicSystemBinding.systemMetadata?.close(); self.musicSystemBinding.systemMetadata = nil
+            self.musicSystemBinding.commandObservation?.cancel()
             for observer in self.observers { NotificationCenter.default.removeObserver(observer) }
             self.observers.removeAll()
             // Deliver terminal media facts before closing the same business owner.
@@ -442,14 +442,14 @@ final class MeowfilmAssembly: ObservableObject {
             // its Node session. Stopping only music here must not bypass that drain.
             self.initializedMusicPlayback?.stop()
             self.endFilmBackgroundTask()
-            let closeMusic = self.closeMusic
-            let resources = self.resources, pendingScripts = self.scriptStartup, lease = self.lease
+            let closeMusic = self.musicSystemBinding.closeMusic
+            let resources = self.resources, pendingScripts = self.scriptStartup, lease = self.musicSystemBinding.lease
             let pendingStartup = self.startup
             let ownership = self.initializedOwnership
             let musicPlayback = self.initializedMusicPlayback
             let videoPlayback = self.initializedVideoPlayback
-            let filmSearch = self.filmSearch, films = self.filmModels, filmMedia = self.filmMedia, filmBackground = self.filmBackground
-            self.filmPlayback = nil
+            let filmSearch = self.filmSearch, films = self.filmModels, filmMedia = self.filmSessionOwner.media, filmBackground = self.filmSessionOwner.backgroundTask
+            self.filmSessionOwner.clearCurrentModel()
             let novel = self.novel
             let filmImages = self.initializedFilmImages
             let musicImages = self.musicImages
@@ -562,10 +562,10 @@ final class MeowfilmAssembly: ObservableObject {
     deinit {
         runtimeAvailability?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        startup?.cancel(); scriptStartup?.cancel(); loading?.cancel(); commandRefresh?.cancel()
-        let closeMusic = closeMusic, resources = resources, lease = lease
+        startup?.cancel(); scriptStartup?.cancel(); loading?.cancel(); musicSystemBinding.commandRefresh?.cancel()
+        let closeMusic = musicSystemBinding.closeMusic, resources = resources, lease = musicSystemBinding.lease
         let pendingScripts = scriptStartup, stopping = stopping, filmSearch = filmSearch
-        let film = filmPlayback, filmMedia = filmMedia, filmBackground = filmBackground
+        let film = filmSessionOwner.currentModel, filmMedia = filmSessionOwner.media, filmBackground = filmSessionOwner.backgroundTask
         let closeNovel = closeNovel
         let musicImages = musicImages, filmImages = initializedFilmImages
         let ownership = initializedOwnership
@@ -610,18 +610,20 @@ extension MeowfilmAssembly {
                       makeModel: () async throws -> MusicFeature) async -> MusicFeature? {
         guard !closed, !Task.isCancelled else { return nil }
         do {
-            try await resources.music.prepareStartup()
+            if resources.database.openError == nil {
+                try await resources.music.prepareStartup()
+            }
             guard !closed, !Task.isCancelled else { return nil }
             let model = try await makeModel()
             guard !closed, !Task.isCancelled else { try await model.close(); return nil }
-            systemMetadata = MusicSystemMetadataCoordinator(playback: model.playback, metadata: model.metadata,
+            musicSystemBinding.systemMetadata = MusicSystemMetadataCoordinator(playback: model.playback, metadata: model.metadata,
                 queue: model.queue, library: model.library, appearance: appearance)
-            automaticSync = MusicAutomaticLibrarySync(service: resources.music.sync, onLibraryChanged: { [weak model] in
+            musicSystemBinding.automaticSync = MusicAutomaticLibrarySync(service: resources.music.sync, onLibraryChanged: { [weak model] in
                 do { try await model?.library.load() }
                 catch { DebugRuntime.logError(.musicLibrary, sub: "autoSync", event: "reload.failed", error: error) }
             })
             bindPlayback(model)
-            closeMusic = { try await model.close() }
+            musicSystemBinding.closeMusic = { try await model.close() }
             return model
         } catch {
             if !Task.isCancelled {
@@ -634,7 +636,7 @@ extension MeowfilmAssembly {
 
     func bindPlayback(_ model: MusicFeature) {
         do {
-            lease = try musicPlayback.bind(owner: "music", onPlayPause: { [weak model] attempt, command in
+            musicSystemBinding.lease = try musicPlayback.bind(owner: "music", onPlayPause: { [weak model] attempt, command in
                 model?.playback.acceptPlayPause(command, attempt: attempt) ?? false
             }, onOutputUnavailable: { [weak model] in
                 model?.playback.onOutputUnavailable()
@@ -647,15 +649,15 @@ extension MeowfilmAssembly {
             model.playback.lastError = MusicServiceError.unavailable.localizedDescription
             return
         }
-        commandObservation = Publishers.MergeMany([
+        musicSystemBinding.commandObservation = Publishers.MergeMany([
             model.playback.$phase.map { _ in () }.eraseToAnyPublisher(),
             model.queue.$queueState.map { _ in () }.eraseToAnyPublisher(),
             model.sourceSession.$isResolving.map { _ in () }.eraseToAnyPublisher(),
             model.playback.$isNavigating.map { _ in () }.eraseToAnyPublisher(),
             model.queue.$isChangingQueue.map { _ in () }.eraseToAnyPublisher()
         ]).sink { [weak self] _ in
-            self?.commandRefresh?.cancel()
-            self?.commandRefresh = Task { @MainActor [weak self] in
+            self?.musicSystemBinding.commandRefresh?.cancel()
+            self?.musicSystemBinding.commandRefresh = Task { @MainActor [weak self] in
                 guard !Task.isCancelled else { return }
                 self?.refreshCommands()
                 self?.refreshAutomaticSync()
@@ -665,11 +667,11 @@ extension MeowfilmAssembly {
     }
 
     func refreshCommands() {
-        guard let music, let lease else { return }
+        guard let music, let lease = musicSystemBinding.lease else { return }
         let canPrevious = music.playback.canPrevious
         let canNext = music.playback.canNext
-        if let current = navigationCommands, current.0 == canPrevious, current.1 == canNext { return }
-        navigationCommands = (canPrevious, canNext)
+        if let current = musicSystemBinding.navigationCommands, current.0 == canPrevious, current.1 == canNext { return }
+        musicSystemBinding.navigationCommands = (canPrevious, canNext)
         let previous: (@MainActor (PlayAttempt) -> Bool)?
         if canPrevious {
             previous = { [weak music] attempt in music?.playback.acceptPrevious(attempt) ?? false }
@@ -682,8 +684,8 @@ extension MeowfilmAssembly {
     }
 
     func refreshAutomaticSync() {
-        guard let music else { automaticSync?.setActive(false); return }
-        automaticSync?.setActive(!music.playback.isClosed && !closed && foreground)
+        guard let music else { musicSystemBinding.automaticSync?.setActive(false); return }
+        musicSystemBinding.automaticSync?.setActive(!music.playback.isClosed && !closed && foreground)
     }
 }
 
@@ -718,44 +720,38 @@ extension MeowfilmAssembly {
     func makeFilmPlayback(searchContext: FilmSearchContext? = nil,
                           request: @escaping @Sendable () async throws -> FilmPlaybackRequest) throws -> FilmPlaybackModel {
         guard !closed, let resources else { throw FilmPlaybackError(code: "CLOSED") }
-        if filmMedia == nil {
+        if filmSessionOwner.media == nil {
             let media = try FilmPlaybackMedia(playback: videoPlayback, preferences: playerPreferences, willCommit: { [weak self] in
                 self?.music?.playback.mediaHandoffCompletion()
             })
             media.restoreUI = restoreFilmPlaybackUI
-            filmMedia = media
+            filmSessionOwner.setMedia(media)
         }
         let model = FilmPlaybackModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
-        }, media: filmMedia!, searchContext: searchContext, playerPreferences: playerPreferences,
-           playbackPreferences: filmSettings?.playback, request: request)
+        }, media: filmSessionOwner.media!, searchContext: searchContext, playerPreferences: playerPreferences,
+           playbackPreferences: filmSettings?.playback, temporaryDirectory: resources.tempDirectory.rootURL,
+           request: request)
         return model
     }
 
     func activateFilm(_ model: FilmPlaybackModel) async throws {
-        await filmBackground?.value
+        await filmSessionOwner.backgroundTask?.value
         guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
-        if let previous = filmPlayback, previous !== model {
-            await previous.close(allowSystemOwner: true)
-            guard previous.canLeave || previous.hasSystemOwner else {
-                throw previous.actionError ?? FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
-            }
-            if filmPlayback === previous { filmPlayback = nil }
+        try await filmSessionOwner.activate(model, isClosed: { self.closed }) { [weak self] message in
+            self?.coordinatorErrorHandler?("影视播放切换失败：\(message)")
         }
-        try Task.checkCancellation()
-        guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
-        filmPlayback = model
     }
 
     func leaveFilm(expected: FilmPlaybackModel? = nil, allowSystemOwner: Bool = true) async throws {
-        let models = allowSystemOwner ? [filmPlayback].compactMap { $0 }.filter { expected == nil || $0 === expected } : filmModels
+        let models = allowSystemOwner ? [filmSessionOwner.currentModel].compactMap { $0 }.filter { expected == nil || $0 === expected } : filmModels
         let hadModels = !models.isEmpty
         for model in models {
             await model.close(allowSystemOwner: allowSystemOwner)
             guard model.canLeave || allowSystemOwner && model.hasSystemOwner else {
                 throw model.actionError ?? FilmPlaybackError(code: "MEDIA_RELEASE_FAILED")
             }
-            if filmPlayback === model { filmPlayback = nil }
+            filmSessionOwner.clearModel(model)
         }
         if hadModels, !closed {
             filmHistory?.reload()

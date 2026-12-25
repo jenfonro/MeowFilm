@@ -82,12 +82,14 @@ private final class AetherLogSinkBox: @unchecked Sendable {
         return text
     }
 
-    private static let urlRegex = try! NSRegularExpression(
-        pattern: #"(?i)\b(?:https?|rtsp|rtmp|file)://[^\s'"\)\]\},>]+"#
-    )
-    private static let credRegex = try! NSRegularExpression(
-        pattern: #"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-auth-token|access_token|token|sig|signature|key)\s*[:=]\s*[^\s,;\r\n]+"#
-    )
+    private static let urlRegex: NSRegularExpression = {
+        do { return try NSRegularExpression(pattern: #"(?i)\b(?:https?|rtsp|rtmp|file)://[^\s'"\)\]\},>]+"#) }
+        catch { fatalError("Invalid URL redaction expression: \(error)") }
+    }()
+    private static let credRegex: NSRegularExpression = {
+        do { return try NSRegularExpression(pattern: #"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-auth-token|access_token|token|sig|signature|key)\s*[:=]\s*[^\s,;\r\n]+"#) }
+        catch { fatalError("Invalid credential redaction expression: \(error)") }
+    }()
 }
 
 private final class AetherSessionCleanupBox: @unchecked Sendable {
@@ -121,6 +123,9 @@ private final class AetherSessionCleanupBox: @unchecked Sendable {
         return engine
     }
 }
+#if os(iOS)
+@MainActor private final class DisplayLinkProxy: NSObject { weak var owner: AetherVideoSession?; init(owner: AetherVideoSession) { self.owner = owner }; @objc func tick() { owner?.handleDisplayTick() } }
+#endif
 
 /// The dynamic-library boundary owns Aether's FFmpeg symbols. No upstream type
 /// or network credential crosses into the application's playback coordinator.
@@ -142,9 +147,10 @@ public final class AetherVideoSession {
     private var renderings: [UUID: Task<Void, Error>] = [:]
     private var closing: Task<Void, Never>?
     #if os(iOS)
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
+    private var displayLinkProxy: DisplayLinkProxy?
     #else
-    private var progressTimer: Timer?
+    nonisolated(unsafe) private var progressTimer: Timer?
     #endif
     private var lastProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
@@ -172,6 +178,17 @@ public final class AetherVideoSession {
     public var onPlaybackIntent: (@MainActor (Bool) -> Void)?
     public var onEnd: (@MainActor () -> Void)?
     public var onDisplayLayerChanged: (() -> Void)?
+
+    nonisolated deinit {
+        #if os(iOS)
+        displayLink?.invalidate()
+        #else
+        progressTimer?.invalidate()
+        #endif
+        if let engine = cleanupBox.takeForDeinit() {
+            Task { @MainActor in await engine.stopAndDrain() }
+        }
+    }
 
     public var position: Double {
         if activeSeekState == .inFlight { return confirmedPosition }
@@ -302,12 +319,6 @@ public final class AetherVideoSession {
                 break
             }
         }.store(in: &subscriptions)
-    }
-
-    deinit {
-        if let engine = cleanupBox.takeForDeinit() {
-            Task { @MainActor in await engine.stopAndDrain() }
-        }
     }
 
     public func prepare(url: URL, format: String?, clearKeys: [String: Data],
@@ -590,7 +601,8 @@ public final class AetherVideoSession {
     private func startProgressLoop() {
         #if os(iOS)
         guard displayLink == nil, !cancelled, committed else { return }
-        let link = CADisplayLink(target: self, selector: #selector(handleDisplayTick))
+        let proxy = DisplayLinkProxy(owner: self); displayLinkProxy = proxy
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -606,6 +618,7 @@ public final class AetherVideoSession {
         #if os(iOS)
         displayLink?.invalidate()
         displayLink = nil
+        displayLinkProxy = nil
         #else
         progressTimer?.invalidate()
         progressTimer = nil
@@ -613,7 +626,7 @@ public final class AetherVideoSession {
     }
 
     #if os(iOS)
-    @objc private func handleDisplayTick() {
+    @objc fileprivate func handleDisplayTick() {
         emitProgressIfDue()
     }
     #endif

@@ -40,10 +40,10 @@ public struct PosterCatalogArtwork {
     public static func url(_ url: URL?, images: ArtworkImages) -> Self {
         Self(
             id: url.map { AnyHashable($0) },
-            cached: { url.flatMap { images.cached($0) } },
+            cached: { url.flatMap { images.cached($0, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) } },
             load: {
                 guard let url else { return nil }
-                return try? await images.read(url).0
+                return try? await images.read(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue).0
             }
         )
     }
@@ -138,7 +138,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
     public override init(frame: CGRect) {
         super.init(frame: frame)
         posterContainer.clipsToBounds = true
-        posterContainer.layer.cornerRadius = 7
+        posterContainer.layer.cornerRadius = PageCornerRadius.card
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         placeholder.contentMode = .scaleAspectFit
@@ -316,10 +316,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
 @MainActor
 final class PosterSectionHeaderView: UICollectionReusableView, PageThemeable {
     static let reuseIdentifier = "PosterSectionHeaderView"
-    private static let chevronImage = UIImage(
-        systemName: "chevron.forward",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-    )
+    private static let chevronImage = PageIcon.system(.chevronForward, pointSize: 12)
     private let titleButton = UIButton(type: .system)
     private let actionButton = UIButton(type: .system)
     private var onMore: (() -> Void)?

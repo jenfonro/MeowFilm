@@ -62,7 +62,10 @@ public actor MusicPlatformClient {
         var fields: RuntimeObject = ["platform": .string(platform), "operation": .string(operation), "params": .object(parameters)]
         if let candidate { fields["candidate"] = candidate }
         let payload = RuntimeValue.object(fields)
-        let timeout: RuntimeCallTimeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard
+        let timeout: RuntimeCallTimeout
+        if operation == "sync.read" { timeout = .seconds(120) }
+        else if operation == "sync.write" { timeout = .seconds(60) }
+        else { timeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard }
         let task = Task { try await runtime.call(module: .musicPlatform, operation: "request", parameters: payload,
             timeout: timeout, onDispatch: { try authorize?() }) }
         let id = UUID()

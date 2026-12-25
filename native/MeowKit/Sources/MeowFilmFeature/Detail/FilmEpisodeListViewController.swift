@@ -313,6 +313,8 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.isDragging || scrollView.isDecelerating, scrollView.contentOffset.y > 0,
+              scrollView.contentSize.height > 0 else { return }
         let distanceToBottom = scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.height
         if distanceToBottom < 180 {
             loadMoreIfNeeded()

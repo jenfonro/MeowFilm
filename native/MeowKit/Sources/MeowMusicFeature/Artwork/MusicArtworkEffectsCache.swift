@@ -186,7 +186,7 @@ final class MusicArtworkEffectsCache {
         blurFlights[key] = task
         let rendered = await task.value
         if blurFlights[key] == task { blurFlights.removeValue(forKey: key) }
-        guard !Task.isCancelled, let rendered else { return nil }
+        guard let rendered else { return nil }
         if !task.isCancelled {
             let cost = max(1, Int(rendered.size.width * rendered.scale * rendered.size.height * rendered.scale * 4))
             if let old = blurCosts.updateValue(cost, forKey: key) {
@@ -195,6 +195,7 @@ final class MusicArtworkEffectsCache {
             blurEstimatedBytes += Int64(cost)
             blurCache.setObject(BlurBox(key: key, image: rendered), forKey: key as NSString, cost: cost)
         }
+        guard !Task.isCancelled else { return nil }
         return rendered
     }
 
@@ -223,11 +224,12 @@ final class MusicArtworkEffectsCache {
         paletteFlights[key] = task
         let sampled = await task.value
         if paletteFlights[key] == task { paletteFlights.removeValue(forKey: key) }
-        guard !Task.isCancelled, let sampled else { return nil }
+        guard let sampled else { return nil }
         if !task.isCancelled {
             paletteKeys.insert(key)
             paletteCache.setObject(PaletteBox(key: key, value: sampled), forKey: key as NSString)
         }
+        guard !Task.isCancelled else { return nil }
         return sampled
     }
 

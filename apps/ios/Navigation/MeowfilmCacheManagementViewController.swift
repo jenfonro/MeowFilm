@@ -26,6 +26,14 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         ) { [weak self] _ in
             self?.render()
         }
+        observeDistinct(
+            assembly.cachePreferences.$persistenceError.dropFirst().eraseToAnyPublisher(),
+            immediateOnMain: false,
+            whenVisible: true
+        ) { [weak self] error in
+            guard let error else { return }
+            self?.enqueueError("图片缓存设置失败：\(error)")
+        }
         if let filmPlayback = assembly.filmSettings?.playback {
             observeDistinct(
                 filmPlayback.$busy.dropFirst().eraseToAnyPublisher(),
@@ -92,6 +100,12 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
                 ]
             )
         ]
+
+        if let code = assembly.cacheStorageError {
+            sections.insert(SettingsListSection(id: "cache.storage.error", rows: [
+                SettingsListRow(id: "settings.cache.storageError", title: "缓存数据库不可用（\(code)）", enabled: false)
+            ]), at: 0)
+        }
 
         if let filmPlayback = assembly.filmSettings?.playback {
             let filmBusy = busy || filmPlayback.busy

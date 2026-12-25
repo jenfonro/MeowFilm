@@ -39,12 +39,14 @@ enum NativeMusicAudioCacheHTTPPolicy {
     }
 
     private static let managedHeaders: Set<String> = ["host", "content-length", "accept-encoding", "range"]
+    private static let crossOriginAllowedHeaders: Set<String> = ["user-agent", "range", "accept", "accept-encoding"]
     private static let rejectedContentTypes: Set<String> = [
         "text/html", "text/plain", "application/json",
         "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"
     ]
 
-    static func request(_ value: NativeMusicAudioCacheHTTPRequest) throws -> URLRequest {
+    static func request(_ value: NativeMusicAudioCacheHTTPRequest,
+                        allowURLCredentials: Bool = true) throws -> URLRequest {
         guard permits(value.url),
               var parts = URLComponents(url: value.url, resolvingAgainstBaseURL: false) else {
             throw NativeMusicAudioCacheFailure.miss
@@ -75,7 +77,7 @@ enum NativeMusicAudioCacheHTTPPolicy {
             let header = value.rangeEnd.map { "bytes=\(rangeStart)-\($0)" } ?? "bytes=\(rangeStart)-"
             request.setValue(header, forHTTPHeaderField: "Range")
         }
-        if !hasAuthorization, let user, !user.isEmpty {
+        if allowURLCredentials, !hasAuthorization, let user, !user.isEmpty {
             let encoded = Data("\(user):\(password ?? "")".utf8).base64EncodedString()
             request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
         }
@@ -83,13 +85,36 @@ enum NativeMusicAudioCacheHTTPPolicy {
     }
 
     static func redirect(_ response: HTTPURLResponse, proposed: URLRequest,
-                         count: Int, headers: [String: String] = [:],
+                         count: Int, origin: URL, headers: [String: String] = [:],
                          rangeStart: Int64? = nil, rangeEnd: Int64? = nil) throws -> URLRequest {
         guard (1...maxRedirects).contains(count), [301, 302, 303, 307, 308].contains(response.statusCode),
               let destination = proposed.url, permits(destination) else {
             throw NativeMusicAudioCacheFailure.miss
         }
-        return try request(.init(url: destination, headers: headers, rangeStart: rangeStart, rangeEnd: rangeEnd))
+        let sameOrigin: Bool = {
+            func port(_ url: URL) -> Int? {
+                if let p = url.port { return p }
+                return url.scheme?.lowercased() == "https" ? 443 : url.scheme?.lowercased() == "http" ? 80 : nil
+            }
+            return origin.scheme?.lowercased() == destination.scheme?.lowercased()
+                && origin.host?.lowercased() == destination.host?.lowercased()
+                && port(origin) == port(destination)
+        }()
+        var forwarded = headers
+        var target = destination
+        if !sameOrigin {
+            forwarded = forwarded.filter { key, _ in
+                crossOriginAllowedHeaders.contains(key.trimmingCharacters(in: .whitespaces).lowercased())
+            }
+            if var components = URLComponents(url: destination, resolvingAgainstBaseURL: false) {
+                components.user = nil
+                components.password = nil
+                guard let sanitized = components.url else { throw NativeMusicAudioCacheFailure.miss }
+                target = sanitized
+            }
+        }
+        return try request(.init(url: target, headers: forwarded, rangeStart: rangeStart, rangeEnd: rangeEnd),
+                           allowURLCredentials: sameOrigin)
     }
 
     static func configuration() -> URLSessionConfiguration {
@@ -211,6 +236,16 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
     private var writeCursor: Int64 = 0
     private var stopAt: Int64?
 
+    private func applyPlacement(_ placement: (start: Int64, stopAt: Int64?)) -> Bool {
+        lock.lock()
+        startOffset = placement.start
+        writeCursor = placement.start
+        stopAt = placement.stopAt
+        let alreadyFinished = finished
+        lock.unlock()
+        return alreadyFinished
+    }
+
     init(request: NativeMusicAudioCacheHTTPRequest, sink: NativeMusicAudioCacheSink) {
         self.request = request; self.sink = sink
     }
@@ -288,12 +323,7 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
             do {
                 let placement = try await sink.acceptSegment(metadata, requestedStart: requestedStart)
                 try Task.checkCancellation()
-                self.lock.lock()
-                self.startOffset = placement.start
-                self.writeCursor = placement.start
-                self.stopAt = placement.stopAt
-                let alreadyFinished = self.finished
-                self.lock.unlock()
+                let alreadyFinished = self.applyPlacement(placement)
                 if alreadyFinished {
                     completionHandler(.cancel)
                     return
@@ -366,7 +396,7 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         guard allowed else { completionHandler(nil); cancel(); return }
         do {
             completionHandler(try NativeMusicAudioCacheHTTPPolicy.redirect(
-                response, proposed: request, count: count, headers: self.request.headers,
+                response, proposed: request, count: count, origin: self.request.url, headers: self.request.headers,
                 rangeStart: self.request.rangeStart, rangeEnd: self.request.rangeEnd
             ))
         } catch { completionHandler(nil); finish(error, cancelSink: true) }

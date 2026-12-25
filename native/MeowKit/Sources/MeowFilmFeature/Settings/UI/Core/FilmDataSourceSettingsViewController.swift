@@ -46,202 +46,99 @@ public enum FilmDoubanImageRoute: String, CaseIterable {
 }
 
 @MainActor
-public final class FilmDataSourceSettingsViewController: SettingsListViewController {
+public final class FilmDataSourceSettingsViewController: SettingsFormViewController {
     private let model: FilmSettingsModel
-    private var tmdbSaved: FilmTMDBSettings?
-    private var doubanSaved: FilmDoubanSettings?
-    private var tmdbBusy = false, doubanBusy = false
-    private var tmdbSaving = false, doubanSaving = false
-    private var tmdbApiBase = "", tmdbImageBase = "", tmdbApiToken = "", tmdbLanguage = "", tmdbRegion = ""
-    private var tmdbIncludeAdult = false
-    private var doubanDataRoute: FilmDoubanDataRoute = .direct
-    private var doubanImageRoute: FilmDoubanImageRoute = .direct
+    private var tmdbSaved: FilmTMDBSettings?, doubanSaved: FilmDoubanSettings?
+    private var tmdbBusy = false, doubanBusy = false, tmdbSaving = false, doubanSaving = false
+    private var tmdbApiBase = "", tmdbImageBase = "", tmdbApiToken = "", tmdbLanguage = "", tmdbRegion = "", tmdbIncludeAdult = false
+    private var doubanDataRoute: FilmDoubanDataRoute = .direct, doubanImageRoute: FilmDoubanImageRoute = .direct
     private var doubanApiProxy = "", doubanImageProxy = "", doubanCookie = ""
-    private let provider = SettingsSegmentedControl(items: ["TMDB", "豆瓣"])
-    private lazy var api = field("TMDB 数据代理地址", id: "film.tmdb.apiBase") { [weak self] in self?.tmdbApiBase = $0 }
-    private lazy var images = field("TMDB 图片代理地址", id: "film.tmdb.imageBase") { [weak self] in self?.tmdbImageBase = $0 }
-    private lazy var token = field("TMDB API TOKEN", id: "film.tmdb.apiToken") { [weak self] in self?.tmdbApiToken = $0 }
-    private lazy var language = field("语言", id: "film.tmdb.language") { [weak self] in self?.tmdbLanguage = $0 }
-    private lazy var region = field("地区", id: "film.tmdb.region") { [weak self] in self?.tmdbRegion = $0 }
-    private lazy var cookie = field("豆瓣搜索 Cookie", id: "film.douban.cookie") { [weak self] in self?.doubanCookie = $0 }
-    private lazy var dataProxy = field("豆瓣代理地址", id: "film.douban.apiProxy") { [weak self] in self?.doubanApiProxy = $0 }
-    private lazy var imageProxy = field("豆瓣图片代理地址", id: "film.douban.imageProxy") { [weak self] in self?.doubanImageProxy = $0 }
-
-    public init(model: FilmSettingsModel, themeProvider: any PageThemeProviding) {
-        self.model = model
-        super.init(themeProvider: themeProvider)
-        pageTitle = "刮削设置"
-        if let value = model.cachedTMDBSettings { applyTMDB(value) }
-        if let value = model.cachedDoubanSettings { applyDouban(value) }
-    }
+    private let provider = SettingsCapsuleSegmentView(items: ["TMDB", "豆瓣"])
+    private var api: SettingsTextField!, images: SettingsTextField!, token: SettingsTextField!, language: SettingsTextField!, region: SettingsTextField!
+    private var cookie: SettingsTextField!, dataProxy: SettingsTextField!, imageProxy: SettingsTextField!
+    private var dataRouteButton: UIButton!, imageRouteButton: UIButton!
+    private var saveButton: SettingsActionButton!
+    private var adultToggle: UISwitch!
+    public init(model: FilmSettingsModel, themeProvider: any PageThemeProviding) { self.model = model; super.init(themeProvider: themeProvider); pageTitle = "刮削设置"; if let v=model.cachedTMDBSettings { applyTMDB(v) }; if let v=model.cachedDoubanSettings { applyDouban(v) } }
+    public override var formHeader: UIView? { provider }
+    public override var usesFormCardSurface: Bool { false }
     public override func viewDidLoad() {
-        super.viewDidLoad()
-        view.accessibilityIdentifier = "film.dataSources.settings"
-        table.accessibilityIdentifier = "film.dataSources.form"
-        provider.style = .accentPill; provider.selectedSegmentIndex = 0
-        provider.accessibilityIdentifier = "film.dataSources.provider"
-        provider.accessibilityLabel = "数据源"
-        provider.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.view.endEditing(true); self.render(); self.loadSelectedProvider()
-        }, for: .valueChanged)
-        for input in [api, images, dataProxy, imageProxy] { input.keyboardType = .URL }
-        for input in [token, cookie, language, region] { input.keyboardType = .asciiCapable }
-        render()
-    }
-    public override func pageDidBecomeActive() { render(); loadSelectedProvider() }
-    public override func pageDidBecomeInactive() {
-        if tmdbSaving || doubanSaving { tmdbSaving = false; doubanSaving = false; render() }
-    }
-
-    private func field(_ title: String, id: String, change: @escaping (String) -> Void) -> SettingsTextField {
-        let input = filmTextField(title, id: id)
-        input.addAction(UIAction { [weak input] _ in change(input?.text ?? "") }, for: .editingChanged)
-        return input
-    }
-    private func loadSelectedProvider() {
-        let isTMDB = provider.selectedSegmentIndex == 0
-        guard isTMDB ? tmdbSaved == nil : doubanSaved == nil else { return }
-        runPageTask(key: "loadDataSourceSettings") { [weak self] in
-            guard let self else { return }
-            do {
-                if isTMDB { try await self.loadTMDB() } else { try await self.loadDouban() }
-                self.render()
-            } catch is CancellationError { } catch {
-                guard self.isPageActive else { return }
-                self.enqueueError(error.localizedDescription)
-            }
+        super.viewDidLoad(); view.accessibilityIdentifier = "film.dataSources.settings"
+        provider.accessibilityIdentifier = "film.dataSources.provider"; provider.addAction(UIAction { [weak self] _ in self?.render() }, for: .valueChanged); registerThemeable(provider)
+        api=addCapsuleTextField(label:"TMDB 数据代理地址", text:tmdbApiBase){[weak self] in self?.tmdbApiBase=$0}; images=addCapsuleTextField(label:"TMDB 图片代理地址", text:tmdbImageBase){[weak self] in self?.tmdbImageBase=$0}; token=addCapsuleTextField(label:"TMDB API TOKEN", text:tmdbApiToken){[weak self] in self?.tmdbApiToken=$0}; language=addCapsuleTextField(label:"语言", text:tmdbLanguage){[weak self] in self?.tmdbLanguage=$0}; region=addCapsuleTextField(label:"地区", text:tmdbRegion){[weak self] in self?.tmdbRegion=$0}
+        adultToggle=addCapsuleToggleRow(label:"包含成人内容",isOn:tmdbIncludeAdult){[weak self] in self?.tmdbIncludeAdult=$0}
+        dataRouteButton=addCapsuleMenuField(label:"豆瓣数据代理", value:doubanDataRoute.title){}
+        dataRouteButton.accessibilityIdentifier="film.douban.dataRoute"
+        dataRouteButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            return PageMenu(title: "豆瓣数据代理", items: FilmDoubanDataRoute.allCases.map { r in
+                PageMenuItem(title: r.title, isSelected: r == self.doubanDataRoute) { [weak self] in
+                    guard let self else { return }
+                    self.doubanDataRoute = r
+                    self.setMenuTitle(self.dataRouteButton, r.title)
+                    self.render()
+                }
+            })
         }
+        dataProxy=addCapsuleTextField(label:"豆瓣代理地址", text:doubanApiProxy){[weak self] in self?.doubanApiProxy=$0}
+        imageRouteButton=addCapsuleMenuField(label:"豆瓣图片代理", value:doubanImageRoute.title){}
+        imageRouteButton.accessibilityIdentifier="film.douban.imageRoute"
+        imageRouteButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            return PageMenu(title: "豆瓣图片代理", items: FilmDoubanImageRoute.allCases.map { r in
+                PageMenuItem(title: r.title, isSelected: r == self.doubanImageRoute) { [weak self] in
+                    guard let self else { return }
+                    self.doubanImageRoute = r
+                    self.setMenuTitle(self.imageRouteButton, r.title)
+                    self.render()
+                }
+            })
+        }
+        imageProxy=addCapsuleTextField(label:"豆瓣图片代理地址", text:doubanImageProxy){[weak self] in self?.doubanImageProxy=$0}
+        cookie=addCapsuleTextField(label:"豆瓣搜索 Cookie", text:doubanCookie){[weak self] in self?.doubanCookie=$0}
+        for f: SettingsTextField in [api, images, dataProxy, imageProxy] { f.keyboardType = .URL }; for f: SettingsTextField in [token, cookie, language, region] { f.keyboardType = .asciiCapable }
+        saveButton=addPrimaryCapsuleButton(title:"保存", action:{[weak self] in self?.save(isTMDB:self?.provider.selectedSegmentIndex == 0)})
+        loadSelectedProvider(); render()
     }
+    public override func pageDidBecomeActive() { loadSelectedProvider(); render() }
+    private func loadSelectedProvider() { let tmdb=provider.selectedSegmentIndex == 0; guard tmdb ? tmdbSaved == nil : doubanSaved == nil else{return}; runPageTask(key:"loadDataSourceSettings"){[weak self] in guard let self else{return}; do { if tmdb { try await loadTMDB() } else { try await loadDouban() }; render() } catch is CancellationError {} catch { enqueueError(error.localizedDescription) } } }
     private func render() {
-        guard isViewLoaded else { return }
-        for (input, value) in [(api, tmdbApiBase), (images, tmdbImageBase), (token, tmdbApiToken),
-                               (language, tmdbLanguage), (region, tmdbRegion), (cookie, doubanCookie),
-                               (dataProxy, doubanApiProxy), (imageProxy, doubanImageProxy)] {
-            if !input.isFirstResponder, input.text != value { input.text = value }
+        guard isViewLoaded else{return}; let tmdb=provider.selectedSegmentIndex == 0
+        let fields: [SettingsTextField] = [api, images, token, language, region, dataProxy, imageProxy, cookie]
+        let values = [tmdbApiBase,tmdbImageBase,tmdbApiToken,tmdbLanguage,tmdbRegion,doubanApiProxy,doubanImageProxy,doubanCookie]
+        for (f,v) in zip(fields,values) { if !f.isFirstResponder && f.text != v { f.text=v } }
+        for f: SettingsTextField in [api, images, token, language, region] { f.superview?.isHidden = !tmdb }
+        adultToggle.superview?.isHidden = !tmdb
+        dataRouteButton.superview?.isHidden = tmdb
+        imageRouteButton.superview?.isHidden = tmdb
+        dataProxy.superview?.isHidden = tmdb || doubanDataRoute != .custom
+        imageProxy.superview?.isHidden = tmdb || doubanImageRoute != .custom
+        cookie.superview?.isHidden = tmdb
+        setMenuTitle(dataRouteButton, doubanDataRoute.title)
+        setMenuTitle(imageRouteButton, doubanImageRoute.title)
+        let enabled = tmdb ? (tmdbSaved != nil && !tmdbBusy && !tmdbSaving) : (doubanSaved != nil && !doubanBusy && !doubanSaving)
+        for f: SettingsTextField in fields { f.isEnabled = enabled }
+        dataRouteButton.isEnabled = enabled
+        imageRouteButton.isEnabled = enabled
+        adultToggle.isEnabled = enabled
+        saveButton.isBusy = tmdb ? tmdbSaving : doubanSaving; saveButton.isEnabled=enabled
+    }
+    private func setMenuTitle(_ button: UIButton, _ title: String) {
+        var config = button.configuration
+        config?.title = title
+        config?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var value = attrs
+            value.font = .systemFont(ofSize: 15, weight: .regular)
+            return value
         }
-        let isTMDB = provider.selectedSegmentIndex == 0
-        let enabled = isTMDB
-            ? tmdbSaved != nil && !tmdbBusy && !tmdbSaving
-            : doubanSaved != nil && !doubanBusy && !doubanSaving
-        var sections = [SettingsListSection(id: "provider", rows: [SettingsListRow(id: "film.dataSources.provider.row", embeddedContent: provider)])]
-        if isTMDB {
-            sections += [filmInputSection(api, enabled: enabled), filmInputSection(images, enabled: enabled),
-                filmInputSection(token, enabled: enabled), filmInputSection(language, enabled: enabled), filmInputSection(region, enabled: enabled)]
-            sections.append(SettingsListSection(id: "adult", rows: [SettingsListRow(id: "film.tmdb.includeAdult", title: "包含成人内容",
-                accessory: .toggle(isOn: tmdbIncludeAdult, enabled: enabled) { [weak self] in self?.tmdbIncludeAdult = $0 }, enabled: enabled)]))
-        } else {
-            sections.append(SettingsListSection(id: "routes", rows: [
-                SettingsListRow(id: "film.douban.dataRoute", title: "豆瓣数据代理", detail: doubanDataRoute.title, enabled: enabled,
-                    action: { [weak self] in self?.chooseDataRoute() }),
-                SettingsListRow(id: "film.douban.imageRoute", title: "豆瓣图片代理", detail: doubanImageRoute.title, enabled: enabled,
-                    action: { [weak self] in self?.chooseImageRoute() }),
-            ]))
-            if doubanDataRoute == .custom { sections.append(filmInputSection(dataProxy, enabled: enabled)) }
-            if doubanImageRoute == .custom { sections.append(filmInputSection(imageProxy, enabled: enabled)) }
-            sections.append(filmInputSection(cookie, enabled: enabled))
-        }
-        let saving = isTMDB ? tmdbSaving : doubanSaving
-        sections.append(SettingsListSection(id: "save", rows: [
-            SettingsListRow(id: isTMDB ? "film.tmdb.save" : "film.douban.save", title: "保存",
-                accessory: saving ? .loading(accessibilityLabel: "保存") : .none,
-                enabled: enabled,
-                action: { [weak self] in self?.save(isTMDB: isTMDB) }),
-        ]))
-        applySections(sections)
+        button.configuration = config
     }
-    private func chooseDataRoute() {
-        presentPageActionSheet(title: "豆瓣数据代理", sourceView: view, actions: FilmDoubanDataRoute.allCases.map { route in
-            PageAlertAction(title: route.title) { [weak self] in self?.doubanDataRoute = route; self?.render() }
-        })
-    }
-    private func chooseImageRoute() {
-        presentPageActionSheet(title: "豆瓣图片代理", sourceView: view, actions: FilmDoubanImageRoute.allCases.map { route in
-            PageAlertAction(title: route.title) { [weak self] in self?.doubanImageRoute = route; self?.render() }
-        })
-    }
-    private func save(isTMDB: Bool) {
-        guard isPageActive else { return }
-        view.endEditing(true)
-        if isTMDB { tmdbSaving = true } else { doubanSaving = true }
-        render()
-        runPageTask(key: "saveDataSourceSettings", onFinally: { [weak self] in
-            guard let self else { return }
-            if isTMDB { self.tmdbSaving = false } else { self.doubanSaving = false }
-            self.render()
-        }) { [weak self] in
-            guard let self else { return }
-            do {
-                if isTMDB { try await self.saveTMDB() } else { try await self.saveDouban() }
-                self.render(); self.enqueueNotice(title: "已保存")
-            } catch is CancellationError { } catch {
-                guard self.isPageActive else { return }
-                self.enqueueError(error.localizedDescription)
-            }
-        }
-    }
-    private func loadTMDB() async throws {
-        guard tmdbSaved == nil, !tmdbBusy else { return }
-        tmdbBusy = true; defer { tmdbBusy = false }
-        let value = try await model.tmdb.settings()
-        try Task.checkCancellation()
-        applyTMDB(value)
-    }
-    private func saveTMDB() async throws {
-        guard tmdbSaved != nil else { return }
-        tmdbBusy = true; defer { tmdbBusy = false }
-        let previous = tmdbSaved
-        let patch: RuntimeObject = [
-            "apiBase": .string(tmdbApiBase.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "imageBase": .string(tmdbImageBase.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "apiKey": .string(tmdbApiToken), "accessToken": .string(""),
-            "language": .string(tmdbLanguage), "region": .string(tmdbRegion), "includeAdult": .bool(tmdbIncludeAdult),
-        ]
-        let value = try await model.tmdb.updateSettings(patch)
-        applyTMDB(value)
-        if value != previous { model.onTMDBChanged() }
-    }
-    private func applyTMDB(_ value: FilmTMDBSettings) {
-        tmdbApiBase = value.apiBase == "https://api.themoviedb.org/3" ? "" : value.apiBase
-        tmdbImageBase = value.imageBase == "https://image.tmdb.org" ? "" : value.imageBase
-        tmdbApiToken = value.apiToken; tmdbLanguage = value.language; tmdbRegion = value.region; tmdbIncludeAdult = value.includeAdult
-        model.updateCachedTMDB(value)
-        tmdbSaved = value
-    }
-    private func loadDouban() async throws {
-        guard doubanSaved == nil, !doubanBusy else { return }
-        doubanBusy = true; defer { doubanBusy = false }
-        let value = try await model.douban.settings()
-        try Task.checkCancellation()
-        applyDouban(value)
-    }
-    private func saveDouban() async throws {
-        guard doubanSaved != nil else { return }
-        doubanBusy = true; defer { doubanBusy = false }
-        let previous = doubanSaved
-        let data = doubanDataRoute.addresses
-        let patch: RuntimeObject = [
-            "apiBase": .string(data?.api ?? previous?.apiBase ?? FilmDoubanSettings.defaults.apiBase),
-            "searchBase": .string(data?.search ?? previous?.searchBase ?? FilmDoubanSettings.defaults.searchBase),
-            "apiProxy": .string(data?.proxy ?? doubanApiProxy.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "imageBase": .string(doubanImageRoute.base ?? previous?.imageBase ?? FilmDoubanSettings.defaults.imageBase),
-            "imageProxy": .string(doubanImageRoute == .custom ? doubanImageProxy.trimmingCharacters(in: .whitespacesAndNewlines) : ""),
-            "cookie": .string(doubanCookie),
-        ]
-        let value = try await model.douban.updateSettings(patch)
-        applyDouban(value)
-        if value != previous { render() }
-    }
-    private func applyDouban(_ value: FilmDoubanSettings) {
-        doubanApiProxy = value.apiProxy; doubanImageProxy = value.imageProxy; doubanCookie = value.cookie
-        doubanDataRoute = FilmDoubanDataRoute.allCases.first {
-            guard let addresses = $0.addresses else { return false }
-            return addresses.api == value.apiBase && addresses.search == value.searchBase && addresses.proxy == value.apiProxy
-        } ?? .custom
-        doubanImageRoute = FilmDoubanImageRoute.allCases.first { $0.base == value.imageBase && value.imageProxy.isEmpty } ?? .custom
-        model.updateCachedDouban(value)
-        doubanSaved = value
-    }
-
+    private func save(isTMDB: Bool){ guard isPageActive else{return}; view.endEditing(true); if isTMDB {tmdbSaving=true}else{doubanSaving=true}; render(); runPageTask(key:"saveDataSourceSettings",onFinally:{[weak self] in if isTMDB{self?.tmdbSaving=false}else{self?.doubanSaving=false};self?.render()}){[weak self] in guard let self else{return}; do{if isTMDB{try await saveTMDB()}else{try await saveDouban()};enqueueNotice(title:"已保存")}catch is CancellationError{}catch{enqueueError(error.localizedDescription)}} }
+    private func loadTMDB() async throws { guard tmdbSaved == nil,!tmdbBusy else{return};tmdbBusy=true;defer{tmdbBusy=false};applyTMDB(try await model.tmdb.settings()) }
+    private func saveTMDB() async throws { guard tmdbSaved != nil else{return};tmdbBusy=true;defer{tmdbBusy=false};let old=tmdbSaved;let p:RuntimeObject=["apiBase":.string(tmdbApiBase.trimmingCharacters(in:.whitespacesAndNewlines)),"imageBase":.string(tmdbImageBase.trimmingCharacters(in:.whitespacesAndNewlines)),"apiKey":.string(tmdbApiToken),"accessToken":.string(""),"language":.string(tmdbLanguage),"region":.string(tmdbRegion),"includeAdult":.bool(tmdbIncludeAdult)];let v=try await model.tmdb.updateSettings(p);applyTMDB(v);if v != old {model.onTMDBChanged()} }
+    private func applyTMDB(_ v:FilmTMDBSettings){tmdbApiBase=v.apiBase=="https://api.themoviedb.org/3" ? "":v.apiBase;tmdbImageBase=v.imageBase=="https://image.tmdb.org" ? "":v.imageBase;tmdbApiToken=v.apiToken;tmdbLanguage=v.language;tmdbRegion=v.region;tmdbIncludeAdult=v.includeAdult;model.updateCachedTMDB(v);tmdbSaved=v}
+    private func loadDouban() async throws {guard doubanSaved == nil,!doubanBusy else{return};doubanBusy=true;defer{doubanBusy=false};applyDouban(try await model.douban.settings())}
+    private func saveDouban() async throws {guard doubanSaved != nil else{return};doubanBusy=true;defer{doubanBusy=false};let old=doubanSaved;let data=doubanDataRoute.addresses;let p:RuntimeObject=["apiBase":.string(data?.api ?? old?.apiBase ?? FilmDoubanSettings.defaults.apiBase),"searchBase":.string(data?.search ?? old?.searchBase ?? FilmDoubanSettings.defaults.searchBase),"apiProxy":.string(data?.proxy ?? doubanApiProxy.trimmingCharacters(in:.whitespacesAndNewlines)),"imageBase":.string(doubanImageRoute.base ?? old?.imageBase ?? FilmDoubanSettings.defaults.imageBase),"imageProxy":.string(doubanImageRoute == .custom ? doubanImageProxy.trimmingCharacters(in:.whitespacesAndNewlines):""),"cookie":.string(doubanCookie)];applyDouban(try await model.douban.updateSettings(p));if doubanSaved != old {model.onTMDBChanged()} }
+    private func applyDouban(_ v:FilmDoubanSettings){doubanApiProxy=v.apiProxy;doubanImageProxy=v.imageProxy;doubanCookie=v.cookie;doubanDataRoute=FilmDoubanDataRoute.allCases.first{guard let a=$0.addresses else{return false};return a.api==v.apiBase&&a.search==v.searchBase&&a.proxy==v.apiProxy} ?? .custom;doubanImageRoute=FilmDoubanImageRoute.allCases.first{$0.base==v.imageBase&&v.imageProxy.isEmpty} ?? .custom;model.updateCachedDouban(v);doubanSaved=v}
 }
 #endif

@@ -18,7 +18,7 @@
 
 ## 当前歌曲会话
 
-`MusicSourceResolver` 为当前 occurrence 创建 `MusicSourceSession`，界面由 `MusicSourceSessionController` 持有和观察该会话。自动播放、指定音质、查看更多、加载更多和指定结果共用取链记录。来源页隐藏立即释放其观察与长流读取，普通在途短请求自然完成，播放拥有的当前会话独立保留。
+`MusicSourceResolver` 为当前 occurrence 创建 `MusicSourceSession`，界面由 `MusicSourceSessionController` 持有和观察该会话。自动播放、指定音质、查看更多、加载更多和指定结果共用取链记录。来源页隐藏立即释放其观察与长流读取，普通在途短请求自然完成，播放拥有的当前会话独立保留。找源或缓冲期间点击暂停只将播放意图 `wantsPlay` 置为 `false`，不调用 `cancelSelection()`，后台探测、渐进下载和解码预缓冲继续；准备完成后按该意图停在 `paused` 待播态，下一次播放直接出声。
 
 播放与来源页并发首次进入时也复用同一有效会话；失效或配置变更后的旧创建请求不能覆盖已发布的新会话。已有会话的复用也核对其自身关闭状态，不能在账号撤权后返回已关闭的实例。
 
@@ -85,3 +85,10 @@ URL缓存、取链前后的脚本声明复核与新能力枚举遵循同一来�
 “错源”仅对当前歌曲实际持有的播放实例可用；删除当前条目后下一首尚未播放，不借上一首来源身份写排除。录音映射排除也先于跨会话 URL 历史：从保留原映射的曲库重新入队，不能显示或选回已拒绝的非主 sourceKey。
 
 音源选择通过固定高度居中浮动卡片呈现，列表直接置于卡片主体；行项复用共享选择卡行组件（`SelectionCardTableCell`），当前播放来源明确标识，音质使用圆形徽标，当前项高亮。列表底部的 `LoadMoreTableFooterView` 提供手动「加载更多」及忙碌反馈。失败只由 `MusicSourceSessionController` 经 `playback.report` 发送统一通知，浮窗不重复显示行内红字。
+
+
+## 选源反馈与共享音质标识
+
+`MusicPlaybackController.$errorEvent` 是递增事件流，每次选源、准备或播放失败均发布新的事件序号；`MusicSourcesViewController` 与音源排除页按当前歌曲和事件序号显示一次带动作前缀的错误反馈，取消、旧轮次和页面失活事件不展示。失败不重复在浮窗行内插入错误文本。
+
+音源选择顶部当前播放卡与候选行统一使用 `MeowUI` 的 `CircularBadgeView` 展示音质，徽标颜色和文字由实际解码音质决定，未知值不伪装成请求档位。

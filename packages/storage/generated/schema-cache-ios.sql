@@ -165,19 +165,20 @@ CREATE TABLE ios_music_audio_urls (
     platform TEXT NOT NULL,
     native_id TEXT NOT NULL,
     quality TEXT NOT NULL,
-    url TEXT NOT NULL,
+    url TEXT NOT NULL CHECK (length(url) > 0),
     full INTEGER CHECK (full IS NULL OR full IN (0, 1)),
     actual_quality TEXT,
-    bitrate REAL,
-    sample_rate REAL,
-    duration REAL,
+    bitrate REAL CHECK (bitrate IS NULL OR bitrate > 0),
+    sample_rate REAL CHECK (sample_rate IS NULL OR sample_rate > 0),
+    duration REAL CHECK (duration IS NULL OR duration > 0),
     expires_at_ms INTEGER,
-    saved_at_ms INTEGER NOT NULL,
+    saved_at_ms INTEGER NOT NULL CHECK (saved_at_ms >= 0),
     PRIMARY KEY (scope, platform, native_id, quality)
 ) STRICT;
 
 CREATE INDEX idx_ios_music_audio_urls_age ON ios_music_audio_urls(saved_at_ms);
 CREATE INDEX idx_ios_music_audio_urls_expiry ON ios_music_audio_urls(expires_at_ms) WHERE expires_at_ms IS NOT NULL;
+CREATE INDEX idx_ios_music_audio_urls_lookup ON ios_music_audio_urls(scope, platform, native_id, saved_at_ms DESC);
 
 CREATE TABLE ios_music_audio_files (
     cache_key TEXT PRIMARY KEY NOT NULL CHECK (length(cache_key) = 64),
@@ -201,8 +202,16 @@ CREATE TABLE ios_music_audio_files (
     channels INTEGER NOT NULL CHECK (channels > 0),
     bitrate REAL NOT NULL CHECK (bitrate > 0),
     bit_depth INTEGER,
-    lossless INTEGER NOT NULL CHECK (lossless IN (0, 1))
+    lossless INTEGER NOT NULL CHECK (lossless IN (0, 1)),
+    CHECK (bit_depth IS NULL OR bit_depth > 0),
+    CHECK (last_played_at_ms >= 0 AND expires_at_ms >= 0)
 ) STRICT;
+
+CREATE INDEX idx_ios_music_audio_files_expiry ON ios_music_audio_files(expires_at_ms);
+CREATE INDEX idx_ios_music_audio_files_lru ON ios_music_audio_files(last_played_at_ms, cache_key);
+CREATE INDEX idx_ios_music_audio_files_lookup ON ios_music_audio_files(scope, song_id, last_played_at_ms DESC);
+CREATE INDEX idx_ios_music_audio_files_song ON ios_music_audio_files(song_id, expires_at_ms);
+CREATE INDEX idx_ios_music_audio_files_provider ON ios_music_audio_files(provider, platform);
 
 -- Disposable source discovery cache (logical song_id reference; never holds cross-DB FK into permanent data DB).
 CREATE TABLE ios_music_source_discovery (
@@ -241,8 +250,8 @@ CREATE TABLE ios_music_source_discovery_observations (
     obs_platform TEXT NOT NULL,
     query_text TEXT NOT NULL,
     context TEXT NOT NULL,
-    page INTEGER NOT NULL,
-    limit_count INTEGER NOT NULL,
+    page INTEGER NOT NULL CHECK (page >= 1),
+    limit_count INTEGER NOT NULL CHECK (limit_count >= 1),
     obs_scope TEXT NOT NULL,
     outcome TEXT NOT NULL,
     failure_code TEXT,
@@ -345,6 +354,8 @@ CREATE TABLE ios_music_home_items (
 ) STRICT;
 
 CREATE INDEX idx_ios_music_home_items_parent ON ios_music_home_items(section_id, tab_id, position);
+CREATE UNIQUE INDEX idx_ios_music_home_items_root_order ON ios_music_home_items(section_id, position) WHERE tab_id IS NULL;
+CREATE UNIQUE INDEX idx_ios_music_home_items_tab_order ON ios_music_home_items(section_id, tab_id, position) WHERE tab_id IS NOT NULL;
 
 CREATE TABLE ios_music_home_item_lists (
     item_uid TEXT NOT NULL REFERENCES ios_music_home_items(item_uid) ON DELETE CASCADE,

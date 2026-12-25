@@ -145,17 +145,21 @@ struct PlaybackNetworkPlan {
 /// Preserves caller media headers (including Referer and custom headers) across CDN redirects.
 struct PlaybackHTTPRequestPolicy {
     static let maxRedirects = 10
-    let headers: [String: String]
+    private(set) var headers: [String: String]
     private(set) var redirects = 0
     private(set) var current: URL
+    private let source: URL
+    private var allowsURLCredentials = true
 
     init(plan: PlaybackNetworkPlan) {
         current = plan.url
+        source = plan.url
         headers = plan.headers
     }
 
     init(plan: PlaybackNetworkPlan, url: URL) throws {
         headers = plan.headers
+        source = plan.url
         current = try PlaybackNetworkPlan.httpURL(url)
     }
 
@@ -163,7 +167,12 @@ struct PlaybackHTTPRequestPolicy {
 
     mutating func redirect(to target: URL) throws {
         guard redirects < Self.maxRedirects else { throw PlaybackNetworkError.redirectLimit }
-        current = try PlaybackNetworkPlan.httpURL(target)
+        let destination = try PlaybackNetworkPlan.httpURL(target)
+        if !Self.isSameOrigin(source, destination) {
+            headers = headers.filter { !["cookie", "authorization", "proxy-authorization"].contains($0.key.lowercased()) }
+            allowsURLCredentials = false
+        }
+        current = destination
         redirects += 1
     }
 
@@ -176,7 +185,9 @@ struct PlaybackHTTPRequestPolicy {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        PlaybackNetworkPlan.applyBasicAuthIfNeeded(from: current, headers: headers, to: &request)
+        if allowsURLCredentials {
+            PlaybackNetworkPlan.applyBasicAuthIfNeeded(from: current, headers: headers, to: &request)
+        }
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let rangeHeader { request.setValue(rangeHeader, forHTTPHeaderField: "Range") }
         return request
@@ -185,5 +196,16 @@ struct PlaybackHTTPRequestPolicy {
     func request(start: Int64) throws -> URLRequest {
         guard start >= 0 else { throw PlaybackNetworkError.invalidResponse }
         return request(method: "GET", rangeHeader: "bytes=\(start)-")
+    }
+
+    private static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        func origin(_ url: URL) -> (String, String, Int?) {
+            let scheme = url.scheme?.lowercased() ?? ""
+            let port = URLComponents(url: url, resolvingAgainstBaseURL: false)?.port
+                ?? (scheme == "https" ? 443 : 80)
+            return (scheme, url.host?.lowercased() ?? "", port)
+        }
+        let left = origin(lhs), right = origin(rhs)
+        return left.0 == right.0 && left.1 == right.1 && left.2 == right.2
     }
 }

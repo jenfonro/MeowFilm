@@ -138,30 +138,8 @@ public final class PanLoginModel: ObservableObject {
                 return
             }
             guard let self else { return }
-            self.update(pending)
-            do {
-                let account = try await service.refresh(provider.id)
-                self.saveTask = nil; self.update(account); self.saved = true
-                self.draft.removeAll(); self.busy = false
-            } catch {
-                self.saveTask = nil; self.busy = false
-                guard !panCancelled(error) else { return }
-                self.notice = PanAccountNotice(error)
-                // Reflect the stored outcome (an auth refusal already expired the
-                // credentials) before leaving the modal open for correction.
-                do {
-                    if let current = try await service.accounts().first(where: { $0.provider == provider.id }) {
-                        self.update(current)
-                    }
-                } catch let reloadError {
-                    DebugRuntime.logError(.storage, sub: "pan.login", event: "refresh.reload.error", error: reloadError,
-                                          data: .object(["provider": .string(provider.id.rawValue)]))
-                }
-                guard Self.transientRefreshFailure(error) else { return }
-                // The credentials are stored but online verification did not complete;
-                // close leaving the account `unverified` instead of claiming signed in.
-                self.saved = true; self.draft.removeAll()
-            }
+            self.saveTask = nil; self.update(pending); self.saved = true
+            self.draft.removeAll(); self.busy = false
         }
         saveTask = Task { _ = await receipt.result }
     }

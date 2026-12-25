@@ -144,7 +144,8 @@ public actor RuntimeSession {
         guard !closed, let startup = launch else { return }
         await startup.value
         guard !closed, case .success(let client)? = outcome, !client.isClosed else { return }
-        try? await client.settingsChanged(change)
+        do { try await client.settingsChanged(change) }
+        catch { DebugRuntime.logError(.runtimeBridge, sub: "runtime.session", event: "settingsChanged", error: error) }
     }
 
     /// Observation may borrow an existing startup, but can never initiate one.

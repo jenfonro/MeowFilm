@@ -358,10 +358,13 @@ extension MeowfilmDebugHost {
             }
             if domain == "general" && cmd == "import_settings" {
                 guard assembly.resources != nil else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
-                guard let path = params["path"]?.stringValue, !path.isEmpty else {
-                    throw DebugAPIError.invalidArgument("import_settings requires 'path'")
+                if let address = params["url"]?.stringValue {
+                    try await assembly.settingsTransfer.importFromURL(address)
+                } else if let path = params["path"]?.stringValue, !path.isEmpty {
+                    try await assembly.settingsTransfer.importFromFile(path: path)
+                } else {
+                    throw DebugAPIError.invalidArgument("import_settings requires 'path' or 'url'")
                 }
-                try await assembly.settingsTransfer.importFromFile(path: path)
                 return .object(["executed": .bool(true), "command": .string(cmd)])
             }
             if domain == "novel" && cmd == "refresh_sources" {
@@ -525,7 +528,7 @@ extension MeowfilmDebugHost {
     func debugPlaybackState() -> DebugJSONValue {
         let playback = assembly?.musicPlayback
         let musicJSON = assembly?.music?.playback.debugPlaybackState ?? .null
-        let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback
+        let filmModel = assembly?.filmMediaPlayback
         let activePlayer = coordinator?.filmPlayer.flatMap { $0.viewIfLoaded?.window != nil ? $0 : nil }
         let filmJSON = filmModel?.debugPlaybackState(
             activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false,
@@ -559,7 +562,7 @@ extension MeowfilmDebugHost {
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
                 return .object(["domain": .string("film"), "command": .string("panel"), "state": debugPlaybackState()["film"] ?? .null])
             }
-            guard let film = assembly?.filmMediaPlayback ?? assembly?.filmPlayback else {
+            guard let film = assembly?.filmMediaPlayback else {
                 throw DebugAPIError.invalidState("No active film playback model")
             }
             let updated = try await film.debugPerformPlaybackCommand(command, params: params)

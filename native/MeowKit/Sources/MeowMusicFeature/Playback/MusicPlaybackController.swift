@@ -23,6 +23,8 @@ public final class MusicPlaybackController: ObservableObject {
     public let transport: MusicPlaybackCoordinator
     @Published public private(set) var phase = PlaybackPhase.idle
     @Published public var lastError: String?
+    @Published public private(set) var errorEvent: (id: UInt64, message: String)?
+    private var nextErrorEventID: UInt64 = 0
     @Published public private(set) var activeAttemptID: String?
     @Published public private(set) var isNavigating = false
     let seekEvents = PassthroughSubject<Void, Never>()
@@ -143,7 +145,7 @@ public final class MusicPlaybackController: ObservableObject {
     }
 
     public func beginPrepareCurrent(automatic: Bool = true) {
-        lastError = nil
+        clearError()
         preparation?.cancel()
         restoreTask?.cancel()
         restoreTask = nil
@@ -159,7 +161,7 @@ public final class MusicPlaybackController: ObservableObject {
 
     public func prepareCurrent(automatic: Bool = false) async throws {
         guard !isClosed, !isClosing else { throw MusicServiceError.closed }
-        lastError = nil
+        clearError()
         restoreTask?.cancel()
         restoreTask = nil
         restoredAudioDelivery = nil
@@ -187,7 +189,7 @@ public final class MusicPlaybackController: ObservableObject {
 
     func completeAdmission(_ value: MusicPlaybackCandidate, native: PlayAttempt) {
         guard candidate?.attemptId == value.attemptId else { return }
-        lastError = nil
+        clearError()
         nativeAttempt = native
         pendingResourceID = nil
         syncActiveAudioDelivery(stream: transport.activeAudioStreamInfo)
@@ -252,7 +254,6 @@ public final class MusicPlaybackController: ObservableObject {
 
     private func pause() {
         wantsPlay = false
-        preparation?.cancel()
         cancelRestrictedSkip()
         queue.cancelPendingPlayback()
         if !sourceSession.pausePending(), let nativeAttempt { transport.pause(attempt: nativeAttempt) }
@@ -584,10 +585,20 @@ public final class MusicPlaybackController: ObservableObject {
         return true
     }
     func report(_ error: Error) {
-        if let error = error as? PlaybackNetworkError { lastError = error.localizedDescription; return }
-        if let error = error as? NativePlaybackError { lastError = error.localizedDescription; return }
+        if let error = error as? PlaybackNetworkError { publishError(error.localizedDescription); return }
+        if let error = error as? NativePlaybackError { publishError(error.localizedDescription); return }
         let failure = MusicServiceError.sanitized(error)
-        if failure != .cancelled { lastError = failure.localizedDescription }
+        if failure != .cancelled { publishError(failure.localizedDescription) }
+    }
+
+    private func publishError(_ message: String) {
+        nextErrorEventID += 1
+        lastError = message
+        errorEvent = (nextErrorEventID, message)
+    }
+
+    private func clearError() {
+        lastError = nil
     }
 
     public func flushPlaybackFacts() async throws {

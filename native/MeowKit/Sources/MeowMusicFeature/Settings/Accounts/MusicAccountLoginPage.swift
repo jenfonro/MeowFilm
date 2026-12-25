@@ -10,7 +10,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     let model: MusicAccountsViewModel
     let platform: MusicAccountPlatform
     let accounts: MusicAccountAccessStore
-    let methodControl = SettingsSegmentedControl(items: ["验证码登录", "扫码登录"])
+    let methodControl = SettingsCapsuleSegmentView(items: ["验证码登录", "扫码登录"])
     let phoneField = UITextField()
     let codeField = UITextField()
     let regionButton = UIButton(type: .system)
@@ -42,7 +42,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.accounts.login"
-        setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34))
+        setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: .musicNoteList, size: 34))
         methodControl.accessibilityIdentifier = "music.accounts.login.method"
         methodControl.accessibilityLabel = "登录方式"
         methodControl.addAction(UIAction { [weak self] _ in
@@ -56,7 +56,16 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         model.$error.removeDuplicates().sink { [weak self] message in
             self?.enqueueError(message)
         }.store(in: &subscriptions)
-        model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+        Publishers.MergeMany([
+            model.$challenge.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$progress.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$loginMethod.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$phone.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$code.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$sendingSMS.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$submittingSMS.map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$retryAt.map { _ -> Void in }.eraseToAnyPublisher()
+        ]).receive(on: RunLoop.main).sink { [weak self] in
             self?.render()
             self?.finishIfSignedIn()
         }.store(in: &subscriptions)
@@ -115,7 +124,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         qrAction = SettingsActionButton(title: "保存二维码", style: .primary, theme: theme) { [weak self] in
             guard let self else { return }
             if canRetry { retry() }
-            else if let image { presentQRShare(image) }
+            else if let image { saveQR(image) }
         }
         qrRefresh.accessibilityIdentifier = "music.accounts.login.qrRefresh"
         qrAction.accessibilityIdentifier = "music.accounts.login.qrAction"
@@ -248,12 +257,17 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         guard presentingViewController != nil, !isBeingDismissed else { return }
         dismissSelf(animated: true)
     }
-    private func presentQRShare(_ image: UIImage) {
-        guard presentedViewController == nil else { return }
-        let activity = UIActivityViewController(activityItems: [image], applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = qrAction
-        activity.popoverPresentationController?.sourceRect = qrAction.bounds
-        present(activity, animated: true)
+    private func saveQR(_ image: UIImage) {
+        guard !qrAction.isBusy else { return }
+        qrAction.isBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await PhotoLibraryImageSaver.save(image)
+                noticeHost?.enqueueNotice(.init(key: "music.account.qr.saved", text: "二维码已保存到相册"))
+            } catch { enqueueError(error.localizedDescription) }
+            qrAction.isBusy = false
+        }
     }
 
     // MARK: - DebugDialogControllable
@@ -294,7 +308,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             model.submitSMS()
         case "保存二维码":
             if let image = image {
-                presentQRShare(image)
+                saveQR(image)
             }
         default:
             break

@@ -76,7 +76,7 @@ class MusicPlayerBackgroundView: UIView {
             return PageColor(rgb: UInt32((red * 255).rounded()) << 16 |
                 UInt32((green * 255).rounded()) << 8 | UInt32((blue * 255).rounded()))
         }
-        return MusicLyricColors(backgrounds: backgrounds, accent: PageTheme(colors: palette, dark: dark).accent, artwork: artwork)
+        return MusicLyricColors(palette: palette, backgrounds: backgrounds, dark: dark, artwork: artwork)
     }
 
     override func layoutSubviews() {

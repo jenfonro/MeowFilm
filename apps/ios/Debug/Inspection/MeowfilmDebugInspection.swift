@@ -62,7 +62,7 @@ extension MeowfilmDebugHost {
                 "message": .string(shutdownErr)
             ]))
         }
-        if let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback {
+        if let filmModel = assembly?.filmMediaPlayback {
             let filmErr = filmModel.actionError ?? filmModel.observationError
                 ?? filmModel.mediaStopError ?? filmModel.sessionReleaseError
             if let filmErr {
@@ -215,24 +215,29 @@ extension MeowfilmDebugHost {
             return matched
         }
 
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DebugJSONValue, Error>) in
-            MainActor.assumeIsolated {
-                let box = UIWaitBox(
-                    navigator: self, condition: condition, params: params, continuation: continuation
-                )
-                box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
-                    box.evaluateNow()
-                }
-                box.loggerToken = DebugRuntime.current?.logger.subscribe { _ in
-                    Task { @MainActor in
+        let cancellation = UIWaitCancellationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DebugJSONValue, Error>) in
+                MainActor.assumeIsolated {
+                    let box = UIWaitBox(
+                        navigator: self, condition: condition, params: params, continuation: continuation
+                    )
+                    cancellation.install(box)
+                    guard !box.resumed else { return }
+                    box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
                         box.evaluateNow()
                     }
+                    box.loggerToken = DebugRuntime.current?.logger.subscribe { _ in
+                        Task { @MainActor in box.evaluateNow() }
+                    }
+                    box.timeoutTimer = Timer.scheduledTimer(withTimeInterval: Double(timeoutMs) / 1000, repeats: false) { _ in
+                        MainActor.assumeIsolated { box.handleTimeout(timeoutMs: timeoutMs) }
+                    }
+                    box.evaluateNow()
                 }
-                box.timeoutTimer = Timer.scheduledTimer(withTimeInterval: Double(timeoutMs) / 1000, repeats: false) { _ in
-                    MainActor.assumeIsolated { box.handleTimeout(timeoutMs: timeoutMs) }
-                }
-                box.evaluateNow()
             }
+        } onCancel: {
+            Task { @MainActor in cancellation.cancel() }
         }
     }
 
@@ -439,6 +444,20 @@ extension MeowfilmDebugHost {
 }
 
 @MainActor
+private final class UIWaitCancellationBox {
+    private var waitBox: UIWaitBox?
+    private var cancelled = false
+    func install(_ box: UIWaitBox) {
+        waitBox = box
+        if cancelled { box.cancel() }
+    }
+    func cancel() {
+        cancelled = true
+        waitBox?.cancel()
+    }
+}
+
+@MainActor
 private final class UIWaitBox {
     weak var navigator: MeowfilmDebugHost?
     let condition: String
@@ -474,6 +493,8 @@ private final class UIWaitBox {
         timeoutTimer = nil
         continuation.resume(with: result)
     }
+
+    func cancel() { finish(.failure(CancellationError())) }
 
     func evaluateNow() {
         guard !resumed, let navigator else { return }

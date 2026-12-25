@@ -11,6 +11,8 @@ import Libavcodec
 import Libavfilter
 import Libavformat
 
+private let immediateInterrupt: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { _ in 1 }
+
 public final class MEPlayerItem: @unchecked Sendable {
     private let url: URL
     private let options: KSOptions
@@ -807,7 +809,7 @@ extension MEPlayerItem: MediaPlayback {
             // 不要自己来释放pb。不然第二次播放同一个url会出问题
 //            self.formatCtx?.pointee.pb = nil
             self.formatCtx?.pointee.interrupt_callback.opaque = nil
-            self.formatCtx?.pointee.interrupt_callback.callback = nil
+            self.formatCtx?.pointee.interrupt_callback.callback = immediateInterrupt
             avformat_close_input(&self.formatCtx)
             avformat_close_input(&self.outputFormatCtx)
             self.duration = 0

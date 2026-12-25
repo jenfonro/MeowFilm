@@ -26,6 +26,7 @@ public final class SettingsTableCell: UITableViewCell {
     private let detailLabel = UILabel()
     private let valueLabel = UILabel()
     private let switchView = SettingsSwitch()
+    private let statusBadge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
     func registerInteractiveControls(on page: PageViewController) {
         page.registerInteractiveBackExclusion(switchView)
     }
@@ -125,7 +126,8 @@ public final class SettingsTableCell: UITableViewCell {
         rowStack.alignment = .center
         rowStack.spacing = 12
         rowStack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [leadingIconContainer, textStack, valueLabel, switchView, menuButton, actionButton, loadingSpinner, hintLabel] as [UIView] {
+        statusBadge.isHidden = true
+        for view in [leadingIconContainer, textStack, valueLabel, statusBadge, switchView, menuButton, actionButton, loadingSpinner, hintLabel] as [UIView] {
             rowStack.addArrangedSubview(view)
         }
 
@@ -157,6 +159,7 @@ public final class SettingsTableCell: UITableViewCell {
         loadingSpinner.isHidden = true
         hintLabel.text = nil
         hintLabel.isHidden = true
+        statusBadge.isHidden = true
         valueLabel.text = nil
         valueLabel.isHidden = true
         titleLabel.text = nil
@@ -279,6 +282,7 @@ public final class SettingsTableCell: UITableViewCell {
         var actionSpec: (title: String, enabled: Bool, destructive: Bool, onTap: @MainActor () -> Void)?
         var loadingLabel: String?
         var hintText: String?
+        var badgeSpec: (status: SettingsStatusBadge.Status, text: String)?
 
         switch row.accessory {
         case .none:
@@ -298,12 +302,14 @@ public final class SettingsTableCell: UITableViewCell {
             loadingLabel = label
         case .hint(let text):
             hintText = text
+        case .statusBadge(let status, let text):
+            badgeSpec = (status, text)
         case .action(let title, let actionEnabled, let destructive, let onTap):
             actionSpec = (title, actionEnabled, destructive, onTap)
         }
 
         let hasTrailing = value != nil || toggleSpec != nil || menuSpec != nil
-            || actionSpec != nil || loadingLabel != nil || hintText != nil
+            || actionSpec != nil || loadingLabel != nil || hintText != nil || badgeSpec != nil
         let isActionTitle = row.action != nil && !disclosure && !hasTrailing && row.leadingIcon == nil
 
         let titleColor: UIColor
@@ -350,6 +356,13 @@ public final class SettingsTableCell: UITableViewCell {
             valueLabel.isHidden = true
         }
 
+        if let badgeSpec {
+            statusBadge.isHidden = false
+            statusBadge.update(status: badgeSpec.status, text: badgeSpec.text, theme: theme)
+        } else {
+            statusBadge.isHidden = true
+        }
+
         if let toggleSpec {
             switchView.isHidden = false
             switchView.applyTheme(theme)
@@ -373,10 +386,7 @@ public final class SettingsTableCell: UITableViewCell {
             menuButton.isHidden = false
             var configuration = UIButton.Configuration.plain()
             configuration.title = menuSpec.title
-            configuration.image = UIImage(
-                systemName: "chevron.up.chevron.down",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-            )
+            configuration.image = PageIcon.system(.chevronUpChevronDown, pointSize: 12)
             configuration.imagePlacement = .trailing
             configuration.imagePadding = 5
             configuration.contentInsets = .zero
@@ -434,7 +444,7 @@ public final class SettingsTableCell: UITableViewCell {
 
         accessoryType = selected ? .checkmark : (disclosure ? .disclosureIndicator : .none)
         showsReorderControl = row.canMove
-        let hasInlineControl = toggleSpec != nil || menuSpec != nil || actionSpec != nil
+        let hasInlineControl = toggleSpec != nil || menuSpec != nil || actionSpec != nil || badgeSpec != nil
         selectionStyle = (row.action == nil || !row.enabled || hasInlineControl) ? .none : .default
         accessibilityIdentifier = row.id.isEmpty ? nil : row.id
         if hasInlineControl {
@@ -457,10 +467,7 @@ public final class SettingsTableCell: UITableViewCell {
             leadingIconHeight.constant = 24
             leadingIconContainer.layer.cornerRadius = 0
             leadingIconContainer.backgroundColor = .clear
-            leadingIconView.image = UIImage(
-                systemName: name,
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
-            )
+            leadingIconView.image = PageIcon.system(name, pointSize: 17)
             leadingIconView.contentMode = .center
             leadingIconView.tintColor = UIColor(theme.settings.muted)
         case .asset(let assetName, let fallbackSymbol):
@@ -472,10 +479,7 @@ public final class SettingsTableCell: UITableViewCell {
                 leadingIconView.image = asset
                 leadingIconView.contentMode = .scaleAspectFit
             } else {
-                leadingIconView.image = UIImage(
-                    systemName: fallbackSymbol,
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-                )
+                leadingIconView.image = PageIcon.system(fallbackSymbol, pointSize: 15)
                 leadingIconView.contentMode = .center
                 leadingIconView.tintColor = UIColor(theme.settings.muted)
             }
@@ -489,10 +493,7 @@ public final class SettingsTableCell: UITableViewCell {
                 leadingIconView.contentMode = .scaleAspectFill
             } else {
                 leadingIconContainer.backgroundColor = UIColor(theme.settings.input)
-                leadingIconView.image = UIImage(
-                    systemName: fallbackSymbol,
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.45, weight: .regular)
-                )
+                leadingIconView.image = PageIcon.system(fallbackSymbol, pointSize: size * 0.45)
                 leadingIconView.contentMode = .center
                 leadingIconView.tintColor = UIColor(theme.settings.accent)
             }

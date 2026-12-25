@@ -19,6 +19,7 @@ public final class NovelFeature: ObservableObject {
     private var startup: Task<Void, Never>?
     private var sessions: [UUID: NovelReadingSession] = [:]
     private var searchSessions: [String: NovelSearchSession] = [:]
+    private var searchSessionLRU: [String] = []
     private var progressSave: Task<Void, Never>?
     private var closing: Task<Void, Never>?
     public init(library: NovelLibrary, sources: NovelSourceConfiguration, rules: NovelRuleProcessor, runtime: NovelRuntime) {
@@ -96,6 +97,7 @@ public final class NovelFeature: ObservableObject {
         }
     }
     public func clearHistory() async throws {
+        for session in sessions.values { session.cancelPendingPositionSave() }
         await progressSave?.value
         try await library.clearHistory()
         try await reloadLocal()
@@ -129,13 +131,27 @@ public final class NovelFeature: ObservableObject {
         guard !closed else { throw NovelError.closed }
         let session = searchSessions[key] ?? NovelSearchSession(feature: self)
         searchSessions[key] = session
+        searchSessionLRU.removeAll { $0 == key }
+        searchSessionLRU.append(key)
         session.submit(key)
+        await evictIdleSearchSessions()
         return session
     }
     public func clearSearchSession(_ session: NovelSearchSession) async {
         guard let key = searchSessions.first(where: { $0.value === session })?.key else { return }
         searchSessions[key] = nil
+        searchSessionLRU.removeAll { $0 == key }
         await session.close()
+    }
+
+    private func evictIdleSearchSessions() async {
+        var idle = searchSessionLRU.filter { searchSessions[$0]?.consumerCount == 0 }
+        while idle.count > 4 {
+            let key = idle.removeFirst()
+            guard let session = searchSessions.removeValue(forKey: key) else { continue }
+            searchSessionLRU.removeAll { $0 == key }
+            await session.close()
+        }
     }
 
     @discardableResult
@@ -179,7 +195,7 @@ public final class NovelFeature: ObservableObject {
             for session in readers { await session.close() }
             await self.progressSave?.value
             for session in self.searchSessions.values { await session.close() }
-            self.searchSessions.removeAll()
+            self.searchSessions.removeAll(); self.searchSessionLRU.removeAll()
             await startup?.value
             #if os(iOS)
             await imageStore.close()

@@ -2,6 +2,37 @@
 import UIKit
 import MeowUI
 
+func filmSourceState(_ raw: String) -> String {
+    switch raw {
+    case "ready": return "就绪"
+    case "starting": return "启动中"
+    case "stopped": return "已停止"
+    case "disabled": return "已停用"
+    case "failed", "error": return "失败"
+    case "success", "ok": return "成功"
+    case "pending": return "等待中"
+    default: return raw
+    }
+}
+
+func filmSourceStatusBadge(_ raw: String) -> (status: SettingsStatusBadge.Status, text: String) {
+    switch raw {
+    case "ready", "success", "ok": return (.success, filmSourceState(raw))
+    case "starting", "pending": return (.info, filmSourceState(raw))
+    case "failed", "error": return (.danger, filmSourceState(raw))
+    case "disabled": return (.warning, filmSourceState(raw))
+    default: return (.neutral, filmSourceState(raw))
+    }
+}
+
+func filmSourceDate(_ milliseconds: Int64?) -> String {
+    guard let milliseconds else { return "" }
+    let formatter = DateFormatter()
+    formatter.dateStyle = .short
+    formatter.timeStyle = .short
+    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000))
+}
+
 @MainActor
 final class FilmSourcePageState {
     let service: FilmSourceService
@@ -231,66 +262,6 @@ class FilmSourceManagementController: ManagementPageViewController {
                            isPresent: @escaping @MainActor (Item, FilmSourceSnapshot) -> Bool,
                            operation: @escaping @MainActor (Item) async throws -> Void) {
         state.deleteBatch(items, isPresent: isPresent, operation: operation)
-    }
-}
-
-@MainActor
-func filmTextField(_ title: String, id: String, value: String = "") -> SettingsTextField {
-    let field = SettingsTextField()
-    field.inputAppearance = .plain
-    field.text = value
-    field.font = .preferredFont(forTextStyle: .body)
-    field.adjustsFontForContentSizeCategory = true
-    field.borderStyle = .none
-    field.autocorrectionType = .no; field.autocapitalizationType = .none
-    field.smartQuotesType = .no; field.smartDashesType = .no
-    field.accessibilityIdentifier = id; field.accessibilityLabel = title
-    return field
-}
-
-@MainActor
-func filmInputSection(_ field: SettingsTextField, enabled: Bool, sectionID: String? = nil) -> SettingsListSection {
-    field.isEnabled = enabled
-    let id = field.accessibilityIdentifier!
-    return SettingsListSection(id: sectionID ?? id, title: field.accessibilityLabel,
-        rows: [SettingsListRow(id: id + ".row", embeddedContent: field, enabled: enabled)])
-}
-
-func filmSourceStatusBadge(_ state: String) -> (status: SettingsStatusBadge.Status, text: String) {
-    let status: SettingsStatusBadge.Status
-    switch state {
-    case "ready", "updated", "unchanged", "success", "valid": status = .success
-    case "starting", "updating", "checking": status = .info
-    case "unsupported": status = .warning
-    case "failed", "error", "invalid", "search_error", "category_error": status = .danger
-    default: status = .neutral
-    }
-    return (status, filmSourceState(state))
-}
-
-func filmSourceDate(_ timestamp: Int64?) -> String {
-    guard let timestamp else { return "—" }
-    return Date(timeIntervalSince1970: Double(timestamp) / 1_000).formatted(date: .abbreviated, time: .shortened)
-}
-
-func filmSourceState(_ state: String) -> String {
-    switch state {
-    case "ready": return "就绪"
-    case "starting": return "启动中"
-    case "stopped": return "已停止"
-    case "disabled": return "已停用"
-    case "failed", "error": return "失败"
-    case "idle": return "未更新"
-    case "updated": return "已更新"
-    case "unchanged": return "无变化"
-    case "success": return "成功"
-    case "unsupported": return "不支持"
-    case "empty": return "空结果"
-    case "valid": return "有效"
-    case "invalid": return "无效"
-    case "search_error": return "搜索异常"
-    case "category_error": return "分类异常"
-    default: return state
     }
 }
 #endif

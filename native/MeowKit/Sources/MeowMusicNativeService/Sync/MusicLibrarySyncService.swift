@@ -10,10 +10,13 @@ public actor MusicLibrarySyncService {
     private let accountSessions: MusicAccountSessionService
     private let scope: String
     private var events: [UUID: AsyncStream<MusicAutomaticLibrarySyncEvent>.Continuation] = [:]
-    private var active: Task<MusicLibrarySyncState, Error>?
-    private var activeID: UUID?
-    private var authorization: MusicQueueAuthorization?
-    private var platforms = Set<MusicAccountPlatform>()
+    private struct ActiveRun {
+        let id: UUID
+        let task: Task<MusicLibrarySyncState, Error>
+        let authorization: MusicQueueAuthorization
+        let platforms: Set<MusicAccountPlatform>
+    }
+    private var activeRun: ActiveRun?
     private var closed = false
     public init(dataDatabase: SQLiteDatabase, songs: MusicSongService, accountSessions: MusicAccountSessionService,
                 platformClient: MusicPlatformClient, matcher: MusicSongMatcher, scope: String = "device") {
@@ -36,6 +39,45 @@ public actor MusicLibrarySyncService {
         try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).automatic }
     }
 
+    public func hasLocalContent(for kind: MusicLibrarySyncKind) throws -> Bool {
+        try dataDatabase.readSync { db in
+            switch kind {
+            case .favorites:
+                return try db.queryOne("SELECT EXISTS(SELECT 1 FROM music_collection_songs WHERE scope=? AND collection_id='favorites')", [.text(scope)]) { try $0.bool(0) } ?? false
+            case .playlist:
+                return try db.queryOne("SELECT EXISTS(SELECT 1 FROM music_collections WHERE scope=? AND kind='playlist' AND deleted=0) OR EXISTS(SELECT 1 FROM ios_music_network_references WHERE scope=? AND present=1)", [.text(scope), .text(scope)]) { try $0.bool(0) } ?? false
+            }
+        }
+    }
+
+    public func downloadLibrary(platform: MusicAccountPlatform) async throws -> MusicLibrarySyncState {
+        guard !closed else { throw MusicServiceError.closed }
+        let authorization = MusicQueueAuthorization()
+        defer { authorization.revoke() }
+        return try await engine.download(platform, authorization: authorization)
+    }
+
+    /// Pulls playlists and favourites into the local library without creating
+    /// any remote mutation intent.
+    public func downloadPlatformPlaylists(platform: MusicAccountPlatform) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        await cancelLibrarySync()
+        guard activeRun == nil else { throw MusicServiceError.busy }
+        let lease = MusicQueueAuthorization()
+        let engine = self.engine
+        let id = UUID()
+        let task = Task {
+            try await MusicDomainWork.run(id) { try await engine.downloadPlaylists(platform: platform, authorization: lease) }
+        }
+        activeRun = ActiveRun(id: id, task: task, authorization: lease, platforms: [platform])
+        defer {
+            lease.revoke()
+            if activeRun?.id == id { activeRun = nil }
+        }
+        _ = try await task.value
+        for observer in events.values { observer.yield(.refreshed) }
+    }
+
     public func saveAutomaticLibrarySync(_ preferences: MusicAutomaticLibrarySyncPreferences, requestID: UUID,
                                          authorization: MusicQueueAuthorization) async throws -> MusicAutomaticLibrarySyncSaveResult {
         guard !closed else { throw MusicServiceError.closed }
@@ -50,14 +92,16 @@ public actor MusicLibrarySyncService {
             guard let id = account.userID, let scope = account.scope else { throw MusicServiceError.authRequired }
             bindings[selection.platform.rawValue] = (id, scope)
         }
-        try dataDatabase.transactionSync { db in
+        let scope = self.scope
+        let resolvedBindings = bindings
+        let saved = try await dataDatabase.transaction { db in
             var ledger = try MusicSyncStore.read(db, scope: scope)
             guard ledger.automatic.revision == preferences.revision else { throw MusicServiceError.revisionConflict }
             ledger.automatic = .init(revision: preferences.revision + 1, selections: preferences.selections)
-            ledger.bindings = bindings
+            ledger.bindings = resolvedBindings
             try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+            return ledger.automatic
         }
-        let saved = try automaticLibrarySyncPreferences()
         if saved.selections.isEmpty {
             for observer in events.values { observer.yield(.refreshed) }
             return .init(preferences: saved, synchronization: Task {
@@ -75,7 +119,7 @@ public actor MusicLibrarySyncService {
     public func synchronizeLibrary(_ request: MusicLibrarySyncRequest, authorization: MusicQueueAuthorization = .init()) async throws -> MusicLibrarySyncState {
         guard !closed else { throw MusicServiceError.closed }
         if request.selections.isEmpty { return try librarySyncState() }
-        guard active == nil else { throw MusicServiceError.busy }
+        guard activeRun == nil else { throw MusicServiceError.busy }
         guard Set(request.selections.map(\.platform)).count == request.selections.count,
               request.selections.allSatisfy({ !$0.kinds.isEmpty }) else { throw MusicServiceError.invalidRequest }
         try authorization.check()
@@ -85,23 +129,18 @@ public actor MusicLibrarySyncService {
         let task = Task {
             try await MusicDomainWork.run(id) { try await engine.sync(request, authorization: lease) }
         }
-        activeID = id
-        self.authorization = lease
-        platforms = Set(request.selections.map(\.platform))
-        active = task
+        activeRun = ActiveRun(id: id, task: task, authorization: lease, platforms: Set(request.selections.map(\.platform)))
         defer {
-            active = nil
-            activeID = nil
-            self.authorization = nil
-            platforms.removeAll()
+            if activeRun?.id == id { activeRun = nil }
         }
+        let scope = self.scope
         do {
             let result = try await task.value
             for observer in events.values { observer.yield(.refreshed) }
             return result
         } catch {
             let failure = MusicServiceError.sanitized(error)
-            try dataDatabase.transactionSync { db in
+            try await dataDatabase.transaction { db in
                 var ledger = try MusicSyncStore.read(db, scope: scope)
                 ledger.phase = failure == .cancelled ? .cancelled : .blocked
                 let code = failure.isAuthenticationFailure ? "authRequired" : failure == .targetChanged ? "accountChanged" : failure == .cancelled ? "cancelled" : "failed"
@@ -114,9 +153,10 @@ public actor MusicLibrarySyncService {
     }
 
     public func synchronizeAutomaticLibrary(_ request: MusicAutomaticLibrarySyncRequest) async throws -> MusicLibrarySyncState {
-        let preferences = try automaticLibrarySyncPreferences()
+        let scope = self.scope
+        let preferences = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).automatic }
         if let revision = request.preferenceRevision, revision != preferences.revision { throw MusicServiceError.staleRevision }
-        let bindings = try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope).bindings }
+        let bindings = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).bindings }
         var runnable: [MusicLibrarySyncSelection] = []
         var skippedIssues: [MusicLibrarySyncIssue] = []
         for selection in preferences.selections {
@@ -140,11 +180,12 @@ public actor MusicLibrarySyncService {
         }
         guard !runnable.isEmpty else {
             if !skippedIssues.isEmpty {
-                try dataDatabase.transactionSync { db in
+                let issuesToSave = skippedIssues
+                try await dataDatabase.transaction { db in
                     var ledger = try MusicSyncStore.read(db, scope: scope)
                     ledger.selections = preferences.selections
                     ledger.phase = .blocked
-                    ledger.issues = skippedIssues
+                    ledger.issues = issuesToSave
                     try MusicSyncStore.save(db, scope: scope, ledger: ledger)
                 }
                 for observer in events.values { observer.yield(.refreshed) }
@@ -152,10 +193,20 @@ public actor MusicLibrarySyncService {
             return try librarySyncState()
         }
         let result = try await synchronizeLibrary(.init(id: request.id, selections: runnable), authorization: request.authorization)
+        if result.phase == .synced {
+            try await dataDatabase.transaction { db in
+                var ledger = try MusicSyncStore.read(db, scope: scope)
+                let selections = ledger.automatic.selections.map {
+                    var value = $0; value.overwriteFavorites = false; value.overwritePlaylists = false; return value
+                }
+                ledger.automatic = MusicAutomaticLibrarySyncPreferences(revision: ledger.automatic.revision, selections: selections)
+                try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+            }
+        }
         if !skippedIssues.isEmpty {
             let combined = result.issues + skippedIssues
             let nextPhase: MusicLibrarySyncState.Phase = result.phase == .blocked ? .blocked : .partial
-            try dataDatabase.transactionSync { db in
+            try await dataDatabase.transaction { db in
                 var ledger = try MusicSyncStore.read(db, scope: scope)
                 ledger.selections = preferences.selections
                 ledger.phase = nextPhase
@@ -175,16 +226,18 @@ public actor MusicLibrarySyncService {
         let filtered = selections.filter { !$0.kinds.isEmpty }
         var resolvedBindings: [String: (accountID: String, scope: String)] = [:]
         for selection in filtered {
-            if let account = try? await accountSessions.snapshot(platform: selection.platform),
-               let userID = account.userID, let accountScope = account.scope {
-                resolvedBindings[selection.platform.rawValue] = (userID, accountScope)
-            }
+            do {
+                let account = try await accountSessions.snapshot(platform: selection.platform)
+                if let userID = account.userID, let accountScope = account.scope { resolvedBindings[selection.platform.rawValue] = (userID, accountScope) }
+            } catch { }
         }
-        try dataDatabase.transactionSync { db in
+        let scope = self.scope
+        let bindingsToSave = resolvedBindings
+        try await dataDatabase.transaction { db in
             var ledger = try MusicSyncStore.read(db, scope: scope)
             ledger.automatic = .init(revision: ledger.automatic.revision + 1, selections: filtered)
             ledger.bindings = ledger.bindings.filter { key, _ in filtered.contains { $0.platform.rawValue == key } }
-            for (key, value) in resolvedBindings {
+            for (key, value) in bindingsToSave {
                 ledger.bindings[key] = value
             }
             ledger.phase = ledger.fences.isEmpty ? .idle : .blocked
@@ -208,15 +261,17 @@ public actor MusicLibrarySyncService {
     private func removeObserver(_ id: UUID) { events.removeValue(forKey: id) }
 
     public func revoke(platform: MusicAccountPlatform) async {
-        guard platforms.contains(platform), let active else { return }
-        authorization?.revoke()
-        active.cancel()
-        if let activeID, !MusicDomainWork.runIDs.contains(activeID) { _ = await active.result }
+        guard let run = activeRun, run.platforms.contains(platform) else { return }
+        run.authorization.revoke()
+        run.task.cancel()
+        if !MusicDomainWork.runIDs.contains(run.id) { _ = await run.task.result }
+        if activeRun?.id == run.id { activeRun = nil }
     }
 
     public func resetSyncAccount(platform: MusicAccountPlatform) async throws {
         await revoke(platform: platform)
-        try dataDatabase.transactionSync { db in
+        let scope = self.scope
+        try await dataDatabase.transaction { db in
             var ledger = try MusicSyncStore.read(db, scope: scope)
             ledger.scopes.removeValue(forKey: platform.rawValue)
             ledger.bindings.removeValue(forKey: platform.rawValue)
@@ -231,11 +286,11 @@ public actor MusicLibrarySyncService {
     }
 
     public func cancelLibrarySync() async {
-        authorization?.revoke()
-        if let active {
-            active.cancel()
-            if let activeID, !MusicDomainWork.runIDs.contains(activeID) { _ = await active.result }
-        }
+        guard let run = activeRun else { return }
+        run.authorization.revoke()
+        run.task.cancel()
+        if !MusicDomainWork.runIDs.contains(run.id) { _ = await run.task.result }
+        if activeRun?.id == run.id { activeRun = nil }
     }
 
     public func close() async {
@@ -256,12 +311,24 @@ public actor MusicLibrarySyncService {
 
     public func importTransferFields(_ fields: MeowJSON.JSONObject.Fields) async throws {
         guard !closed else { throw MusicServiceError.closed }
-        let selections = MusicAccountPlatform.allCases.compactMap { platform -> MusicLibrarySyncSelection? in
-            guard let value = MeowJSON.JSONObject.dict(fields[platform.rawValue]) else { return nil }
-            let favorites = value.bool("favorites") ?? false
-            let playlists = value.bool("playlists") ?? false
-            return favorites || playlists ? .init(platform: platform, favorites: favorites, playlists: playlists) : nil
+        let current = try automaticLibrarySyncPreferences()
+        var selections = Dictionary(uniqueKeysWithValues: current.selections.map { ($0.platform, $0) })
+        for platform in MusicAccountPlatform.allCases where fields[platform.rawValue] != nil {
+            guard let value = fields[platform.rawValue] else { continue }
+            if value is NSNull {
+                selections.removeValue(forKey: platform)
+                continue
+            }
+            guard let object = MeowJSON.JSONObject.dict(value),
+                  let favorites = object.bool("favorites"), let playlists = object.bool("playlists") else {
+                throw MusicServiceError.invalidRequest
+            }
+            if favorites || playlists {
+                selections[platform] = .init(platform: platform, favorites: favorites, playlists: playlists)
+            } else {
+                selections.removeValue(forKey: platform)
+            }
         }
-        try await replaceOfflineSyncPreferences(selections)
+        try await replaceOfflineSyncPreferences(MusicAccountPlatform.allCases.compactMap { selections[$0] })
     }
 }

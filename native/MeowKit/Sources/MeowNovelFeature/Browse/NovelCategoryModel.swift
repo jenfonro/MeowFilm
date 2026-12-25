@@ -19,6 +19,7 @@ public final class NovelCategoryModel: ObservableObject {
     private var page = 0
     private var hasLoadedInitial = false
     private var closed = false
+    private let webOwner = UUID()
     private var task: Task<Void, Never>?
     private var running: [UUID: Task<Void, Never>] = [:]
     private var currentTarget: LoadTarget?
@@ -50,6 +51,10 @@ public final class NovelCategoryModel: ObservableObject {
 
     public var selectedOption: NovelDiscoveryItem? {
         options.first(where: { $0.id == selectedOptionID }) ?? options.first
+    }
+
+    public func setWebActive(_ active: Bool) {
+        feature.web.setActive(active, owner: webOwner, installationIDs: active ? [source.id] : nil)
     }
 
     @discardableResult
@@ -89,6 +94,7 @@ public final class NovelCategoryModel: ObservableObject {
 
     public func close() async {
         closed = true
+        feature.web.setActive(false, owner: webOwner)
         sourceObservation = nil
         task = nil
     }
@@ -114,8 +120,9 @@ public final class NovelCategoryModel: ObservableObject {
     }
 
     private func loadPage(targetPage: Int, replacing: Bool) -> Task<Void, Never>? {
-        feature.web.resume()
+        setWebActive(true)
         guard acceptsSource(), let option = selectedOption else {
+            setWebActive(false)
             hasMore = false
             error = NovelError.noSource.localizedDescription
             return nil

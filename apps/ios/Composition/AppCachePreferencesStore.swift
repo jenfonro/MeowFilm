@@ -33,18 +33,23 @@ final class AppCachePreferencesStore: ObservableObject {
         guard !closed else { return }
         self.database = database
         self.artworkByteCache = artworkByteCache
-        let loaded = try await database.read { db in
-            try db.queryOne(
-                "SELECT image_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
-                [],
-                map: { Int(try $0.int64(0)) }
-            ) ?? 0
+        do {
+            let loaded = try await database.read { db in
+                try db.queryOne(
+                    "SELECT image_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
+                    [],
+                    map: { Int(try $0.int64(0)) }
+                ) ?? 0
+            }
+            guard !closed else { return }
+            guard (0...Self.maximumLimitMegabytes).contains(loaded) else { throw SQLiteStorageError.invalidValue }
+            imageCacheLimitMb = loaded
+            persistenceError = nil
+            await artworkByteCache.setLimitMegabytes(loaded)
+        } catch {
+            persistenceError = error.localizedDescription
+            throw error
         }
-        guard !closed else { return }
-        let normalized = min(Self.maximumLimitMegabytes, max(0, loaded))
-        imageCacheLimitMb = normalized
-        persistenceError = nil
-        await artworkByteCache.setLimitMegabytes(normalized)
     }
 
     func saveImageCacheLimitMb(_ mb: Int) async throws {
@@ -54,13 +59,18 @@ final class AppCachePreferencesStore: ObservableObject {
         guard (0...Self.maximumLimitMegabytes).contains(mb) else {
             throw SQLiteStorageError.invalidValue
         }
-        try await database.transaction { db in
-            let rev = try db.ownerRevision(Self.ownerKey)
+        do {
+            try await database.transaction { db in
+                let rev = try db.ownerRevision(Self.ownerKey)
             try db.commitOwnerRevision(Self.ownerKey, expectedRevision: rev)
             try db.execute("""
                 INSERT INTO app_cache_settings(singleton, image_cache_limit_mb) VALUES(1, ?)
                 ON CONFLICT(singleton) DO UPDATE SET image_cache_limit_mb = excluded.image_cache_limit_mb
                 """, [.integer(Int64(mb))])
+            }
+        } catch {
+            persistenceError = error.localizedDescription
+            throw error
         }
         guard !closed else { return }
         imageCacheLimitMb = mb
@@ -77,8 +87,10 @@ final class AppCachePreferencesStore: ObservableObject {
 
 extension AppCachePreferencesStore {
     func importTransferFields(_ fields: JSONObject.Fields) async throws {
-        if let limit = fields.int("imageCacheLimitMb"), (0...Self.maximumLimitMegabytes).contains(limit) {
-            try await saveImageCacheLimitMb(limit)
+        guard fields["imageCacheLimitMb"] != nil else { return }
+        guard let limit = fields.int("imageCacheLimitMb"), (0...Self.maximumLimitMegabytes).contains(limit) else {
+            throw SQLiteStorageError.invalidValue
         }
+        try await saveImageCacheLimitMb(limit)
     }
 }

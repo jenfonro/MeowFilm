@@ -129,7 +129,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
         guard isViewLoaded else { return }
         var mainRows: [SettingsListRow] = MusicSettingsDestination.allCases.map { destination in
             SettingsListRow(id: destination.accessibilityIdentifier, title: destination.title,
-                leadingIcon: .symbol(destination.symbol), accessory: .disclosure,
+                leadingIcon: .symbol(PageIcon.SystemSymbol(rawValue: destination.symbol) ?? .musicNoteList), accessory: .disclosure,
                 action: { [weak self] in self?.open(destination) })
         }
 
@@ -142,7 +142,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
             mainRows.append(SettingsListRow(
                 id: "music.settings.catalogSource",
                 title: "数据源",
-                leadingIcon: .symbol("music.note.house"),
+                leadingIcon: .symbol(.musicNoteList),
                 accessory: .menu(title: catalogSource.selected.title, menu: menu),
             ))
         }
@@ -181,7 +181,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
         case .exclusions:
             controller = MusicSourceExclusionsViewController(exclusions: model.services.exclusions, queue: model.queue, scripts: model.services.scripts, appearance: appearance, themeProvider: themeProvider)
         case .search:
-            controller = MusicSearchSettingsViewController(appearance: appearance, themeProvider: themeProvider, store: model.searchPreferences)
+            controller = MusicSearchSettingsViewController(themeProvider: themeProvider, store: model.searchPreferences)
         case .playback:
             controller = MusicPlaybackSettingsViewController(queue: model.queue, preferences: model.services.preferences, appearance: appearance, themeProvider: themeProvider)
         case .metadata:

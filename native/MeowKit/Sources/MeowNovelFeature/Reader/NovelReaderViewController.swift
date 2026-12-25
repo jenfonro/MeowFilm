@@ -1,11 +1,27 @@
 #if os(iOS)
 import UIKit
+import PhotosUI
 import Combine
 import MeowUI
 import MeowDebug
 
+private extension UIColor {
+    var novelHexString: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
+    }
+}
+
+private final class NovelReaderRasterPayload: @unchecked Sendable {
+    let page: NovelReaderPage
+    let images: [Int: CGImage]
+    let ink: CGColor
+    init(page: NovelReaderPage, images: [Int: CGImage], ink: CGColor) { self.page = page; self.images = images; self.ink = ink }
+}
+
 @MainActor
-public final class NovelReaderViewController: PageViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+public final class NovelReaderViewController: PageViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIColorPickerViewControllerDelegate, PHPickerViewControllerDelegate {
     public override var usesPageHeader: Bool { false }
     public override var pageChromePolicy: PageChromePolicy {
         PageChromePolicy(hidesDock: true, hidesMiniPlayer: true, isImmersiveReading: true)
@@ -13,21 +29,20 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public let session: NovelReadingSession
     private let scroll = UIScrollView(), backdrop = UIImageView(), dim = UIView()
     private let intro = NovelReaderIntroView(frame: .zero)
-    private let prevFrame = NovelReaderTileView(), curFrame = NovelReaderTileView(), nextFrame = NovelReaderTileView()
+    private var prevSlot = NovelReaderTileView(), curSlot = NovelReaderTileView(), nextSlot = NovelReaderTileView()
     private struct TileSlot {
         let view: NovelReaderTileView
         var configuredSliceIndex: Int?
     }
     private var tiles: [TileSlot] = []
+    private var rasterizedTiles: [Int: CGImage] = [:]
+    private var tileRasterGeneration = 0
+    private var configuredPageIndexes: [ObjectIdentifier: Int] = [:]
     private var tileWindow: (first: Int, size: CGSize)?
-    private let top = UIStackView(), bottom = UIStackView(), quick = UIStackView()
-    private let titleLabel = UILabel(), position = UILabel(), progress = UISlider()
-    private let shelf = UIButton(type: .system), web = UIButton(type: .system), spinner = UIActivityIndicatorView(style: .medium)
-    private let purchase = UIButton(type: .system), retryImages = UIButton(type: .system)
-    private let previousButton = UIButton(type: .system), nextButton = UIButton(type: .system)
-    private let auto = UIButton(type: .system), night = UIButton(type: .system)
+    private let overlay = NovelReaderChromeOverlayView(), autoOverlay = NovelReaderAutoReadOverlayView()
+    private let positionLabel = UILabel()
     private let scrim = UIControl()
-    private(set) var sheet: NovelReaderSheet?
+    private(set) var sheet: UIView?
     private struct ReaderPresentationState {
         var panel: NovelReaderPanel = .none
         var menuVisible = false
@@ -45,6 +60,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var pan: UIPanGestureRecognizer?
     private var lastTick: CFTimeInterval = 0, elapsed: CFTimeInterval = 0
     private var automaticY: CGFloat = 0
+    private var automaticJumpingChapterIndex: Int?
+    private var pendingTransitionAnchor: NovelAnchor?
+    private var formattingAnchor: NovelAnchor?
+    private var draftSettings: NovelReadingSettings?
+    private var colorUpdate: ((String) -> Void)?
+    private var inFlightDelta: Int?
+    private var turnAnimationID = 0
+    private var lastAnchorPublish: CFTimeInterval = 0
     private let clock = NovelReaderClock()
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     var pages: [NovelReaderPage] = []
@@ -62,20 +85,17 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var imageSizes: [NovelReaderImageIdentity: CGSize] = [:], images: [NovelReaderImageIdentity: UIImage] = [:]
     private var imageFailures: Set<NovelReaderImageIdentity> = []
     private var imageTaskSlots: Set<NovelReaderImageIdentity> = []
-    private var settings: NovelReadingSettings { session.feature.local.settings }
+    private var settings: NovelReadingSettings { draftSettings ?? session.feature.local.settings }
     var pageMode: NovelReadingMode {
         if activePanel == .automatic || activePanel == .paused {
             return settings.autoReadMode == .scroll ? .scroll : (settings.mode == .scroll ? .slide : settings.mode)
         }
         return settings.mode
     }
-    private var palette: (name: String, background: String, foreground: String) { NovelReadingSettings.themes[settings.theme] }
-    private var paper: UIColor { UIColor(novelHex: settings.background.isEmpty ? palette.background : settings.background) }
-    private var ink: UIColor {
-        let text = settings.bodyColor.isEmpty ? settings.foreground : settings.bodyColor
-        return UIColor(novelHex: text.isEmpty ? palette.foreground : text)
-    }
-    private var surface: UIColor { settings.popupColor.isEmpty ? paper : UIColor(novelHex: settings.popupColor) }
+    private var readerPalette: NovelReaderPalette { NovelReaderPalette(settings: settings) }
+    private var paper: UIColor { readerPalette.paperColor }
+    private var ink: UIColor { readerPalette.inkColor }
+    private var surface: UIColor { readerPalette.popupColor }
     private var maxScrollY: CGFloat { max(0, scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height) }
     var offsetY: CGFloat { min(maxScrollY, max(0, scroll.contentOffset.y)) }
     private var chapterKey: String { session.book.installationId + "\n" + (session.anchor?.chapterUrl ?? "") }
@@ -86,7 +106,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public override func loadView() { view = UIView() }
     public override func viewDidLoad() {
         super.viewDidLoad()
-        updateBackdropImage(settings.theme == 7 ? nil : settings.backgroundImage)
+        updateBackdropImage(readerPalette.isNight ? nil : settings.backgroundImage)
         view.accessibilityIdentifier = "novel.reader"
         backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
         view.addSubview(backdrop); backdrop.pinEdges(to: view)
@@ -94,7 +114,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         scroll.showsVerticalScrollIndicator = false; scroll.alwaysBounceVertical = true
         scroll.isDirectionalLockEnabled = true
         view.addSubview(scroll)
-        for frame in [nextFrame, curFrame, prevFrame] {
+        for frame in [nextSlot, curSlot, prevSlot] {
             frame.isUserInteractionEnabled = false; scroll.addSubview(frame)
         }
         view.addSubview(intro)
@@ -108,10 +128,28 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let swipe = UIPanGestureRecognizer(target: self, action: #selector(panned))
         swipe.delegate = self; tap.delegate = self; tap.require(toFail: swipe)
         view.addGestureRecognizer(tap); view.addGestureRecognizer(swipe); pan = swipe
-        configureControls()
+        positionLabel.font = .systemFont(ofSize: 12)
+        positionLabel.textAlignment = .left
+        positionLabel.numberOfLines = 1
+        positionLabel.lineBreakMode = .byTruncatingTail
+        positionLabel.isUserInteractionEnabled = false
+        positionLabel.accessibilityIdentifier = "novel.reader.position"
+        view.addSubview(positionLabel)
         scrim.backgroundColor = UIColor.black.withAlphaComponent(0.22)
         scrim.addAction(UIAction { [weak self] _ in self?.selectTab(.none) }, for: .touchUpInside)
         scrim.isHidden = true; view.addSubview(scrim); scrim.pinEdges(to: view)
+        view.addSubview(overlay); overlay.translatesAutoresizingMaskIntoConstraints = false; overlay.pinEdges(to: view)
+        view.addSubview(autoOverlay); autoOverlay.translatesAutoresizingMaskIntoConstraints = false; autoOverlay.pinEdges(to: view); autoOverlay.isHidden = true
+        overlay.onPrevious = { [weak self] in self?.changeChapter(-1) }; overlay.onNext = { [weak self] in self?.changeChapter(1) }; overlay.onProgress = { [weak self] value in self?.seek(value) }
+        overlay.onBack = { [weak self] in self?.materialize(); self?.navigationController?.popViewController(animated: true) }
+        overlay.onShelf = { [weak self] in self?.toggleShelf() }; overlay.onSource = { [weak self] in self?.selectTab(.sources) }; overlay.onMore = { [weak self] in self?.confirmPurchase() }
+        overlay.onIntro = { [weak self] in self?.selectTab(.intro) }; overlay.onTop = { [weak self] in self?.seek(0) }; overlay.onBottom = { [weak self] in self?.seek(1) }
+        overlay.onRefresh = { [weak self] in guard let self else { return }; materialize(); session.refreshCatalog() }
+        overlay.onNight = { [weak self] in self?.toggleNight() }; overlay.onCatalog = { [weak self] in self?.selectTab(.catalog) }
+        overlay.onAutomatic = { [weak self] in self?.selectTab(.automatic) }; overlay.onSettings = { [weak self] in self?.selectTab(.settings) }
+        autoOverlay.onExpand = { [weak self] in self?.autoOverlay.showPanel(true) }; autoOverlay.onExit = { [weak self] in self?.selectTab(.none) }
+        autoOverlay.onMode = { [weak self] mode in guard let self else { return }; var next = settings; next.autoReadMode = mode; saveSettings(next) }
+        autoOverlay.onSpeed = { [weak self] speed in guard let self else { return }; var next = settings; next.automaticSpeed = speed; saveSettings(next) }
         dim.isUserInteractionEnabled = false; dim.backgroundColor = .black
         view.addSubview(dim); dim.pinEdges(to: view)
         clock.onTick = { [weak self] in self?.tick($0) }
@@ -131,7 +169,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         observe(changes.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
             guard let self else { return }
             consumeSessionFeedback()
-            updateBackdropImage(settings.theme == 7 ? nil : settings.backgroundImage)
+            if let draftSettings, draftSettings == session.feature.local.settings { self.draftSettings = nil }
+            updateBackdropImage(readerPalette.isNight ? nil : settings.backgroundImage)
             layoutTasks.needsImageAdmission = true
             scheduleLayout()
         }
@@ -141,145 +180,19 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         session.start()
     }
 
-    private func configureControls() {
-        for row in [top, bottom, quick] {
-            row.layer.cornerRadius = 16; row.spacing = 6
-            row.isLayoutMarginsRelativeArrangement = true
-            row.directionalLayoutMargins = .init(top: 4, leading: 10, bottom: 4, trailing: 10)
-            row.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(row)
-        }
-        top.alignment = .center; bottom.axis = .vertical; quick.axis = .vertical
-        func button(_ item: UIButton, _ text: String, _ symbol: ReaderIcon?, _ id: String,
-                    compactIcon: Bool = false, _ action: @escaping () -> Void) -> UIButton {
-            item.accessibilityIdentifier = "novel.reader." + id; item.accessibilityLabel = text
-            item.titleLabel?.font = .systemFont(ofSize: 14)
-            if let symbol {
-                item.setImage(icon(symbol), for: .normal)
-                if compactIcon {
-                    let width = item.widthAnchor.constraint(equalToConstant: 36)
-                    width.priority = .init(999); width.isActive = true
-                    item.setContentHuggingPriority(.required, for: .horizontal)
-                    item.setContentCompressionResistancePriority(.init(999), for: .horizontal)
-                }
-            } else { item.setTitle(text, for: .normal) }
-            let height = item.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
-            height.priority = .init(999); height.isActive = true
-            item.addAction(UIAction { _ in action() }, for: .touchUpInside)
-            return item
-        }
-        top.addArrangedSubview(button(UIButton(type: .system), "返回", .back, "back", compactIcon: true) { [weak self] in
-            self?.materialize(); self?.navigationController?.popViewController(animated: true)
-        })
-        titleLabel.font = .systemFont(ofSize: 16)
-        titleLabel.setContentHuggingPriority(.init(1), for: .horizontal)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        top.addArrangedSubview(titleLabel)
-        top.addArrangedSubview(button(shelf, "放入书架", .shelf(session.shelfRetained), "shelf", compactIcon: true) { [weak self] in self?.toggleShelf() })
-        top.addArrangedSubview(button(web, "打开书源网页", .web, "web", compactIcon: true) { [weak self] in
-            guard let url = self?.bookURL else { return }
-            UIApplication.shared.open(url)
-        })
-        quick.addArrangedSubview(button(auto, "自动阅读", .play, "automatic", compactIcon: true) { [weak self] in self?.selectTab(.automatic) })
-        quick.addArrangedSubview(button(UIButton(type: .system), "刷新", .refresh, "refresh", compactIcon: true) { [weak self] in
-            guard let self else { return }
-            materialize()
-            if session.chapters.isEmpty { session.start() } else { session.refreshCatalog() }
-        })
-        let chapter = UIStackView()
-        chapter.spacing = 12
-        chapter.addArrangedSubview(button(previousButton, "上一章", nil, "previous") { [weak self] in self?.changeChapter(-1) })
-        progress.accessibilityIdentifier = "novel.reader.progress"
-        progress.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            seek(Double(progress.value))
-        }, for: .valueChanged)
-        chapter.addArrangedSubview(progress)
-        chapter.addArrangedSubview(button(nextButton, "下一章", nil, "next") { [weak self] in self?.changeChapter(1) })
-        bottom.addArrangedSubview(chapter)
-        let tabs = UIStackView()
-        tabs.distribution = .fillEqually
-        for (item, text, symbol, id, panel) in [
-            (UIButton(type: .system), "目录", ReaderIcon.catalog, "catalog", NovelReaderPanel.catalog),
-            (UIButton(type: .system), "换源", ReaderIcon.sources, "sources", .sources),
-            (night, "日/夜", ReaderIcon.night(settings.theme == 7), "theme", .none),
-            (UIButton(type: .system), "设置", ReaderIcon.settings, "settings", .settings)
-        ] {
-            tabs.addArrangedSubview(button(item, text, symbol, id) { [weak self] in
-                if panel == .none { self?.toggleNight() } else { self?.selectTab(panel) }
-            })
-            var config = UIButton.Configuration.plain()
-            config.image = icon(symbol); config.imagePlacement = .top; config.imagePadding = 5
-            config.title = text; config.contentInsets = .init(top: 6, leading: 2, bottom: 6, trailing: 2)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
-                var input = input; input.font = .systemFont(ofSize: 13); return input
-            }
-            item.configuration = config
-        }
-        bottom.addArrangedSubview(tabs)
-        bottom.addArrangedSubview(button(purchase, "购买本章", nil, "purchase") { [weak self] in self?.confirmPurchase() })
-        bottom.addArrangedSubview(button(retryImages, "重试图片", nil, "retryImages") { [weak self] in
-            self?.imageFailures.removeAll(); self?.imageTaskSlots.removeAll(); self?.retryImages.isHidden = true; self?.loadVisibleImages()
-        })
-        position.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); position.textAlignment = .center
-        position.accessibilityIdentifier = "novel.reader.position"
-        view.addSubview(position); position.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(spinner); spinner.translatesAutoresizingMaskIntoConstraints = false
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            top.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 10),
-            top.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            top.topAnchor.constraint(equalTo: safe.topAnchor),
-            quick.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            quick.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
-            bottom.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 10),
-            bottom.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            bottom.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -24),
-            position.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-            position.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
-            position.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -2),
-            position.heightAnchor.constraint(equalToConstant: 18),
-            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
-        ])
-        updateChrome()
-    }
-    private enum ReaderIcon { case back, shelf(Bool), web, play, refresh, catalog, sources, night(Bool), settings }
-    private func icon(_ item: ReaderIcon) -> UIImage? {
-        switch item {
-        case .back: return PageIcon.image(.back, size: PageIconMetrics.Size.menu)
-        case .shelf(let retained): return PageIcon.system(retained ? .bookmarkFill : .bookmark, pointSize: PageIconMetrics.Size.menu)
-        case .web: return PageIcon.system(.safari, pointSize: PageIconMetrics.Size.menu)
-        case .play: return PageIcon.image(.play, size: PageIconMetrics.Size.menu)
-        case .refresh: return PageIcon.image(.refresh, size: PageIconMetrics.Size.menu)
-        case .catalog: return PageIcon.image(.list, size: PageIconMetrics.Size.menu)
-        case .sources: return PageIcon.system(.arrowTriangle2Circlepath, pointSize: PageIconMetrics.Size.menu)
-        case .night(let isNight): return PageIcon.system(isNight ? .sunMax : .moon, pointSize: PageIconMetrics.Size.menu)
-        case .settings: return PageIcon.system(.textformatSize, pointSize: PageIconMetrics.Size.menu)
-        }
-    }
-    private var bookURL: URL? {
-        guard let url = URL(string: session.book.bookUrl), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
-        return url
-    }
     private func updateChrome() {
         let inIntro = session.chapterIndex == -1
-        let showing = menuShown && activePanel == .none
-        top.isHidden = !showing && !inIntro
-        bottom.isHidden = !showing || inIntro
-        quick.isHidden = inIntro ? !session.chapters.isEmpty || session.loading : !showing
-        auto.isHidden = inIntro; position.isHidden = inIntro
-        titleLabel.text = inIntro ? session.book.name : session.content?.title
-        web.isHidden = bookURL == nil
-        shelf.setImage(icon(.shelf(session.shelfRetained)), for: .normal)
-        shelf.accessibilityLabel = session.shelfRetained ? "已在书架" : "放入书架"
-        night.configuration?.image = icon(.night(settings.theme == 7))
-        nextButton.isEnabled = session.chapterIndex + 1 < session.chapters.count
-        previousButton.isEnabled = session.chapterIndex >= 0
-        purchase.isHidden = session.purchasableChapter == nil
-        retryImages.isHidden = imageFailures.isEmpty
-        for row in [top, bottom, quick] { row.backgroundColor = surface; row.tintColor = ink }
-        position.textColor = ink; titleLabel.textColor = ink; spinner.color = ink
-        if session.loading { spinner.startAnimating() } else { spinner.stopAnimating() }
+        positionLabel.isHidden = inIntro
+        positionLabel.text = session.chapters.indices.contains(session.chapterIndex)
+            ? session.chapters[session.chapterIndex].name
+            : (session.content?.title ?? "")
+        positionLabel.textColor = ink.withAlphaComponent(0.55)
+        overlay.isHidden = (activePanel == .none && !menuShown) || activePanel == .automatic || activePanel == .paused
+        overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, surface: surface, ink: ink)
+        overlay.more.isHidden = session.purchasableChapter == nil
+        autoOverlay.isHidden = activePanel != .automatic && activePanel != .paused
+        autoOverlay.showPanel(activePanel == .paused)
+        autoOverlay.update(settings: settings, surface: surface, ink: ink)
         reconcileClock()
     }
     private func toggleShelf() {
@@ -296,12 +209,17 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     private func toggleNight() {
         var next = settings
-        next.theme = settings.theme == 7 ? 0 : 7
+        next.theme = settings.theme == 6 ? 0 : 6
         next.background = ""; next.foreground = ""; next.bodyColor = ""; next.popupColor = ""
         saveSettings(next)
     }
     private func saveSettings(_ value: NovelReadingSettings) {
+        let captured = currentAnchor()
+        let previousMode = pageMode
+        draftSettings = value
+        if previousMode != pageMode { pendingTransitionAnchor = captured }
         session.settingsChanged(value)
+        scheduleLayout()
     }
 
     private func beginPositioning() { presentation.positioning = true }
@@ -310,17 +228,17 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
+        let headerHeight: CGFloat = 20
+        positionLabel.frame = CGRect(x: safe.minX + 16, y: safe.minY + 2, width: max(0, safe.width - 32), height: 16)
         intro.frame = CGRect(x: safe.minX, y: safe.minY + 48, width: safe.width, height: max(0, safe.height - 48))
-        let isAutoBar = activePanel == .automatic || activePanel == .paused
-        let bar: CGFloat = pageMode == .scroll ? 20 : (isAutoBar ? 164 : 20)
-        let bottomInset: CGFloat = pageMode == .scroll && isAutoBar ? 144 : 0
+        let bottomInset: CGFloat = 0
         if scroll.contentInset.bottom != bottomInset {
             beginPositioning()
             scroll.contentInset.bottom = bottomInset
             endPositioning()
         }
-        let frame = CGRect(x: safe.minX, y: safe.minY + settings.topMargin, width: safe.width,
-                           height: max(1, safe.height - settings.topMargin - settings.bottomMargin - bar))
+        let frame = CGRect(x: safe.minX, y: safe.minY + headerHeight + settings.topMargin, width: safe.width,
+                           height: max(1, safe.height - headerHeight - settings.topMargin - settings.bottomMargin))
         if scroll.frame != frame {
             beginPositioning()
             scroll.frame = frame
@@ -330,18 +248,19 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     public override func applyTheme() {
         super.applyTheme()
-        if isViewLoaded { updateBackdropImage(settings.theme == 7 ? nil : settings.backgroundImage); scheduleLayout() }
+        if isViewLoaded { updateBackdropImage(readerPalette.isNight ? nil : settings.backgroundImage); scheduleLayout() }
     }
     public override func pageDidBecomeVisible() {
         session.resume()
         layoutTasks.needsImageAdmission = true
-        updateBackdropImage(settings.theme == 7 ? nil : settings.backgroundImage)
+        updateBackdropImage(readerPalette.isNight ? nil : settings.backgroundImage)
         (sheet as? NovelReaderSourceSheet)?.start()
         scheduleLayout()
     }
     public override func pageDidFinishAppearing() { scheduleLayout() }
     public override func viewWillDisappear(_ animated: Bool) {
         materialize()
+        Task { [session] in await session.flushSettings() }
         super.viewWillDisappear(animated)
     }
     public override func pageDidBecomeHidden() {
@@ -358,7 +277,15 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         Task { [session] in await session.leave() }
     }
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
-        !animating && sheet == nil && (pageMode == .scroll || currentPage == 0 || point.x <= 24)
+        guard super.shouldBeginInteractiveBack(at: point, in: view),
+              !animating, activePanel == .none, !menuShown, sheet == nil else { return false }
+        if !overlay.isHidden && !overlay.progress.isHidden {
+            let sliderPoint = overlay.progress.convert(point, from: view)
+            if overlay.progress.bounds.insetBy(dx: -12, dy: -16).contains(sliderPoint) {
+                return false
+            }
+        }
+        return point.x <= 28 || session.chapterIndex == -1 || pageMode == .scroll || (session.chapterIndex == 0 && currentPage == 0)
     }
     @objc private func resigning() {
         materialize()
@@ -367,6 +294,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
 
     private func consumeSessionFeedback() {
+        if let jumping = automaticJumpingChapterIndex, jumping != session.chapterIndex || !session.loading { automaticJumpingChapterIndex = nil }
         if let candidate = session.sourceConfirmation, canPresentPageAlert {
             presentPageConfirmation(title: "确认换源",
                 message: "\(session.book.name) · \(session.book.author.isEmpty ? "作者未知" : session.book.author)\n\(candidate.name) · \(candidate.author.isEmpty ? "作者未知" : candidate.author)",
@@ -415,14 +343,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let changed = renderedContent != session.content || renderedChapter != chapterKey
         if changed {
             images.removeAll(); imageSizes.removeAll(); imageFailures.removeAll(); imageTaskSlots.removeAll()
-            retryImages.isHidden = true
+
             renderedChapter = chapterKey; renderedContent = session.content; layoutKey = nil
         }
         guard let content = session.content else {
             if !pages.isEmpty {
                 invalidateTiles()
-                for frame in [prevFrame, curFrame, nextFrame] { frame.clear() }
-                pages = []; currentPage = 0; position.text = nil
+                for frame in [prevSlot, curSlot, nextSlot] { frame.clear() }
+                pages = []; currentPage = 0
             }
             return nil
         }
@@ -436,13 +364,15 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                    identity.key.revision == session.contentSource?.revision,
                    identity.key.bookUrl == session.book.bookUrl { result[identity.blockIndex] = size }
             })
-        let reposition = layoutKey != key || placement == .end || session.needsPositioning
+        let reposition = pendingTransitionAnchor != nil || layoutKey != key || placement == .end || session.needsPositioning
         var displayedAnchor: NovelAnchor?
         if reposition {
-            let anchor = changed || session.needsPositioning ? session.anchor : currentAnchor()
+            let anchor = pendingTransitionAnchor ?? formattingAnchor ?? (changed || session.needsPositioning ? session.anchor : currentAnchor())
+            pendingTransitionAnchor = nil
             if key.scrolling || placement == .end { displayedAnchor = nil }
             else { displayedAnchor = anchor }
             if layoutKey != key {
+                configuredPageIndexes.removeAll()
                 var typography = settings; typography.mode = pageMode
                 pages = NovelReaderLayout.pages(content: content, settings: typography, size: key.size, imageSizes: key.imageSizes)
                 layoutKey = key
@@ -483,6 +413,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
     }
     private func invalidateTiles() {
+        tileRasterGeneration += 1
+        rasterizedTiles.removeAll()
         tileWindow = nil
         for slot in tiles.indices {
             tiles[slot].configuredSliceIndex = nil
@@ -492,34 +424,48 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private func refreshFrames() {
         guard let key = layoutKey, !pages.isEmpty else { return }
         invalidateTiles()
-        for (delta, frame) in [(-1, prevFrame), (0, curFrame), (1, nextFrame)] {
+        for (delta, frame) in [(-1, prevSlot), (0, curSlot), (1, nextSlot)] {
             frame.isHidden = key.scrolling || !pages.indices.contains(currentPage + delta)
             frame.transform = .identity
-            guard !frame.isHidden else { frame.clear(); continue }
+            guard !frame.isHidden else { frame.clear(); configuredPageIndexes[ObjectIdentifier(frame)] = nil; continue }
             frame.frame = CGRect(origin: .zero, size: key.size)
             frame.isOpaque = backdrop.image == nil
             frame.backgroundColor = backdrop.image == nil ? paper : .clear
-            frame.configure(page: pages[currentPage + delta], originY: 0, images: images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }, ink: ink)
-            frame.layer.shadowColor = UIColor.black.cgColor
-            frame.layer.shadowRadius = 6; frame.layer.shadowOffset = CGSize(width: 3, height: 0)
-            frame.layer.shadowPath = UIBezierPath(rect: CGRect(x: key.size.width - 1, y: 0, width: 1, height: key.size.height)).cgPath
+            let pageIndex = currentPage + delta
+            if configuredPageIndexes[ObjectIdentifier(frame)] != pageIndex {
+                frame.configure(page: pages[pageIndex], originY: 0, images: images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }, ink: ink)
+                configuredPageIndexes[ObjectIdentifier(frame)] = pageIndex
+            }
+            frame.setPageShadowVisible(false)
         }
         if key.scrolling { updateTiles() } else { moveFrames(0) }
     }
     private func updateTiles() {
         let height = NovelReaderTileView.tileHeight
-        let start = max(0, Int(offsetY / height) - 1)
+        let firstVisible = Int(offsetY / height)
+        let start = max(0, firstVisible - 2)
         let size = scroll.bounds.size
         guard tileWindow?.first != start || tileWindow?.size != size else { return }
         if let tileWindow, tileWindow.size != size { invalidateTiles() }
         tileWindow = (start, size)
-        let count = Int(ceil(size.height / height)) + 3
+        let lastVisible = Int((offsetY + size.height) / height)
+        let count = max(1, lastVisible - start + 3)
+        let activeIndices = Set(start..<(start + count))
+        rasterizedTiles = rasterizedTiles.filter { activeIndices.contains($0.key) }
         while tiles.count < count {
             let tile = NovelReaderTileView()
             tile.isHidden = true
             tile.isOpaque = false; tile.backgroundColor = .clear; tile.isUserInteractionEnabled = false
             scroll.addSubview(tile); tiles.append(TileSlot(view: tile))
         }
+        let visible = firstVisible...lastVisible
+        let generation = tileRasterGeneration
+        let page = pages[0]
+        let pageImages = images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }
+        let pageImageRefs = pageImages.compactMapValues(\.cgImage)
+        let pageInk = ink.cgColor
+        let rasterPayload = NovelReaderRasterPayload(page: page, images: pageImageRefs, ink: pageInk)
+        let rasterScale = UIScreen.main.scale
         for index in start..<(start + count) {
             let slot = index % count
             let tile = tiles[slot].view, y = CGFloat(index) * height
@@ -531,19 +477,35 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             if tiles[slot].configuredSliceIndex == index, !tile.isHidden,
                tile.bounds.width == size.width, tile.bounds.height == height { continue }
             tile.frame = CGRect(x: 0, y: y, width: size.width, height: height)
-            tile.configure(page: pages[0], originY: y, images: images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }, ink: ink)
             tiles[slot].configuredSliceIndex = index
-            tile.isHidden = false
+            if visible.contains(index) {
+                tile.isHidden = false
+                tile.configure(page: page, originY: y, images: pageImages, ink: ink)
+            } else if let raster = rasterizedTiles[index] {
+                tile.layer.contents = raster
+                tile.layer.contentsScale = rasterScale
+                tile.isHidden = false
+            } else {
+                tile.layer.contents = nil
+                tile.isHidden = false
+                DispatchQueue.global(qos: .userInitiated).async { [weak self, weak tile] in
+                    let raster = NovelReaderTileView.rasterize(page: rasterPayload.page, originY: y, size: CGSize(width: size.width, height: height), scale: rasterScale, images: rasterPayload.images, ink: rasterPayload.ink)
+                    DispatchQueue.main.async {
+                        guard let self, let tile, self.tileRasterGeneration == generation,
+                              self.tiles.indices.contains(slot), self.tiles[slot].configuredSliceIndex == index,
+                              let raster else { return }
+                        self.rasterizedTiles[index] = raster
+                        tile.layer.contents = raster; tile.layer.contentsScale = rasterScale
+                    }
+                }
+            }
         }
     }
     private func updateViewport() {
         guard let key = layoutKey, pages.indices.contains(currentPage) else { return }
         if key.scrolling { updateTiles() }
         let ratio = key.scrolling ? offsetY / max(1, maxScrollY) : CGFloat(currentPage) / CGFloat(max(1, pages.count - 1))
-        if !progress.isTracking { progress.value = Float(ratio) }
-        let detail = key.scrolling ? "\(Int(ratio * 100))%" : "\(currentPage + 1)/\(pages.count)"
-        let text = (session.content?.title ?? "") + "  " + detail
-        if position.text != text { position.text = text }
+        if !overlay.progress.isTracking { overlay.progress.value = Float(ratio) }
     }
     func currentAnchor() -> NovelAnchor? {
         guard let key = layoutKey, pages.indices.contains(currentPage), renderedChapter == chapterKey,
@@ -554,12 +516,17 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         return NovelReaderLayout.anchor(at: key.scrolling ? offsetY : 0, page: pages[currentPage],
                                        chapter: session.chapters[session.chapterIndex])
     }
-    private func publishAnchor() {
+    private func publishAnchor(force: Bool = false) {
+        if !force, session.automatic, layoutKey?.scrolling == true {
+            let now = CACurrentMediaTime()
+            guard now - lastAnchorPublish >= 0.25 else { return }
+            lastAnchorPublish = now
+        }
         guard !positioning, !session.needsPositioning, let anchor = currentAnchor() else { return }
         session.display(anchor)
     }
     private func materialize() {
-        publishAnchor()
+        publishAnchor(force: true)
         session.savePosition()
     }
     private func currentImageIdentity(for index: Int) -> NovelReaderImageIdentity? {
@@ -568,7 +535,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         return NovelReaderImageIdentity(key: NovelImageStore.Key(source: source, bookUrl: session.book.bookUrl, url: url, kind: "content"), chapterUrl: chapterKey, blockIndex: index)
     }
     private func loadVisibleImages() {
-        guard isPageVisible, !session.closed, renderedChapter == chapterKey, let content = session.content, pages.indices.contains(currentPage),
+        guard isPageVisible, !session.closed, renderedChapter == chapterKey, let content = session.content,
+              content.hasImageBlocks, pages.indices.contains(currentPage),
               let source = session.contentSource, session.feature.accepts(source) else { return }
         let page = pages[currentPage]
         let visible = page.slice(offsetY, offsetY + scroll.bounds.height)
@@ -592,9 +560,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 guard currentImageIdentity(for: identity.blockIndex) == identity else { return }
                 if let image {
                     images[identity] = image; imageSizes[identity] = image.size; scheduleLayout()
+                    invalidateTiles()
                 } else if let error {
                     if (error as? NovelError) == .imageReleaseFailed { session.feature.error = error.localizedDescription }
-                    imageFailures.insert(identity); retryImages.isHidden = false
+                    imageFailures.insert(identity)
                     enqueueError("正文图片加载失败：" + error.localizedDescription)
                 }
             }
@@ -607,37 +576,58 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let width = scroll.bounds.width
         let x = min(width, max(-width, translation))
         let cover = pageMode == .cover
-        prevFrame.transform = CGAffineTransform(translationX: x - width, y: 0)
-        curFrame.transform = CGAffineTransform(translationX: cover ? min(0, x) : x, y: 0)
-        nextFrame.transform = CGAffineTransform(translationX: cover ? 0 : width + x, y: 0)
-        nextFrame.isHidden = currentPage + 1 >= pages.count || (cover && x >= 0)
-        prevFrame.layer.shadowOpacity = cover && x > 0 ? 0.4 : 0
-        curFrame.layer.shadowOpacity = cover && x < 0 ? 0.4 : 0
-        if backdrop.image != nil {
-            curFrame.backgroundColor = x == 0 ? .clear : paper
-            prevFrame.backgroundColor = paper; nextFrame.backgroundColor = paper
-        }
+        prevSlot.transform = CGAffineTransform(translationX: x - width, y: 0)
+        curSlot.transform = CGAffineTransform(translationX: cover ? min(0, x) : x, y: 0)
+        nextSlot.transform = CGAffineTransform(translationX: cover ? 0 : width + x, y: 0)
+        nextSlot.isHidden = currentPage + 1 >= pages.count || (cover && x >= 0)
+        prevSlot.setPageShadowVisible(cover && x > 0)
+        curSlot.setPageShadowVisible(cover && x < 0)
     }
     private func settle(_ delta: Int, animated: Bool) {
+        if animating { commitInFlightPageTurn() }
         let target = currentPage + delta
         let duration = animated && pageMode != .instant && !UIAccessibility.isReduceMotionEnabled ? Double(settings.animateDurationMs) / 1000 : 0
+        turnAnimationID += 1
+        let animationID = turnAnimationID
         let complete: (Bool) -> Void = { [weak self] finished in
             guard let self else { return }
+            guard animationID == turnAnimationID else { return }
             presentation.animating = false
+            inFlightDelta = nil
             if finished, pages.indices.contains(target), delta != 0 {
+                rotateSlots(delta)
                 currentPage = target
                 refreshFrames(); updateViewport(); publishAnchor(); loadVisibleImages()
             } else { moveFrames(0) }
         }
         if duration == 0 { complete(true); return }
+        inFlightDelta = delta
         presentation.animating = true
         UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: {
             self.moveFrames(-CGFloat(delta) * self.scroll.bounds.width)
         }, completion: complete)
     }
+    private func rotateSlots(_ delta: Int) {
+        if delta > 0 { (prevSlot, curSlot, nextSlot) = (curSlot, nextSlot, prevSlot) }
+        else if delta < 0 { (prevSlot, curSlot, nextSlot) = (nextSlot, prevSlot, curSlot) }
+    }
+    private func commitInFlightPageTurn() {
+        guard presentation.animating else { return }
+        [prevSlot, curSlot, nextSlot].forEach { $0.layer.removeAllAnimations() }
+        turnAnimationID += 1
+        presentation.animating = false
+        if let delta = inFlightDelta, pages.indices.contains(currentPage + delta) {
+            rotateSlots(delta)
+            currentPage += delta
+            inFlightDelta = nil
+            refreshFrames(); updateViewport(); publishAnchor()
+        } else { inFlightDelta = nil; moveFrames(0) }
+    }
     @discardableResult
     func turn(_ delta: Int, animated: Bool) -> Bool {
-        guard !session.loading, !animating else { return false }
+        guard !session.loading else { return false }
+        if session.automatic, pageMode != .scroll { elapsed = 0 }
+        if animating { commitInFlightPageTurn() }
         if session.chapterIndex == -1 { return delta > 0 && jump(0) }
         if layoutKey?.scrolling == true {
             let y = min(maxScrollY, max(0, offsetY + CGFloat(delta) * scroll.bounds.height * 0.85))
@@ -677,6 +667,17 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             selectTab(activePanel == .automatic ? .paused : .automatic)
             return
         }
+        if session.chapterIndex != -1, !imageFailures.isEmpty, pages.indices.contains(currentPage) {
+            let contentPoint = tap.location(in: scroll)
+            if scroll.bounds.contains(contentPoint),
+               let hit = pages[currentPage].slice(contentPoint.y, contentPoint.y + 1).first(where: { $0.line == nil && $0.frame.contains(contentPoint) }),
+               let identity = currentImageIdentity(for: hit.blockIndex),
+               imageFailures.remove(identity) != nil {
+                layoutTasks.needsImageAdmission = true
+                loadVisibleImages()
+                return
+            }
+        }
         let point = tap.location(in: view)
         let row = min(2, max(0, Int(3 * point.y / view.bounds.height)))
         let column = min(2, max(0, Int(3 * point.x / view.bounds.width)))
@@ -694,6 +695,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let local = pages.indices.contains(currentPage + delta)
         switch gesture.state {
         case .began:
+            if animating { commitInFlightPageTurn() }
             presentation.menuVisible = false; updateChrome()
         case .changed:
             if pageMode != .instant { moveFrames(local ? distance : 0) }
@@ -706,8 +708,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
     }
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let target = touch.view, !(target is UIControl), !animating else { return false }
-        if [top, bottom, quick].contains(where: { target.isDescendant(of: $0) }) { return false }
+        guard let target = touch.view, !(target is UIControl) else { return false }
+
         if let sheet, target.isDescendant(of: sheet) { return false }
         return activePanel == .none || activePanel == .automatic || activePanel == .paused
     }
@@ -715,7 +717,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         guard gestureRecognizer === pan, let pan else { return true }
         let velocity = pan.velocity(in: view)
         return activePanel == .none && !session.loading && (session.chapterIndex == -1 || pageMode != .scroll)
-            && pan.location(in: view).x > 24 && abs(velocity.x) > abs(velocity.y)
+            && pan.location(in: view).x > 28 && abs(velocity.x) > abs(velocity.y)
     }
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !positioning, layoutKey?.scrolling == true else { return }
@@ -757,12 +759,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private func stopClock() { displayLink?.invalidate(); displayLink = nil; lastTick = 0; elapsed = 0 }
     private func tick(_ link: CADisplayLink) {
         let rawDt = lastTick == 0 ? 0 : link.timestamp - lastTick
-        let dt = min(rawDt, 0.1); lastTick = link.timestamp
+        let dt = min(link.targetTimestamp - link.timestamp, 0.05); lastTick = link.timestamp
         guard session.automatic, isPageVisible else { stopClock(); return }
         guard !session.loading, !animating, layoutKey?.scrolling == (pageMode == .scroll) else { return }
         if pageMode == .scroll {
             if automaticY >= maxScrollY {
-                if !jump(session.chapterIndex + 1) { selectTab(.paused) }
+                guard automaticJumpingChapterIndex == nil else { return }
+                automaticJumpingChapterIndex = session.chapterIndex
+                if !jump(session.chapterIndex + 1) { automaticJumpingChapterIndex = nil; selectTab(.paused) }
             } else {
                 automaticY = min(maxScrollY, automaticY + CGFloat(dt * (12 + settings.automaticSpeed * 12)))
                 scroll.contentOffset = CGPoint(x: 0, y: automaticY)
@@ -791,19 +795,27 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
 
     private func dismissPanel(preservingSourceSelection: Bool = false) {
         guard activePanel != .none else { presentation.menuVisible = false; updateChrome(); return }
+        let captured = formattingAnchor ?? currentAnchor()
         materialize()
         (sheet as? NovelReaderSourceSheet)?.stop()
         sheet?.removeFromSuperview(); sheet = nil
         if !preservingSourceSelection, activePanel == .catalog, session.sourceSelection != nil { session.cancelSourceSelection() }
         presentation.panel = .none
         session.automatic = false
+        if let captured { pendingTransitionAnchor = captured }
+        formattingAnchor = nil
+        Task { [session] in await session.flushSettings() }
         scrim.isHidden = true
         presentation.animating = false
         presentation.menuVisible = false
         updateChrome()
+        view.setNeedsLayout()
+        scheduleLayout()
     }
     private func selectTab(_ panel: NovelReaderPanel) {
         if panel == .none { dismissPanel(); return }
+        let captured = currentAnchor()
+        let oldMode = pageMode
         let wasAutomatic = activePanel == .automatic || activePanel == .paused
         let isAutoPanel = panel == .automatic || panel == .paused
         materialize()
@@ -811,12 +823,19 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         sheet?.removeFromSuperview(); sheet = nil
         if activePanel == .catalog, panel != .catalog, session.sourceSelection != nil { session.cancelSourceSelection() }
         dismissPanel(preservingSourceSelection: panel == .catalog); presentation.panel = panel; presentation.menuVisible = false; session.automatic = panel == .automatic
+        if oldMode != pageMode, let captured { pendingTransitionAnchor = captured }
+        if wasAutomatic != isAutoPanel, let captured { pendingTransitionAnchor = captured }
+        if panel == .settings || panel == .font || panel == .spacing || panel == .more || panel == .background {
+            formattingAnchor = formattingAnchor ?? captured
+        }
+        let coversChrome = panel == .click || panel == .intro
+        view.insertSubview(scrim, belowSubview: coversChrome ? dim : overlay)
         scrim.isHidden = panel == .none || isAutoPanel
         if wasAutomatic != isAutoPanel { view.setNeedsLayout(); scheduleLayout() }
         updateChrome()
-        let content: NovelReaderSheet
+        let content: UIView
         switch panel {
-        case .none: return
+        case .none, .automatic, .paused: return
         case .catalog:
             let catalog = NovelReaderCatalogSheet(session: session, surface: surface, ink: ink)
             catalog.onSelect = { [weak self] index in
@@ -834,15 +853,15 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             sources.start()
             content = sources
         case .intro:
-            content = NovelReaderSheet(title: "简介", surface: surface, ink: ink)
-            let text = UITextView()
-            text.backgroundColor = .clear; text.textColor = ink; text.font = .systemFont(ofSize: 16)
-            text.text = session.book.intro; text.isEditable = false
-            content.body.addArrangedSubview(text)
+            let modal = NovelReaderIntroModal(surface: surface, ink: ink)
+            modal.content.update(session: session, theme: theme, ink: ink, visible: isPageVisible)
+            modal.content.onShelf = { [weak self] in self?.toggleShelf() }
+            modal.onClose = { [weak self] in self?.selectTab(.none) }
+            content = modal
         case .click:
             let editor = NovelClickAreaEditorView(settings: settings, surface: surface, ink: ink)
-            editor.onSave = { [weak self] value in self?.saveSettings(value); self?.selectTab(.none) }
-            content = editor
+            editor.onSave = { [weak self] value in self?.saveSettings(value) }
+            editor.onClose = { [weak self] in self?.selectTab(.none) }; content = editor
         default:
             let controls = NovelReaderSettingsSheet(settings: settings, panel: panel, surface: surface, ink: ink)
             controls.onPanel = { [weak self] in self?.selectTab($0) }
@@ -852,39 +871,95 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 presentation.panel = panel
                 sheet?.accessibilityIdentifier = "novel.reader." + panel.rawValue
             }
-            controls.onAuto = { [weak self] in self?.selectTab($0 ? .automatic : .paused) }
-            controls.onPhoto = { [weak self] in self?.choosePhoto() }
+            controls.onPhoto = { [weak self] in self?.presentBackgroundPicker() }
             controls.onColor = { [weak self] name, value, update in
                 guard let self else { return }
-                let dialog = ManagementDialog(title: name, action: "保存", themeProvider: themeProvider)
-                let input = ManagementDialog.input(placeholder: "#RRGGBB")
-                input.text = value; dialog.addInput(input, title: name)
-                dialog.submit = {
-                    let value = (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard value.isEmpty || value.count == 7 && value.first == "#" && UInt64(value.dropFirst(), radix: 16) != nil else {
-                        throw NovelError.invalidInput("颜色格式为 #RRGGBB")
-                    }
-                    update(value)
-                    return true
-                }
-                presentPageModal(dialog)
+                let picker = UIColorPickerViewController()
+                picker.selectedColor = value.isEmpty ? (name == "页面背景" ? self.readerPalette.stageColor : name == "阅读背景" ? self.readerPalette.paperColor : self.readerPalette.popupColor) : UIColor(novelHex: value)
+                picker.delegate = self
+                self.colorUpdate = update
+                self.present(picker, animated: true)
+            }
+            controls.onChoose = { [weak self] title, options, selected, select in
+                guard let self else { return }
+                let choice = NovelReaderChoiceView(title: title, options: options, selected: selected, surface: self.surface, ink: self.ink, select: select)
+                self.view.insertSubview(choice, belowSubview: self.dim); choice.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([choice.leadingAnchor.constraint(equalTo: self.view.leadingAnchor), choice.trailingAnchor.constraint(equalTo: self.view.trailingAnchor), choice.topAnchor.constraint(equalTo: self.view.topAnchor), choice.bottomAnchor.constraint(equalTo: self.view.bottomAnchor)])
             }
             content = controls
         }
         sheet = content; content.accessibilityIdentifier = "novel.reader." + panel.rawValue
-        content.onClose = { [weak self] in self?.selectTab(.none) }
         view.insertSubview(content, belowSubview: dim)
         content.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-        if panel == .click {
-            content.topAnchor.constraint(equalTo: view.topAnchor).isActive = true
-        } else if !isAutoPanel {
-            let fraction: CGFloat = panel == .catalog || panel == .sources ? 0.78 : 0.64
-            content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: fraction).isActive = true
+        switch panel {
+        case .click:
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                content.topAnchor.constraint(equalTo: view.topAnchor),
+                content.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            ])
+        case .intro:
+            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.64)
+            preferredHeight.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                content.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                content.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                content.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -36),
+                preferredHeight,
+                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.back.bottomAnchor, constant: 12),
+                content.bottomAnchor.constraint(lessThanOrEqualTo: overlay.previous.topAnchor, constant: -12)
+            ])
+        case .sources:
+            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.54)
+            preferredHeight.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+                content.topAnchor.constraint(equalTo: overlay.back.bottomAnchor, constant: 10),
+                preferredHeight,
+                content.bottomAnchor.constraint(lessThanOrEqualTo: overlay.previous.topAnchor, constant: -10)
+            ])
+        case .catalog:
+            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.54)
+            preferredHeight.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+                content.bottomAnchor.constraint(equalTo: overlay.previous.topAnchor, constant: -10),
+                preferredHeight,
+                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.back.bottomAnchor, constant: 10)
+            ])
+        default:
+            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.48)
+            preferredHeight.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+                content.bottomAnchor.constraint(equalTo: overlay.previous.topAnchor, constant: -10),
+                preferredHeight,
+                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.back.bottomAnchor, constant: 10)
+            ])
+        }
+    }
+
+    public func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+        defer { colorUpdate = nil }
+        colorUpdate?(viewController.selectedColor.novelHexString)
+    }
+    func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor) {
+        colorUpdate?(color.novelHexString)
+    }
+    private func presentBackgroundPicker() {
+        var config = PHPickerConfiguration(photoLibrary: .shared()); config.filter = .images; config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config); picker.delegate = self; present(picker, animated: true)
+    }
+    public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let provider = results.first?.itemProvider, provider.canLoadObject(ofClass: UIImage.self) else { return }
+        provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+            guard let image = object as? UIImage, let data = image.jpegData(compressionQuality: 0.9) else { return }
+            Task { @MainActor [weak self] in guard let self else { return }; var value = settings; value.backgroundImage = data; saveSettings(value) }
         }
     }
     private func switchTo(_ candidate: NovelBook) {

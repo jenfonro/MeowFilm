@@ -28,14 +28,14 @@ final class MusicPlaybackSettingsViewController: SettingsListViewController {
                 SettingsListRow(
                     id: "music.playback.quality",
                     title: "音质设置",
-                    leadingIcon: .symbol("waveform"),
+                    leadingIcon: .symbol(.musicNoteList),
                     accessory: .disclosure,
                     action: { [weak self] in self?.openQuality(spatial: false) }
                 ),
                 SettingsListRow(
                     id: "music.playback.spatial",
                     title: "空间／全景音频设置",
-                    leadingIcon: .symbol("headphones"),
+                    leadingIcon: .symbol(.speakerWave2Fill),
                     accessory: .disclosure,
                     action: { [weak self] in self?.openQuality(spatial: true) }
                 ),

@@ -7,19 +7,13 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
 
     private let card = UIView()
     private let accentBar = UIView()
-    private let badgeView = UIView()
-    private let badgeLabel = UILabel()
+    private let badge = CircularBadgeView()
     private let titleLabel = UILabel()
     private let detailLabel = UILabel()
     private let labelStack = UIStackView()
     private let rowStack = UIStackView()
     private let checkView = UIView()
-    private let checkIcon = UIImageView(
-        image: UIImage(
-            systemName: "checkmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .regular)
-        )
-    )
+    private let checkIcon = UIImageView(image: PageIcon.system(.checkmark, pointSize: 10))
 
     private var currentTheme = PageTheme.light
     private var isRowSelected = false
@@ -38,16 +32,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
 
         accentBar.translatesAutoresizingMaskIntoConstraints = false
 
-        badgeView.layer.cornerRadius = 13
-        badgeView.clipsToBounds = true
-        badgeView.translatesAutoresizingMaskIntoConstraints = false
-        badgeLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        badgeLabel.textAlignment = .center
-        badgeLabel.adjustsFontSizeToFitWidth = true
-        badgeLabel.minimumScaleFactor = 0.75
-        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeView.addSubview(badgeLabel)
-
+        badge.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = .systemFont(ofSize: 15, weight: .regular)
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -63,7 +48,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         rowStack.axis = .horizontal
         rowStack.alignment = .center
         rowStack.spacing = 12
-        rowStack.addArrangedSubview(badgeView)
+        rowStack.addArrangedSubview(badge)
         rowStack.addArrangedSubview(labelStack)
         rowStack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -90,11 +75,8 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
             accentBar.bottomAnchor.constraint(equalTo: card.bottomAnchor),
             accentBar.widthAnchor.constraint(equalToConstant: 3),
 
-            badgeView.widthAnchor.constraint(equalToConstant: 26),
-            badgeView.heightAnchor.constraint(equalToConstant: 26),
-            badgeLabel.leadingAnchor.constraint(equalTo: badgeView.leadingAnchor, constant: 2),
-            badgeLabel.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -2),
-            badgeLabel.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 26),
+            badge.heightAnchor.constraint(equalToConstant: 26),
 
             rowStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
             rowStack.trailingAnchor.constraint(equalTo: checkView.leadingAnchor, constant: -10),
@@ -121,8 +103,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         titleLabel.text = nil
         detailLabel.text = nil
         detailLabel.isHidden = false
-        badgeLabel.text = nil
-        badgeView.isHidden = true
+        badge.text = nil
         isRowSelected = false
         isRowDimmed = false
         applyAppearance()
@@ -142,13 +123,8 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         titleLabel.text = title
         detailLabel.text = detail
         detailLabel.isHidden = detail.isEmpty
-        if let leadingBadgeText, !leadingBadgeText.isEmpty {
-            badgeLabel.text = leadingBadgeText
-            badgeView.isHidden = false
-        } else {
-            badgeLabel.text = nil
-            badgeView.isHidden = true
-        }
+        badge.text = leadingBadgeText ?? ""
+        badge.applyTheme(theme)
         applyAppearance()
     }
 
@@ -164,8 +140,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         card.alpha = isRowDimmed ? 0.55 : 1
         accentBar.backgroundColor = UIColor(currentTheme.accent)
         accentBar.isHidden = !isRowSelected
-        badgeView.backgroundColor = UIColor(currentTheme.chip)
-        badgeLabel.textColor = UIColor(currentTheme.ink)
+        badge.applyTheme(currentTheme)
         titleLabel.textColor = UIColor(currentTheme.ink)
         detailLabel.textColor = UIColor(currentTheme.muted)
         if isRowSelected {

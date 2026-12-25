@@ -70,5 +70,13 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
         super.layoutSubviews()
         layer.cornerRadius = min(bounds.width, bounds.height) / 2
     }
+
+    public override var intrinsicContentSize: CGSize {
+        systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+    }
+
+    public override func sizeThatFits(_ size: CGSize) -> CGSize {
+        systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+    }
 }
 #endif

@@ -59,9 +59,8 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
     }
 
     private func loadScriptsInBackground() {
-        runPageTask(key: "music.exclusions.scripts") { [weak self] in
-            guard let self, let items = try? await self.scriptService.scriptSources() else { return }
-            self.scripts = items
+        perform {
+            self.scripts = try await self.scriptService.scriptSources()
             self.render()
         }
     }

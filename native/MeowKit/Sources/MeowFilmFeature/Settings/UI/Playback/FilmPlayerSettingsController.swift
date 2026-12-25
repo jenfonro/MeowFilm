@@ -101,7 +101,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                                              options: @escaping (FilmPlayerPreferences) -> [Value],
                                              title label: @escaping (Value) -> String) -> SettingsListRow {
         let value = label(owner.preferences[keyPath: keyPath])
-        let enabled = owner.persistenceError == nil
+        let enabled = !owner.hasLoadError
         let menu = PageMenu(items: options(owner.preferences).enumerated().map { index, option in
             PageMenuItem(
                 title: label(option),
@@ -128,7 +128,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
 
     private func switchRow(_ title: String, id: String,
                            keyPath: WritableKeyPath<FilmPlayerPreferences, Bool>) -> SettingsListRow {
-        let enabled = owner.persistenceError == nil
+        let enabled = !owner.hasLoadError
         return SettingsListRow(
             id: "film.player." + id,
             title: title,

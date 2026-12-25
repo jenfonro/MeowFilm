@@ -194,6 +194,15 @@ struct PanAccountNotice: Identifiable, Equatable {
             case "STALE_ACCOUNT": message = "网盘账号已变更"
             case "INVALID_REQUEST": message = "网盘凭据无效"
             case "LOGIN_EXPIRED": message = "登录二维码已过期"
+            case "UNSUPPORTED_OPERATION": message = "网盘暂不支持此操作"
+            case "NOT_CONFIGURED": message = "尚未配置网盘账号"
+            case "NOT_FOUND": message = "未找到网盘资源"
+            case "UPSTREAM_FORMAT": message = "网盘服务返回格式错误"
+            case "CANCELLED": message = "网盘操作已取消"
+            case "CLOSED": message = "本地运行器已关闭"
+            case "PERMISSION_DENIED": message = "网盘操作权限不足"
+            case "PAN_FAILURE": message = "网盘服务操作失败"
+            case "INVALID_RESPONSE": message = "网盘服务返回格式错误"
             default: message = "网盘操作失败（\(code)）"
             }
         }

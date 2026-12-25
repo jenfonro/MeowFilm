@@ -32,6 +32,7 @@ public final class NovelReadingSession: ObservableObject {
     }
     public let id = UUID()
     public let feature: NovelFeature
+    private let webOwner = UUID()
     @Published public private(set) var book: NovelBook
     @Published public private(set) var chapters: [NovelChapter] = []
     @Published public private(set) var content: NovelContent?
@@ -72,6 +73,7 @@ public final class NovelReadingSession: ObservableObject {
         #endif
     }
     private(set) var taskState = NovelReadingSessionTaskState()
+    private var pendingSettings: NovelReadingSettings?
     public enum ChapterPlacement { case start, end }
     private(set) var placement: ChapterPlacement = .start
     func consumePlacement() -> ChapterPlacement {
@@ -105,14 +107,10 @@ public final class NovelReadingSession: ObservableObject {
             catch {
                 try session.check()
                 guard session.feature.preferences.autoSwitchSource else { throw error }
-                switch error {
-                case is RuntimeHTTPError, is URLError, NovelError.noSource, NovelError.noChapter, NovelError.invalidResponse: break
-                default: throw error
-                }
+                guard Self.isSwitchableSourceFailure(error) else { throw error }
                 let initialFailure = error
                 let alternatives = try await session.sourceCandidates()
                 try session.check()
-                session.feature.web.resume()
                 for candidate in alternatives where candidate.installationId != session.book.installationId {
                     try session.check()
                     do {
@@ -126,6 +124,17 @@ public final class NovelReadingSession: ObservableObject {
                 }
                 throw initialFailure
             }
+        }
+    }
+    private static func isSwitchableSourceFailure(_ error: Error) -> Bool {
+        switch error {
+        case is RuntimeHTTPError, is URLError, NovelError.noSource, NovelError.noChapter, NovelError.invalidResponse:
+            return true
+        case is CancellationError, NovelError.closed, NovelError.runtimeClosed, NovelError.invalidInput,
+             NovelError.invalidRule, NovelError.corruptStorage, NovelError.ruleExecution:
+            return false
+        default:
+            return false
         }
     }
     func sourceCandidates() async throws -> [NovelBook] {
@@ -155,7 +164,10 @@ public final class NovelReadingSession: ObservableObject {
         try check(source: source)
         let existing = NovelLibrary.find(in: feature.local.entries, book: catalog.book, identity: identity)
         var target = catalog.book
-        if let existing { target.id = existing.id }
+        if let existing {
+            target.id = existing.id
+            if target.variable == .null { target.variable = existing.book.variable }
+        }
         else if UUID(uuidString: target.id) == nil { target.id = UUID().uuidString.lowercased() }
         guard let restored = existing?.anchor else {
             showIntro(target, source: source, chapters: catalog.chapters, identity: identity)
@@ -430,13 +442,22 @@ public final class NovelReadingSession: ObservableObject {
     }
     #endif
     func settingsChanged(_ value: NovelReadingSettings) {
-        let previous = taskState.settingsSave
-        taskState.settingsSave = Task { [feature] in
-            await previous?.value
-            do { try await feature.saveSettings(value) }
-            catch is CancellationError {}
-            catch { await MainActor.run { feature.error = error.localizedDescription } }
+        pendingSettings = value
+        taskState.settingsSave?.cancel()
+        taskState.settingsSave = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return }
+            self?.taskState.settingsSave = nil
+            await self?.flushSettings()
         }
+    }
+    func flushSettings() async {
+        taskState.settingsSave?.cancel(); taskState.settingsSave = nil
+        guard let value = pendingSettings else { return }
+        pendingSettings = nil
+        do { try await feature.saveSettings(value) }
+        catch is CancellationError {}
+        catch { feature.error = error.localizedDescription }
     }
 
     private func commitSource(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], index: Int) async throws {
@@ -592,12 +613,12 @@ public final class NovelReadingSession: ObservableObject {
         }
         if (source != nil && !feature.accepts(source!)) || initialStartInvalidated {
             initialLoad = nil
-            operationTarget = nil; pending = nil; loading = false; feature.web.suspend(); automatic = false; error = "当前书源已更新或停用，请重新载入"
+            operationTarget = nil; pending = nil; loading = false; feature.web.setActive(false, owner: webOwner); automatic = false; error = "当前书源已更新或停用，请重新载入"
         }
     }
     public func flush() async { savePosition() }
     public func pauseAutomatic() { automatic = false; savePosition() }
-    public func suspend() { suspended = true; pauseAutomatic(); feature.web.suspend() }
+    public func suspend() { suspended = true; pauseAutomatic(); feature.web.setActive(false, owner: webOwner) }
     public func resume() {
         guard !closed else { return }
         suspended = false
@@ -620,7 +641,7 @@ public final class NovelReadingSession: ObservableObject {
         if pending != nil, operationTarget == target { return }
         operationTarget = target
         pauseAutomatic(); suspended = false
-        feature.web.resume()
+        feature.web.setActive(true, owner: webOwner, installationIDs: [targetBook.installationId])
         let taskID = UUID(); loading = true
         pending = Task { [weak self] in
             guard let self else { return }
@@ -636,9 +657,9 @@ public final class NovelReadingSession: ObservableObject {
             }
             do {
                 try await Self.$executingTarget.withValue(target) {
-                    try check()
+                    try self.check()
                     try await operation(self)
-                    try check()
+                    try self.check()
                 }
                 succeeded = true
             }
@@ -666,24 +687,35 @@ public final class NovelReadingSession: ObservableObject {
     private func cancel() {
         operationTarget = nil; pending = nil
         for task in running.values { task.cancel() }
-        feature.web.suspend()
+        feature.web.setActive(false, owner: webOwner)
     }
     public func leave() async {
-        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; feature.web.suspend()
+        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; feature.web.setActive(false, owner: webOwner)
         savePosition()
-        let settingsSave = taskState.settingsSave; taskState.settingsSave = nil
-        if let settingsSave { await settingsSave.value }
+        let runningTasks = Array(running.values)
+        for task in runningTasks { task.cancel() }
+        saveDelay?.cancel(); saveDelay = nil
+        var childTasks = runningTasks
+#if os(iOS)
+        let imageTasks = Array(taskState.imageTasks.values)
+        for task in imageTasks { task.cancel() }
+        childTasks.append(contentsOf: imageTasks)
+#endif
+        await flushSettings()
+        for task in childTasks { await task.value }
 #if os(iOS)
         imageCache.removeAll()
 #endif
         content = nil; original = nil; paidContext = nil; feature.releaseReader(self)
     }
+    func cancelPendingPositionSave() {
+        saveDelay?.cancel(); saveDelay = nil; positionDirty = false
+    }
     public func close() async {
         if let closeTask { await closeTask.value; return }
         suspend(); closed = true; imageAdmissionOpen = false; initialLoad = nil; cancel()
-        let settingsSave = taskState.settingsSave; taskState.settingsSave = nil
+        await flushSettings()
         var tasks = Array(running.values)
-        if let settingsSave { tasks.append(settingsSave) }
 #if os(iOS)
         let images = Array(taskState.imageTasks.values)
         for task in images { task.cancel() }

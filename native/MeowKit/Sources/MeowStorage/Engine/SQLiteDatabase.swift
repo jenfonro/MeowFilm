@@ -12,6 +12,27 @@ public enum SQLiteStorageError: Error, Equatable, Sendable {
     case invalidPath, invalidSchema, invalidValue, constraint, conflict, busy
     case full, readOnly, corrupt, io, closed, queueFull, mainThreadAccess
     case rowLimitExceeded, depthLimitExceeded, invalidQuery(String)
+
+    public var code: String {
+        switch self {
+        case .invalidSchema: return "STORAGE_SCHEMA_MISMATCH"
+        case .corrupt: return "STORAGE_CORRUPT"
+        case .busy: return "STORAGE_BUSY"
+        case .full: return "STORAGE_FULL"
+        case .readOnly: return "STORAGE_READONLY"
+        case .invalidPath: return "STORAGE_INVALID_PATH"
+        case .constraint: return "STORAGE_CONSTRAINT"
+        case .conflict: return "STORAGE_CONFLICT"
+        case .closed: return "STORAGE_CLOSED"
+        case .io: return "STORAGE_IO"
+        case .invalidValue: return "STORAGE_INVALID_VALUE"
+        case .queueFull: return "STORAGE_QUEUE_FULL"
+        case .mainThreadAccess: return "STORAGE_MAIN_THREAD"
+        case .rowLimitExceeded: return "STORAGE_ROW_LIMIT"
+        case .depthLimitExceeded: return "STORAGE_DEPTH_LIMIT"
+        case .invalidQuery: return "STORAGE_INVALID_QUERY"
+        }
+    }
 }
 
 public enum SQLiteValue: Equatable, Hashable, Sendable {
@@ -239,6 +260,9 @@ public final class SQLiteConnection {
     }
 
     private func bind(_ statement: OpaquePointer, _ bindings: [SQLiteValue]) throws {
+        guard bindings.count <= Int(sqlite3_limit(handle, SQLITE_LIMIT_VARIABLE_NUMBER, -1)) else {
+            sqlite3_finalize(statement); throw SQLiteStorageError.invalidValue
+        }
         guard Int(sqlite3_bind_parameter_count(statement)) == bindings.count else {
             sqlite3_finalize(statement); throw SQLiteStorageError.invalidValue
         }
@@ -378,6 +402,7 @@ public final class SQLiteConnection {
 
     @discardableResult
     public func commitOwnerRevision(_ owner: String, expectedRevision: Int64) throws -> Int64 {
+        guard !isReadOnly, isInTransaction else { throw SQLiteStorageError.conflict }
         guard expectedRevision >= 0 else {
             throw SQLiteStorageError.invalidValue
         }
@@ -385,11 +410,14 @@ public final class SQLiteConnection {
         guard current == expectedRevision else {
             throw SQLiteStorageError.conflict
         }
-        let nextRevision = expectedRevision + 1
+        let (nextRevision, overflow) = expectedRevision.addingReportingOverflow(1)
+        guard !overflow else { throw SQLiteStorageError.invalidValue }
         try execute("""
             INSERT INTO owner_revisions(owner, revision) VALUES(?, ?)
             ON CONFLICT(owner) DO UPDATE SET revision = excluded.revision
-            """, [.text(owner), .integer(nextRevision)])
+                WHERE owner_revisions.revision = ?
+            """, [.text(owner), .integer(nextRevision), .integer(expectedRevision)])
+        guard sqlite3_changes(handle) == 1 else { throw SQLiteStorageError.conflict }
         return nextRevision
     }
 
@@ -448,6 +476,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var writeConnection: SQLiteConnection?
     private var readConnection: SQLiteConnection?
     private var commits = 0
+    public let openError: SQLiteStorageError?
+    public var isAvailable: Bool { openError == nil }
 
     public static func openData(dataRoot: URL) throws -> SQLiteDatabase {
         try SQLiteDatabase(dataRoot: dataRoot, role: .data)
@@ -455,6 +485,29 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
     public static func openCache(dataRoot: URL) throws -> SQLiteDatabase {
         try SQLiteDatabase(dataRoot: dataRoot, role: .cache)
+    }
+
+    public static func openDataAllowingFault(dataRoot: URL) -> SQLiteDatabase {
+        do { return try SQLiteDatabase(dataRoot: dataRoot, role: .data) }
+        catch let error as SQLiteStorageError { return SQLiteDatabase(faultedAt: dataRoot, role: .data, error: error) }
+        catch { return SQLiteDatabase(faultedAt: dataRoot, role: .data, error: .io) }
+    }
+
+    public static func openCacheAllowingFault(dataRoot: URL) -> SQLiteDatabase {
+        do { return try SQLiteDatabase(dataRoot: dataRoot, role: .cache) }
+        catch let error as SQLiteStorageError { return SQLiteDatabase(faultedAt: dataRoot, role: .cache, error: error) }
+        catch { return SQLiteDatabase(faultedAt: dataRoot, role: .cache, error: .io) }
+    }
+
+    private init(faultedAt dataRoot: URL, role: SQLiteDatabaseRole, error: SQLiteStorageError) {
+        self.role = role
+        self.dataRoot = dataRoot
+        self.url = dataRoot.appendingPathComponent("storage-v1", isDirectory: true).appendingPathComponent(role.fileName)
+        self.writeQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).write", qos: .utility)
+        self.readQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).read", qos: .utility)
+        self.openError = error
+        writeQueue.setSpecific(key: writeQueueKey, value: 1)
+        readQueue.setSpecific(key: readQueueKey, value: 1)
     }
 
     public convenience init(dataRoot: URL, role: SQLiteDatabaseRole = .data) throws {
@@ -479,6 +532,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
         self.role = role
         self.url = url
         self.dataRoot = dataRoot ?? url.deletingLastPathComponent()
+        self.openError = nil
         self.writeQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).write", qos: .utility)
         self.readQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).read", qos: .utility)
         writeQueue.setSpecific(key: writeQueueKey, value: 1)
@@ -607,10 +661,12 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     private func requireOpen() throws {
+        if let openError { throw openError }
         guard !admission.withLock({ closing }) else { throw SQLiteStorageError.closed }
     }
 
     private func borrowRead<T>(_ action: (SQLiteConnection) throws -> T) throws -> T {
+        if let openError { throw openError }
         guard let connection = readConnection else { throw SQLiteStorageError.closed }
         let debugEnabled = DebugRuntime.isEnabled
         let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
@@ -627,6 +683,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     private func borrowWrite<T>(_ action: (SQLiteConnection) throws -> T) throws -> T {
+        if let openError { throw openError }
         guard let connection = writeConnection else { throw SQLiteStorageError.closed }
         defer { scheduleMaintenance() }
         let changes = sqlite3_total_changes64(connection.handle)
@@ -769,6 +826,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
         let busy = try db.queryOne("PRAGMA wal_checkpoint(PASSIVE)", map: { try $0.integer(0) }) ?? 0
         guard busy == 0 else { return }
         if (try db.queryOne("PRAGMA freelist_count", map: { try $0.integer(0) }) ?? 0) >= 256 {
+            sqlite3_busy_timeout(db.handle, 0)
+            defer { sqlite3_busy_timeout(db.handle, 5_000) }
             try runPragma(db, "PRAGMA incremental_vacuum(128)")
         }
     }

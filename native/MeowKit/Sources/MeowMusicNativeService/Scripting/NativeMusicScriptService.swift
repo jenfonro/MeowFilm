@@ -423,7 +423,7 @@ extension NativeMusicScriptService {
         var existingByKey: [String: MusicScriptSourceItem] = [:]
         for item in existing {
             if let raw = item.networkURL, let url = URL(string: raw) {
-                existingByKey[normalizedURL(url) + "|" + String(item.enabled)] = item
+                existingByKey[normalizedURL(url)] = item
             }
         }
         var seenUrls = Set<String>()
@@ -444,9 +444,15 @@ extension NativeMusicScriptService {
                 return t.isEmpty ? nil : t
             }
             let enabled = JSONObject.bool(obj["enabled"]) ?? true
-            let key = normalizedURL(url) + "|" + String(enabled)
-            if let unchanged = existingByKey.removeValue(forKey: key) {
-                unchangedIDs.insert(unchanged.id)
+            let key = normalizedURL(url)
+            if let existingItem = existingByKey[key] {
+                unchangedIDs.insert(existingItem.id)
+                if let desiredName, desiredName != existingItem.name {
+                    _ = try await editScriptSource(existingItem.id, name: desiredName, networkURL: nil)
+                }
+                if existingItem.enabled != enabled {
+                    _ = try await setScriptSourceEnabled(existingItem.id, enabled: enabled)
+                }
                 continue
             }
             let downloaded = try await downloadScriptSource(from: url)
@@ -459,7 +465,10 @@ extension NativeMusicScriptService {
             }
         }
         } catch {
-            for item in imported { _ = try? await removeScriptSource(item.id) }
+            for item in imported {
+                do { try await removeScriptSource(item.id) }
+                catch { throw error }
+            }
             throw error
         }
         let retainedIDs = unchangedIDs

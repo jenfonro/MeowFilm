@@ -55,7 +55,8 @@ public struct FilmPlayPayload: Sendable {
             }), values.enumerated().allSatisfy({ pair in
                 guard pair.offset.isMultiple(of: 2) else { return true }
                 let label = pair.element.filmText ?? ""
-                return URL(string: label)?.scheme == nil
+                guard let url = URL(string: label) else { return true }
+                return !(url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https") || url.host?.isEmpty != false
             }) {
                 for index in stride(from: 0, to: values.count, by: 2) {
                     try add(values[index].filmText ?? "", values[index + 1].filmText ?? "")

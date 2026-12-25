@@ -61,7 +61,12 @@ struct NovelSourceDraft {
         case .none, .null: return ""
         case .string(let text): return text
         case .bool(let value): return value ? "true" : "false"
-        case .number(let value): return value.rounded() == value ? String(format: "%.0f", value) : String(value)
+        case .number(let raw):
+            let value = raw == 0 ? 0 : raw
+            if value.isFinite, value.rounded(.towardZero) == value, abs(value) <= 9_007_199_254_740_991 {
+                return String(Int64(value))
+            }
+            return String(value)
         default: return String(decoding: try RuntimeJSON.encode(value!), as: UTF8.self)
         }
     }

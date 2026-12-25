@@ -337,12 +337,11 @@ extension MeowfilmDebugHost {
             let main = try await resetToPrimaryRoot(.film)
             if let filmHome = main.contentViewController(for: .film) as? FilmHomeViewController,
                let found = filmHome.debugFindItem(id: id) {
-                let kind: FilmPlaybackKind? = found.category.map { $0 == .movie ? .movie : .tv }
-                    ?? (found.item.entry?.siteEntry != nil ? nil : found.item.kind.map { $0 == .movie ? .movie : .tv })
-                coordinator.showFilm(found.item, kind: kind, animated: false)
+                let item = try found.item.resolvedForPlayback(category: found.category)
+                coordinator.showFilm(item, kind: nil, animated: false)
             } else if let item = (coordinator.assembly.filmLibrary.favoriteItems + (coordinator.assembly.filmHistory?.items ?? []))
                 .first(where: { $0.id == id || $0.targetID == id || $0.title == id }) {
-                let kind: FilmPlaybackKind = item.kind == .movie ? .movie : .tv
+                let kind = item.kind.map { $0 == .movie ? FilmPlaybackKind.movie : .tv }
                 coordinator.showFilm(item, kind: kind, animated: false)
             } else {
                 throw DebugAPIError.notFound("Film item not found in loaded home or library: \(id)")
@@ -351,11 +350,11 @@ extension MeowfilmDebugHost {
         case "film.playback":
             let coordinator = try requireCoordinator()
             if coordinator.filmPlayer != nil { break }
-            guard let model = coordinator.assembly.filmMediaPlayback ?? coordinator.assembly.filmPlayback else {
+            guard let model = coordinator.assembly.filmMediaPlayback ?? coordinator.assembly.filmMediaPlayback else {
                 throw DebugAPIError.invalidState("No active film playback session")
             }
             await dismissAllModals()
-            let restoring = coordinator.assembly.filmPlayback !== model
+            let restoring = coordinator.assembly.filmMediaPlayback !== model
             if restoring, let sessionID = model.sessionID, let restore = coordinator.assembly.restoreFilmPlaybackUI {
                 let ok = await restore(sessionID)
                 if !ok {

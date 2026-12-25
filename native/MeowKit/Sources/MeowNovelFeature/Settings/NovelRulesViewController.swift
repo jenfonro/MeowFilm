@@ -5,8 +5,8 @@ import CoreImage
 import MeowUI
 
 @MainActor
-final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDelegate {
-    private var query = "", group: String?, noGroup = false, qrImport = false
+final class NovelRulesViewController: NovelManagementPage {
+    private var query = "", group: String?, noGroup = false
     private let groupButton = ManagementListView.icon("management.group", label: "分组")
     private let moreButton = ManagementListView.icon("management.more", label: "更多")
     private var groups: [String] { Array(Set(feature.local.rules.flatMap { NovelGroups.split($0.group) })).sorted() }
@@ -23,6 +23,14 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
         manager.onSearch = { [weak self] in self?.query = $0; self?.render() }
         let buttons = [groupButton, moreButton]
         manager.configureToolbar(showsSearch: true, buttons: buttons)
+        let add = PageHeaderButton(image: PageIcon.image(.plus, size: PageIconMetrics.Size.pageHeader), accessibilityLabel: "添加替换规则", pageMenu: PageMenu(items: [
+            action("新建替换") { [weak self] in var rule = NovelRule(); rule.isRegex = true; self?.edit(rule) },
+            action("本地导入") { [weak self] in self?.fileImport(qr: false) },
+            action("网络导入") { [weak self] in self?.networkImport() },
+            action("二维码导入") { [weak self] in self?.fileImport(qr: true) }
+        ]))
+        add.accessibilityIdentifier = "novel.rules.add"
+        setManagementActions([add])
         manager.onSelection = { [weak self] in self?.menus() }
         manager.onDelete = { [weak self] in guard let self else { return }; remove(feature.local.rules.filter { self.manager.selected.contains($0.id) }) }
         render()
@@ -36,8 +44,16 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
     }
     private func menus() {
         groupButton.setPageMenu(PageMenu(items: [action("分组管理") { [weak self] in self?.manageGroups() }, action("全部分组", selected: group == nil && !noGroup) { [weak self] in self?.group = nil; self?.noGroup = false; self?.render() }, action("无分组", selected: noGroup) { [weak self] in self?.group = nil; self?.noGroup = true; self?.render() }] + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.noGroup = false; self?.render() } }))
-        moreButton.setPageMenu(PageMenu(items: [action("新建替换") { [weak self] in var rule = NovelRule(); rule.isRegex = true; self?.edit(rule) }, action("本地导入") { [weak self] in self?.fileImport(qr: false) }, action("网络导入") { [weak self] in self?.networkImport() }, action("二维码导入") { [weak self] in self?.fileImport(qr: true) }, action("导出替换规则") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; try presentNovelExport(NovelRuleImport.encode(feature.local.rules), name: "replace-rules.json", tempRoot: tempRoot) } }]))
-        manager.footerMore.setPageMenu(PageMenu(items: [action("导出选中规则") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; try presentNovelExport(NovelRuleImport.encode(feature.local.rules.filter { self.manager.selected.contains($0.id) }), name: "replace-rules.json", tempRoot: tempRoot) } }]))
+        moreButton.setPageMenu(PageMenu(items: [action("导出替换规则") { [weak self] in guard let self else { return }; perform { [weak self] in
+            guard let self else { return }
+            let data = Data(try NovelRuleImport.encode(feature.local.rules).utf8)
+            _ = try presentExportDocumentPicker(fileName: "replace-rules.json", data: data, tempRootURL: tempRoot)
+        } }]))
+        manager.footerMore.setPageMenu(PageMenu(items: [action("导出选中规则") { [weak self] in guard let self else { return }; perform { [weak self] in
+            guard let self else { return }
+            let data = Data(try NovelRuleImport.encode(feature.local.rules.filter { self.manager.selected.contains($0.id) }).utf8)
+            _ = try presentExportDocumentPicker(fileName: "replace-rules.json", data: data, tempRootURL: tempRoot)
+        } }]))
     }
     private func save(_ rule: NovelRule) {
         perform { [feature] in var next = feature.local.rules; if let index = next.firstIndex(where: { $0.id == rule.id }) { next[index] = rule } else { next.append(rule) }; try await feature.saveRules(next) }
@@ -53,30 +69,30 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
         let ids = Set(rules.map(\.id))
         confirmDelete(ids.count) { [feature] in try await feature.saveRules(feature.local.rules.filter { !ids.contains($0.id) }) }
     }
-    private func fileImport(qr: Bool) { qrImport = qr; let picker = UIDocumentPickerViewController(forOpeningContentTypes: qr ? [.image] : [.json, .plainText], asCopy: true); picker.delegate = self; presentPageModal(picker) }
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { dismissPageModal(controller); return }; let qr = qrImport
-        dismissPageModal(controller) { [weak self] in self?.perform { [weak self] in
-            guard let self else { return }
-            let parsed = try await Task.detached(priority: .userInitiated) {
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let data = try Data(contentsOf: url)
-                try Task.checkCancellation()
-                let text: String
-                if qr {
-                    text = try Self.readRuleQr(data)
-                } else {
-                    guard let value = String(data: data, encoding: .utf8) else {
-                        throw NovelError.invalidRule(["替换规则文件不是 UTF-8"])
+    private func fileImport(qr: Bool) {
+        presentImportDocumentPicker(contentTypes: qr ? [.image] : [.json, .plainText]) { [weak self] urls in
+            guard let self, let url = urls.first else { return }
+            perform { [weak self] in
+                guard let self else { return }
+                let parsed = try await Task.detached(priority: .userInitiated) {
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    let data = try Data(contentsOf: url)
+                    try Task.checkCancellation()
+                    let text: String
+                    if qr { text = try Self.readRuleQr(data) }
+                    else {
+                        guard let value = String(data: data, encoding: .utf8) else {
+                            throw NovelError.invalidRule(["替换规则文件不是 UTF-8"])
+                        }
+                        text = value
                     }
-                    text = value
-                }
-                return try Self.parse(text)
-            }.value
-            try Task.checkCancellation()
-            showPreview(parsed.rules, failures: parsed.failures)
-        } }
+                    return try Self.parse(text)
+                }.value
+                try Task.checkCancellation()
+                showPreview(parsed.rules, failures: parsed.failures)
+            }
+        }
     }
     nonisolated static func readRuleQr(_ data: Data) throws -> String {
         guard let image = CIImage(data: data), let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]), let value = (detector.features(in: image).first as? CIQRCodeFeature)?.messageString else { throw NovelError.invalidRule(["未识别到二维码内容"]) }
@@ -126,7 +142,6 @@ final class NovelRulesViewController: NovelManagementPage, UIDocumentPickerDeleg
             try await feature.saveRules(next)
         })
     }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { dismissPageModal(controller) }
 }
 
 #endif

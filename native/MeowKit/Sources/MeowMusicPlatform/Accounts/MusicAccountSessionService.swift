@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import MeowStorage
 import MeowRuntime
+import MeowDebug
 
 struct MusicAccountVerified: Sendable { let credential: AccountCredential; let profile: MusicAccountProfile }
 
@@ -300,8 +301,13 @@ public actor MusicAccountSessionService {
             }
         } catch {
             guard !closed else { return }
-            if let expected = baseline, let current = try? snapshot(platform: platform), current.scope == expected.scope, let scope = current.scope, let userID = current.userID {
-                try? detailsStore.saveFailureCooldown(platform: platform, scope: scope, userID: userID, errorCode: String(describing: error), retryAt: Date().addingTimeInterval(6 * 3600))
+            if let expected = baseline {
+                do {
+                    let current = try snapshot(platform: platform)
+                    if current.scope == expected.scope, let scope = current.scope, let userID = current.userID {
+                        try detailsStore.saveFailureCooldown(platform: platform, scope: scope, userID: userID, errorCode: String(describing: error), retryAt: Date().addingTimeInterval(6 * 3600))
+                    }
+                } catch { DebugRuntime.logError(.storage, sub: "music.accounts", event: "failureCooldown", error: error) }
             }
         }
     }
