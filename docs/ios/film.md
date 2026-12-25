@@ -91,4 +91,4 @@ FilmPlayerViewController 全屏模态普通模式横屏，短视频模式竖屏�
 
 ## 短视频缓存与邻集接入
 
-`FilmShortVideoPagerView` 维护当前／前一／后一三槽，切换期间保留跟手位移与回弹。短视频会话使用三槽热暂停解码器、已解析地址缓存及本地 `256 MiB` 流字节缓存，回滑上一集不重复搜索或下载。`MeowPlayback` 的 `WarmSlot` 以 `volume = 0`、`rate = 0` 热暂停驻留，关闭或超出会话范围时释放。运行器邻集预解析尚未接入；`NeighborPreResolveProvider` 仅作为后续预留契约，不在当前实现中声明调用或预解析结果。
+`FilmShortVideoPagerView` 维护当前／前一／后一三槽，切换期间保留跟手位移与回弹。短视频会话使用三槽热暂停解码器、已解析地址缓存及本地 `256 MiB` 流字节缓存，回滑上一集不重复搜索或下载。`MeowPlayback` 的 `WarmSlot` 以 `volume = 0`、`rate = 0` 热暂停驻留，关闭或超出会话范围时释放。`FilmShortVideoNeighborProvider` 实现 `NeighborPreResolveProvider`，通过 `film.play.prefetch` 以非破坏方式按方向预解析下一集（及无驻留槽时的上一集）候选并交由 `ShortVideoPreloadCoordinator` 静默预热首帧（`volume = 0`、`rate = 0`），不改变当前播放意图、不中断当前流且不写观看历史；切集晋升时原位接管已预热槽并将退场集转为热暂停驻留槽，退出短视频或关闭会话时取消预取并释放超出 `[-1, 0, +1]` 窗口的热槽。

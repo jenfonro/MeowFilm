@@ -85,16 +85,29 @@ public final class PlaybackVideoLease {
         var retained: PlaybackVideoLease.WarmSlot?
         if let session = result.retained {
             try? session.kernel.setRate(0); session.output.volume = 0
+            if session.kernel.seekable && session.kernel.position > 0.25 {
+                Task { @MainActor [weak session] in
+                    guard let session else { return }
+                    _ = try? await session.kernel.seek(to: 0)
+                }
+            }
             let retainedSlot = WarmSlot(session: session, ready: true)
             retained = retainedSlot
             warmSlots[ObjectIdentifier(retainedSlot)] = retainedSlot
         }
+        emit(.started, transport: slot.session, attempt: result.attempt)
         return (result.attempt, retained)
     }
 
     public func suspendActiveToWarmSlot() -> PlaybackVideoLease.WarmSlot? {
         guard let active = coordinator.detachActiveTransport() else { return nil }
         try? active.kernel.setRate(0); active.output.volume = 0
+        if active.kernel.seekable && active.kernel.position > 0.25 {
+            Task { @MainActor [weak active] in
+                guard let active else { return }
+                _ = try? await active.kernel.seek(to: 0)
+            }
+        }
         let slot = WarmSlot(session: active, ready: true); warmSlots[ObjectIdentifier(slot)] = slot
         self.active = nil
         return slot

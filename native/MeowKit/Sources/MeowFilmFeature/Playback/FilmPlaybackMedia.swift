@@ -99,7 +99,7 @@ public final class FilmPlaybackMedia {
         let occurrenceID: String
         let playIdentity: String
         let model: FilmPlaybackModel
-        let receive: @MainActor (FilmMediaEvent) -> Void
+        var receive: @MainActor (FilmMediaEvent) -> Void
         var nativeAttempt: PlayAttempt?
         var state = FilmMediaState()
 
@@ -195,16 +195,33 @@ public final class FilmPlaybackMedia {
         return slot
     }
 
-    func promoteWarmSlot(_ slot: PlaybackVideoLease.WarmSlot, paused: Bool) async throws -> Bool {
-        guard let record = warmRecords[ObjectIdentifier(slot)] else { return false }
+    func promoteWarmSlot(
+        _ slot: PlaybackVideoLease.WarmSlot,
+        paused: Bool,
+        receive: @escaping @MainActor (FilmMediaEvent) -> Void
+    ) async throws -> (promoted: Bool, retainedPrevious: (occurrenceID: String, slot: PlaybackVideoLease.WarmSlot)?) {
+        guard let record = warmRecords[ObjectIdentifier(slot)] else { return (false, nil) }
+        let previousRecord = current
+        record.receive = receive
         pending = record
-        let result = try await lease.promoteWarmSlot(slot, paused: paused, retainCurrentAsWarmSlot: true)
-        record.nativeAttempt = result.attempt
-        current = record
-        pending = nil
-        lastAttempt = result.attempt
-        warmRecords.removeValue(forKey: ObjectIdentifier(slot))
-        return true
+        do {
+            let result = try await lease.promoteWarmSlot(slot, paused: paused, retainCurrentAsWarmSlot: true)
+            record.nativeAttempt = result.attempt
+            current = record
+            pending = nil
+            lastAttempt = result.attempt
+            warmRecords.removeValue(forKey: ObjectIdentifier(slot))
+            var retainedInfo: (occurrenceID: String, slot: PlaybackVideoLease.WarmSlot)?
+            if let previousRecord, let retained = result.retainedPrevious {
+                previousRecord.nativeAttempt = nil
+                warmRecords[ObjectIdentifier(retained)] = previousRecord
+                retainedInfo = (previousRecord.occurrenceID, retained)
+            }
+            return (true, retainedInfo)
+        } catch {
+            if pending === record { pending = nil }
+            throw error
+        }
     }
 
     func suspendActiveToWarmSlot() -> PlaybackVideoLease.WarmSlot? {

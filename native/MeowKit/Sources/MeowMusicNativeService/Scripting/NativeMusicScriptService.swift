@@ -187,9 +187,13 @@ public actor NativeMusicScriptService {
             return try Self.item(result)
         } catch { throw Self.failure(error) }
     }
-    public func downloadScriptSource(from url: URL) async throws -> MusicScriptSourceItem {
+    public func downloadScriptSource(from url: URL, installationID: String? = nil) async throws -> MusicScriptSourceItem {
         try await perform { service in
-            try Self.item(await service.row("sources.download", ["url": .string(url.absoluteString)]))
+            var parameters: RuntimeObject = ["url": .string(url.absoluteString)]
+            if let installationID, !installationID.isEmpty {
+                parameters["installationId"] = .string(installationID)
+            }
+            return try Self.item(await service.row("sources.download", parameters))
         }
     }
     public func setScriptSourceEnabled(_ id: String, enabled: Bool) async throws -> MusicScriptSourceItem {
@@ -399,6 +403,7 @@ extension NativeMusicScriptService {
                 continue
             }
             result.append([
+                "installationId": item.id,
                 "name": item.name,
                 "sourceUrl": url,
                 "enabled": item.enabled,
@@ -408,7 +413,8 @@ extension NativeMusicScriptService {
 
     }
     public func importTransferFields(_ scriptsArr: [Any]) async throws {
-        let existing = try await scriptSources().filter { if case .network = $0.origin { return true }; return false }
+        let allSources = try await scriptSources()
+        let existing = allSources.filter { if case .network = $0.origin { return true }; return false }
         func normalizedURL(_ url: URL) -> String {
             guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
                 return url.absoluteString
@@ -420,50 +426,70 @@ extension NativeMusicScriptService {
             }
             return components.url?.absoluteString ?? url.absoluteString
         }
-        var existingByKey: [String: MusicScriptSourceItem] = [:]
+        var existingByID: [String: MusicScriptSourceItem] = [:]
+        var existingByKey: [String: [MusicScriptSourceItem]] = [:]
+        var occupiedIDs = Set(allSources.map { $0.id.lowercased() })
         for item in existing {
+            existingByID[item.id.lowercased()] = item
             if let raw = item.networkURL, let url = URL(string: raw) {
-                existingByKey[normalizedURL(url)] = item
+                existingByKey[normalizedURL(url), default: []].append(item)
             }
         }
         var seenUrls = Set<String>()
         var imported: [MusicScriptSourceItem] = []
-        var unchangedIDs = Set<String>()
+        var retainedIDs = Set<String>()
         do {
-        for raw in scriptsArr {
-            try Task.checkCancellation()
-            guard let obj = JSONObject.dict(raw) else { continue }
-            let urlText = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !urlText.isEmpty,
-                  let url = URL(string: urlText),
-                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                  url.host?.isEmpty == false,
-                  seenUrls.insert(urlText).inserted else { continue }
-            let desiredName = JSONObject.str(obj["name"]).flatMap {
-                let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                return t.isEmpty ? nil : t
-            }
-            let enabled = JSONObject.bool(obj["enabled"]) ?? true
-            let key = normalizedURL(url)
-            if let existingItem = existingByKey[key] {
-                unchangedIDs.insert(existingItem.id)
-                if let desiredName, desiredName != existingItem.name {
-                    _ = try await editScriptSource(existingItem.id, name: desiredName, networkURL: nil)
+            for raw in scriptsArr {
+                try Task.checkCancellation()
+                guard let obj = JSONObject.dict(raw) else { continue }
+                let urlText = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !urlText.isEmpty,
+                      let url = URL(string: urlText),
+                      let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                      url.host?.isEmpty == false,
+                      seenUrls.insert(urlText).inserted else { continue }
+                let desiredName = JSONObject.str(obj["name"]).flatMap {
+                    let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.isEmpty ? nil : t
                 }
-                if existingItem.enabled != enabled {
-                    _ = try await setScriptSourceEnabled(existingItem.id, enabled: enabled)
+                let enabled = JSONObject.bool(obj["enabled"]) ?? true
+                let key = normalizedURL(url)
+                let normalizedID = JSONObject.str(obj["installationId"]).flatMap {
+                    UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased()
                 }
-                continue
+                let matchedByID = normalizedID.flatMap { id -> MusicScriptSourceItem? in
+                    guard !retainedIDs.contains(id) else { return nil }
+                    return existingByID[id]
+                }
+                let matchedByURL = existingByKey[key]?.first { !retainedIDs.contains($0.id.lowercased()) }
+                if let existingItem = matchedByID ?? matchedByURL {
+                    let idKey = existingItem.id.lowercased()
+                    retainedIDs.insert(idKey)
+                    occupiedIDs.insert(idKey)
+                    var currentItem = existingItem
+                    let existingKey = existingItem.networkURL.flatMap(URL.init(string:)).map(normalizedURL)
+                    if existingKey != key {
+                        currentItem = try await downloadScriptSource(from: url, installationID: existingItem.id)
+                    }
+                    if let desiredName, desiredName != currentItem.name {
+                        currentItem = try await editScriptSource(currentItem.id, name: desiredName, networkURL: nil)
+                    }
+                    if currentItem.enabled != enabled {
+                        _ = try await setScriptSourceEnabled(currentItem.id, enabled: enabled)
+                    }
+                    continue
+                }
+                let targetID = normalizedID.flatMap { occupiedIDs.contains($0) ? nil : $0 }
+                let downloaded = try await downloadScriptSource(from: url, installationID: targetID)
+                occupiedIDs.insert(downloaded.id.lowercased())
+                imported.append(downloaded)
+                if let desiredName, desiredName != downloaded.name {
+                    imported[imported.count - 1] = try await editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
+                }
+                if enabled != imported[imported.count - 1].enabled {
+                    imported[imported.count - 1] = try await setScriptSourceEnabled(imported[imported.count - 1].id, enabled: enabled)
+                }
             }
-            let downloaded = try await downloadScriptSource(from: url)
-            imported.append(downloaded)
-            if let desiredName, desiredName != downloaded.name {
-                imported[imported.count - 1] = try await editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
-            }
-            if enabled != imported[imported.count - 1].enabled {
-                imported[imported.count - 1] = try await setScriptSourceEnabled(imported[imported.count - 1].id, enabled: enabled)
-            }
-        }
         } catch {
             for item in imported {
                 do { try await removeScriptSource(item.id) }
@@ -471,9 +497,9 @@ extension NativeMusicScriptService {
             }
             throw error
         }
-        let retainedIDs = unchangedIDs
-        for item in existing where !retainedIDs.contains(item.id) { try await removeScriptSource(item.id) }
-
+        for item in existing where !retainedIDs.contains(item.id.lowercased()) {
+            try await removeScriptSource(item.id)
+        }
     }
 }
 

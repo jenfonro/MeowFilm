@@ -46,6 +46,12 @@ public actor RuntimeSession {
         return client
     }
 
+    /// Returns the currently bound loopback endpoint port without initiating startup.
+    public func currentEndpointPort() -> Int? {
+        guard case .success(let client)? = outcome, !client.isClosed else { return nil }
+        return URLComponents(url: client.endpointURL, resolvingAgainstBaseURL: false)?.port
+    }
+
     /// Probes the loopback HTTP listener after returning from background suspension
     /// and rebinds (or restarts the session) in place before foreground UI reads run.
     public func ensureHealthyOnForeground() async {

@@ -122,7 +122,18 @@ final class MeowfilmSettingsTransfer: ObservableObject {
               let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil,
               let url = components.url else { throw MeowfilmSettingsTransferError.invalidURL }
-        let delegate = SettingsImportRedirectDelegate(scheme: scheme)
+        var forbiddenPorts = Set<Int>()
+        if let runtimePort = await resources.scriptSession.currentEndpointPort() {
+            forbiddenPorts.insert(runtimePort)
+        }
+        if let metadata = DebugRuntime.current?.session.currentMetadata {
+            if metadata.port > 0 { forbiddenPorts.insert(metadata.port) }
+            if let runtimePort = metadata.runtimeBaseUrl.flatMap(URL.init(string:))?.port {
+                forbiddenPorts.insert(runtimePort)
+            }
+        }
+        try Self.rejectOwnLoopbackEndpoint(url, forbiddenPorts: forbiddenPorts)
+        let delegate = SettingsImportRedirectDelegate(scheme: scheme, forbiddenPorts: forbiddenPorts)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
@@ -164,43 +175,52 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         try await importData(bytes)
     }
 
+    fileprivate nonisolated static func rejectOwnLoopbackEndpoint(_ url: URL, forbiddenPorts: Set<Int>) throws {
+        guard let host = url.host?.lowercased(),
+              ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host),
+              let port = url.port,
+              forbiddenPorts.contains(port) else { return }
+        throw MeowfilmSettingsTransferError.invalidURL
+    }
+
     private func validateImportRoot(_ root: JSONObject.Fields) throws {
+        func isAbsent(_ value: Any?) -> Bool { value == nil || value is NSNull }
         for key in ["general", "ios", "pan", "film", "music", "novel"] {
-            guard root[key] == nil || root[key] is JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFormat }
+            guard isAbsent(root[key]) || root[key] is JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFormat }
         }
         if let general = root.fields("general") {
-            for key in ["musicAppearance", "playbackVolumes"] where general[key] != nil && !(general[key] is JSONObject.Fields) {
+            for key in ["musicAppearance", "playbackVolumes"] where !isAbsent(general[key]) && !(general[key] is JSONObject.Fields) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
-            if general["musicCatalogSource"] != nil && general.string("musicCatalogSource") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
-            if general["imageCacheLimitMb"] != nil && general.int("imageCacheLimitMb") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
+            if !isAbsent(general["musicCatalogSource"]) && general.string("musicCatalogSource") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
+            if !isAbsent(general["imageCacheLimitMb"]) && general.int("imageCacheLimitMb") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
         }
         if let ios = root.fields("ios") {
-            for key in ["musicAppearanceExtras", "filmPlayer", "novelExtras"] where ios[key] != nil && !(ios[key] is JSONObject.Fields) {
+            for key in ["musicAppearanceExtras", "filmPlayer", "novelExtras"] where !isAbsent(ios[key]) && !(ios[key] is JSONObject.Fields) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
-            if ios["musicSearchPlaylists"] != nil && ios.bool("musicSearchPlaylists") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
+            if !isAbsent(ios["musicSearchPlaylists"]) && ios.bool("musicSearchPlaylists") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
         }
-        if let pan = root.fields("pan"), pan["accounts"] != nil && !(pan["accounts"] is JSONObject.Fields) { throw MeowfilmSettingsTransferError.invalidFormat }
+        if let pan = root.fields("pan"), !isAbsent(pan["accounts"]) && !(pan["accounts"] is JSONObject.Fields) { throw MeowfilmSettingsTransferError.invalidFormat }
         if let film = root.fields("film") {
             for key in ["tmdb", "douban", "preferences", "rules", "cat", "videoSources"]
-                where film[key] != nil && !(film[key] is JSONObject.Fields) {
+                where !isAbsent(film[key]) && !(film[key] is JSONObject.Fields) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
         }
         if let novel = root.fields("novel") {
-            if novel["reading"] != nil && !(novel["reading"] is JSONObject.Fields) {
+            if !isAbsent(novel["reading"]) && !(novel["reading"] is JSONObject.Fields) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
-            for key in ["rules", "sources", "cookies"] where novel[key] != nil && !(novel[key] is [Any]) {
+            for key in ["rules", "sources", "cookies"] where !isAbsent(novel[key]) && !(novel[key] is [Any]) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
         }
         if let music = root.fields("music") {
-            for key in ["playback", "online", "search", "feedback", "sync"] where music[key] != nil && !(music[key] is JSONObject.Fields) {
+            for key in ["playback", "online", "search", "feedback", "sync"] where !isAbsent(music[key]) && !(music[key] is JSONObject.Fields) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
-            for key in ["accounts", "sourceExclusions", "scripts"] where music[key] != nil && !(music[key] is [Any]) {
+            for key in ["accounts", "sourceExclusions", "scripts"] where !isAbsent(music[key]) && !(music[key] is [Any]) {
                 throw MeowfilmSettingsTransferError.invalidFormat
             }
         }
@@ -392,12 +412,18 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
 private final class SettingsImportRedirectDelegate: NSObject, URLSessionTaskDelegate {
     private let scheme: String
-    init(scheme: String) { self.scheme = scheme }
+    private let forbiddenPorts: Set<Int>
+    init(scheme: String, forbiddenPorts: Set<Int>) {
+        self.scheme = scheme
+        self.forbiddenPorts = forbiddenPorts
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard let url = request.url, url.scheme?.lowercased() == scheme,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.user == nil, components.password == nil else { completionHandler(nil); return }
+        do { try MeowfilmSettingsTransfer.rejectOwnLoopbackEndpoint(url, forbiddenPorts: forbiddenPorts) }
+        catch { completionHandler(nil); return }
         completionHandler(request)
     }
 }

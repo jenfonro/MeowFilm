@@ -203,6 +203,7 @@ public final class FilmPlaybackModel: ObservableObject {
     var shortVideoEpisodeCache: ShortVideoEpisodeCache?
     private let shortVideoTemporaryDirectory: URL
     var shortVideoPreloadCoordinator: ShortVideoPreloadCoordinator?
+    var shortVideoPrewarmTask: Task<Void, Never>?
     var commandWorker: Task<Void, Never>?
     var queuedCommands: [Command] = []
     var mediaStopped = true
@@ -376,6 +377,7 @@ public final class FilmPlaybackModel: ObservableObject {
         closed = false; retained = false; released = false
         closeDrained = false
         allocatedSessionID = nil; hasSessionBeenOpened = false; snapshot = nil
+        cancelShortVideoPrewarm()
         if let coordinator = shortVideoPreloadCoordinator {
             shortVideoPreloadCoordinator = nil
             Task { try? await coordinator.close() }
@@ -547,6 +549,7 @@ public final class FilmPlaybackModel: ObservableObject {
     func accept(_ value: FilmPlaybackSnapshot, reconcileMedia: Bool = true) {
         guard value.sessionID == allocatedSessionID else { return }
         if let current = snapshot, current.sessionID == value.sessionID, value.sequence <= current.sequence { return }
+        let wasShortVideo = snapshot?.player.shortVideo == true
         snapshot = value
         if let previous = restorePresentation {
             if !value.directory.loading {
@@ -562,6 +565,17 @@ public final class FilmPlaybackModel: ObservableObject {
             presentation = next
         }
         if reconcileMedia { reconcileMediaState(with: value) }
+        if wasShortVideo && !value.player.shortVideo {
+            cancelShortVideoPrewarm()
+            Task { @MainActor [weak self] in
+                guard let self, self.snapshot?.player.shortVideo != true else { return }
+                await self.clearShortVideoSessionCache()
+                self.mediaStore.notifyChange()
+            }
+        } else if !wasShortVideo && value.player.shortVideo,
+                  let active = liveResolution, active.sessionID == value.sessionID {
+            scheduleShortVideoPrewarm(from: active, payload: shortVideoEpisodeCache?.payload(for: active.occurrenceID))
+        }
         updateChapters()
         if value.stage != "idle" { autoPrepareTriggered = false }
         if !autoPrepareTriggered, hasSessionBeenOpened, restorePresentation == nil,
@@ -591,7 +605,13 @@ public final class FilmPlaybackModel: ObservableObject {
         }
     }
 
+    func cancelShortVideoPrewarm() {
+        shortVideoPrewarmTask?.cancel()
+        shortVideoPrewarmTask = nil
+    }
+
     private func clearShortVideoSessionCache() async {
+        cancelShortVideoPrewarm()
         guard let coordinator = shortVideoPreloadCoordinator else { shortVideoEpisodeCache = nil; return }
         shortVideoPreloadCoordinator = nil
         shortVideoEpisodeCache = nil
@@ -630,6 +650,7 @@ public final class FilmPlaybackModel: ObservableObject {
     public func exitPlayer(allowSystemOwner: Bool = true) async {
         cancelTemporaryRate()
         if allowSystemOwner && !runtimeClosed && hasSystemOwner { return }
+        cancelShortVideoPrewarm()
         if let task = playbackTask {
             task.cancel()
             playbackTask = nil
@@ -676,6 +697,7 @@ public final class FilmPlaybackModel: ObservableObject {
             retained = false
         }
         if !retained {
+            cancelShortVideoPrewarm()
             activePlayback?.cancel()
         }
         observationTask?.cancel()
@@ -746,6 +768,7 @@ public final class FilmPlaybackModel: ObservableObject {
             self.runtimeAvailabilityTask?.cancel()
             self.recoveryTask?.cancel()
             self.runtimeClosureTask?.cancel()
+            self.shortVideoPrewarmTask?.cancel()
             self.observationTask?.cancel(); self.commandWorker?.cancel()
         }
     }
@@ -827,6 +850,7 @@ extension FilmPlaybackModel {
     }
 
     func cancelPlaybackAdmission() {
+        cancelShortVideoPrewarm()
         playbackTask?.cancel()
     }
 
@@ -1218,52 +1242,54 @@ extension FilmPlaybackModel {
                 let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
                     self?.receiveMedia(event, resolution: resolution)
                 }
+                committingResolution = resolution
+                defer { if committingResolution?.occurrenceID == resolution.occurrenceID { committingResolution = nil } }
+                var didPromoteWarmSlot = false
                 if resolution.snapshot.player.shortVideo, (action == "next" || action == "previous"),
                    let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: sessionID),
                    coordinator.hasWarmSlot(resolution.occurrenceID) {
                     do {
-                        if try await coordinator.promote(resolution.occurrenceID, paused: paused) {
-                            liveResolution = resolution
-                            mediaStopped = false
-                            if let state = media.state(sessionID: sessionID, occurrenceID: resolution.occurrenceID) { mediaState = state }
-                            nativeStatus = mediaState.paused ? .paused : .playing
-                            return resolution.snapshot
-                        }
+                        didPromoteWarmSlot = try await coordinator.promote(
+                            resolution.occurrenceID,
+                            paused: paused,
+                            previousOffset: action == "next" ? -1 : 1,
+                            receive: receive
+                        )
                     } catch {
                         cache.invalidate(occurrenceID: resolution.occurrenceID)
                     }
                 }
-                if resolution.snapshot.player.shortVideo, (action == "next" || action == "previous"),
-                   let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: sessionID),
-                   let previous = previousResolution {
-                    coordinator.retainCurrent(for: previous.occurrenceID, offset: action == "next" ? -1 : 1)
-                }
-                committingResolution = resolution
-                defer { if committingResolution?.occurrenceID == resolution.occurrenceID { committingResolution = nil } }
-                nativeStatus = .preparing
-                do {
-                    try await media.play(resolution, inputs: inputs, paused: paused, model: self,
-                                         preservePosition: preservePosition, receive: receive)
-                } catch {
-                    guard !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
-                          self.playbackTask == owner, !Task.isCancelled else { throw error }
-                    if isExpiredMediaError(error) {
-                        cache.invalidate(occurrenceID: resolution.occurrenceID)
-                        if !didRetryExpired {
-                            didRetryExpired = true
-                            previousResolution = resolution
-                            continue
-                        }
+                if !didPromoteWarmSlot {
+                    if resolution.snapshot.player.shortVideo, (action == "next" || action == "previous"),
+                       let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: sessionID),
+                       let previous = previousResolution {
+                        coordinator.retainCurrent(for: previous.occurrenceID, offset: action == "next" ? -1 : 1)
                     }
-                    guard resolution.mode == "smart" else { throw error }
-                    lastMediaError = error
-                    previousResolution = resolution
-                    nativeStatus = nil
-                    resolveAction = "switch"
-                    resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
-                                         "failureCode": .string(FilmPlaybackError.from(error).code),
-                                         "paused": .bool(requestedPaused)]
-                    continue
+                    nativeStatus = .preparing
+                    do {
+                        try await media.play(resolution, inputs: inputs, paused: paused, model: self,
+                                             preservePosition: preservePosition, receive: receive)
+                    } catch {
+                        guard !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
+                              self.playbackTask == owner, !Task.isCancelled else { throw error }
+                        if isExpiredMediaError(error) {
+                            cache.invalidate(occurrenceID: resolution.occurrenceID)
+                            if !didRetryExpired {
+                                didRetryExpired = true
+                                previousResolution = resolution
+                                continue
+                            }
+                        }
+                        guard resolution.mode == "smart" else { throw error }
+                        lastMediaError = error
+                        previousResolution = resolution
+                        nativeStatus = nil
+                        resolveAction = "switch"
+                        resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
+                                             "failureCode": .string(FilmPlaybackError.from(error).code),
+                                             "paused": .bool(requestedPaused)]
+                        continue
+                    }
                 }
                 guard self.allocatedSessionID == sessionID, self.playbackTask == owner, !Task.isCancelled,
                       media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID) else {
@@ -1275,17 +1301,9 @@ extension FilmPlaybackModel {
                 mediaStopped = false
                 if let state = media.state(sessionID: sessionID, occurrenceID: resolution.occurrenceID) { mediaState = state }
                 nativeStatus = mediaState.paused ? .paused : .playing
-                if resolution.snapshot.player.shortVideo, let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: sessionID) {
-                    for input in payload.inputs {
-                        Task { try? await coordinator.cache.cacheDirectMediaBytes(for: input) }
-                    }
-                    let title = resolution.sourceInfo["title"]?.filmText ?? resolution.snapshot.work.title
-                    Task { @MainActor [weak self, weak coordinator] in
-                        guard let self, let coordinator, self.liveResolution?.sessionID == sessionID,
-                              self.snapshot?.player.shortVideo == true else { return }
-                        await coordinator.prewarmNeighbors(from: resolution, title: title, model: self, receive: receive)
-                        self.mediaStore.notifyChange()
-                    }
+                mediaStore.notifyChange()
+                if resolution.snapshot.player.shortVideo {
+                    scheduleShortVideoPrewarm(from: resolution, payload: payload)
                 }
                 if reportsUserProgress && !mediaState.paused { await reportProgressWithFeedback() }
                 return resolution.snapshot
@@ -1506,13 +1524,57 @@ extension FilmPlaybackModel {
         }
     }
 
+    private func scheduleShortVideoPrewarm(from resolution: FilmPlayResolution, payload: FilmPlayPayload?) {
+        cancelShortVideoPrewarm()
+        guard let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: resolution.sessionID) else { return }
+        if let payload {
+            for input in payload.inputs {
+                Task { try? await coordinator.cache.cacheDirectMediaBytes(for: input) }
+            }
+        }
+        let sessionID = resolution.sessionID
+        let anchorOccurrenceID = resolution.occurrenceID
+        let fallbackTitle = resolution.sourceInfo["title"]?.filmText ?? resolution.snapshot.work.title
+        shortVideoPrewarmTask = Task { @MainActor [weak self, weak coordinator] in
+            guard let self, let coordinator,
+                  self.allocatedSessionID == sessionID,
+                  self.liveResolution?.occurrenceID == anchorOccurrenceID,
+                  self.snapshot?.player.shortVideo == true else { return }
+            await coordinator.prewarmNeighbors(
+                from: resolution,
+                fallbackTitle: fallbackTitle,
+                model: self,
+                isCurrentAnchor: { [weak self] in
+                    self?.allocatedSessionID == sessionID &&
+                    self?.liveResolution?.occurrenceID == anchorOccurrenceID &&
+                    self?.snapshot?.player.shortVideo == true
+                },
+                onSlotReady: { [weak self] in
+                    self?.mediaStore.notifyChange()
+                }
+            )
+            if !Task.isCancelled && self.liveResolution?.occurrenceID == anchorOccurrenceID {
+                self.shortVideoPrewarmTask = nil
+            }
+        }
+    }
+
     private func ensureShortVideoPreloadCoordinator(sessionID: UUID) throws -> ShortVideoPreloadCoordinator {
-        if let coordinator = shortVideoPreloadCoordinator { return coordinator }
+        if let coordinator = shortVideoPreloadCoordinator {
+            if coordinator.neighborProvider == nil {
+                coordinator.neighborProvider = FilmShortVideoNeighborProvider(transport: transport)
+            }
+            return coordinator
+        }
         let cache: ShortVideoEpisodeCache
         if let existing = shortVideoEpisodeCache { cache = existing }
         else { cache = try ShortVideoEpisodeCache(sessionID: sessionID, temporaryDirectory: shortVideoTemporaryDirectory) }
         shortVideoEpisodeCache = cache
-        let coordinator = ShortVideoPreloadCoordinator(cache: cache, media: media)
+        let coordinator = ShortVideoPreloadCoordinator(
+            cache: cache,
+            media: media,
+            neighborProvider: FilmShortVideoNeighborProvider(transport: transport)
+        )
         shortVideoPreloadCoordinator = coordinator
         return coordinator
     }

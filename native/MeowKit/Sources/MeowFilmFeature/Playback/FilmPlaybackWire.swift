@@ -817,6 +817,42 @@ public struct FilmPlayResolution: Sendable {
     }
 }
 
+public struct FilmPrefetchedNeighbor: Sendable {
+    public let sessionID: UUID
+    public let direction: Int
+    public let occurrenceID: String
+    public let candidateID: String
+    public let mode: String
+    public let play: RuntimeValue
+    public let sourceInfo: RuntimeObject
+    public let resumePosition: Double
+
+    public static func decode(from value: RuntimeValue) throws -> FilmPrefetchedNeighbor? {
+        let fields = try value.filmRequiredObject()
+        guard let sessionID = UUID(uuidString: try fields.filmString("sessionId")),
+              let rawDirection = fields["direction"]?.filmNumber,
+              let direction = Int(exactly: rawDirection),
+              (direction == 1 || direction == -1) else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        guard try fields.filmBool("available") else { return nil }
+        let occurrenceID = try fields.filmString("occurrenceId")
+        let candidateID = try fields.filmString("candidateId")
+        let mode = try fields.filmString("mode")
+        let play = try fields.filmValue("play")
+        let sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
+        let position = fields["resumePosition"]?.filmNumber ?? 0
+        guard !occurrenceID.isEmpty, !candidateID.isEmpty, position.isFinite, position >= 0 else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        return FilmPrefetchedNeighbor(
+            sessionID: sessionID, direction: direction, occurrenceID: occurrenceID,
+            candidateID: candidateID, mode: mode, play: play,
+            sourceInfo: sourceInfo, resumePosition: position
+        )
+    }
+}
+
 /// Sensitive input: consumed by the native media owner, never ordinary presentation.
 public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, CancellationErrorRepresentable {
     public let code: String
