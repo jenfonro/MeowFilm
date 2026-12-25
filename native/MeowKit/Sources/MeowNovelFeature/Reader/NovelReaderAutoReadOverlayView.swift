@@ -10,7 +10,7 @@ final class NovelReaderAutoReadOverlayView: UIView {
     var onMode: ((NovelAutoReadMode) -> Void)?; var onSpeed: ((Double) -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame); backgroundColor = .clear; isUserInteractionEnabled = true
-        capsule.setTitle("设置自动阅读 ︿", for: .normal); capsule.titleLabel?.font = .systemFont(ofSize: 14); capsule.backgroundColor = UIColor.secondarySystemFill; capsule.layer.cornerRadius = 18; capsule.addAction(UIAction { [weak self] _ in self?.onExpand?() }, for: .touchUpInside); addSubview(capsule)
+        capsule.setTitle("设置自动阅读 ︿", for: .normal); capsule.titleLabel?.font = .systemFont(ofSize: 14); capsule.backgroundColor = .secondarySystemBackground; capsule.layer.cornerRadius = 18; capsule.layer.borderWidth = 0.5; capsule.layer.shadowColor = UIColor.black.cgColor; capsule.layer.shadowOpacity = 0.12; capsule.layer.shadowRadius = 8; capsule.layer.shadowOffset = CGSize(width: 0, height: 3); capsule.addAction(UIAction { [weak self] _ in self?.onExpand?() }, for: .touchUpInside); addSubview(capsule)
         panel.backgroundColor = UIColor.secondarySystemBackground; panel.layer.cornerRadius = 24; panel.isHidden = true; addSubview(panel)
         mode.selectedSegmentIndex = 0; mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14)], for: .normal)
         mode.addAction(UIAction { [weak self] _ in guard let self else { return }; onMode?(mode.selectedSegmentIndex == 0 ? .paged : .scroll) }, for: .valueChanged)
@@ -79,9 +79,17 @@ final class NovelReaderAutoReadOverlayView: UIView {
         }
     }
     func update(settings: NovelReadingSettings, surface: UIColor, ink: UIColor) {
+        let isNight = settings.theme == 6
         mode.selectedSegmentIndex = settings.autoReadMode == .paged ? 0 : 1
+        mode.overrideUserInterfaceStyle = isNight ? .dark : .light
+        mode.selectedSegmentTintColor = isNight ? ink : .white
+        mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: ink.withAlphaComponent(0.72)], for: .normal)
+        mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: isNight ? surface : ink], for: .selected)
         if !speed.isTracking { speed.value = Float(settings.automaticSpeed) }
-        panel.backgroundColor = surface; capsule.backgroundColor = surface.withAlphaComponent(0.9); tintColor = ink
+        panel.backgroundColor = surface
+        capsule.backgroundColor = surface
+        capsule.layer.borderColor = ink.withAlphaComponent(0.12).cgColor
+        tintColor = ink
     }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let target = super.hitTest(point, with: event)

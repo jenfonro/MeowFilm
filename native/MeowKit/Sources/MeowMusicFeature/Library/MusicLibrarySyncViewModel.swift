@@ -104,7 +104,14 @@ import Combine
             guard let self, current(), completionTask == work, automaticRevision == receipt.preferences.revision else { return }
             completionTask = nil
             switch result {
-            case .success(let value): state = value; error = nil
+            case .success(let value):
+                state = value
+                error = nil
+                if let latest = try? await service.automaticLibrarySyncPreferences(),
+                   current(),
+                   automaticRevision == latest.revision {
+                    selections = latest.selections
+                }
             case .failure(let failure): error = failure.localizedDescription
             }
             await onLibraryChanged()
@@ -211,6 +218,11 @@ import Combine
             let result = try await task.value
             guard current(), syncID == id else { return }
             state = result
+            if let latest = try? await service.automaticLibrarySyncPreferences(),
+               current(),
+               automaticRevision == latest.revision {
+                selections = latest.selections
+            }
             await onLibraryChanged()
         } catch {
             guard current(), syncID == id else { return }

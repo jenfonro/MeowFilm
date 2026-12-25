@@ -173,6 +173,7 @@ public actor MusicLibrarySyncEngine {
                 return .init(selections: selections, phase: .blocked, pending: try await pendingCount(), issues: issues)
             }
         }
+        var acknowledgedPlatforms = Set<MusicAccountPlatform>()
         for selection in readySelections {
             try authorization.check()
             let account = accounts[selection.platform]!
@@ -228,6 +229,9 @@ public actor MusicLibrarySyncEngine {
                     try await syncSubscriptions(account, snapshot: &snapshot, overwritePlaylists: selection.overwritePlaylists, authorization: authorization, issues: &issues)
                 }
                 try await acknowledge(selection, snapshot: snapshot)
+                if !issues.contains(where: { $0.platform == nil || $0.platform == selection.platform }) {
+                    acknowledgedPlatforms.insert(selection.platform)
+                }
                 snapshots[selection.platform] = snapshot
             } catch {
                 let failure = MusicServiceError.sanitized(error)
@@ -238,7 +242,13 @@ public actor MusicLibrarySyncEngine {
                 issues.append(.init(platform: selection.platform, code: code))
             }
         }
-        let unresolved = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).fences.count }
+        let unresolvedFences = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).fences }
+        let unresolved = unresolvedFences.count
+        let unresolvedPlatforms = Set(unresolvedFences.map(\.platform))
+        let convergedPlatforms = acknowledgedPlatforms.subtracting(unresolvedPlatforms).filter { platform in
+            !issues.contains { $0.platform == nil || $0.platform == platform }
+        }
+        let settledSelections = Self.clearingSettledOverwrites(in: selections, convergedPlatforms: convergedPlatforms, executedSelections: selections)
         let phase: MusicLibrarySyncState.Phase = unresolved > 0 ? .blocked : issues.isEmpty ? .synced : .partial
         if phase == .synced {
             try await dataDatabase.transaction { db in
@@ -246,15 +256,42 @@ public actor MusicLibrarySyncEngine {
                 try db.execute("DELETE FROM ios_music_sync_relationship_platforms WHERE scope=? AND EXISTS(SELECT 1 FROM ios_music_sync_state WHERE scope=? AND auto_intent_revision=?)", [.text(scope), .text(scope), .integer(startingIntent)])
             }
         }
-        try await checkpoint(selections: selections, phase: phase, issues: issues)
-        return .init(selections: selections, phase: phase, pending: try await pendingCount(), unresolvedFences: unresolved, issues: issues)
+        try await checkpoint(selections: settledSelections, phase: phase, issues: issues, convergedPlatforms: convergedPlatforms, executedSelections: selections)
+        return .init(selections: settledSelections, phase: phase, pending: try await pendingCount(), unresolvedFences: unresolved, issues: issues)
     }
 
-    private func checkpoint(selections: [MusicLibrarySyncSelection], phase: MusicLibrarySyncState.Phase, issues: [MusicLibrarySyncIssue]) async throws {
+    private static func clearingSettledOverwrites(in targetSelections: [MusicLibrarySyncSelection],
+                                                  convergedPlatforms: Set<MusicAccountPlatform>,
+                                                  executedSelections: [MusicLibrarySyncSelection]) -> [MusicLibrarySyncSelection] {
+        guard !convergedPlatforms.isEmpty else { return targetSelections }
+        let executedByPlatform = Dictionary(uniqueKeysWithValues: executedSelections.map { ($0.platform, $0) })
+        return targetSelections.map { item in
+            guard convergedPlatforms.contains(item.platform),
+                  let executed = executedByPlatform[item.platform] else { return item }
+            var next = item
+            if executed.favorites && executed.overwriteFavorites { next.overwriteFavorites = false }
+            if executed.playlists && executed.overwritePlaylists { next.overwritePlaylists = false }
+            return next
+        }
+    }
+
+    private func checkpoint(selections: [MusicLibrarySyncSelection], phase: MusicLibrarySyncState.Phase,
+                            issues: [MusicLibrarySyncIssue], convergedPlatforms: Set<MusicAccountPlatform> = [],
+                            executedSelections: [MusicLibrarySyncSelection] = []) async throws {
         let scope = self.scope
         try await dataDatabase.transaction { db in
             var ledger = try MusicSyncStore.read(db, scope: scope)
             ledger.selections = selections
+            if !convergedPlatforms.isEmpty {
+                ledger.automatic = .init(
+                    revision: ledger.automatic.revision,
+                    selections: Self.clearingSettledOverwrites(
+                        in: ledger.automatic.selections,
+                        convergedPlatforms: convergedPlatforms,
+                        executedSelections: executedSelections
+                    )
+                )
+            }
             ledger.phase = phase
             ledger.issues = issues
             try MusicSyncStore.save(db, scope: scope, ledger: ledger)

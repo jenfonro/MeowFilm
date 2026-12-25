@@ -85,7 +85,8 @@ public enum NovelReaderLayout {
             style.firstLineHeadIndent = isTitle ? 0 : CGFloat(settings.fontSize) * 2
             let value = NSAttributedString(string: text, attributes: [
                 .font: font,
-                .paragraphStyle: style
+                .paragraphStyle: style,
+                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
             ])
             let setter = CTTypesetterCreateWithAttributedString(value)
             var start = 0

@@ -14,9 +14,21 @@ final class NovelReaderSettingsSheet: UIView {
     var onTab: ((NovelReaderPanel) -> Void)?
     private static let fonts: [(String, String)] = {
         let available = UIFont.familyNames.flatMap { UIFont.fontNames(forFamilyName: $0) }
-        return [("系统字体", ""), ("黑体", "Heiti"), ("楷体", "Kaiti"), ("宋体", "Songti"), ("仿宋", "FangSong")].compactMap { title, match in
-            if match.isEmpty { return (title, "") }
-            guard let name = available.first(where: { $0.localizedCaseInsensitiveContains(match) && $0.localizedCaseInsensitiveContains("SC") }) else { return nil }
+        let entries: [(String, [String])] = [
+            ("系统字体", []),
+            ("黑体", ["STHeitiSC-Light", "PingFangSC-Regular"]),
+            ("楷体", ["STKaitiSC-Regular", "Kaiti"]),
+            ("宋体", ["STSongti-SC-Regular", "HiraMinProN-W3"]),
+            ("仿宋", ["STFangsong", "FangSong"])
+        ]
+        let fallbacks = ["黑体": "Heiti", "楷体": "Kaiti", "宋体": "Songti", "仿宋": "FangSong"]
+        return entries.compactMap { title, candidates in
+            if candidates.isEmpty { return (title, "") }
+            if let matched = candidates.first(where: { UIFont(name: $0, size: 16) != nil }) {
+                return (title, matched)
+            }
+            guard let token = fallbacks[title],
+                  let name = available.first(where: { $0.localizedCaseInsensitiveContains(token) }) else { return nil }
             return (title, name)
         }
     }()
@@ -127,7 +139,15 @@ final class NovelReaderSettingsSheet: UIView {
         let segmented = UISegmentedControl(items: ["覆盖", "平移", "上下", "无动画"])
         segmented.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14)], for: .normal)
         segmented.addAction(UIAction { [weak self, weak segmented] _ in guard let self, let segmented else { return }; change { $0.mode = modes[segmented.selectedSegmentIndex] } }, for: .valueChanged)
-        refreshers.append { [weak self, weak segmented] in guard let self else { return }; segmented?.selectedSegmentIndex = modes.firstIndex(of: draft.mode)! }
+        refreshers.append { [weak self, weak segmented] in
+            guard let self, let segmented else { return }
+            let palette = NovelReaderPalette(settings: draft)
+            segmented.selectedSegmentIndex = modes.firstIndex(of: draft.mode)!
+            segmented.overrideUserInterfaceStyle = palette.isNight ? .dark : .light
+            segmented.selectedSegmentTintColor = palette.isNight ? palette.inkColor : .white
+            segmented.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: palette.inkColor.withAlphaComponent(0.72)], for: .normal)
+            segmented.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: palette.isNight ? palette.popupColor : palette.inkColor], for: .selected)
+        }
         row(rows, "翻页", segmented)
         row(rows, "其他", horizontal([button("间距设置") { [weak self] in self?.show(.spacing) }, button("更多 ›") { [weak self] in self?.show(.more) }], equal: true))
     }

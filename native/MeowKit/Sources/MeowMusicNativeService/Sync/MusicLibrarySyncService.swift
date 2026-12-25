@@ -193,28 +193,20 @@ public actor MusicLibrarySyncService {
             return try librarySyncState()
         }
         let result = try await synchronizeLibrary(.init(id: request.id, selections: runnable), authorization: request.authorization)
-        if result.phase == .synced {
-            try await dataDatabase.transaction { db in
-                var ledger = try MusicSyncStore.read(db, scope: scope)
-                let selections = ledger.automatic.selections.map {
-                    var value = $0; value.overwriteFavorites = false; value.overwritePlaylists = false; return value
-                }
-                ledger.automatic = MusicAutomaticLibrarySyncPreferences(revision: ledger.automatic.revision, selections: selections)
-                try MusicSyncStore.save(db, scope: scope, ledger: ledger)
-            }
-        }
         if !skippedIssues.isEmpty {
+            let settledByPlatform = Dictionary(uniqueKeysWithValues: result.selections.map { ($0.platform, $0) })
+            let mergedSelections = preferences.selections.map { settledByPlatform[$0.platform] ?? $0 }
             let combined = result.issues + skippedIssues
             let nextPhase: MusicLibrarySyncState.Phase = result.phase == .blocked ? .blocked : .partial
             try await dataDatabase.transaction { db in
                 var ledger = try MusicSyncStore.read(db, scope: scope)
-                ledger.selections = preferences.selections
+                ledger.selections = mergedSelections
                 ledger.phase = nextPhase
                 ledger.issues = combined
                 try MusicSyncStore.save(db, scope: scope, ledger: ledger)
             }
             for observer in events.values { observer.yield(.refreshed) }
-            return .init(selections: preferences.selections, phase: nextPhase, pending: result.pending,
+            return .init(selections: mergedSelections, phase: nextPhase, pending: result.pending,
                 unresolvedFences: result.unresolvedFences, issues: combined)
         }
         return result

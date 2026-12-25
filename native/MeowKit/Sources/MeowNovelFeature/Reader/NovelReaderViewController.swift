@@ -37,7 +37,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var tiles: [TileSlot] = []
     private var rasterizedTiles: [Int: CGImage] = [:]
     private var tileRasterGeneration = 0
-    private var configuredPageIndexes: [ObjectIdentifier: Int] = [:]
+    private struct ConfiguredFrameSignature: Equatable {
+        let pageIndex: Int
+        let inkHex: String
+        let paperHex: String
+        let hasBackdrop: Bool
+        let imageBlockIndices: Set<Int>
+    }
+    private var configuredFrames: [ObjectIdentifier: ConfiguredFrameSignature] = [:]
     private var tileWindow: (first: Int, size: CGSize)?
     private let overlay = NovelReaderChromeOverlayView(), autoOverlay = NovelReaderAutoReadOverlayView()
     private let positionLabel = UILabel()
@@ -383,7 +390,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             if key.scrolling || placement == .end { displayedAnchor = nil }
             else { displayedAnchor = anchor }
             if layoutKey != key {
-                configuredPageIndexes.removeAll()
+                configuredFrames.removeAll()
                 var typography = settings; typography.mode = pageMode
                 pages = NovelReaderLayout.pages(content: content, settings: typography, size: key.size, imageSizes: key.imageSizes)
                 layoutKey = key
@@ -435,17 +442,23 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private func refreshFrames() {
         guard let key = layoutKey, !pages.isEmpty else { return }
         invalidateTiles()
+        let pageImages = images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }
+        let inkHex = ink.novelHexString
+        let paperHex = paper.novelHexString
+        let hasBackdrop = backdrop.image != nil
+        let imageBlockIndices = Set(pageImages.keys)
         for (delta, frame) in [(-1, prevSlot), (0, curSlot), (1, nextSlot)] {
             frame.isHidden = key.scrolling || !pages.indices.contains(currentPage + delta)
             frame.transform = .identity
-            guard !frame.isHidden else { frame.clear(); configuredPageIndexes[ObjectIdentifier(frame)] = nil; continue }
+            guard !frame.isHidden else { frame.clear(); configuredFrames[ObjectIdentifier(frame)] = nil; continue }
             frame.frame = CGRect(origin: .zero, size: key.size)
-            frame.isOpaque = backdrop.image == nil
-            frame.backgroundColor = backdrop.image == nil ? paper : .clear
+            frame.isOpaque = !hasBackdrop
+            frame.backgroundColor = hasBackdrop ? .clear : paper
             let pageIndex = currentPage + delta
-            if configuredPageIndexes[ObjectIdentifier(frame)] != pageIndex {
-                frame.configure(page: pages[pageIndex], originY: 0, images: images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }, ink: ink)
-                configuredPageIndexes[ObjectIdentifier(frame)] = pageIndex
+            let signature = ConfiguredFrameSignature(pageIndex: pageIndex, inkHex: inkHex, paperHex: paperHex, hasBackdrop: hasBackdrop, imageBlockIndices: imageBlockIndices)
+            if configuredFrames[ObjectIdentifier(frame)] != signature {
+                frame.configure(page: pages[pageIndex], originY: 0, images: pageImages, ink: ink)
+                configuredFrames[ObjectIdentifier(frame)] = signature
             }
             frame.setPageShadowVisible(false)
         }
