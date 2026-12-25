@@ -34,7 +34,12 @@ final class NovelReaderSettingsSheet: UIView {
     }()
     init(settings: NovelReadingSettings, panel: NovelReaderPanel, surface: UIColor, ink: UIColor) {
         draft = settings
-        super.init(frame: .zero); layer.cornerRadius = 24; layer.borderWidth = 0.5; clipsToBounds = true
+        super.init(frame: .zero)
+        clipsToBounds = true
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
+        layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        layer.borderWidth = 0
         buildMain(); buildFont(); buildBackground(); buildSpacing(); buildMore()
         show(panel); refresh()
     }
@@ -43,7 +48,7 @@ final class NovelReaderSettingsSheet: UIView {
         for (key, entry) in pages { entry.scroll.isHidden = key != panel }
         contentHeightConstraint?.isActive = false
         if let entry = pages[panel] {
-            let constraint = heightAnchor.constraint(equalTo: entry.rows.heightAnchor, constant: 32)
+            let constraint = safeAreaLayoutGuide.heightAnchor.constraint(equalTo: entry.rows.heightAnchor, constant: 34)
             constraint.priority = .defaultHigh
             constraint.isActive = true
             contentHeightConstraint = constraint
@@ -58,12 +63,17 @@ final class NovelReaderSettingsSheet: UIView {
     }
     private func refresh() {
         let palette = NovelReaderPalette(settings: draft)
-        backgroundColor = palette.popupColor; tintColor = palette.inkColor; layer.borderColor = palette.inkColor.withAlphaComponent(0.12).cgColor
+        backgroundColor = palette.popupColor; tintColor = palette.inkColor
         refreshers.forEach { $0() }
     }
     private func page(_ panel: NovelReaderPanel, title: String? = nil) -> UIStackView {
         let scroll = UIScrollView(); scroll.showsVerticalScrollIndicator = false; addSubview(scroll); scroll.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22), scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22), scroll.topAnchor.constraint(equalTo: topAnchor, constant: 16), scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16)])
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            scroll.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -16)
+        ])
         let rows = UIStackView(); rows.axis = .vertical; rows.spacing = 12; scroll.addSubview(rows); rows.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor), rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor), rows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), rows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor), rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)])
         pages[panel] = (scroll, rows)
@@ -262,7 +272,11 @@ final class NovelReaderChoiceView: UIControl {
     init(title: String, options: [String], selected: Int, surface: UIColor, ink: UIColor, select: @escaping (Int) -> Void) {
         super.init(frame: .zero); backgroundColor = UIColor.black.withAlphaComponent(0.35)
         addAction(UIAction { [weak self] _ in self?.removeFromSuperview() }, for: .touchUpInside)
-        let card = UIStackView(); card.axis = .vertical; card.spacing = 2; card.backgroundColor = surface; card.layer.cornerRadius = 24
+        let card = UIStackView(); card.axis = .vertical; card.spacing = 2; card.backgroundColor = surface
+        card.layer.cornerRadius = 24
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 0.5
+        card.layer.borderColor = ink.withAlphaComponent(0.12).cgColor
         card.isLayoutMarginsRelativeArrangement = true; card.directionalLayoutMargins = .init(top: 16, leading: 12, bottom: 16, trailing: 12)
         let name = UILabel(); name.text = title; name.font = .systemFont(ofSize: 14); name.textColor = ink; card.addArrangedSubview(name)
         for (index, option) in options.enumerated() {

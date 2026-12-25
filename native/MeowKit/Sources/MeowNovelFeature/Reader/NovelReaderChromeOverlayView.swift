@@ -16,7 +16,7 @@ final class NovelReaderChromeOverlayView: UIView {
     private let sides = UIView(), footer = UIStackView()
     private(set) var isPresented = false
     private var animationRevision = 0
-    var tabsBarTopAnchor: NSLayoutYAxisAnchor { tabsRow.topAnchor }
+    var isCollapsedForBottomSheet: Bool { !isHidden && chapterRow.isHidden }
     var bottomBarTopAnchor: NSLayoutYAxisAnchor { bottomBar.topAnchor }
     var headerBarBottomAnchor: NSLayoutYAxisAnchor { header.bottomAnchor }
     var onBack: (() -> Void)?; var onShelf: (() -> Void)?; var onSource: (() -> Void)?; var onMore: (() -> Void)?

@@ -11,13 +11,35 @@ enum NovelReaderPanel: String {
 @MainActor
 class NovelReaderSheet: UIView {
     let body = UIStackView(), header = UIStackView(), titleLabel = UILabel(); let ink: UIColor; var onClose: (() -> Void)?
-    init(title: String, surface: UIColor, ink: UIColor) {
+    init(title: String, surface: UIColor, ink: UIColor, dockedToBottom: Bool = false) {
         self.ink = ink; super.init(frame: .zero); backgroundColor = surface; tintColor = ink
-        layer.cornerRadius = 24; layer.borderWidth = 0.5; layer.borderColor = ink.withAlphaComponent(0.12).cgColor
+        clipsToBounds = true
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
+        if dockedToBottom {
+            layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            layer.borderWidth = 0
+            layer.borderColor = nil
+        } else {
+            layer.borderWidth = 0.5
+            layer.borderColor = ink.withAlphaComponent(0.12).cgColor
+        }
         body.axis = .vertical; body.spacing = 8; body.translatesAutoresizingMaskIntoConstraints = false; addSubview(body)
         let handle = UIView(); handle.backgroundColor = ink.withAlphaComponent(0.35); handle.layer.cornerRadius = 2; handle.translatesAutoresizingMaskIntoConstraints = false; addSubview(handle)
         header.axis = .horizontal; header.alignment = .center; header.spacing = 8; titleLabel.text = title; titleLabel.font = .systemFont(ofSize: 17); titleLabel.textColor = ink; header.addArrangedSubview(titleLabel); body.addArrangedSubview(header)
-        NSLayoutConstraint.activate([handle.topAnchor.constraint(equalTo: topAnchor, constant: 8), handle.centerXAnchor.constraint(equalTo: centerXAnchor), handle.widthAnchor.constraint(equalToConstant: 36), handle.heightAnchor.constraint(equalToConstant: 4), body.topAnchor.constraint(equalTo: topAnchor, constant: 20), body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), body.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12), header.heightAnchor.constraint(equalToConstant: 40)])
+        let horizontalInset: CGFloat = dockedToBottom ? 20 : 16
+        let bottomTarget = dockedToBottom ? safeAreaLayoutGuide.bottomAnchor : bottomAnchor
+        NSLayoutConstraint.activate([
+            handle.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            handle.centerXAnchor.constraint(equalTo: centerXAnchor),
+            handle.widthAnchor.constraint(equalToConstant: 36),
+            handle.heightAnchor.constraint(equalToConstant: 4),
+            body.topAnchor.constraint(equalTo: topAnchor, constant: 20),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalInset),
+            body.bottomAnchor.constraint(equalTo: bottomTarget, constant: -12),
+            header.heightAnchor.constraint(equalToConstant: 40)
+        ])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     func button(_ title: String, icon: PageIcon.Kind? = nil, action: @escaping () -> Void) -> UIButton { let b = UIButton(type: .system); b.setTitle(title, for: .normal); b.titleLabel?.font = .systemFont(ofSize: 14); if let icon { b.setImage(PageIcon.image(icon, size: PageIconMetrics.Size.menu), for: .normal) }; b.addAction(UIAction { _ in action() }, for: .touchUpInside); return b }
@@ -27,7 +49,7 @@ class NovelReaderSheet: UIView {
 final class NovelReaderCatalogSheet: NovelReaderSheet, UITableViewDelegate {
     private let table = UITableView(); private var dataSource: UITableViewDiffableDataSource<Int, Int>!; private let chapters: [NovelChapter], selected: Int, selectingSource: Bool; private var reversed = false, shouldCenter = true; private var projection = IndexedDiffableProjection<Int, Int, Int>(); var onSelect: ((Int) -> Void)?; var onRefresh: (() -> Void)?
     init(session: NovelReadingSession, surface: UIColor, ink: UIColor) {
-        chapters = session.sourceSelection?.chapters ?? session.chapters; selected = session.chapterIndex; selectingSource = session.sourceSelection != nil; super.init(title: "目录 (\(chapters.count))", surface: surface, ink: ink)
+        chapters = session.sourceSelection?.chapters ?? session.chapters; selected = session.chapterIndex; selectingSource = session.sourceSelection != nil; super.init(title: "目录 (\(chapters.count))", surface: surface, ink: ink, dockedToBottom: true)
         func capsuleButton(_ title: String, action: (() -> Void)? = nil) -> UIButton {
             let button = UIButton(type: .system)
             var config = UIButton.Configuration.plain()

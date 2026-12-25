@@ -205,7 +205,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         positionLabel.textColor = ink.withAlphaComponent(0.55)
         let shouldShowOverlay = !(activePanel == .none && !menuShown) && activePanel != .automatic && activePanel != .paused
         let hasBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(activePanel)
-        overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, hasBottomSheet: hasBottomSheet, surface: surface, ink: ink)
+        let collapseChromeForSheet = hasBottomSheet || (!shouldShowOverlay && overlay.isCollapsedForBottomSheet)
+        overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, hasBottomSheet: collapseChromeForSheet, surface: surface, ink: ink)
         overlay.more.isHidden = session.purchasableChapter == nil
         overlay.setPresented(shouldShowOverlay, inIntro: inIntro, animated: animated)
         autoOverlay.isHidden = activePanel != .automatic && activePanel != .paused
@@ -833,8 +834,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         Task { [session] in await session.flushSettings() }
         presentation.animating = false
         presentation.menuVisible = false
+        let inIntro = session.chapterIndex == -1
+        let barSlide = inIntro ? 0 : max(overlay.bottomBar.bounds.height, 140)
         if wasBottomSheet, let outgoing, animated, !UIAccessibility.isReduceMotionEnabled {
-            let slideY = max(outgoing.bounds.height + 72, 300)
+            let slideY = max(outgoing.bounds.height + barSlide, 300)
             UIView.animate(
                 withDuration: 0.20,
                 delay: 0,
@@ -861,6 +864,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if panel == .none { dismissPanel(animated: animated); return }
         let captured = currentAnchor()
         let oldMode = pageMode
+        let inIntro = session.chapterIndex == -1
+        let wasBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(activePanel)
+        let overlayWasPresented = overlay.isPresented && !inIntro
+        let isBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(panel)
         let wasAutomatic = activePanel == .automatic || activePanel == .paused
         let isAutoPanel = panel == .automatic || panel == .paused
         materialize()
@@ -937,11 +944,9 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             content = controls
         }
         sheet = content; content.accessibilityIdentifier = "novel.reader." + panel.rawValue
-        view.insertSubview(content, belowSubview: dim)
+        view.insertSubview(content, belowSubview: (isBottomSheet && !inIntro) ? overlay : dim)
         content.translatesAutoresizingMaskIntoConstraints = false
-        let inIntro = session.chapterIndex == -1
-        let sheetBottomAnchor = inIntro ? view.safeAreaLayoutGuide.bottomAnchor : overlay.tabsBarTopAnchor
-        let sheetBottomOffset: CGFloat = inIntro ? -8 : -6
+        let sheetBottomAnchor = inIntro ? view.bottomAnchor : overlay.bottomBarTopAnchor
         switch panel {
         case .click:
             NSLayoutConstraint.activate([
@@ -975,34 +980,32 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.58)
             preferredHeight.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-                content.bottomAnchor.constraint(equalTo: sheetBottomAnchor, constant: sheetBottomOffset),
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                content.bottomAnchor.constraint(equalTo: sheetBottomAnchor),
                 preferredHeight,
                 content.topAnchor.constraint(greaterThanOrEqualTo: overlay.headerBarBottomAnchor, constant: 12)
             ])
         default:
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-                content.bottomAnchor.constraint(equalTo: sheetBottomAnchor, constant: sheetBottomOffset),
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                content.bottomAnchor.constraint(equalTo: sheetBottomAnchor),
                 content.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.62),
                 content.topAnchor.constraint(greaterThanOrEqualTo: overlay.headerBarBottomAnchor, constant: 12)
             ])
         }
-        let isBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(panel)
         if isBottomSheet, animated, !UIAccessibility.isReduceMotionEnabled {
             UIView.performWithoutAnimation {
                 view.layoutIfNeeded()
-                let slideY = max(content.bounds.height + 72, 300)
+                let barSlide = inIntro ? 0 : max(overlay.bottomBar.bounds.height, 140)
+                let slideY = overlayWasPresented ? max(content.bounds.height, 1) : max(content.bounds.height + barSlide, 300)
                 content.transform = CGAffineTransform(translationX: 0, y: slideY)
-                scrim.alpha = 0
+                if !wasBottomSheet { scrim.alpha = 0 }
             }
             UIView.animate(
-                withDuration: 0.26,
+                withDuration: 0.24,
                 delay: 0,
-                usingSpringWithDamping: 0.92,
-                initialSpringVelocity: 0,
                 options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
             ) {
                 content.transform = .identity
