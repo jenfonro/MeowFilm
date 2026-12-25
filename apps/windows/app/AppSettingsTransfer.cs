@@ -170,7 +170,7 @@ internal sealed class AppSettingsTransfer(
         if (root.TryGetProperty("general", out var general) && general.ValueKind == JsonValueKind.Object)
         {
             ValidateScalar(general, "imageCacheLimitMb", JsonValueKind.Number);
-            ValidateScalar(general, "musicAppearance", JsonValueKind.String);
+            ValidateObject(general, "musicAppearance");
             ValidateScalar(general, "musicCatalogSource", JsonValueKind.String);
             if (general.TryGetProperty("playbackVolumes", out var volumes) && volumes.ValueKind != JsonValueKind.Null)
             {

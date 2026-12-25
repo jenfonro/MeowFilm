@@ -1232,7 +1232,7 @@ public partial class FilmPlaybackView : UserControl
     {
         if (IsTextInputFocused(root)) return true;
         if (DesktopModalHost.Find(root)?.IsOpen == true) return true;
-        return root.XamlRoot is { } xamlRoot && Popup.GetOpenPopupsForXamlRoot(xamlRoot).Count > 0;
+        return root.XamlRoot is { } xamlRoot && VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).Count > 0;
     }
 
     private void Player_RightTapped(object sender, RightTappedRoutedEventArgs e)

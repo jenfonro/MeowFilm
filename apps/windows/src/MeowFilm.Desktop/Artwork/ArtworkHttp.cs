@@ -69,9 +69,9 @@ internal sealed partial class ArtworkHttp : IDisposable
         if (bytes.Length == 0) throw new ArtworkException("ARTWORK_FORMAT");
         return bytes;
     }
-    [GeneratedRegex(@"^p[1-4]\.music\.(?:126|163)\.net$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^p[1-9]\.music\.(?:126|163)\.net$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex NetEaseHost();
-    [GeneratedRegex(@"^/[A-Za-z0-9_=-]+/[0-9]+\.(?:jpg|jpeg|png|gif)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^/[A-Za-z0-9_+=-]+/[0-9]+\.(?:jpg|jpeg|png|gif|webp)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex NetEasePath();
     public void Dispose() => client.Dispose();
 }

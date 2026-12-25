@@ -21,7 +21,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
     [
         "section.item.invoke", "section.more", "section.page", "header.action.invoke", "tab.select", "list.item.invoke",
         "list.load_more", "search.submit", "dialog.action", "setting.set", "setting.action",
-        "window.close_request", "search.scope.open", "search.scope.select",
+        "window.close_request", "app.quit", "search.scope.open", "search.scope.select",
         "search.history.open", "search.history.close", "search.history.select", "search.history.remove", "search.history.clear",
         "dropdown.open", "dropdown.select", "dropdown.close", "nonclient.refresh"
     ];
@@ -186,9 +186,12 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             {
                 outcome = await HandleDialogActionAsync(parameters);
             }
-            else if (normalized == "window.close_request")
+            else if (normalized is "window.close_request" or "app.quit")
             {
-                outcome = await shell.CloseCoordinator.HandleDebugCloseRequestAsync();
+                bool forceExit = normalized == "app.quit" ||
+                    DebugParams.GetBool(parameters, "exit") == true ||
+                    DebugParams.GetBool(parameters, "force") == true;
+                outcome = await shell.CloseCoordinator.HandleDebugCloseRequestAsync(forceExit);
             }
             else if (normalized == "search.scope.open")
             {
@@ -293,7 +296,11 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     if (shell.Modules.GeneralSettingsHost.Content is not GeneralSettingsView gv || gv.DataManagement is not { } dm)
                         throw DebugApiException.InvalidState("Data management is not attached.");
                     if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.IsNullOrWhiteSpace(path))
+                            throw DebugApiException.InvalidArgument("'export_settings' requires non-empty 'path'.");
                         await dm.ExportToFileAsync(path, cancellationToken);
+                    }
                     else if (!string.IsNullOrWhiteSpace(url))
                         await dm.ImportFromUrlAsync(url, cancellationToken);
                     else
@@ -332,6 +339,14 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     throw DebugApiException.InvalidState($"No active module adapter can handle action '{normalized}'.");
                 outcome = await targetAdapter.TryHandleDebugActionAsync(normalized, parameters, settingsOpen, cancellationToken)
                     ?? throw DebugApiException.InvalidArgument($"Action '{normalized}' is not supported on current surface '{targetAdapter.DebugModuleId}'.");
+            }
+
+            if (shell.IsClosed)
+            {
+                DebugLog.Info(DebugCategories.UiAction, normalized, "action.end",
+                    new { action = normalized, outcome, shellReplaced = true },
+                    durationMs: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                return new { action = normalized, result = outcome, state = (object?)null };
             }
 
             if (waitIdle)

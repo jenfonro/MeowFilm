@@ -3,9 +3,9 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- MaxWidth="680" HorizontalAlignment="Stretch"
+ Width="516" MaxWidth="580" HorizontalAlignment="Stretch"
  MaxHeight="440"
- Margin="12,66,12,16"
+ Margin="12,24,12,16"
  AutomationProperties.Name="换源">
  <Border x:Name="RootCard" CornerRadius="24" Padding="20,10,20,18" BorderThickness="1"
          Translation="0,0,24" TabFocusNavigation="Cycle">
@@ -36,10 +36,12 @@
      <Button x:Name="RefreshButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="刷新" Height="30" MinHeight="30" Padding="12,0"
              CornerRadius="15" BorderThickness="0" FontSize="12"
+             UseSystemFocusVisuals="False"
              AutomationProperties.Name="刷新" desktop:DesktopCursor.Shape="Hand" Click="Refresh_Click"/>
      <Button x:Name="LoadMoreButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="加载更多" Height="30" MinHeight="30" Padding="12,0"
              CornerRadius="15" BorderThickness="0" FontSize="12"
+             UseSystemFocusVisuals="False"
              AutomationProperties.Name="加载更多" desktop:DesktopCursor.Shape="Hand" Click="LoadMore_Click"/>
     </StackPanel>
    </Grid>

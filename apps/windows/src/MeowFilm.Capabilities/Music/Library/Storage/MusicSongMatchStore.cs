@@ -163,7 +163,8 @@ internal sealed class MusicSongMatchStore(IStorageDatabase database) : IDisposab
                     r.GetNullableString(4) ?? "",
                     r.GetNullableString(5) ?? "",
                     r.GetNullableString(6) ?? "",
-                    r.GetNullableInt64(7)))))
+                    r.GetNullableInt64(7))),
+            ("$cutoff", cutoff)))
         {
             if (!validIds.Contains(p.SongId)) continue;
             if (!platformsBySong.TryGetValue(p.SongId, out var dict))

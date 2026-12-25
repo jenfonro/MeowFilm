@@ -76,7 +76,7 @@ internal sealed record NovelWebRequest(string Mode, string Url, string Html, str
             : "";
         return new(mode, url, html, script, source, over, delay, method, body, headers, cookies);
     }
-    private static bool HasControl(string value) => value.Any(c => c is '\r' or '\n' or '\0' || char.IsControl(c));
+    internal static bool HasControl(string value) => value.Any(c => c is '\r' or '\n' or '\0' || char.IsControl(c));
     private static bool IsHttpToken(string value) => value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c));
     internal static bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var target) &&
         target.Scheme is "http" or "https" && !target.IsLoopback && !target.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
@@ -447,7 +447,7 @@ internal static class NovelWebInteraction
         }
         internal NovelWebCookieChange Change(bool deleted = false)
         {
-            if (HasControl(Name) || HasControl(Value) || HasControl(Domain) || HasControl(Path)) throw new InvalidDataException("WEB_COOKIE_INVALID");
+            if (NovelWebRequest.HasControl(Name) || NovelWebRequest.HasControl(Value) || NovelWebRequest.HasControl(Domain) || NovelWebRequest.HasControl(Path)) throw new InvalidDataException("WEB_COOKIE_INVALID");
             bool domainCookie = Domain.StartsWith('.') && !Name.StartsWith("__Host-", StringComparison.Ordinal);
             string host = Domain.TrimStart('.');
             string url = new UriBuilder(Secure ? "https" : "http", host) { Path = Path }.Uri.AbsoluteUri;

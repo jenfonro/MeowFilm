@@ -62,8 +62,6 @@ internal static class NovelPresentation
 
 }
 
-namespace MeowFilm.Capabilities;
-
 internal static class NovelReaderPalette
 {
     internal static Windows.UI.Color Resolve(string key, Windows.UI.Color fallback)

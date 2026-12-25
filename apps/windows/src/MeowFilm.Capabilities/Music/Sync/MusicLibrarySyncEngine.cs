@@ -464,13 +464,23 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                 {
                     var favRemote = pull.Collections.FirstOrDefault(rem => rem.Id == b.RemoteId);
                     if (favRemote is null) continue;
-                    var freshIds = new List<string>();
-                    foreach (var member in favRemote.Members) freshIds.Add(await MergeMember(member));
-                    var favorites = Collection("favorites");
-                    var orderFav = favorites.Order.Concat(freshIds).Distinct(StringComparer.Ordinal).ToArray();
-                    ReplaceCollection(favorites with { Order = orderFav, Revision = orderFav.SequenceEqual(favorites.Order) ? favorites.Revision : checked(favorites.Revision + 1) });
-                    updatedBindings[bi] = b with { Name = favRemote.Name, Writable = favRemote.Writable, Baseline = favRemote.Keys,
-                        Map = new Dictionary<string, string>(b.Map, StringComparer.Ordinal) };
+                    var favMap = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
+                    var favSeq = new List<string>();
+                    var favSeen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var member in favRemote.Members)
+                    {
+                        string id = await MergeMember(member);
+                        favMap[member.Key] = id;
+                        if (favSeen.Add(id)) favSeq.Add(id);
+                    }
+                    updatedBindings[bi] = b with
+                    {
+                        Name = favRemote.Name,
+                        Writable = favRemote.Writable,
+                        Baseline = favRemote.Keys,
+                        Map = favMap
+                    };
+                    sequences.Add(favSeq.ToArray());
                     continue;
                 }
                 var r = pull.Collections.FirstOrDefault(rem => rem.Id == b.RemoteId); if (r is null) continue;

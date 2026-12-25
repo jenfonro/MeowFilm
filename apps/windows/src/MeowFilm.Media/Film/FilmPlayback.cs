@@ -333,7 +333,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                             new { identity = occurrenceId, candidateId = candidate.Id, code = candidateErrorCode,
                                 hasOutput, buffering, paused }, error: error);
                     if (ReferenceEquals(current, session)) current = null;
-                    if (session.Renderer?.RenderFailure is not null) await CloseAttemptAsync(session);
+                    if (session.Renderer is null || session.Renderer.RenderFailure is not null) await CloseAttemptAsync(session);
                     else await StopAttemptForReuseAsync(session);
                 }
             }

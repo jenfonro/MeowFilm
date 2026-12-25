@@ -140,7 +140,7 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         Task[] pending;
         lock (gate) { closed = true; pending = active.Keys.ToArray(); }
         await Task.WhenAll(pending).ConfigureAwait(false);
-        await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+        if (loaded || !states.IsEmpty) await PersistAsync(CancellationToken.None).ConfigureAwait(false);
     }
     public void Dispose() { closed = true; store.Dispose(); storage.Dispose(); }
 }

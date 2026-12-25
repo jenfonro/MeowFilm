@@ -313,7 +313,7 @@ public sealed partial class PanAccounts
             if (!current() || !ReferenceEquals(login, session)) return;
             DebugLog.Warn(DebugCategories.Storage, "pan.accounts", "save.verify.failed",
                 new { provider = row.Provider }, error: error);
-            if (row.Revision is { } revision) verificationAttempts.Add((row.Provider, revision));
+            if (row.Revision is { } revision) verificationAttempts[row.Provider] = revision;
             session.Status = "已保存，稍后可在列表刷新验证";
             LoginChanged();
             Notify("凭据已保存，稍后可在列表刷新验证");

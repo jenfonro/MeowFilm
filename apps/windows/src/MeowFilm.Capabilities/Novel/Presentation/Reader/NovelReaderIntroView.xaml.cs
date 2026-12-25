@@ -19,6 +19,7 @@ public sealed partial class NovelReaderIntroView : UserControl
     private string[] displayedTags = [];
     private int displayedChapterCount;
     private bool subscribedLibrary;
+    private bool detached;
     private Point? pressed;
 
     internal Action? DismissRequested { get; set; }
@@ -70,8 +71,24 @@ public sealed partial class NovelReaderIntroView : UserControl
             ContentPaddingGrid.MinHeight = IntroScroll.ActualHeight;
     }
 
+    internal void Detach()
+    {
+        detached = true;
+        if (subscribedLibrary)
+        {
+            module.Library.Changed -= OnLibraryChanged;
+            subscribedLibrary = false;
+        }
+        if (boundSession is not null)
+        {
+            boundSession.Changed -= OnSessionChanged;
+            boundSession = null;
+        }
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (detached) return;
         if (!subscribedLibrary)
         {
             module.Library.Changed += OnLibraryChanged;
@@ -105,8 +122,10 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void OnLibraryChanged(object? sender, EventArgs e)
     {
+        if (detached) return;
         void Apply()
         {
+            if (detached || !IsLoaded) return;
             if (boundSession is not null) Present(boundSession);
             else ApplyTheme();
         }
@@ -116,8 +135,10 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void OnSessionChanged(object? sender, EventArgs e)
     {
+        if (detached) return;
         void Apply()
         {
+            if (detached || !IsLoaded) return;
             if (ReferenceEquals(sender, boundSession)) Present(boundSession!);
         }
         if (DispatcherQueue.HasThreadAccess) Apply();
@@ -126,6 +147,7 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     internal void Present(NovelBookSession session)
     {
+        if (detached) return;
         if (!ReferenceEquals(boundSession, session))
         {
             if (boundSession is not null) boundSession.Changed -= OnSessionChanged;
@@ -264,7 +286,6 @@ public sealed partial class NovelReaderIntroView : UserControl
         AuthorText.Foreground = mutedBrush;
         LatestText.Foreground = mutedBrush;
         IntroText.Foreground = fgBrush;
-        LoadingText.Foreground = mutedBrush;
 
         foreach (var child in TagsPanel.Children)
         {

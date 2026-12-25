@@ -55,7 +55,9 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal MusicAudioFileCache.PreparedFile? PreparedFile => prepared;
     internal void Own(MusicAudioFileCache.PreparedFile value)
     {
-        streams.TryAdd(value.Work, 0);
+        var work = value.Work;
+        streams.TryAdd(work, 0);
+        _ = work.ContinueWith(t => { streams.TryRemove(work, out _); _ = t.Exception; }, TaskScheduler.Default);
         Interlocked.Exchange(ref prepared, value)?.Dispose();
         if (retired) Interlocked.Exchange(ref prepared, null)?.Dispose();
     }
@@ -280,11 +282,23 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal async Task DrainAsync()
     {
         var failures = new List<Exception>();
+        static bool IsFatalDrainFailure(Exception error, bool isRetired) => error switch
+        {
+            OperationCanceledException when isRetired => false,
+            _ when MusicErrors.ErrorCode(error) is { } code &&
+                   code is not ("STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE") => false,
+            _ => true
+        };
         async Task DrainSetAsync(IEnumerable<Task> tasks)
         {
-            Task[] pending = tasks.ToArray();
-            try { await Task.WhenAll(pending); }
-            catch (Exception error) { failures.Add(error); }
+            foreach (var task in tasks.ToArray())
+            {
+                try { await task; }
+                catch (Exception error)
+                {
+                    if (IsFatalDrainFailure(error, retired)) failures.Add(error);
+                }
+            }
         }
         await DrainSetAsync(discoveries.Keys);
         await DrainSetAsync(probes.Keys);

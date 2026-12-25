@@ -81,7 +81,7 @@ export function createMusicImporter({
 
   async function downloadSource(params, signal) {
     const url = sourceURL(params.url);
-    if (params.installationId === undefined) {
+    if (params.installationId === undefined || params.installationId === null) {
       const id = randomUUID();
       const bytes = await fetchSource(url, signal, id);
       let prepared;

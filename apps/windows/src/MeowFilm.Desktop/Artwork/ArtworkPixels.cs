@@ -230,24 +230,38 @@ public sealed unsafe class ArtworkPixels
             byte* staged = (byte*)NativeMemory.Alloc((nuint)byteCount);
             try
             {
-                if (codec.GetPixels(targetInfo, (IntPtr)staged) != SKCodecResult.Success)
-                    throw new InvalidDataException("IMAGE_DECODE_FAILED");
-                IntPtr taken = (IntPtr)staged;
-                staged = null;
-                return taken;
+                if (codec.GetPixels(targetInfo, (IntPtr)staged) == SKCodecResult.Success)
+                {
+                    IntPtr taken = (IntPtr)staged;
+                    staged = null;
+                    return taken;
+                }
             }
             finally { if (staged is not null) NativeMemory.Free(staged); }
+            if (decodeSize.Width == codec.Info.Width && decodeSize.Height == codec.Info.Height)
+                throw new InvalidDataException("IMAGE_DECODE_FAILED");
+            decodedInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
         }
-        int decodedBytes = checked(decodeSize.Width * decodeSize.Height * 4);
+        int decodedBytes = checked(decodedInfo.Width * decodedInfo.Height * 4);
         byte* decoded = (byte*)NativeMemory.Alloc((nuint)decodedBytes);
         try
         {
             if (codec.GetPixels(decodedInfo, (IntPtr)decoded) != SKCodecResult.Success)
-                throw new InvalidDataException("IMAGE_DECODE_FAILED");
+            {
+                if (decodedInfo.Width == codec.Info.Width && decodedInfo.Height == codec.Info.Height)
+                    throw new InvalidDataException("IMAGE_DECODE_FAILED");
+                NativeMemory.Free(decoded);
+                decoded = null;
+                decodedInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+                decodedBytes = checked(decodedInfo.Width * decodedInfo.Height * 4);
+                decoded = (byte*)NativeMemory.Alloc((nuint)decodedBytes);
+                if (codec.GetPixels(decodedInfo, (IntPtr)decoded) != SKCodecResult.Success)
+                    throw new InvalidDataException("IMAGE_DECODE_FAILED");
+            }
             byte* scaled = (byte*)NativeMemory.Alloc((nuint)byteCount);
             try
             {
-                using var srcPixmap = new SKPixmap(decodedInfo, (IntPtr)decoded, decodeSize.Width * 4);
+                using var srcPixmap = new SKPixmap(decodedInfo, (IntPtr)decoded, decodedInfo.Width * 4);
                 using var dstPixmap = new SKPixmap(targetInfo, (IntPtr)scaled, width * 4);
                 if (!srcPixmap.ScalePixels(dstPixmap, LinearMipmapSampling))
                     throw new InvalidDataException("IMAGE_DECODE_FAILED");

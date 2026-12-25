@@ -12,10 +12,14 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
     ];
 
     public string DebugModuleId => capability.Id;
+    public object? GetDebugAuxiliaryWindowRoot(string window) =>
+        window.Trim().ToLowerInvariant() is "novel_reader" or "novel-reader" or "reader"
+            ? capability.DebugView.ReaderWindowRoot
+            : null;
+
     public async Task<byte[]?> CaptureDebugAuxiliaryWindowPngAsync(string window, CancellationToken cancellationToken)
     {
-        if (!string.Equals(window, "novel_reader", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(window, "reader", StringComparison.OrdinalIgnoreCase)) return null;
+        if (window.Trim().ToLowerInvariant() is not ("novel_reader" or "novel-reader" or "reader")) return null;
         return await capability.DebugView.CaptureReaderWindowPngAsync(cancellationToken);
     }
     public IReadOnlyList<string> SupportedDebugTargets => NovelTargets;
@@ -182,7 +186,10 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     isImmersiveDark = capability.IsImmersiveDark,
                     loadError = readerSession.LoadError,
                     clickAreaMode = capability.Library.ReadingAppearance.ClickAreaMode,
-                    autoReadMode = capability.Library.ReadingAppearance.AutoReadMode
+                    autoReadMode = capability.Library.ReadingAppearance.AutoReadMode,
+                    poppedOut = capability.DebugView.IsReaderPoppedOut,
+                    readerWindowBounds = capability.DebugView.ReaderWindowBounds,
+                    contentWidth = capability.Library.ReadingAppearance.ContentWidth
                 }));
         }
 
@@ -441,7 +448,17 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
             case "setting.action":
             {
                 var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
-                if (cmd == "open_dialog") return capability.DebugSettings.DebugOpenDialog(DebugParams.GetString(parameters, "dialog") ?? "", DebugParams.GetString(parameters, "sourceId"));
+                if (cmd == "open_dialog")
+                {
+                    var initialText = DebugParams.GetString(parameters, "text") ?? DebugParams.GetString(parameters, "url");
+                    if (parameters is { ValueKind: JsonValueKind.Object } dialogParams && dialogParams.TryGetProperty("urls", out var dialogUrls))
+                    {
+                        if (dialogUrls.ValueKind != JsonValueKind.Array) throw DebugApiException.InvalidArgument("'urls' must be an array.");
+                        var joined = dialogUrls.EnumerateArray().Select(value => value.ValueKind == JsonValueKind.String ? value.GetString()! : throw DebugApiException.InvalidArgument("'urls' values must be strings.")).ToArray();
+                        initialText = string.Join(Environment.NewLine, new[] { initialText }.Where(value => !string.IsNullOrWhiteSpace(value)).Concat(joined));
+                    }
+                    return capability.DebugSettings.DebugOpenDialog(DebugParams.GetString(parameters, "dialog") ?? "", DebugParams.GetString(parameters, "sourceId"), initialText);
+                }
                 if (cmd == "scroll_source_editor") return capability.DebugSettings.DebugScrollSourceEditor(DebugParams.GetDouble(parameters, "ratio") ?? 0.5);
                 if (cmd == "close_dialog") return capability.DebugSettings.DebugCloseDialog();
                 if (cmd is "toggle" or "toggle_source")
@@ -521,12 +538,54 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 capability.DebugView.PopoutReader();
                 return new { poppedOut = capability.DebugView.IsReaderPoppedOut, bounds = capability.DebugView.ReaderWindowBounds };
             case "dock_reader":
-                capability.DebugView.DockReader();
-                return new { poppedOut = capability.DebugView.IsReaderPoppedOut };
+                await capability.DebugView.DockReaderAsync(cancellationToken);
+                return new { poppedOut = capability.DebugView.IsReaderPoppedOut, route = capability.Route };
             case "reader_window_state":
-                return new { poppedOut = capability.DebugView.IsReaderPoppedOut, bounds = capability.DebugView.ReaderWindowBounds };
-            case "panel": return await capability.DebugView.DebugSetReaderPanelAsync(DebugParams.GetString(parameters, "panel") ?? "none", cancellationToken);
-            case "seek_ratio": return await capability.DebugView.DebugSeekReaderRatioAsync(DebugParams.GetDouble(parameters, "ratio") ?? 0);
+                return new
+                {
+                    poppedOut = capability.DebugView.IsReaderPoppedOut,
+                    bounds = capability.DebugView.ReaderWindowBounds,
+                    activePanel = capability.DebugView.IsReaderPoppedOut ? capability.DebugView.DebugActiveReaderPanel : null,
+                    pageStatus = capability.DebugView.IsReaderPoppedOut ? capability.DebugView.DebugReaderPageStatus : null,
+                    autoReading = capability.DebugView.IsReaderPoppedOut ? capability.DebugView.DebugAutoReading : (bool?)null
+                };
+            case "panel":
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
+                return await capability.DebugView.DebugSetReaderPanelAsync(DebugParams.GetString(parameters, "panel") ?? "none", cancellationToken);
+            case "seek_ratio":
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
+                return await capability.DebugView.DebugSeekReaderRatioAsync(DebugParams.GetDouble(parameters, "ratio") ?? 0);
+            case "wheel":
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
+                return await capability.DebugView.DebugReaderWheelAsync(DebugParams.GetInt(parameters, "delta") ?? -120);
+            case "tap":
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
+                return await capability.DebugView.DebugReaderTapAsync(
+                    DebugParams.GetDouble(parameters, "xRatio") ?? 0.5,
+                    DebugParams.GetDouble(parameters, "yRatio") ?? 0.5);
+            case "drag":
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
+                return await capability.DebugView.DebugReaderDragAsync(
+                    DebugParams.GetDouble(parameters, "startXRatio") ?? 0.5,
+                    DebugParams.GetDouble(parameters, "startYRatio") ?? 0.7,
+                    DebugParams.GetDouble(parameters, "endXRatio") ?? 0.5,
+                    DebugParams.GetDouble(parameters, "endYRatio") ?? 0.2,
+                    DebugParams.GetInt(parameters, "steps") ?? 8);
+            case "auto_read":
+            {
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
+                bool nextEnabled = DebugParams.GetBool(parameters, "enabled") ?? !capability.DebugView.DebugAutoReading;
+                string targetPanel = nextEnabled
+                    ? (DebugParams.GetBool(parameters, "showPanel") == true ? "auto_panel" : "auto_read")
+                    : "none";
+                return await capability.DebugView.DebugSetReaderPanelAsync(targetPanel, cancellationToken);
+            }
             case "open_book":
             {
                 var bookId = DebugParams.GetString(parameters, "bookId") ?? throw DebugApiException.InvalidArgument("open_book requires 'bookId'.");
@@ -565,13 +624,15 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
             }
             case "next_page":
             {
-                if (capability.Route != NovelCapability.ReaderRoute) throw DebugApiException.InvalidState("Not currently in novel reader.");
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
                 bool turned = await capability.DebugView.DebugTurnReaderPageAsync(1);
                 return new { turned, pageStatus = capability.DebugView.DebugReaderPageStatus };
             }
             case "prev_page":
             {
-                if (capability.Route != NovelCapability.ReaderRoute) throw DebugApiException.InvalidState("Not currently in novel reader.");
+                if (capability.Route != NovelCapability.ReaderRoute && !capability.DebugView.IsReaderPoppedOut)
+                    throw DebugApiException.InvalidState("Not currently in novel reader.");
                 bool turned = await capability.DebugView.DebugTurnReaderPageAsync(-1);
                 return new { turned, pageStatus = capability.DebugView.DebugReaderPageStatus };
             }

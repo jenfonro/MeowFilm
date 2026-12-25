@@ -13,11 +13,11 @@
   <ItemsControl ItemsSource="{x:Bind Items, Mode=OneWay}">
    <ItemsControl.ItemTemplate>
     <DataTemplate x:DataType="local:CapabilitySidebarSourceItem">
-     <Button Style="{StaticResource MeowFilm.QuietButton}" Padding="8,0" MinHeight="34" Height="34" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsEnabled="{x:Bind CanExplore, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}" Click="Source_Click">
+     <Button Style="{StaticResource MeowFilm.QuietButton}" Padding="8,0" MinHeight="34" Height="34" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsEnabled="{x:Bind CanExplore}" AutomationProperties.Name="{x:Bind Name}" Click="Source_Click">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/></Grid.ColumnDefinitions>
        <Ellipse Width="4" Height="4" VerticalAlignment="Center" HorizontalAlignment="Left" Fill="{ThemeResource MeowFilm.Brush.AccentText}"/>
-       <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource Capability.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-       <desktop:DesktopIcon Grid.Column="2" Kind="Check" Size="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" VerticalAlignment="Center" Visibility="{x:Bind SelectedVisibility, Mode=OneWay}"/>
+       <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{StaticResource Capability.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+       <desktop:DesktopIcon Grid.Column="2" Kind="Check" Size="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" VerticalAlignment="Center" Visibility="{x:Bind SelectedVisibility}"/>
       </Grid>
      </Button>
     </DataTemplate>

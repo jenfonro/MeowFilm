@@ -78,10 +78,28 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         lock (verificationLock) verified[(account.Provider, account.Revision.Value)] = account.Status;
     }
 
+    internal static JsonElement UnwrapPanResult(JsonElement envelope)
+    {
+        try
+        {
+            string? actualContract = BridgeCodec.RequiredProperty(envelope, "contract").GetString();
+            if (BridgeCodec.RequiredProperty(envelope, "ok").GetBoolean())
+            {
+                if (actualContract != "pan.runtime.v1") throw new BridgeException("INVALID_RESPONSE");
+                return BridgeCodec.RequiredProperty(envelope, "value");
+            }
+            var code = BridgeCodec.RequiredProperty(envelope, "code").GetString();
+            if (string.IsNullOrEmpty(code)) throw new BridgeException("INVALID_RESPONSE");
+            throw new BridgeException(code);
+        }
+        catch (BridgeException) { throw; }
+        catch { throw new BridgeException("INVALID_RESPONSE"); }
+    }
+
     /// <summary>Mirrors runtime-observed expiry for the exact account revision; other statuses stay local.</summary>
     internal async Task SyncExpiredAsync(CancellationToken token)
     {
-        var value = RuntimeHttpProtocol.UnwrapModuleResult(await runtime.CallAsync("pan.settings.get", new { }, token).ConfigureAwait(false), "pan.runtime.v1");
+        var value = UnwrapPanResult(await runtime.CallAsync("pan.settings.get", new { }, token).ConfigureAwait(false));
         if (!value.TryGetProperty("accounts", out var accounts) ||
             accounts.ValueKind != JsonValueKind.Array)
             throw new BridgeException("INVALID_RESPONSE");

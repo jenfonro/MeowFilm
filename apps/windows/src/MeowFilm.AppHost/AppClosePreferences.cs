@@ -10,6 +10,7 @@ public sealed class AppClosePreferences(IStorageDatabase database) : AppSettings
     public const string StorageOwner = "app.window.v1";
     private StorageRevision storageRevision = StorageRevision.Empty;
     public WindowCloseBehavior Behavior { get; private set; } = WindowCloseBehavior.Ask;
+    public Task LoadAsync() => base.LoadAsync();
     protected override async Task<WindowCloseBehavior> ReadAsync()
     {
         var (saved, revision) = await database.ReadSnapshotAsync(db =>

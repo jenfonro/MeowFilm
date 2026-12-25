@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 namespace MeowFilm.Desktop;
@@ -51,7 +52,7 @@ public static class DesktopScroll
         return null;
     }
     private static void OnLoaded(object sender, RoutedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
-    private static void OnViewChanged(object sender, ScrollViewerViewChangedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
+    private static void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
     private static void OnPointerActivity(object sender, PointerRoutedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
     private static void OnPointerWheel(object sender, PointerRoutedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
     private static void Activity(ScrollViewer viewer) { if (viewer.GetValue(StateProperty) is not State state) return; SetBarsVisible(viewer, true); state.Timer.Stop(); state.Timer.Start(); }

@@ -5,15 +5,18 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicCollectionsStore
 {
-    internal static MusicCollectionMembership GetCollectionMembership(DatabaseSession db, string scope, string collectionId, IReadOnlyList<string> sourceKeys)
+    internal static MusicCollectionMembership GetCollectionMembership(DatabaseSession db, string scope, string collectionId, string targetSongId, IReadOnlyList<string> sourceKeys)
     {
         var revision = db.Scalar<long?>("SELECT revision FROM music_collections WHERE scope=$scope AND collection_id=$cid", ("$scope", scope), ("$cid", collectionId)) ?? 0;
-        var songId = db.Scalar<string>("SELECT song_id FROM music_collection_songs WHERE scope=$scope AND collection_id=$cid LIMIT 1", ("$scope", scope), ("$cid", collectionId));
-        if (songId is null || sourceKeys.Count == 0) return new MusicCollectionMembership(songId is not null, songId, revision);
+        if (!string.IsNullOrEmpty(targetSongId) &&
+            db.Scalar<string>("SELECT song_id FROM music_collection_songs WHERE scope=$scope AND collection_id=$cid AND song_id=$sid LIMIT 1",
+                ("$scope", scope), ("$cid", collectionId), ("$sid", targetSongId)) is { } exact)
+            return new MusicCollectionMembership(true, exact, revision);
         foreach (var key in sourceKeys)
-            if (db.Scalar<string>("SELECT c.song_id FROM music_collection_songs c JOIN music_song_sources s ON s.song_id=c.song_id WHERE c.scope=$scope AND c.collection_id=$cid AND s.source_key=$key LIMIT 1", ("$scope", scope), ("$cid", collectionId), ("$key", key)) is { } match)
+            if (db.Scalar<string>("SELECT c.song_id FROM music_collection_songs c JOIN music_song_sources s ON s.song_id=c.song_id WHERE c.scope=$scope AND c.collection_id=$cid AND s.source_key=$key LIMIT 1",
+                    ("$scope", scope), ("$cid", collectionId), ("$key", key)) is { } match)
                 return new MusicCollectionMembership(true, match, revision);
-        return new MusicCollectionMembership(songId is not null, songId, revision);
+        return new MusicCollectionMembership(false, null, revision);
     }
 
     internal static IReadOnlyList<(string Platform, string? AccountId, bool Favorites, bool Playlists, bool OverwriteFavorites, bool OverwritePlaylists)> ReadSyncPlatforms(DatabaseSession db, string scope) =>
@@ -190,6 +193,12 @@ internal static class MusicCollectionsStore
 
     internal static void Save(DatabaseSession db, string scope, MusicLibraryAreaRecord? previous, MusicLibraryAreaRecord next)
     {
+        if (previous is not null &&
+            db.Scalar<long?>("SELECT 1 FROM music_library_state WHERE scope=$scope", ("$scope", scope)) is null)
+        {
+            previous = null;
+        }
+
         if (previous is null ||
             previous.StateRevision != next.StateRevision ||
             previous.OwnerId != next.OwnerId ||
@@ -241,12 +250,17 @@ internal static class MusicCollectionsStore
         MusicCollectionRecord[]? previous, MusicCollectionRecord[] next)
     {
         var prevById = new Dictionary<string, (int Position, MusicCollectionRecord Col)>(StringComparer.Ordinal);
+        HashSet<string>? persistedIds = null;
         if (previous is null)
         {
             db.Execute("DELETE FROM music_collections WHERE scope=$scope", ("$scope", scope));
         }
         else
         {
+            persistedIds = db.Query(
+                "SELECT collection_id FROM music_collections WHERE scope=$scope",
+                r => r.GetString(0),
+                ("$scope", scope)).ToHashSet(StringComparer.Ordinal);
             for (int i = 0; i < previous.Length; i++)
                 prevById[previous[i].CollectionId] = (i, previous[i]);
             var nextIds = new HashSet<string>(next.Select(c => c.CollectionId), StringComparer.Ordinal);
@@ -259,9 +273,17 @@ internal static class MusicCollectionsStore
         for (int cIdx = 0; cIdx < next.Length; cIdx++)
         {
             var col = next[cIdx];
-            bool existed = prevById.TryGetValue(col.CollectionId, out var oldEntry);
+            int oldPos = -1;
+            MusicCollectionRecord? oldCol = null;
+            if (persistedIds is not null &&
+                persistedIds.Contains(col.CollectionId) &&
+                prevById.TryGetValue(col.CollectionId, out var matchedEntry))
+            {
+                oldPos = matchedEntry.Position;
+                oldCol = matchedEntry.Col;
+            }
 
-            if (!existed || oldEntry.Position != cIdx || !col.HeaderEquals(oldEntry.Col))
+            if (oldCol is null || oldPos != cIdx || !col.HeaderEquals(oldCol))
             {
                 db.Execute("""
                     INSERT INTO music_collections(scope,collection_id,position,name,kind,revision,manual_order,deleted,locally_created)
@@ -280,10 +302,10 @@ internal static class MusicCollectionsStore
                     ("$manual", col.ManualOrder), ("$del", col.Deleted), ("$local", col.LocallyCreated));
             }
 
-            if (!existed || !col.Order.SequenceEqual(oldEntry.Col.Order, StringComparer.Ordinal))
+            if (oldCol is null || !col.Order.SequenceEqual(oldCol.Order, StringComparer.Ordinal))
             {
-                int prefix = existed ? CommonPrefixLength(oldEntry.Col.Order, col.Order, StringComparer.Ordinal) : 0;
-                if (existed && prefix < oldEntry.Col.Order.Length)
+                int prefix = oldCol is not null ? CommonPrefixLength(oldCol.Order, col.Order, StringComparer.Ordinal) : 0;
+                if (oldCol is not null && prefix < oldCol.Order.Length)
                     db.Execute("DELETE FROM music_collection_songs WHERE scope=$scope AND collection_id=$cid AND position>=$pos",
                         ("$scope", scope), ("$cid", col.CollectionId), ("$pos", prefix));
                 for (int sIdx = prefix; sIdx < col.Order.Length; sIdx++)
@@ -291,9 +313,9 @@ internal static class MusicCollectionsStore
                         ("$scope", scope), ("$cid", col.CollectionId), ("$pos", sIdx), ("$sid", col.Order[sIdx]));
             }
 
-            if (!existed || !col.BindingsEqual(oldEntry.Col))
+            if (oldCol is null || !col.BindingsEqual(oldCol))
             {
-                if (existed)
+                if (oldCol is not null)
                     db.Execute("DELETE FROM music_collection_bindings WHERE scope=$scope AND collection_id=$cid",
                         ("$scope", scope), ("$cid", col.CollectionId));
                 for (int bIdx = 0; bIdx < col.Bindings.Length; bIdx++)
@@ -319,9 +341,9 @@ internal static class MusicCollectionsStore
                 }
             }
 
-            if (!existed || !col.IntentsEqual(oldEntry.Col))
+            if (oldCol is null || !col.IntentsEqual(oldCol))
             {
-                var prevIntents = existed ? oldEntry.Col.Intents : null;
+                var prevIntents = oldCol?.Intents;
                 if (prevIntents is not null)
                 {
                     foreach (var ikey in prevIntents.Keys)

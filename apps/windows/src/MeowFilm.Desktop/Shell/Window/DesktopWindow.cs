@@ -15,7 +15,9 @@ public class DesktopWindow : Window
     public ResourceDictionary Resources => Root.Resources;
     public nint Handle { get; }
     public bool IsActive { get; private set; }
-    public bool IsVisible => !closed && AppWindow.IsVisible;
+    public bool IsWindowClosed => closed;
+    public bool IsWindowClosingOrClosed => closed || closingProgrammatically;
+    public bool IsVisible => !closed && appWindow.IsVisible;
     public double MinWidth { get; set; }
     public double MinHeight { get; set; }
     public event EventHandler? Deactivated;
@@ -52,8 +54,9 @@ public class DesktopWindow : Window
             nativeMessageHandlers = next;
         }
     }
+    private readonly AppWindow appWindow;
     private readonly NativeWin32.SubclassProc callback;
-    private bool visible, sessionEnding, closingProgrammatically, closed, keepBackgroundOnShow, subclassAttached;
+    private bool visible, sessionEnding, closingProgrammatically, closed, keepBackgroundOnShow, subclassAttached, appWindowSubscribed;
     private DesktopWindowState state;
     internal DesktopWindowState CachedWindowState => state;
 
@@ -61,32 +64,58 @@ public class DesktopWindow : Window
     {
         Dispatcher = new OwnerDispatcher(DispatcherQueue);
         DesktopTypography.Install(Application.Current);
+        appWindow = AppWindow;
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         callback = ProcessMessage;
         if (!NativeWin32.SetWindowSubclass(Handle, callback, 1, 0)) throw new InvalidOperationException("WINDOW_SUBCLASS_FAILED");
         subclassAttached = true;
         state = WindowState;
-        AppWindow.Closing += (_, args) =>
-        {
-            if (!closingProgrammatically) args.Cancel = !RequestClose();
-        };
-        AppWindow.Changed += (_, args) =>
-        {
-            if (!args.DidSizeChange && !args.DidPresenterChange && !args.DidVisibilityChange) return;
-            if (state != WindowState) { state = WindowState; OnStateChanged(EventArgs.Empty); }
-            if (visible != IsVisible) { visible = IsVisible; VisibilityChanged?.Invoke(this, EventArgs.Empty); }
-        };
+        appWindow.Closing += OnAppWindowClosing;
+        appWindow.Changed += OnAppWindowChanged;
+        appWindowSubscribed = true;
         Activated += (_, args) =>
         {
+            if (closed) return;
             IsActive = args.WindowActivationState != WindowActivationState.Deactivated;
             if (!IsActive) Deactivated?.Invoke(this, EventArgs.Empty);
         };
         Closed += (_, _) =>
         {
             closed = true;
+            IsActive = false;
+            DetachAppWindowEvents();
             DetachSubclass(Handle);
             OnClosed(EventArgs.Empty);
         };
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (closed || closingProgrammatically) return;
+        args.Cancel = !RequestClose();
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (closed || closingProgrammatically) return;
+        if (!args.DidSizeChange && !args.DidPresenterChange && !args.DidVisibilityChange) return;
+        var nextState = WindowState;
+        if (state != nextState) { state = nextState; OnStateChanged(EventArgs.Empty); }
+        var nextVisible = IsVisible;
+        if (visible != nextVisible) { visible = nextVisible; VisibilityChanged?.Invoke(this, EventArgs.Empty); }
+    }
+
+    private void DetachAppWindowEvents()
+    {
+        if (!appWindowSubscribed) return;
+        appWindowSubscribed = false;
+        try
+        {
+            appWindow.Closing -= OnAppWindowClosing;
+            appWindow.Changed -= OnAppWindowChanged;
+        }
+        catch (COMException) { }
+        catch (ObjectDisposedException) { }
     }
 
     private void DetachSubclass(nint hwnd)
@@ -115,15 +144,19 @@ public class DesktopWindow : Window
     }
     public DesktopWindowState WindowState
     {
-        get => AppWindow.Presenter is OverlappedPresenter presenter ? presenter.State switch
+        get
         {
-            OverlappedPresenterState.Maximized => DesktopWindowState.Maximized,
-            OverlappedPresenterState.Minimized => DesktopWindowState.Minimized,
-            _ => DesktopWindowState.Normal
-        } : DesktopWindowState.Normal;
+            if (closed) return state;
+            return appWindow.Presenter is OverlappedPresenter presenter ? presenter.State switch
+            {
+                OverlappedPresenterState.Maximized => DesktopWindowState.Maximized,
+                OverlappedPresenterState.Minimized => DesktopWindowState.Minimized,
+                _ => DesktopWindowState.Normal
+            } : DesktopWindowState.Normal;
+        }
         set
         {
-            if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+            if (closed || appWindow.Presenter is not OverlappedPresenter presenter) return;
             switch (value)
             {
                 case DesktopWindowState.Maximized: presenter.Maximize(); break;
@@ -143,13 +176,14 @@ public class DesktopWindow : Window
         if (closed) return;
         if (!RequestClose()) return;
         closingProgrammatically = true;
+        DetachAppWindowEvents();
         try { base.Close(); }
         finally { closingProgrammatically = false; }
     }
-    internal NativeCaption AttachCustomCaption(FrameworkElement titleBar, Func<bool>? isHeaderCovered = null, Func<bool>? isModalOpen = null, FrameworkElement[]? headerControls = null, FrameworkElement[]? overlayControls = null, Func<IReadOnlyList<FrameworkElement>>? dynamicControls = null)
+    protected internal NativeCaption AttachCustomCaption(FrameworkElement titleBar, Func<bool>? isHeaderCovered = null, Func<bool>? isModalOpen = null, FrameworkElement[]? headerControls = null, FrameworkElement[]? overlayControls = null, Func<IReadOnlyList<FrameworkElement>>? dynamicControls = null)
         => new(this, titleBar, isHeaderCovered ?? (() => false), isModalOpen ?? (() => false), headerControls ?? [], overlayControls ?? [], dynamicControls);
-    public void Show() => AppWindow.Show();
-    public void Hide() => AppWindow.Hide();
+    public void Show() { if (!closed) appWindow.Show(); }
+    public void Hide() { if (!closed) appWindow.Hide(); }
     /// <summary>
     /// Displays the window at normal visible size at the bottom of the desktop Z-order
     /// without activating or stealing foreground focus. Used by Windows --debug mode.
@@ -160,7 +194,7 @@ public class DesktopWindow : Window
         keepBackgroundOnShow = true;
         try
         {
-            AppWindow.Show(false);
+            appWindow.Show(false);
             NativeWin32.SetWindowPos(Handle, HwndBottom, 0, 0, 0, 0, SwpNoSize | SwpNoMove | SwpNoActivate);
         }
         finally
@@ -170,8 +204,9 @@ public class DesktopWindow : Window
     }
     public void Resize(double width, double height)
     {
+        if (closed) return;
         double scale = NativeWin32.GetDpiForWindow(Handle) / 96d;
-        AppWindow.Resize(new SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
+        appWindow.Resize(new SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
     }
     protected virtual void OnClosing(CancelEventArgs args) { }
     protected virtual void OnClosed(EventArgs args) { }

@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Windows.Foundation;
 using Windows.UI.ViewManagement;

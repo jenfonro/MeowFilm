@@ -27,7 +27,7 @@ internal static class NovelTextStyle
     internal static Color PanelColor(NovelAppearance value)
     {
         var popup = PopupColor(value);
-        return Windows.UI.Color.FromArgb(248, popup.R, popup.G, popup.B);
+        return Windows.UI.Color.FromArgb(255, popup.R, popup.G, popup.B);
     }
 
     internal static Color PanelForeground(NovelAppearance value) =>

@@ -59,14 +59,14 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
     }
 
     public string Domain => domain;
-    internal IReadOnlyList<HistoryHomeSection> Sections { get; }
+    public IReadOnlyList<HistoryHomeSection> Sections { get; }
     internal IReadOnlyList<HistoryDataSection> DataSections { get; }
     internal HistoryHomeSection FavoritesSection { get; }
-    internal HistoryHomeSection HistorySection { get; }
+    public HistoryHomeSection HistorySection { get; }
     internal HistoryDataSection FavoritesDataSection { get; }
     internal HistoryDataSection HistoryDataSection { get; }
-    internal HistoryDataSection ActiveData { get; private set; }
-    internal bool IsLoading => loading;
+    public HistoryDataSection ActiveData { get; private set; }
+    public bool IsLoading => loading;
 
     public bool IsHome => !isData;
     public bool IsData => isData;
@@ -87,7 +87,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal bool TryExitData()
+    public bool TryExitData()
     {
         if (!isData) return false;
         isData = false;
@@ -97,7 +97,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         return true;
     }
 
-    internal void OpenDataSection(string key)
+    public void OpenDataSection(string key)
     {
         var target = DataSections.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(s.Title, key, StringComparison.OrdinalIgnoreCase)) ?? FavoritesDataSection;
@@ -115,7 +115,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         Changed(nameof(DataListAutomationName));
     }
 
-    internal async Task ReloadAsync(CancellationToken cancellationToken)
+    public async Task ReloadAsync(CancellationToken cancellationToken)
     {
         loading = true;
         try
@@ -131,7 +131,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         }
     }
 
-    internal async Task RefreshFavoritesOnlyAsync(CancellationToken cancellationToken)
+    public async Task RefreshFavoritesOnlyAsync(CancellationToken cancellationToken)
     {
         if (domain != "film")
         {
@@ -144,7 +144,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         FavoritesDataSection.PresentItems(favorites, more: false);
     }
 
-    internal async Task RefreshHistoryOnlyAsync(CancellationToken cancellationToken)
+    public async Task RefreshHistoryOnlyAsync(CancellationToken cancellationToken)
     {
         if (domain != "film")
         {
@@ -334,7 +334,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
 
     public void ReportBrowseError(string message) => reportError(message);
 
-    internal async Task ClearHistoryDirectAsync(CancellationToken cancellationToken)
+    public async Task ClearHistoryDirectAsync(CancellationToken cancellationToken)
     {
         if (domain == "film")
         {

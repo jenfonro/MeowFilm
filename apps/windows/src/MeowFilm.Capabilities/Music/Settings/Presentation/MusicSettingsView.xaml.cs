@@ -16,10 +16,6 @@ public sealed partial class MusicSettingsView : UserControl
     private bool active;
     private bool preloadFailed;
     public bool PreloadFailed => preloadFailed;
-    private bool isSourcesMaterialized;
-    private bool isModalMaterialized;
-    public bool IsSourcesMaterialized => isSourcesMaterialized;
-    public bool IsModalMaterialized => isModalMaterialized;
     private string advancedKind = "songs";
     private static readonly (string Id, string Label)[] SectionKeys = [("accounts", "账号与平台"), ("search", "搜索"), ("quality", "播放音质"), ("metadata", "歌词与封面"), ("sources", "音源")];
     internal string CurrentSectionKey { get; private set; } = "accounts";
@@ -84,15 +80,19 @@ public sealed partial class MusicSettingsView : UserControl
         HighlightSection(key);
         bool sources = key == "sources";
         SettingsScroller.Visibility = sources ? Visibility.Collapsed : Visibility.Visible;
-        if (sources && !isSourcesMaterialized) { isSourcesMaterialized = true; Bindings.Update(); }
-        if (SourcesPage is not null) SourcesPage.Visibility = sources ? Visibility.Visible : Visibility.Collapsed;
         if (sources)
         {
-            (FindName("SourcesPage") as MusicSourcesSettingsView)?.Bind(Settings.Sources);
+            var sourcesPage = SourcesPage ?? FindName("SourcesPage") as MusicSourcesSettingsView;
+            if (sourcesPage is not null)
+            {
+                sourcesPage.Visibility = Visibility.Visible;
+                sourcesPage.Bind(Settings.Sources);
+            }
             DesktopModalHost.CloseFor(this);
             _ = SaveSourcesAsync();
             return;
         }
+        if (SourcesPage is not null) SourcesPage.Visibility = Visibility.Collapsed;
         var section = key switch { "accounts" => AccountsSection, "search" => SearchSection, "quality" => QualitySection, "exclusions" => ExclusionSection, _ => MetadataSection };
         SettingsScroller.UpdateLayout();
         UpdateLayoutMetrics();
@@ -103,7 +103,7 @@ public sealed partial class MusicSettingsView : UserControl
         try
         {
             await Settings.Sources.EnsureLoadedAsync();
-            SourcesPage.RefreshRows();
+            SourcesPage?.RefreshRows();
         }
         catch (Exception error)
         {
@@ -202,10 +202,17 @@ public sealed partial class MusicSettingsView : UserControl
         DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
         await SaveAsync("music.search." + advancedKind, () => Settings.SaveSearchAdvancedAsync(advancedKind, pages, concurrency, cache));
     }
-    private void EnsureModalMaterialized() { if (!isModalMaterialized) { isModalMaterialized = true; Bindings.Update(); } }
+    private void EnsureModalMaterialized()
+    {
+        if (ModalStash is not null) return;
+        FindName("ModalStash");
+        Bindings.Update();
+    }
     private void DetachModalChrome(FrameworkElement surface) => ModalStash.Children.Remove(surface);
-    private void SearchAdvancedCancel_Click(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
-    private void ExclusionCancel_Click(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
+    private void SearchAdvancedCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
+    private void SearchAdvancedChrome_CloseRequested(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
+    private void ExclusionCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
+    private void ExclusionChrome_CloseRequested(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
     private async void AddExclusion_Click(object sender, RoutedEventArgs e)
     {
         EnsureModalMaterialized(); DetachModalChrome(ExclusionPopupSurface);

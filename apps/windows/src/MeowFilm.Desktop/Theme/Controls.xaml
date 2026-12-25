@@ -294,7 +294,7 @@
  </Style>
  <Style x:Key="MeowFilm.NavigationList" TargetType="ListView" BasedOn="{StaticResource MeowFilm.ListView}"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/></Style>
  <Style x:Key="MeowFilm.NavigationItem" TargetType="ListViewItem"><Setter Property="local:DesktopCursor.Shape" Value="Hand"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,6"/><Setter Property="Margin" Value="0,2"/><Setter Property="MinHeight" Value="36"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Center"/>
-  <Setter Property="FontWeight" Value="Normal"/><Setter Property="UseSystemFocusVisuals" Value="True"/>
+  <Setter Property="FontWeight" Value="Normal"/><Setter Property="UseSystemFocusVisuals" Value="False"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListViewItem">
    <Border x:Name="ItemSurface" CornerRadius="9" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
     <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates">

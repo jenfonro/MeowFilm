@@ -604,6 +604,8 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         if (module.Contains("..", StringComparison.Ordinal) || operation.Contains("..", StringComparison.Ordinal) ||
             module.IndexOfAny(['?', '#', '\\']) >= 0 || operation.IndexOfAny(['?', '#', '\\']) >= 0)
             throw DebugApiException.InvalidArgument("Invalid module or operation path segment.");
+        ValidatePart(module, "module");
+        ValidatePart(operation, "operation");
         return (module, operation, $"/v1/{module}/{operation}");
     }
 
@@ -749,7 +751,7 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         await stream.FlushAsync(token).ConfigureAwait(false);
     }
 
-    private static async Task<HttpRequestData?> ReadRequestAsync(NetworkStream stream, CancellationToken token)
+    private async Task<HttpRequestData?> ReadRequestAsync(NetworkStream stream, CancellationToken token)
     {
         using var headerBuffer = new MemoryStream();
         var chunk = new byte[4096];
@@ -931,8 +933,16 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
     {
         if (disposed) return;
         disposed = true;
-        try { await lifetime.CancelAsync().ConfigureAwait(false); } catch { }
         try { listener.Stop(); } catch { }
+        if (!activeConnections.IsEmpty)
+        {
+            try
+            {
+                await Task.WhenAny(Task.WhenAll(activeConnections.Keys), Task.Delay(250)).ConfigureAwait(false);
+            }
+            catch { }
+        }
+        try { await lifetime.CancelAsync().ConfigureAwait(false); } catch { }
         try { await acceptLoop.ConfigureAwait(false); } catch { }
         try { await Task.WhenAll(activeConnections.Keys).ConfigureAwait(false); } catch { }
         lifetime.Dispose();

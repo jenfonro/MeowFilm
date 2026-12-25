@@ -10,9 +10,10 @@ namespace MeowFilm.Desktop;
 /// Single-window native caption owner using OverlappedPresenter.SetBorderAndTitleBar(true, false)
 /// and InputNonClientPointerSource for non-client drag, top-edge resize, and interactive passthrough.
 /// </summary>
-internal sealed class NativeCaption : IDisposable
+public sealed class NativeCaption : IDisposable
 {
     private readonly DesktopWindow window;
+    private readonly AppWindow appWindow;
     private readonly FrameworkElement titleBar;
     private readonly Func<bool> isHeaderCovered;
     private readonly Func<bool> isModalOpen;
@@ -45,6 +46,7 @@ internal sealed class NativeCaption : IDisposable
         Func<IReadOnlyList<FrameworkElement>>? dynamicControls = null)
     {
         this.window = window;
+        appWindow = window.AppWindow;
         this.titleBar = titleBar;
         this.isHeaderCovered = isHeaderCovered;
         this.isModalOpen = isModalOpen;
@@ -52,10 +54,10 @@ internal sealed class NativeCaption : IDisposable
         this.overlayControls = overlayControls;
         this.dynamicControls = dynamicControls;
 
-        if (window.AppWindow.Presenter is OverlappedPresenter presenter)
+        if (appWindow.Presenter is OverlappedPresenter presenter)
             presenter.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
 
-        nonClientInput = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
+        nonClientInput = InputNonClientPointerSource.GetForWindowId(appWindow.Id);
 
         titleBar.SizeChanged += Changed;
         titleBar.Loaded += Loaded;
@@ -69,16 +71,19 @@ internal sealed class NativeCaption : IDisposable
                 pageHeader.InteractiveRegionsChanged += HeaderChanged;
             }
         }
-        window.AppWindow.Changed += WindowChanged;
+        appWindow.Changed += WindowChanged;
         window.NativeMessage += NativeMessage;
+        window.Closed += OnWindowClosed;
         Update();
     }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args) => Dispose();
 
     internal void Refresh() => QueueUpdate();
 
     internal void RefreshImmediate()
     {
-        if (disposed) return;
+        if (disposed || window.IsWindowClosingOrClosed) return;
         queued = false;
         Update();
     }
@@ -145,6 +150,7 @@ internal sealed class NativeCaption : IDisposable
 
     private void WindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
+        if (disposed || window.IsWindowClosingOrClosed) return;
         if (args.DidSizeChange || args.DidPresenterChange || args.DidVisibilityChange)
             QueueUpdate();
     }
@@ -153,23 +159,23 @@ internal sealed class NativeCaption : IDisposable
 
     private void QueueUpdate()
     {
-        if (queued || disposed || resizing) return;
+        if (queued || disposed || resizing || window.IsWindowClosingOrClosed) return;
         queued = titleBar.DispatcherQueue.TryEnqueue(() =>
         {
             queued = false;
-            if (!disposed && !resizing) Update();
+            if (!disposed && !resizing && !window.IsWindowClosingOrClosed) Update();
         });
     }
 
     private void Update()
     {
-        if (disposed || resizing || titleBar.XamlRoot is null) return;
+        if (disposed || resizing || window.IsWindowClosingOrClosed || titleBar.XamlRoot is null) return;
         double scale = titleBar.XamlRoot.RasterizationScale;
         resizeBorderPx = Math.Max(6, (int)Math.Ceiling(6 * scale));
 
-        int totalWidthPx = window.AppWindow.ClientSize.Width;
+        int totalWidthPx = appWindow.ClientSize.Width;
         if (totalWidthPx <= 0) totalWidthPx = (int)Math.Ceiling(window.Root.ActualWidth * scale);
-        int totalHeightPx = window.AppWindow.ClientSize.Height;
+        int totalHeightPx = appWindow.ClientSize.Height;
         if (totalHeightPx <= 0) totalHeightPx = (int)Math.Ceiling(window.Root.ActualHeight * scale);
 
         int computedCaptionHeight = Math.Max(1, (int)Math.Ceiling(Math.Max(64d, titleBar.ActualHeight) * scale));
@@ -222,7 +228,8 @@ internal sealed class NativeCaption : IDisposable
             if (!rootControl.IsLoaded || !DesktopVisual.IsVisible(rootControl)) continue;
             foreach (var control in ResolveInteractiveTargets(rootControl))
             {
-                if (!control.IsLoaded || !DesktopVisual.IsVisible(control) ||
+                if (!control.IsLoaded || !ReferenceEquals(control.XamlRoot, titleBar.XamlRoot) ||
+                    !DesktopVisual.IsVisible(control) ||
                     control.ActualWidth <= 0 || control.ActualHeight <= 0)
                     continue;
                 var bounds = control.TransformToVisual(window.Root)
@@ -255,6 +262,7 @@ internal sealed class NativeCaption : IDisposable
 
     private void SyncRegion(NonClientRegionKind kind, ref RectInt32[]? current, RectInt32[] next)
     {
+        if (disposed || window.IsWindowClosingOrClosed) return;
         if (current is not null && current.SequenceEqual(next)) return;
         current = next;
         nonClientInput.SetRegionRects(kind, next);
@@ -271,9 +279,9 @@ internal sealed class NativeCaption : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        window.Closed -= OnWindowClosed;
         titleBar.SizeChanged -= Changed;
         titleBar.Loaded -= Loaded;
-        window.AppWindow.Changed -= WindowChanged;
         window.NativeMessage -= NativeMessage;
         foreach (var control in headerControls.Concat(overlayControls))
         {
@@ -291,9 +299,17 @@ internal sealed class NativeCaption : IDisposable
             control.Loaded -= ControlLoaded;
         }
         subscribedDynamicControls.Clear();
-        if (root is not null) root.Changed -= RootChanged;
-        nonClientInput.ClearRegionRects(NonClientRegionKind.TopBorder);
-        nonClientInput.ClearRegionRects(NonClientRegionKind.Caption);
-        nonClientInput.ClearRegionRects(NonClientRegionKind.Passthrough);
+        if (root is not null)
+        {
+            root.Changed -= RootChanged;
+            root = null;
+        }
+        if (!window.IsWindowClosingOrClosed)
+        {
+            appWindow.Changed -= WindowChanged;
+            nonClientInput.ClearRegionRects(NonClientRegionKind.TopBorder);
+            nonClientInput.ClearRegionRects(NonClientRegionKind.Caption);
+            nonClientInput.ClearRegionRects(NonClientRegionKind.Passthrough);
+        }
     }
 }

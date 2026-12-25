@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
 
@@ -109,25 +110,27 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
     public event EventHandler? Ended;
     public event EventHandler? Failed;
 
-    public Task OpenAsync(string identity, Uri uri, string title, CancellationToken token = default) =>
-        OpenAsync(identity, uri, title, new Dictionary<string, string>(), token);
+    public Task OpenAsync(string identity, Uri uri, string title, CancellationToken token = default,
+        Func<bool>? shouldStartPaused = null) =>
+        OpenAsync(identity, uri, title, new Dictionary<string, string>(), token, shouldStartPaused);
 
     public Task OpenAsync(string identity, Uri uri, string title,
-        IReadOnlyDictionary<string, string> headers, CancellationToken token = default)
+        IReadOnlyDictionary<string, string> headers, CancellationToken token = default,
+        Func<bool>? shouldStartPaused = null)
     {
         var validated = AudioDecoder.ValidateRequest(uri, headers);
         PreemptInFlight();
         return RunSerialAsync(() => OpenCoreAsync(
-            identity, title, lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
+            identity, title, lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token, shouldStartPaused), token);
     }
 
     public Task OpenReadAsync(string identity, INativeMediaReadLease lease, string title,
-        CancellationToken token = default)
+        CancellationToken token = default, Func<bool>? shouldStartPaused = null)
     {
         if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
         PreemptInFlight();
         return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
-            (open, ct) => OpenCoreAsync(identity, title, open, ct), token);
+            (open, ct) => OpenCoreAsync(identity, title, open, ct, shouldStartPaused), token);
     }
 
     public Task PauseAsync() => RunSerialAsync(() =>
@@ -344,7 +347,8 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
     public ValueTask DisposeAsync() => new(_disposal ??= DisposeCoreAsync());
 
     private async Task OpenCoreAsync(string mediaIdentity, string mediaTitle,
-        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
+        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token,
+        Func<bool>? shouldStartPaused = null)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(mediaIdentity) || mediaTitle is null)
@@ -354,7 +358,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
 
         RevokeAuthority();
         lock (_authorityGate) _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
-        _pauseRequested = false;
+        _pauseRequested = shouldStartPaused?.Invoke() == true;
         Volatile.Write(ref _basePosition, 0);
         Volatile.Write(ref _stoppedPosition, 0);
         Volatile.Write(ref _rate, 1.0);
@@ -383,10 +387,13 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
             candidate.BasePosition = 0;
             try
             {
+                bool pauseOnOpen = _pauseRequested || shouldStartPaused?.Invoke() == true;
+                _pauseRequested = pauseOnOpen;
                 await ConfigureAndStartOutputAsync(candidate, candidate.BasePosition, Volatile.Read(ref _rate), lifetime.Token,
                     configured: () =>
                     {
                         lifetime.Token.ThrowIfCancellationRequested();
+                        if (shouldStartPaused?.Invoke() == true) _pauseRequested = true;
                         _session = candidate;
                         AttachSession(candidate);
                         Volatile.Write(ref _duration, candidate.Decoder.DurationSeconds);
@@ -407,7 +414,8 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
                                     rate = _rate,
                                     deviceId = candidate.Output?.ActiveDeviceId
                                 });
-                    }).ConfigureAwait(false);
+                    },
+                    start: !_pauseRequested).ConfigureAwait(false);
                 candidate = null;
             }
             catch

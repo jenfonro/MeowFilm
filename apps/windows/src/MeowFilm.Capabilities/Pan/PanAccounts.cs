@@ -39,7 +39,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         var envelope = timeout is { } deadline
             ? await runtime.CallAsync("pan." + operation, parameters, deadline, token)
             : await runtime.CallAsync("pan." + operation, parameters, token);
-        return RuntimeHttpProtocol.UnwrapModuleResult(envelope, "pan.runtime.v1").Clone();
+        return PanSettingsStore.UnwrapPanResult(envelope).Clone();
     }
     private Task Track(Task work)
     {

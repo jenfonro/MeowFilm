@@ -62,13 +62,20 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
         this.isCurrent = isCurrent;
         this.respondTime = respondTime;
         this.appearance = appearance;
-        CardBackground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentSoftColor(appearance) : NovelTextStyle.PanelCellColor(appearance));
-        CardBorderBrush = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : Windows.UI.Color.FromArgb(0, 0, 0, 0));
+        var selectedCardBg = NovelTextStyle.IsDark(appearance)
+            ? Windows.UI.Color.FromArgb(255, 0x36, 0x3A, 0x40)
+            : Windows.UI.Color.FromArgb(255, 0xFF, 0xFA, 0xEE);
+        var fgColor = NovelTextStyle.PanelForeground(appearance);
+        var mutedColor = NovelTextStyle.PanelMutedForeground(appearance);
+        var cellColor = NovelTextStyle.PanelCellColor(appearance);
+        var borderColor = NovelTextStyle.PanelBorderColor(appearance);
+        CardBackground = new SolidColorBrush(isCurrent ? selectedCardBg : cellColor);
+        CardBorderBrush = new SolidColorBrush(isCurrent ? borderColor : Windows.UI.Color.FromArgb(0, 0, 0, 0));
         CardBorderThickness = new Thickness(isCurrent ? 1 : 0);
-        NameForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelForeground(appearance));
-        SummaryForeground = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(appearance));
-        BadgeBackground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentSoftColor(appearance) : NovelTextStyle.PanelBorderColor(appearance));
-        BadgeForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelMutedForeground(appearance));
+        NameForeground = new SolidColorBrush(fgColor);
+        SummaryForeground = new SolidColorBrush(mutedColor);
+        BadgeBackground = new SolidColorBrush(isCurrent ? cellColor : borderColor);
+        BadgeForeground = new SolidColorBrush(isCurrent ? fgColor : mutedColor);
     }
 
     internal void Update(NovelBook nextBook, string nextSourceName, bool nextIsCurrent, double nextRespondTime, NovelAppearance nextAppearance)
@@ -89,13 +96,20 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
 
         if (currentChanged || themeChanged)
         {
-            CardBackground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentSoftColor(appearance) : NovelTextStyle.PanelCellColor(appearance));
-            CardBorderBrush = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            var selectedCardBg = NovelTextStyle.IsDark(appearance)
+                ? Windows.UI.Color.FromArgb(255, 0x36, 0x3A, 0x40)
+                : Windows.UI.Color.FromArgb(255, 0xFF, 0xFA, 0xEE);
+            var fgColor = NovelTextStyle.PanelForeground(appearance);
+            var mutedColor = NovelTextStyle.PanelMutedForeground(appearance);
+            var cellColor = NovelTextStyle.PanelCellColor(appearance);
+            var borderColor = NovelTextStyle.PanelBorderColor(appearance);
+            CardBackground = new SolidColorBrush(isCurrent ? selectedCardBg : cellColor);
+            CardBorderBrush = new SolidColorBrush(isCurrent ? borderColor : Windows.UI.Color.FromArgb(0, 0, 0, 0));
             CardBorderThickness = new Thickness(isCurrent ? 1 : 0);
-            NameForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelForeground(appearance));
-            SummaryForeground = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(appearance));
-            BadgeBackground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentSoftColor(appearance) : NovelTextStyle.PanelBorderColor(appearance));
-            BadgeForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelMutedForeground(appearance));
+            NameForeground = new SolidColorBrush(fgColor);
+            SummaryForeground = new SolidColorBrush(mutedColor);
+            BadgeBackground = new SolidColorBrush(isCurrent ? cellColor : borderColor);
+            BadgeForeground = new SolidColorBrush(isCurrent ? fgColor : mutedColor);
             Raise(nameof(CardBackground));
             Raise(nameof(CardBorderBrush));
             Raise(nameof(CardBorderThickness));
@@ -136,8 +150,10 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     private Task? activeSwitch;
     private string selectedGroupKey = "";
     private bool updatingGroups;
+    private bool loadingMore;
     private bool IsSwitching, switched;
     private CancellationTokenSource? switchCts;
+    internal Action? RequestClose { get; set; }
     private bool closing;
     private bool subscribed;
 
@@ -165,6 +181,50 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         KeyDown += Dialog_KeyDown;
         Loaded += Dialog_Loaded;
         Unloaded += Dialog_Unloaded;
+    }
+
+    internal static async Task<bool> ShowInSheetAsync(
+        FrameworkElement dialogOwner,
+        NovelCapability module,
+        NovelBookSession session,
+        CancellationToken token,
+        Func<FrameworkElement, Action, Func<bool>, Task> presentSheetAsync,
+        Action? onOpened = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var consumer = await module.AcquireSearchAsync(session.Book.Name, token);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var dialog = new NovelSwitchSourceDialogView(dialogOwner, module, session, consumer, cancel.Token, token);
+        try
+        {
+            await presentSheetAsync(
+                dialog,
+                () =>
+                {
+                    consumer.SetActive(true);
+                    dialog.CandidateList.Focus(FocusState.Programmatic);
+                    dialog.BeginOpenWork();
+                    onOpened?.Invoke();
+                },
+                () => !dialog.IsSwitching);
+            return dialog.switched && !token.IsCancellationRequested;
+        }
+        finally
+        {
+            dialog.closing = true;
+            consumer.Changed -= dialog.Search_Changed;
+            consumer.SetActive(false);
+            cancel.Cancel();
+            try { await Task.WhenAll(dialog.activeSearch, dialog.activeRefresh); }
+            catch { }
+            if (dialog.activeSwitch is { } running)
+            {
+                try { await running; }
+                catch (OperationCanceledException) { }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "switch_source", "switch.drain_error", error: error); }
+            }
+            consumer.Dispose();
+        }
     }
 
     internal static async Task<bool> ShowAsync(
@@ -195,7 +255,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
                 onCloseRequested: () => { if (!dialog.IsSwitching) DesktopModalHost.CloseFor(owner, dialog); },
                 showScrim: false,
                 horizontalAlignment: HorizontalAlignment.Center,
-                verticalAlignment: VerticalAlignment.Top);
+                verticalAlignment: VerticalAlignment.Bottom);
             return dialog.switched && !token.IsCancellationRequested;
         }
         finally
@@ -252,14 +312,15 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         StatusText.Foreground = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(a));
 
         var cellBg = new SolidColorBrush(NovelTextStyle.PanelCellColor(a));
-        var accentFg = new SolidColorBrush(NovelTextStyle.AccentColor(a));
+        var fgBrush = new SolidColorBrush(NovelTextStyle.PanelForeground(a));
         GroupBox.Background = cellBg;
-        GroupBox.Foreground = new SolidColorBrush(NovelTextStyle.PanelForeground(a));
+        GroupBox.Foreground = fgBrush;
         GroupBox.BorderBrush = new SolidColorBrush(NovelTextStyle.PanelBorderColor(a));
         RefreshButton.Background = cellBg;
-        RefreshButton.Foreground = accentFg;
+        RefreshButton.Foreground = fgBrush;
         LoadMoreButton.Background = cellBg;
-        LoadMoreButton.Foreground = accentFg;
+        LoadMoreButton.Foreground = fgBrush;
+        UpdateActions();
 
         foreach (var item in candidates)
             item.ApplyTheme(a);
@@ -304,17 +365,19 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         RunSearchOperation(consumer.StartAsync);
     }
 
-    private void RunSearchOperation(Func<CancellationToken, Task> operation)
+    private void RunSearchOperation(Func<CancellationToken, Task> operation, bool isLoadMore = false)
     {
         if (closing || dialogToken.IsCancellationRequested || !consumer.IsActive) return;
-        activeSearch = ExecuteSearchAsync(activeSearch, operation);
+        activeSearch = ExecuteSearchAsync(activeSearch, operation, isLoadMore);
     }
 
-    private async Task ExecuteSearchAsync(Task previous, Func<CancellationToken, Task> operation)
+    private async Task ExecuteSearchAsync(Task previous, Func<CancellationToken, Task> operation, bool isLoadMore)
     {
         try { await previous; }
         catch { }
         if (closing || dialogToken.IsCancellationRequested || !consumer.IsActive) return;
+        loadingMore = isLoadMore;
+        if (DispatcherQueue.HasThreadAccess) UpdateActions();
         try
         {
             await operation(dialogToken);
@@ -330,6 +393,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         }
         finally
         {
+            if (isLoadMore) loadingMore = false;
             if (!closing && !dialogToken.IsCancellationRequested && DispatcherQueue.HasThreadAccess)
                 UpdateActions();
         }
@@ -432,11 +496,18 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
 
     private void UpdateActions()
     {
+        var a = module.Library.ReadingAppearance;
         bool loading = consumer.Snapshot.Loading;
-        RefreshButton.Content = loading ? "正在加载" : "刷新";
-        LoadMoreButton.Content = loading ? "正在加载" : "加载更多";
+        bool refreshing = loading && !loadingMore;
+        RefreshButton.Content = refreshing ? "正在加载" : "刷新";
+        RefreshButton.Foreground = new SolidColorBrush(refreshing ? NovelTextStyle.PanelMutedForeground(a) : NovelTextStyle.PanelForeground(a));
         RefreshButton.IsEnabled = !IsSwitching && !loading;
-        LoadMoreButton.IsEnabled = !IsSwitching && consumer.CanLoadMore;
+
+        bool showLoadMore = consumer.CanLoadMore || loadingMore;
+        LoadMoreButton.Visibility = showLoadMore ? Visibility.Visible : Visibility.Collapsed;
+        LoadMoreButton.Content = loadingMore ? "正在加载" : "加载更多";
+        LoadMoreButton.Foreground = new SolidColorBrush(loadingMore ? NovelTextStyle.PanelMutedForeground(a) : NovelTextStyle.PanelForeground(a));
+        LoadMoreButton.IsEnabled = !IsSwitching && !loading && consumer.CanLoadMore;
         GroupBox.IsEnabled = !IsSwitching;
     }
 
@@ -444,7 +515,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         RunSearchOperation(consumer.RefreshAsync);
 
     private void LoadMore_Click(object sender, RoutedEventArgs e) =>
-        RunSearchOperation(consumer.LoadMoreAsync);
+        RunSearchOperation(consumer.LoadMoreAsync, isLoadMore: true);
 
     private void Dialog_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
@@ -456,7 +527,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         if (IsSwitching || e.ClickedItem is not NovelSwitchCandidateItem item || item.IsCurrent) return;
         var task = SwitchCoreAsync(item);
         activeSwitch = task;
-        DesktopModalHost.CloseFor(owner, this);
+        (RequestClose ?? (() => DesktopModalHost.CloseFor(owner, this)))();
         await task;
     }
 
@@ -481,7 +552,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         {
             await session.SwitchSourceAsync(item.Book, switchCts.Token, confirmUnknown: Confirm);
             switched = true;
-            DesktopModalHost.CloseFor(owner, this);
+            (RequestClose ?? (() => DesktopModalHost.CloseFor(owner, this)))();
         }
         catch (OperationCanceledException) { }
         catch (Exception error)

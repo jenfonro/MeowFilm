@@ -4,6 +4,16 @@
  xmlns:desktop="using:MeowFilm.Desktop"
  AutomationProperties.Name="二维码登录">
  <Border Style="{StaticResource Account.QrFrame}">
+  <VisualStateManager.VisualStateGroups>
+   <VisualStateGroup x:Name="RefreshStates">
+    <VisualState x:Name="Normal"/>
+    <VisualState x:Name="Prompt"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="Focused"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
+    <VisualState x:Name="QrLoading"/>
+   </VisualStateGroup>
+  </VisualStateManager.VisualStateGroups>
   <Grid>
    <Image x:Name="QrImage" Source="{x:Bind Image, Mode=OneWay}" Stretch="Uniform"/>
    <ProgressRing x:Name="LoadingRing" Style="{StaticResource MeowFilm.LoadingRing}" IsActive="{x:Bind IsLoading, Mode=OneWay}" Visibility="{x:Bind IsLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
@@ -12,16 +22,6 @@
            IsEnabled="{x:Bind CanRefresh, Mode=OneWay}" Click="Refresh_Click"
            desktop:DesktopCursor.Shape="Hand" AutomationProperties.Name="刷新二维码">
     <Grid x:Name="RefreshLayer" Background="Transparent" Opacity="0">
-     <VisualStateManager.VisualStateGroups>
-      <VisualStateGroup x:Name="RefreshStates">
-       <VisualState x:Name="Normal"/>
-       <VisualState x:Name="Prompt"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
-       <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
-       <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
-       <VisualState x:Name="Focused"><VisualState.Setters><Setter Target="RefreshLayer.Opacity" Value="1"/></VisualState.Setters></VisualState>
-       <VisualState x:Name="Loading"/>
-      </VisualStateGroup>
-     </VisualStateManager.VisualStateGroups>
      <Border Background="{ThemeResource Account.QrRefreshOverlay}"/>
      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
       <desktop:DesktopIcon Kind="Refresh" Size="20" Foreground="{ThemeResource Account.QrRefreshForeground}" HorizontalAlignment="Center"/>

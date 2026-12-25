@@ -16,7 +16,8 @@
    </desktop:SettingsTabHost>
   </ScrollViewer></Border>
   <ScrollViewer x:Name="SettingsScroller" ViewChanged="Settings_ViewChanged" SizeChanged="Settings_ViewportChanged" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-   <StackPanel x:Name="SectionsStack" MaxWidth="1248" HorizontalAlignment="Left">
+   <Grid HorizontalAlignment="Stretch"><Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="1248"/></Grid.ColumnDefinitions>
+   <StackPanel x:Name="SectionsStack" HorizontalAlignment="Stretch">
     <Border x:Name="AccountsSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="账号" VerticalAlignment="Center" Style="{StaticResource Settings.SectionTitle}"/><Button Grid.Column="1" Content="重试" Click="RetryPreload_Click" Visibility="{x:Bind PreloadFailed,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" Style="{StaticResource Settings.Button}" Margin="0,0,8,0"/><Button Grid.Column="2" Content="导入导出" IsEnabled="{x:Bind Accounts.CanTransferAccounts,Mode=OneWay}" Style="{StaticResource Settings.QuietButton}"><Button.Flyout><MenuFlyout Placement="BottomEdgeAlignedLeft"><MenuFlyoutItem Text="导入账号" Click="Import_Click"/><MenuFlyoutItem Text="导出账号" Click="Export_Click"/></MenuFlyout></Button.Flyout></Button></Grid>
      <local:MusicAccountsView x:Name="AccountsPanel"/>
@@ -39,10 +40,11 @@
     <Border x:Name="MetadataSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="歌词与封面" Style="{StaticResource Settings.SectionTitle}"/>
      <Grid local:SettingsLayout.Mode="Pair"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions><local:SettingsPriorityList Title="歌词平台优先顺序" Tag="metadata" ShowLogos="True" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/><local:SettingsPriorityList Grid.Column="2" Title="封面平台优先顺序" Tag="metadata" ShowLogos="True" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></Grid></StackPanel></Border>
    <Border x:Name="EndSpace" Height="0"/></StackPanel>
+   </Grid>
   </ScrollViewer>
-  <local:MusicSourcesSettingsView x:Name="SourcesPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed" x:Load="{x:Bind IsSourcesMaterialized,Mode=OneWay}"/>
-  <Grid x:Name="ModalStash" Visibility="Collapsed" x:Load="{x:Bind IsModalMaterialized,Mode=OneWay}">
-   <desktop:ModalDialogChrome x:Name="SearchAdvancedSurface" Title="高级设置" CloseRequested="SearchAdvancedCancel_Click" KeyDown="SearchAdvanced_KeyDown" AutomationProperties.Name="高级搜索设置">
+  <local:MusicSourcesSettingsView x:Name="SourcesPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed"/>
+  <Grid x:Name="ModalStash" x:Load="False" Visibility="Collapsed">
+   <desktop:ModalDialogChrome x:Name="SearchAdvancedSurface" Title="高级设置" CloseRequested="SearchAdvancedChrome_CloseRequested" KeyDown="SearchAdvanced_KeyDown" AutomationProperties.Name="高级搜索设置">
     <desktop:ModalDialogChrome.BodyContent>
      <Grid RowSpacing="10">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="76"/></Grid.ColumnDefinitions>
@@ -59,7 +61,7 @@
      </StackPanel>
     </desktop:ModalDialogChrome.FooterContent>
    </desktop:ModalDialogChrome>
-   <desktop:ModalDialogChrome x:Name="ExclusionPopupSurface" Title="添加错源" CloseRequested="ExclusionCancel_Click">
+   <desktop:ModalDialogChrome x:Name="ExclusionPopupSurface" Title="添加错源" CloseRequested="ExclusionChrome_CloseRequested">
     <desktop:ModalDialogChrome.BodyContent>
      <StackPanel Spacing="10">
       <TextBlock Text="歌曲" Style="{StaticResource Settings.Subtitle}"/>

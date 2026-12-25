@@ -93,7 +93,8 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     {
         if (string.IsNullOrEmpty(args.PropertyName) ||
             args.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey) or
-                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy))
+                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy) or
+                nameof(MusicPlaybackCoordinator.DesiredPlaying) or nameof(MusicPlaybackCoordinator.CurrentQueueSource))
         {
             var previous = activeSongItem;
             activeSongItem = !string.IsNullOrEmpty(Playback.CurrentSongId) && realizedSongItems.TryGetValue(Playback.CurrentSongId, out var current) ? current : null;

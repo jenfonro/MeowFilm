@@ -40,8 +40,8 @@ public sealed partial class AccountQrBox : UserControl
 
     private void RefreshState(string? state)
     {
-        string next = IsLoading ? "Loading" : state ?? (IsRefreshPromptVisible ? "Prompt" : "Normal");
-        VisualStateManager.GoToState(RefreshLayer, next, false);
+        string next = IsLoading ? "QrLoading" : state ?? (IsRefreshPromptVisible ? "Prompt" : "Normal");
+        VisualStateManager.GoToState(this, next, false);
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshRequested?.Invoke(this, e);

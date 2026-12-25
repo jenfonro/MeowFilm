@@ -62,10 +62,12 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         MusicPlayContextStore.PruneOrphans(db);
         MusicSongService.PruneUnreferencedSongs(db);
     }
-    public Task FlushDurableStateAsync(CancellationToken token = default) => database.WriteAsync(db =>
-    {
-        Load(db); Persist(db, queue!, recommendationSession, checkpoints); return true;
-    }, token);
+    public Task FlushDurableStateAsync(CancellationToken token = default) => queue is null
+        ? Task.CompletedTask
+        : database.WriteAsync(db =>
+        {
+            Load(db); Persist(db, queue!, recommendationSession, checkpoints); return true;
+        }, token);
 
     public Task<MusicQueueStateRecord> ReplaceQueueAsync(IReadOnlyList<MusicSongRecord> songs, int index,
         MusicPlayContextRecord? context = null, MusicQueueSourceRecord? queueSource = null,

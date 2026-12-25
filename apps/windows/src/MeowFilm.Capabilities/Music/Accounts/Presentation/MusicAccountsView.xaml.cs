@@ -67,7 +67,7 @@ public sealed partial class MusicAccountsView : UserControl
     private void AccountTableScroll_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (Math.Abs(viewportWidth - e.NewSize.Width) >= 0.5) { viewportWidth = e.NewSize.Width; AccountTable.ViewportWidth = viewportWidth; AccountTable.InvalidateMeasure(); }
-        bool compact = e.NewSize.Width < 850;
+        bool compact = e.NewSize.Width < 760;
         if (isCompact == compact) return;
         isCompact = compact; UpdateColumns(AccountTableHeader);
         foreach (var cells in mountedRows) UpdateColumns(cells);
@@ -83,8 +83,8 @@ public sealed partial class MusicAccountsView : UserControl
     {
         for (int index = 0; index < cells.ColumnDefinitions.Count; index++) cells.ColumnDefinitions[index].Width = index switch
         {
-            0 => new(isCompact ? 132 : 196), 2 => new(1, GridUnitType.Star), 10 => new(isCompact ? 172 : 184),
-            4 or 6 or 8 => new(isCompact ? 72 : 112), _ => new(isCompact ? 6 : 8)
+            0 => new(isCompact ? 132 : 168), 2 => new(1, GridUnitType.Star), 10 => new(isCompact ? 168 : 184),
+            4 or 6 or 8 => new(isCompact ? 68 : 96), _ => new(isCompact ? 6 : 8)
         };
     }
     private async Task RunAsync(string key, Func<Task> work)

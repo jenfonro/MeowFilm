@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
 using Windows.Foundation;
 using Windows.System;
@@ -126,7 +127,7 @@ public sealed class DesktopModalHost : Grid
             ShowScrim = showScrim,
             ConstrainViewport = constrainViewport,
             PropagatedDataContext = propagated,
-            OriginalIsEnabled = content.IsEnabled,
+            OriginalIsEnabled = content is not Control originalControl || originalControl.IsEnabled,
             OriginalHorizontalAlignment = content.HorizontalAlignment,
             OriginalVerticalAlignment = content.VerticalAlignment,
             OriginalWidth = content.ReadLocalValue(WidthProperty),
@@ -147,7 +148,8 @@ public sealed class DesktopModalHost : Grid
         {
             bool isTop = i == modals.Count - 1;
             modals[i].Content.IsHitTestVisible = isTop;
-            modals[i].Content.IsEnabled = isTop || modals[i].OriginalIsEnabled;
+            if (modals[i].Content is Control control)
+                control.IsEnabled = isTop || modals[i].OriginalIsEnabled;
             AutomationProperties.SetAccessibilityView(modals[i].Content, isTop ? AccessibilityView.Control : AccessibilityView.Raw);
             modals[i].Content.Opacity = isTop ? 1 : 0.45;
         }
@@ -396,7 +398,8 @@ public sealed class DesktopModalHost : Grid
         modals.RemoveAt(index);
         Children.Remove(current.Content);
         current.Content.IsHitTestVisible = true;
-        current.Content.IsEnabled = current.OriginalIsEnabled;
+        if (current.Content is Control currentControl)
+            currentControl.IsEnabled = current.OriginalIsEnabled;
         AutomationProperties.SetAccessibilityView(current.Content, AccessibilityView.Control);
         current.Content.Opacity = 1;
         current.Content.HorizontalAlignment = current.OriginalHorizontalAlignment;
@@ -423,7 +426,8 @@ public sealed class DesktopModalHost : Grid
         {
             var top = modals[^1];
             top.Content.IsHitTestVisible = true;
-            top.Content.IsEnabled = top.OriginalIsEnabled;
+            if (top.Content is Control topControl)
+                topControl.IsEnabled = top.OriginalIsEnabled;
             AutomationProperties.SetAccessibilityView(top.Content, AccessibilityView.Control);
             top.Content.Opacity = 1;
             SyncBackdrop();

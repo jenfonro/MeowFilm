@@ -56,7 +56,7 @@ public sealed class DesktopLyricsController : MusicStateObject, IAsyncDisposable
             await EnsureDesktopLyricSettingsAsync();
             var created = new MusicDesktopLyricsWindow(lyrics, playback, this, owner, Geometry);
             window = created;
-            RegisterTrustedWindow?.Invoke(created);
+            // MusicDesktopLyricsWindow is a non-activating overlay Window (WS_EX_NOACTIVATE), not a DesktopWindow.
             created.Closed += (_, _) => { if (ReferenceEquals(window, created)) { window = null; playback.SetDesktopLyricsVisible(false); lyrics.RefreshDesktop(); } };
             created.Show(); playback.SetDesktopLyricsVisible(true); lyrics.RefreshDesktop(); await lyrics.RestoreLyricsAsync();
         }

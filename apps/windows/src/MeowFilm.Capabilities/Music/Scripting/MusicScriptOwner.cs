@@ -152,7 +152,8 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(url, null));
-            var detail = ReadDetail(await ScriptAsync("sources.download", new { url, installationId }, token).ConfigureAwait(false));
+            object parameters = installationId is null ? new { url } : new { url, installationId };
+            var detail = ReadDetail(await ScriptAsync("sources.download", parameters, token).ConfigureAwait(false));
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -551,7 +552,10 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         {
             MusicRules.Require(item.ValueKind == JsonValueKind.Object, "INVALID_REQUEST");
             MusicRules.Require(TryGetString(item, "sourceUrl", out var raw) && Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https", "INVALID_REQUEST");
-            return (Item: item, Url: raw.Trim(), Id: TryGetString(item, "installationId", out var id) ? id.ToLowerInvariant() : null,
+            string? normalizedId = TryGetString(item, "installationId", out var id) && Guid.TryParse(id.Trim(), out var parsedId)
+                ? parsedId.ToString("D")
+                : null;
+            return (Item: item, Url: raw.Trim(), Id: normalizedId,
                 Name: TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : null,
                 Enabled: !TryGetBool(item, "enabled", out var en) || en);
         }).ToArray();

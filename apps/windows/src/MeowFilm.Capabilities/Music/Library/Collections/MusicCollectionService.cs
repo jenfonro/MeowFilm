@@ -85,7 +85,7 @@ public sealed partial class MusicCollectionService
             MusicRules.Require(MusicRules.IsValidId(id));
             var library = LibraryState(doc);
             var c = FindCollection(library, id);
-            var membership = MusicCollectionsStore.GetCollectionMembership(doc, scope, id, song.Sources.Select(s => s.SourceKey).ToArray());
+            var membership = MusicCollectionsStore.GetCollectionMembership(doc, scope, id, song.SongId, song.Sources.Select(s => s.SourceKey).ToArray());
             return membership;
         }, cancellationToken);
 

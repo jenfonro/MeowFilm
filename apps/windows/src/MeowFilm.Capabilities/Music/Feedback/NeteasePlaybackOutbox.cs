@@ -15,7 +15,9 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
     private readonly SemaphoreSlim authorization = new(1, 1);
     private CancellationTokenSource network = new();
     private bool stopping;
+    private bool initialized;
     private Task? startupDrain;
+    internal bool IsInitialized => initialized;
     internal string? LastError { get; private set; }
 
     internal async Task InitializeAsync(CancellationToken token = default)
@@ -29,6 +31,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
                     ("$before", DateTimeOffset.UtcNow.Subtract(NeteasePlaybackOutboxStore.Retention).ToUnixTimeMilliseconds()));
                 return true;
             }, token).ConfigureAwait(false);
+            initialized = true;
             startupDrain = Task.Run(async () =>
             {
                 try { await DrainCoreAsync(network.Token).ConfigureAwait(false); }
@@ -80,7 +83,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
     }
     private async Task DrainCoreAsync(CancellationToken token)
     {
-        if (stopping) return;
+        if (stopping || !initialized) return;
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token, network.Token);
         var settings = await preferences.GetFeedbackSettingsAsync(request.Token).ConfigureAwait(false);
         var account = settings.Enabled.Contains("wy") ? await accounts.AcquireAsync("wy", request.Token).ConfigureAwait(false) : null;

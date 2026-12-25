@@ -392,7 +392,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         snapshot = next;
         media.SetShortVideoEnabled(next.Player.ShortVideo);
         if (leavingShortVideo) CancelShortVideoPrefetch();
-        if (enteringShortVideo && current is { Started: true } active) StartShortVideoPrefetch(next.SessionId, active.OccurrenceId);
+        if (enteringShortVideo && current is { Started: true } started) StartShortVideoPrefetch(next.SessionId, started.OccurrenceId);
         if (leavingShortVideo && rate != 1)
         {
             rate = 1;

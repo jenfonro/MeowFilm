@@ -531,8 +531,8 @@ public static class NativeAudioHeaderProbe
         {
             if (index + 16 > data.Length) { index = data.Length; return false; }
             ulong extendedSize = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(index + 8, 8));
-                if (extendedSize > long.MaxValue) return Empty(totalLength);
-                size = (long)extendedSize;
+            if (extendedSize > long.MaxValue) { index = data.Length; return false; }
+            size = (long)extendedSize;
             header = 16;
         }
         else if (size == 0) size = data.Length - index;

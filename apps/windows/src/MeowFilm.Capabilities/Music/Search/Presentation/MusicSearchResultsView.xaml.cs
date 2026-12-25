@@ -66,8 +66,8 @@ public partial class MusicSearchResultsView : UserControl
     {
         if (playlists.Items.FirstOrDefault() is not { } display) return;
         playlistCards.Clear();
-        foreach (var cardView in display.Cards)
-            if (cardView.Card is MusicCatalogCard card) playlistCards.Add(card);
+        foreach (var card in display.Items)
+            playlistCards.Add(card);
         if (!ReferenceEquals(PlaylistsList.ItemsSource, playlistCards)) PlaylistsList.ItemsSource = playlistCards;
     }
     private void Changed(object? sender, PropertyChangedEventArgs args)
@@ -109,7 +109,14 @@ public partial class MusicSearchResultsView : UserControl
     { if (ScrollFor(tab) is { } scroll) Search.SetScrollOffset(tab, scroll.VerticalOffset); }
     private void RestoreScroll(string tab)
     { if (ScrollFor(tab) is { XamlRoot: not null } scroll) scroll.ChangeView(null, Search.GetScrollOffset(tab), null, true); }
-    private ScrollViewer? ScrollFor(string tab) => tab switch { "songs" => SongsList.ScrollHost, "playlists" => PlaylistsList.ScrollHost, _ => OverviewScroll };
+    private ScrollViewer? ScrollFor(string tab) => tab switch { "songs" => FindScrollViewer(SongsList), "playlists" => PlaylistsList.ScrollHost, _ => OverviewScroll };
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        if (root is ScrollViewer viewer) return viewer;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
+        return null;
+    }
     private async void Run(Func<Task> action)
     { try { await action(); } catch (Exception error) { Search.ReportUiError(error); } }
     private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)

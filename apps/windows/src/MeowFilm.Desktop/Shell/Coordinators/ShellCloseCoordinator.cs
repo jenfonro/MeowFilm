@@ -1,3 +1,5 @@
+using MeowFilm.Core.Debug;
+
 namespace MeowFilm.Desktop;
 
 internal sealed class ShellCloseCoordinator(
@@ -196,8 +198,41 @@ internal sealed class ShellCloseCoordinator(
         shell.BeginShutdown();
     }
 
-    public async Task<object> HandleDebugCloseRequestAsync()
+    public async Task<object> HandleDebugCloseRequestAsync(bool forceExit = false)
     {
+        if (shell.ResetDialog.IsOpen && !shell.ResetDialog.IsPending && shell.IsUserDataResetStarted)
+        {
+            _ = shell.Dispatcher.EnqueueAsync(shell.OnUserDataResetExit);
+            return new
+            {
+                requested = true,
+                dialogOpen = false,
+                hiddenToTray = _hiddenToTray,
+                isClosing = true
+            };
+        }
+        if (forceExit)
+        {
+            if (shell.IsClosing || shell.IsClosed)
+            {
+                return new
+                {
+                    requested = false,
+                    dialogOpen = false,
+                    hiddenToTray = false,
+                    isClosing = true
+                };
+            }
+            DismissCloseChoice(restoreFocus: false);
+            _ = shell.Dispatcher.EnqueueAsync(ExitFromTray);
+            return new
+            {
+                requested = true,
+                dialogOpen = false,
+                hiddenToTray = false,
+                isClosing = true
+            };
+        }
         if (shell.IsClosing || shell.IsClosed || shell.ResetDialog.IsOpen)
         {
             return new

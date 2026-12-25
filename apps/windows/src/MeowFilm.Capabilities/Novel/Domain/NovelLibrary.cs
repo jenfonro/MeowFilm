@@ -534,7 +534,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 : NovelAppearance.ValidLineHeight(fontSize, cur.LineHeight) ? cur.LineHeight : Math.Round(fontSize * 0.6, 1);
             double paraSpacing = TryGetDouble(readEl, "paragraphSpacing", out double ps) && ps >= 0 ? ps : cur.ParagraphSpacing;
             double margin = TryGetDouble(readEl, "margin", out double mg) && mg >= 0 && double.IsFinite(mg * 2) ? mg : cur.Margin;
-            double width = TryGetDouble(readEl, "contentWidth", out double cw) && cw > 0 ? cw : cur.ContentWidth;
+            double width = TryGetDouble(readEl, "contentWidth", out double cw) && cw > 0 ? Math.Clamp(cw, 420, 580) : cur.ContentWidth;
             string conv = TryGetString(readEl, "conversion", out var cv) && cv is "none" or "simplified" or "traditional" ? cv : cur.Conversion;
             int theme = TryGetInt32(readEl, "theme", out int th) && th >= 0 && th < NovelAppearance.Themes.Length ? th : cur.Theme;
             string fg = TryGetString(readEl, "foreground", out var fgStr) && NovelAppearance.TryParseColor(fgStr, out _, out _, out _, out _) ? fgStr : cur.Foreground;

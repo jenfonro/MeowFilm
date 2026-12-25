@@ -82,7 +82,7 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
             long revision = checked(expected.Library.LibraryRevision + (changed ? 1 : 0));
             var library = nextLibrary with { StateRevision = revision, LibraryRevision = revision };
             var state = nextState with { Revision = checked(nextState.Revision + 1) };
-            if (changed) SaveLibrary(db, library);
+            if (changed) SaveLibrary(db, expected.Library, library);
             MusicSettingsStore.WriteLibrarySync(db, scope, MusicSettingsStore.ReadLibrarySync(db, scope), state);
             return (Snapshot: new MusicCollectionSyncSnapshot(library, state), Changed: changed);
         }, token).ConfigureAwait(false);

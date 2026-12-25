@@ -128,6 +128,11 @@ public sealed class MusicLyricList : ListView
             RefreshWords();
         }
     }
+    internal void RefreshPalette()
+    {
+        foreach (var row in realized.Values) row.RefreshPresentation(force: true);
+        RefreshWords();
+    }
     private void OnListPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
         var properties = e.GetCurrentPoint(this).Properties;

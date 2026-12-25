@@ -188,13 +188,13 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 catch (Exception error)
                 {
-                    DebugLog.Warn("film.playback", "library.read.error", error: error);
+                    DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "library.read.error", error: error);
                     if (active && !stopping) { LibraryFailed = true; Notify("匹配记录读取失败：" + error.Message); }
                 }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) { DebugLog.Warn("film.playback", "preferences.read.error", error: error); if (active && !stopping) { ReadFailed = true; Notify("影视设置读取失败：" + error.Message); } }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "preferences.read.error", error: error); if (active && !stopping) { ReadFailed = true; Notify("影视设置读取失败：" + error.Message); } }
         finally
         {
             readBusy = libraryBusy = false; Changed();
@@ -282,7 +282,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             }
             catch (Exception error)
             {
-                DebugLog.Warn("film.playback", "settings.write.error", error: error);
+                DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "settings.write.error", error: error);
                 // An admitted write belongs to the settings owner, not the selected
                 // section. Its failure is still a notification, never stale row data.
                 Notify("保存失败");

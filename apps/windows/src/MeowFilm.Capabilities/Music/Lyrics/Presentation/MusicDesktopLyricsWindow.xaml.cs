@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Windows.Foundation;
 using Windows.Graphics;

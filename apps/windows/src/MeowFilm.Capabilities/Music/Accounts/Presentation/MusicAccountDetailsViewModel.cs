@@ -99,7 +99,16 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         return Task.CompletedTask;
     }
     public Task ReadAsync() => Start(refresh: false);
-    public Task RefreshAsync() => !CanRefresh ? Task.CompletedTask : Start(refresh: true);
+    public async Task RefreshAsync()
+    {
+        if (disposed || visible is null) return;
+        if (busy)
+        {
+            try { await requests; }
+            catch { }
+        }
+        if (CanRefresh) await Start(refresh: true);
+    }
     internal void ReloadFromCache()
     {
         if (disposed) return;
@@ -169,7 +178,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             }
             bool Current() => !disposed && visible is not null && !cancellation.IsCancellationRequested &&
                 ReferenceEquals(request, cancellation) && account is { } current && current.Platform == selected.Platform &&
-                current.Generation == selected.Generation && current.UserId == selected.UserId;
+                current.Generation == selected.Generation && (selected.UserId.Length == 0 || current.UserId == selected.UserId);
         }
     }
     private void ScheduleExpiration(MusicPlatformAccount selected)

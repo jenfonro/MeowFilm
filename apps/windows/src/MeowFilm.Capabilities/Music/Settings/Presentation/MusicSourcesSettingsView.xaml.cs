@@ -84,7 +84,7 @@ public sealed partial class MusicSourcesSettingsView : UserControl
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
-            string code = MusicErrors.ErrorCode(error);
+            string? code = MusicErrors.ErrorCode(error);
             string text = code == "CORRUPT_STORAGE" ? "存储损坏" : MusicErrors.ErrorText(error);
             if (!IsLoaded || !DesktopVisual.IsVisible(this) || code == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, text, key);
             else NoticeOutlet.Post(this, text, key);

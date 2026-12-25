@@ -89,6 +89,9 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
 
     public Task<bool> RequiresEnableSyncChoiceAsync(string kind, CancellationToken cancellationToken = default) => service.RequiresEnableSyncChoiceAsync(kind, cancellationToken);
 
+    public Task<MusicLibrarySyncResult> DownloadPlatformPlaylistsAsync(string platform, CancellationToken cancellationToken = default) =>
+        service.DownloadPlatformPlaylistsAsync(platform, cancellationToken);
+
     public Task SetAsync(MusicLibrarySyncPlatformRow row, string kind, bool enabled, bool confirmed, MusicSyncEnableMode mode = MusicSyncEnableMode.Merge)
     {
         if (!confirmed || !CanEdit || !Platforms.Contains(row) || kind is not ("favorites" or "playlists"))

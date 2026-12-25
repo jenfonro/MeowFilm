@@ -1,13 +1,14 @@
 <UserControl x:Class="MeowFilm.Capabilities.MusicPlayerDetailView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" x:Name="Root" Foreground="{ThemeResource Player.DetailText}" RequestedTheme="Dark">
+ xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" x:Name="Root" RequestedTheme="Dark">
  <UserControl.Resources><ResourceDictionary>
   <ResourceDictionary.ThemeDictionaries>
    <ResourceDictionary x:Key="Default">
     <SolidColorBrush x:Key="Player.DetailText" Color="#EBEAED"/>
     <SolidColorBrush x:Key="Player.LyricRailGlyph" Color="#99FFFFFF"/>
     <SolidColorBrush x:Key="Player.LyricRailBorder" Color="#1FFFFFFF"/>
-      <SolidColorBrush x:Key="Player.PreviewBg" Color="#12FFFFFF"/>
+    <SolidColorBrush x:Key="Player.TranslationActiveBg" Color="#18FFFFFF"/>
+    <SolidColorBrush x:Key="Player.PreviewBg" Color="#12FFFFFF"/>
     <SolidColorBrush x:Key="Player.PreviewBorder" Color="#48FFFFFF"/>
     <SolidColorBrush x:Key="Player.Divider" Color="#30FFFFFF"/>
    </ResourceDictionary>

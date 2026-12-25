@@ -10,6 +10,7 @@ public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<
     public const string StorageOwner = "app.appearance.v1";
     private StorageRevision storageRevision = StorageRevision.Empty;
     public string ThemeColor { get; private set; } = AppearanceColors.DefaultColor;
+    public Task LoadAsync() => base.LoadAsync();
     protected override async Task<string> ReadAsync()
     {
         var (saved, revision) = await database.ReadSnapshotAsync(db =>

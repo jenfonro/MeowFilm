@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
-import { BridgeError, HTTP_PROTOCOL, createHttpServer, validateSession, registerProtectedPort } from '@meowfilm/runtime-bridge';
+import { BridgeError, HTTP_PROTOCOL, createHttpServer, validateSession } from '@meowfilm/runtime-bridge';
+import { registerProtectedPort } from '@meowfilm/runtime-bridge/transport';
 import { contracts } from './contracts.mjs';
 import { createNodeDebug } from './debug.mjs';
 

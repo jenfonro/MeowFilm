@@ -1296,7 +1296,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (platform === 'windows') {
         const closeRes = await requestJson(endpoint, 'POST', '/debug/v1/ui/action', {
           action: 'window.close_request',
-          params: {},
+          params: { exit: true },
         });
         const closeResult = closeRes?.data?.result ?? {};
         if (closeResult.hiddenToTray) {

@@ -36,7 +36,7 @@ public partial class FilmSettingsView
             SiteCleanKeywords.Text = string.Join(",", siteCleanPreferences.SiteCleanKeywords);
             Notify("设置已保存");
         }
-        catch (Exception error) { DebugLog.Warn("film.settings", "site-clean.error", error: error); Notify("保存失败：" + error.Message); }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "film.settings", "site-clean.error", error: error); Notify("保存失败：" + error.Message); }
         finally { siteCleanBusy = false; Changed(nameof(SiteCleanIdle)); }
     }
 

@@ -153,6 +153,18 @@ public partial class MusicPlayerView : UserControl
         }
         finally { openingOverlay = false; if (!shown) menuInput?.Closed(QualityButton); }
     }
+    internal async Task<bool> SetDebugSourcePickerOpenAsync(bool open)
+    {
+        if (!open)
+        {
+            if (sourceHost is { } activeHost) activeHost.RequestClose();
+            return false;
+        }
+        await Playback.EnsureSourceSessionForMenuAsync();
+        if (sourcePicker is not null && sourceHost?.IsOpen == true) return true;
+        await OpenSourcesAsync();
+        return sourcePicker is not null && sourceHost?.IsOpen == true;
+    }
     private void OpenMode()
     {
         ModeMenuItems.Children.Clear(); string key = Playback.PlaybackPresentationKey;

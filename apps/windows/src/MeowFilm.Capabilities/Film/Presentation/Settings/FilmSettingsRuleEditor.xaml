@@ -1,4 +1,4 @@
-<UserControl xmlns:desktop="using:MeowFilm.Desktop" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="using:MeowFilm.Capabilities" xmlns:rules="using:MeowFilm.Capabilities.Film.Rules" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="MeowFilm.Capabilities.FilmSettingsRuleEditor" x:Name="Root">
+<UserControl xmlns:desktop="using:MeowFilm.Desktop" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="using:MeowFilm.Capabilities" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="MeowFilm.Capabilities.FilmSettingsRuleEditor" x:Name="Root">
  <StackPanel Margin="0,0,0,12" Spacing="8">
   <Grid ColumnSpacing="12">
    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -68,7 +68,7 @@
     <Button Grid.Column="1" Content="测试" Click="Test_Click" Style="{StaticResource Settings.Button}" />
    </Grid>
    <ItemsControl ItemsSource="{x:Bind Results}" IsTabStop="False" AutomationProperties.LiveSetting="Polite">
-    <ItemsControl.ItemTemplate><DataTemplate x:DataType="rules:FilmRuleResultLine"><TextBlock Text="{x:Bind Display}" TextWrapping="Wrap" /></DataTemplate></ItemsControl.ItemTemplate>
+    <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:FilmRuleResultLine"><TextBlock Text="{x:Bind Display}" TextWrapping="Wrap" /></DataTemplate></ItemsControl.ItemTemplate>
    </ItemsControl>
   </StackPanel>
  </StackPanel>

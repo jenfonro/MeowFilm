@@ -332,10 +332,17 @@ public static class AppLauncher
                 {
                     await Task.Yield();
                     resetStarted = true;
-                    if (!resetRequested) { await Task.Run(userData.RequestReset); resetRequested = true; }
-                    if (!resetReleased) { await lifecycle.CloseAsync(); resetReleased = true; }
-                    if (!resetCleared) { await Task.Run(userData.Clear); resetCleared = true; }
-                    await ReopenAsync();
+                    try
+                    {
+                        if (!resetRequested) { await Task.Run(userData.RequestReset); resetRequested = true; }
+                        if (!resetReleased) { await lifecycle.CloseAsync(); resetReleased = true; }
+                        if (!resetCleared) { await Task.Run(userData.Clear); resetCleared = true; }
+                        await ReopenAsync();
+                    }
+                    finally
+                    {
+                        if (!replacing) resetStarted = false;
+                    }
                 }
                 shell = new ShellWindow(modules, createPages?.Invoke(modules) ?? [],
                     () =>
@@ -434,6 +441,7 @@ public static class AppLauncher
                             RunExitStepAsync("shutdown.data_store_error", () => dataStore.DisposeAsync().AsTask()));
                     }
                     finally { userData?.Dispose(); }
+                    debugSession?.MarkExiting(Environment.ExitCode, cleanDrain, lastFatalError);
 
                     async Task RunExitStepAsync(string eventName, Func<Task> step)
                     {
@@ -554,7 +562,7 @@ public static class AppLauncher
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception error)
             {
-                DebugLog.Warn(DebugCategories.Lifecycle, "app.launch", "module.prepare_failed", new { module = ((IDesktopModule)participant).Id }, error);
+                DebugLog.Warn(DebugCategories.Lifecycle, "app.launch", "module.prepare_failed", new { module = ((IDesktopModule)participant).Id }, error: error);
             }
         }));
 

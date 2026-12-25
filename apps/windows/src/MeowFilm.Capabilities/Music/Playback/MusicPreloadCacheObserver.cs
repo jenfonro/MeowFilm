@@ -38,7 +38,7 @@ internal sealed class MusicPreloadCacheObserver(MusicQueueService queue, MusicSo
             session = null;
             var drain = previous.DisposeAsync().AsTask().ContinueWith(async _ => await previous.DrainAsync(), TaskScheduler.Default).Unwrap();
             retired[previous] = drain;
-            _ = drain.ContinueWith(_ => retired.TryRemove(previous, out _), TaskScheduler.Default);
+            _ = drain.ContinueWith(_ => retired.TryRemove(KeyValuePair.Create(previous, drain)), TaskScheduler.Default);
         }
     }
     private async Task PrepareAsync(string entry)

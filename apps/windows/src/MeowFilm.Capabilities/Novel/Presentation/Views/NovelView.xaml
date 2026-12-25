@@ -12,6 +12,7 @@
    <Setter Property="BorderThickness" Value="1"/>
    <Setter Property="FontWeight" Value="Normal"/>
    <Setter Property="Padding" Value="0"/>
+   <Setter Property="UseSystemFocusVisuals" Value="False"/>
   </Style>
   <Style x:Key="ReaderSideCircle" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}">
    <Setter Property="Width" Value="36"/>
@@ -22,6 +23,7 @@
    <Setter Property="BorderThickness" Value="1"/>
    <Setter Property="FontWeight" Value="Normal"/>
    <Setter Property="Padding" Value="0"/>
+   <Setter Property="UseSystemFocusVisuals" Value="False"/>
   </Style>
   <Style x:Key="ReaderPill" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}">
    <Setter Property="Height" Value="36"/>
@@ -31,6 +33,7 @@
    <Setter Property="FontSize" Value="13"/>
    <Setter Property="FontWeight" Value="Normal"/>
    <Setter Property="Padding" Value="14,0"/>
+   <Setter Property="UseSystemFocusVisuals" Value="False"/>
   </Style>
   <Style x:Key="ReaderBottomTool" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}">
    <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -39,6 +42,7 @@
    <Setter Property="FontWeight" Value="Normal"/>
    <Setter Property="BorderThickness" Value="0"/>
    <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="UseSystemFocusVisuals" Value="False"/>
   </Style>
  </UserControl.Resources>
  <Grid>
@@ -47,7 +51,7 @@
    <Grid x:Name="Stage" Background="Transparent" SizeChanged="Stage_SizeChanged"
          PointerWheelChanged="ReaderWheel" PointerPressed="Stage_PointerPressed" PointerMoved="Stage_PointerMoved" PointerReleased="Stage_PointerReleased">
     <Grid x:Name="ReadingContentLayer" Background="Transparent">
-     <Border x:Name="Paper" Width="800" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+     <Border x:Name="Paper" Width="540" HorizontalAlignment="Center" VerticalAlignment="Stretch"
              Background="Transparent" BorderThickness="1,0,1,0">
       <Grid>
        <ContentControl x:Name="ReaderSurfaceHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
@@ -57,8 +61,8 @@
      <Border x:Name="BrightnessMask" Background="Black" IsHitTestVisible="False"/>
     </Grid>
 
-    <Grid x:Name="ReaderControls" Visibility="Collapsed">
-     <Grid x:Name="Topbar" Height="64" Margin="24,0,128,0" VerticalAlignment="Top">
+    <Grid x:Name="ReaderControls" Visibility="Collapsed" Width="540" HorizontalAlignment="Center" VerticalAlignment="Stretch">
+     <Grid x:Name="Topbar" Height="60" Margin="16,4,16,0" HorizontalAlignment="Stretch" VerticalAlignment="Top">
       <Button x:Name="BackButton" Style="{StaticResource ReaderCircle}"
               HorizontalAlignment="Left" VerticalAlignment="Center"
               Click="Back_Click" AutomationProperties.Name="返回">
@@ -80,8 +84,7 @@
      </Grid>
 
      <Border x:Name="LeftSideToolHost" HorizontalAlignment="Left" VerticalAlignment="Bottom"
-             Margin="12,0,0,132" CornerRadius="18" Translation="0,0,12">
-      <Border.Shadow><ThemeShadow/></Border.Shadow>
+             Margin="14,0,0,140" CornerRadius="18">
       <Button x:Name="IntroButton" Style="{StaticResource ReaderSideCircle}"
               Click="Intro_Click" AutomationProperties.Name="书籍简介">
        <desktop:DesktopIcon Kind="Info" Size="16"/>
@@ -89,16 +92,14 @@
      </Border>
 
      <StackPanel x:Name="RightSideTools" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                 Margin="0,0,12,132" Spacing="18">
-      <Border CornerRadius="18" Translation="0,0,12">
-       <Border.Shadow><ThemeShadow/></Border.Shadow>
+                 Margin="0,0,14,140" Spacing="18">
+      <Border CornerRadius="18">
        <Button x:Name="RefreshButton" Style="{StaticResource ReaderSideCircle}"
                Click="Refresh_Click" AutomationProperties.Name="刷新正文">
         <desktop:DesktopIcon Kind="Refresh" Size="15"/>
        </Button>
       </Border>
-      <Border CornerRadius="18" Translation="0,0,12">
-       <Border.Shadow><ThemeShadow/></Border.Shadow>
+      <Border CornerRadius="18">
        <Button x:Name="NightButton" Style="{StaticResource ReaderSideCircle}"
                Click="Night_Click" AutomationProperties.Name="切换日间或夜间主题">
         <desktop:DesktopIcon x:Name="NightIcon" Kind="Moon" Size="15"/>
@@ -107,7 +108,7 @@
      </StackPanel>
 
      <Border x:Name="BottomBar" CornerRadius="24" BorderThickness="1" Margin="12,0,12,16" Padding="24,12,24,14"
-             HorizontalAlignment="Center" VerticalAlignment="Bottom"
+             HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
              >
       <StackPanel Spacing="8">
        <Grid ColumnSpacing="16">
@@ -117,7 +118,7 @@
          <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Button x:Name="PreviousChapterButton" Content="上一章" FontSize="14" FontWeight="Normal"
-                Style="{StaticResource MeowFilm.QuietButton}" Padding="8,4"
+                Style="{StaticResource MeowFilm.QuietButton}" Padding="8,4" UseSystemFocusVisuals="False"
                 Click="PreviousChapter_Click" AutomationProperties.Name="上一章"/>
         <Slider x:Name="ProgressSlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="0.01"
                 VerticalAlignment="Center" ValueChanged="Progress_Changed" AutomationProperties.Name="章节进度">
@@ -130,7 +131,7 @@
          </Slider.Resources>
         </Slider>
         <Button x:Name="NextChapterButton" Grid.Column="2" Content="下一章" FontSize="14" FontWeight="Normal"
-                Style="{StaticResource MeowFilm.QuietButton}" Padding="8,4"
+                Style="{StaticResource MeowFilm.QuietButton}" Padding="8,4" UseSystemFocusVisuals="False"
                 Click="NextChapter_Click" AutomationProperties.Name="下一章"/>
        </Grid>
        <Grid Margin="0,4,0,0">
@@ -167,12 +168,10 @@
 
     <Border x:Name="AutoReadFloatPill" Visibility="Collapsed"
             Height="42" MinWidth="142" CornerRadius="21" BorderThickness="1"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18"
-            Translation="0,0,16">
-     <Border.Shadow><ThemeShadow/></Border.Shadow>
+            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18">
      <Button x:Name="AutoReadFloatButton" Style="{StaticResource MeowFilm.QuietButton}"
              Height="42" MinHeight="42" CornerRadius="21"
-             Padding="18,0" BorderThickness="0" Background="Transparent" FontWeight="Normal"
+             Padding="18,0" BorderThickness="0" Background="Transparent" FontWeight="Normal" UseSystemFocusVisuals="False"
              Click="AutoReadFloat_Click" AutomationProperties.Name="设置自动阅读">
       <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
        <TextBlock x:Name="AutoReadFloatText" Text="设置自动阅读" FontSize="13" FontWeight="Normal" VerticalAlignment="Center"/>
@@ -182,10 +181,8 @@
     </Border>
 
     <Border x:Name="AutoReadPanel" Visibility="Collapsed"
-            Width="560" CornerRadius="24" BorderThickness="1" Padding="22,18,22,16"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12,0,12,16"
-            Translation="0,0,20">
-     <Border.Shadow><ThemeShadow/></Border.Shadow>
+            Width="516" CornerRadius="24" BorderThickness="1" Padding="22,18,22,16"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12,0,12,16">
      <StackPanel Spacing="16">
       <Border x:Name="AutoModeTrack" Height="38" CornerRadius="19" Padding="3">
        <Grid>
@@ -194,11 +191,11 @@
          <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Button x:Name="AutoModePagedButton" Style="{StaticResource MeowFilm.QuietButton}"
-                Content="左右翻页" Height="32" MinHeight="32"
+                Content="左右翻页" Height="32" MinHeight="32" UseSystemFocusVisuals="False"
                 CornerRadius="16" BorderThickness="0" FontSize="13" FontWeight="Normal"
                 HorizontalAlignment="Stretch" Click="AutoModePaged_Click" AutomationProperties.Name="左右翻页"/>
         <Button x:Name="AutoModeScrollButton" Style="{StaticResource MeowFilm.QuietButton}"
-                Grid.Column="1" Content="上下滚屏" Height="32" MinHeight="32"
+                Grid.Column="1" Content="上下滚屏" Height="32" MinHeight="32" UseSystemFocusVisuals="False"
                 CornerRadius="16" BorderThickness="0" FontSize="13" FontWeight="Normal"
                 HorizontalAlignment="Stretch" Click="AutoModeScroll_Click" AutomationProperties.Name="上下滚屏"/>
        </Grid>
@@ -215,11 +212,20 @@
        <TextBlock x:Name="AutoFastLabel" Grid.Column="2" Text="快" FontSize="13" FontWeight="Normal" VerticalAlignment="Center"/>
       </Grid>
       <Button x:Name="ExitAutoButton" Style="{StaticResource MeowFilm.QuietButton}"
-              Content="退出自动阅读" Height="40" MinHeight="40"
+              Content="退出自动阅读" Height="40" MinHeight="40" UseSystemFocusVisuals="False"
               CornerRadius="14" BorderThickness="0" FontSize="14" FontWeight="Normal"
               HorizontalAlignment="Stretch" Click="ExitAuto_Click" AutomationProperties.Name="退出自动阅读"/>
      </StackPanel>
     </Border>
+
+    <Grid x:Name="ReaderSheetLayer" Visibility="Collapsed" Background="Transparent" KeyDown="ReaderSheetLayer_KeyDown">
+     <Border x:Name="ReaderSheetDismissHit" Background="Transparent" PointerPressed="ReaderSheetDismiss_PointerPressed"/>
+     <ContentPresenter x:Name="ReaderSheetPresenter"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Bottom"
+                       HorizontalContentAlignment="Stretch"
+                       VerticalContentAlignment="Stretch"/>
+    </Grid>
    </Grid>
   </Grid>
  </Grid>

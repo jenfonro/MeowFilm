@@ -1,7 +1,8 @@
 import { isAbsolute, join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
-import { BridgeError, HTTP_PROTOCOL, decodeJSONValue, validateSession, registerProtectedPort } from '@meowfilm/runtime-bridge';
+import { BridgeError, HTTP_PROTOCOL, decodeJSONValue, validateSession } from '@meowfilm/runtime-bridge';
+import { registerProtectedPort } from '@meowfilm/runtime-bridge/transport';
 import { createStorageHost } from '@meowfilm/storage';
 import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
 import { createNodeDebug, parseDebugHandshake, serializeDebugError } from './debug.mjs';

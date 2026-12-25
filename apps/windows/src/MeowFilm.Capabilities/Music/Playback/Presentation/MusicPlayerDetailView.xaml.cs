@@ -141,7 +141,10 @@ public partial class MusicPlayerDetailView : UserControl
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.IsPlaying))
             DetailRecord.Playing = Playback.IsPlaying && IsVisible;
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.PlayerBackground)) && !DesktopTheme.GetIsHighContrast(this))
+        {
             SetPlayerBackground(Playback.PlayerBackground);
+            ApplyLyricPalette();
+        }
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) &&
             lyricPresentationKey != Playback.PlaybackPresentationKey)
         {
@@ -161,17 +164,20 @@ public partial class MusicPlayerDetailView : UserControl
             ? SystemAppearance.GetElementBrush(global::Windows.UI.ViewManagement.UIElementType.WindowText)
             : (Brush)DesktopVisual.Resource(this, "Player.DetailText");
         DetailMetadata.Opacity = contrast ? 1 : .68;
-        if (!contrast)
-        {
-            LyricList.Resources["LyricHighlight"] = MusicPlayerArtwork.LyricHighlight(Playback.PlayerBackground);
-            LyricList.Resources["LyricUnsung"] = MusicPlayerArtwork.LyricUnsung(Playback.PlayerBackground);
-            LyricList.Resources["LyricNormal"] = MusicPlayerArtwork.LyricNormal(Playback.PlayerBackground);
-            LyricList.Resources["LyricHighlightGlow"] = MusicPlayerArtwork.LyricHighlightGlow(Playback.PlayerBackground);
-            LyricList.Resources["LyricBackdrop"] = MusicPlayerArtwork.Backdrop(Playback.PlayerBackground);
-        }
+        if (!contrast) ApplyLyricPalette();
         PageBackdrop.Background = contrast
             ? SystemAppearance.GetElementBrush(global::Windows.UI.ViewManagement.UIElementType.Window)
             : Playback.PlayerBackground;
+    }
+
+    private void ApplyLyricPalette()
+    {
+        LyricList.Resources["LyricHighlight"] = MusicPlayerArtwork.LyricHighlight(Playback.PlayerBackground);
+        LyricList.Resources["LyricUnsung"] = MusicPlayerArtwork.LyricUnsung(Playback.PlayerBackground);
+        LyricList.Resources["LyricNormal"] = MusicPlayerArtwork.LyricNormal(Playback.PlayerBackground);
+        LyricList.Resources["LyricHighlightGlow"] = MusicPlayerArtwork.LyricHighlightGlow(Playback.PlayerBackground);
+        LyricList.Resources["LyricBackdrop"] = MusicPlayerArtwork.Backdrop(Playback.PlayerBackground);
+        LyricList.RefreshPalette();
     }
 
     private void SetPlayerBackground(Brush background)

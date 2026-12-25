@@ -23,6 +23,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
     public IReadOnlyDictionary<MediaShortcutAction, string> GlobalErrors { get; private set; } =
         new ReadOnlyDictionary<MediaShortcutAction, string>(new Dictionary<MediaShortcutAction, string>());
     public event EventHandler? RegistrationRefreshRequested;
+    public Task LoadAsync() => base.LoadAsync();
 
     private static MediaControlPreferences Snapshot(MediaControlPreferences value) =>
         new(value.GlobalEnabled, value.SystemMediaEnabled, Array.AsReadOnly(value.Bindings.OrderBy(binding => binding.Action).ToArray()));

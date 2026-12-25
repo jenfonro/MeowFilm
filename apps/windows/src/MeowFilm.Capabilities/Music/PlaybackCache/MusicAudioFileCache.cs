@@ -126,6 +126,12 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         internal bool Matches(string scope, string song, string signature) =>
             !Cancellation.IsCancellationRequested && Scope == scope && Song == song && Signature == signature;
 
+        internal void MovePartToFinal(string sourcePath, string destinationPath)
+        {
+            lock (bytesGate)
+                File.Move(sourcePath, destinationPath, overwrite: false);
+        }
+
         internal async Task<INativeMediaReadLease?> OpenAsync(CancellationToken token)
         {
             var source = await Available.Task.WaitAsync(token).ConfigureAwait(false);
@@ -618,8 +624,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 committedFileName = finalName;
                 committedFileSize = length;
                 RegisterTemporary(finalName);
-                lock (prepared.bytesGate)
-                    File.Move(partPath, finalPath, overwrite: false);
+                prepared.MovePartToFinal(partPath, finalPath);
                 UnregisterTemporary(partFileName);
                 partFileName = null;
 

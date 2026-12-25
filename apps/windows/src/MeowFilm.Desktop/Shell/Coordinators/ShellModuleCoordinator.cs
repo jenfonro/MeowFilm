@@ -457,26 +457,32 @@ internal sealed partial class ShellModuleCoordinator
         var currentPage = CurrentPage;
         var route = args.Route;
         var fromPlayer = args.FromPlayer;
-        _shell.QueueUi(() =>
+        var activateModule = args.ActivateModule;
+        void Execute()
         {
-            if (!ReferenceEquals(_current, currentSession) || !ReferenceEquals(CurrentPage, currentPage) ||
-                !MayNavigate(session, fromPlayer)) return;
+            if (!activateModule && (!ReferenceEquals(_current, currentSession) || !ReferenceEquals(CurrentPage, currentPage)))
+                return;
+            if (!MayNavigate(session, fromPlayer, activateModule)) return;
             if (args.IsBack && ReferenceEquals(_current, session) && CurrentPage is null && !_shell.IsClosing)
             {
                 _shell.RunUiAction(History.CanGoBack ? GoBackAsync : () => NavigateFromUiAsync(session, route));
                 return;
             }
-            if (fromPlayer && !session.Module.Navigation.Any(item => item.Route == route)) return;
-            if (activePlan is { } inFlight && ReferenceEquals(inFlight.Session, session) &&
+            if ((fromPlayer || activateModule) && !session.Module.Navigation.Any(item => item.Route == route)) return;
+            if (ReferenceEquals(_current, session) &&
+                activePlan is { } inFlight && ReferenceEquals(inFlight.Session, session) &&
                 inFlight.Destination is { IsSearch: false } destination &&
                 string.Equals(destination.Value, route, StringComparison.Ordinal))
                 return;
             _shell.RunUiAction(() => NavigateFromUiAsync(session, route));
-        });
+        }
+        if (activateModule && _shell.Dispatcher.HasThreadAccess) Execute();
+        else _shell.QueueUi(Execute);
     }
 
-    private bool MayNavigate(ModuleSession session, bool fromPlayer)
+    private bool MayNavigate(ModuleSession session, bool fromPlayer, bool activateModule = false)
     {
+        if (activateModule) return !_shell.IsClosing;
         var current = _current;
         return fromPlayer
             ? current is { IsSettingsOpen: false } && ReferenceEquals(_playerSession, session)
@@ -693,8 +699,8 @@ internal sealed partial class ShellModuleCoordinator
         }
         if (SettingsTabs.Children.LastOrDefault() is FrameworkElement last)
             last.Margin = new(0, 0, 24, 0);
-        SettingsTabsHost.TabsHost = SettingsTabs;
         SettingsTabsHost.Children.Add(SettingsTabs);
+        SettingsTabsHost.TabsHost = SettingsTabs;
         SettingsTabsHost.RefreshTabs();
     }
 

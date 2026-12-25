@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Input;
 
 namespace MeowFilm.Desktop;
 
@@ -202,7 +203,7 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
 
     private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        var point = args.GetPosition(sender);
+        if (!args.TryGetPosition(sender, out var point)) return;
         var entry = (args.OriginalSource as FrameworkElement)?.DataContext as ShellNavigationEntry;
         if (entry is null || entry.Item.ContextActions.Count == 0) return;
         var menu = new MenuFlyout();

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
+using Windows.Foundation;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.App;
@@ -14,7 +15,7 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
     private bool stopped;
     private Task? disposing;
     private readonly HashSet<DesktopWindow> trustedWindows = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<DesktopWindow, EventHandler> trustedWindowClosedHandlers = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<DesktopWindow, TypedEventHandler<object, WindowEventArgs>> trustedWindowClosedHandlers = new(ReferenceEqualityComparer.Instance);
     private readonly object updateGate = new();
     private readonly HashSet<Task> pendingUpdates = [];
 
@@ -44,7 +45,7 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
     {
         window.Dispatcher.VerifyAccess();
         if (stopped || !trustedWindows.Add(secondary)) return;
-        EventHandler closed = (_, _) => UnregisterTrustedWindow(secondary);
+        TypedEventHandler<object, WindowEventArgs> closed = (_, _) => UnregisterTrustedWindow(secondary);
         trustedWindowClosedHandlers.Add(secondary, closed);
         secondary.Closed += closed;
         if (shortcuts is MediaShortcutWindowAttachment shortcutAttachment)

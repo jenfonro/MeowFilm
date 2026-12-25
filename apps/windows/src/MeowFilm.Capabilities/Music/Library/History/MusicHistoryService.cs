@@ -116,13 +116,15 @@ public sealed class MusicHistoryService
         playlists![archive.PlaylistId] = archive; pendingArchive = null;
     }
     internal void RollbackArchive() => pendingArchive = null;
-    public Task FlushDurableStateAsync(CancellationToken token = default) => database.WriteAsync(db =>
-    {
-        Load(db);
-        int ordinal = 0;
-        foreach (var value in playlists!.Values.OrderByDescending(value => value.PlayedAtMs)) SavePlaylist(db, value, ordinal++);
-        ordinal = 0;
-        foreach (var value in days!.Values.OrderByDescending(value => value.DayDate, StringComparer.Ordinal)) SaveDay(db, value, ordinal++);
-        MusicPlayContextStore.PruneOrphans(db); return true;
-    }, token);
+    public Task FlushDurableStateAsync(CancellationToken token = default) => playlists is null && days is null
+        ? Task.CompletedTask
+        : database.WriteAsync(db =>
+        {
+            Load(db);
+            int ordinal = 0;
+            foreach (var value in playlists!.Values.OrderByDescending(value => value.PlayedAtMs)) SavePlaylist(db, value, ordinal++);
+            ordinal = 0;
+            foreach (var value in days!.Values.OrderByDescending(value => value.DayDate, StringComparer.Ordinal)) SaveDay(db, value, ordinal++);
+            MusicPlayContextStore.PruneOrphans(db); return true;
+        }, token);
 }

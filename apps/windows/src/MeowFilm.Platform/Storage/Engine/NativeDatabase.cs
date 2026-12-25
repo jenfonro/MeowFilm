@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32.SafeHandles;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Platform.Storage;
 
@@ -104,7 +105,7 @@ public sealed class NativeDatabase : IStorageDatabase
         EnqueueWrite(session =>
         {
             var started = DebugLog.IsEnabled ? Stopwatch.GetTimestamp() : 0L;
-            long beforeChanges = SQLitePCL.raw.sqlite3_total_changes64(session.Connection.Handle);
+            long beforeChanges = SQLitePCL.raw.sqlite3_total_changes(session.Connection.Handle);
             using var transaction = session.Connection.BeginTransaction();
             bool committed = false;
             try
@@ -117,7 +118,7 @@ public sealed class NativeDatabase : IStorageDatabase
                 }
                 if (commit is null) Commit(); else commit(Commit);
                 if (!committed) throw new StorageException(StorageError.Conflict);
-                if (SQLitePCL.raw.sqlite3_total_changes64(session.Connection.Handle) != beforeChanges)
+                if (SQLitePCL.raw.sqlite3_total_changes(session.Connection.Handle) != beforeChanges)
                     commits++;
                 if (started != 0)
                 {

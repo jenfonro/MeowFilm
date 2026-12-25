@@ -106,7 +106,7 @@ public sealed partial class ShellWindow : DesktopWindow
         _closeDialog.ChoiceRequested += _closeCoordinator.OnCloseChoiceRequested;
         _closeDialog.CancelRequested += _closeCoordinator.CancelCloseChoice;
         _closeDialog.ForceDismissRequested += () => _closeCoordinator.DismissCloseChoice(restoreFocus: false);
-        _resetDialog.ConfirmRequested += OnUserDataResetConfirmed;
+        _resetDialog.ConfirmAsync = ConfirmUserDataResetAsync;
         _resetDialog.CancelRequested += CancelUserDataReset;
         _resetDialog.ExitRequested += OnUserDataResetExit;
         NoticeOutlet.SetReceiver(Root, notice =>
@@ -258,7 +258,7 @@ public sealed partial class ShellWindow : DesktopWindow
     {
         if (DebugLog.IsEnabled && (message.Length > 0 || error))
             DebugLog.Write(error ? "warn" : "debug", DebugCategories.UiNav, "shell.status",
-                "status.changed", new { message, busy, error, retry });
+                "status.changed", new { message, busy, error });
         _state.IsBusy = busy;
         if (error && !string.IsNullOrWhiteSpace(message))
             Notices.Show(this, message, level: "error");
@@ -459,8 +459,6 @@ public sealed partial class ShellWindow : DesktopWindow
         DismissSystemModal(_resetDialog, restoreFocus: true);
     }
 
-    private void OnUserDataResetConfirmed() => _ = ConfirmUserDataResetAsync();
-
     private async Task ConfirmUserDataResetAsync()
     {
         if (_resetUserData is null || _userDataResetBusy || _isClosed || _closeCoordinator.IsSessionEnding || !_resetDialog.IsOpen) return;
@@ -491,13 +489,14 @@ public sealed partial class ShellWindow : DesktopWindow
     {
         if (!_userDataResetStarted || _userDataResetBusy || _isClosed || _closeCoordinator.IsSessionEnding || !_resetDialog.IsOpen) return;
         _userDataResetStarted = false;
-        _ = _closeCoordinator.EnsureShutdownAsync();
-        _ = _closeCoordinator.RequestFinalCloseAsync();
+        _isClosing = true;
+        _ = _closeCoordinator.ShutdownAndCloseAsync();
     }
 
     private void ShowUserDataResetFailure(string message)
     {
         if (_isClosed || _closeCoordinator.IsSessionEnding) return;
+        _isClosing = false;
         _resetDialog.ShowFailure(message);
     }
 }

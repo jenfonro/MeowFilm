@@ -94,6 +94,10 @@ public sealed class HistoryDataSection : CatalogDataSection
 internal interface IHistoryDomainProvider : ICatalogBrowseController
 {
     string Domain { get; }
+    IReadOnlyList<HistoryHomeSection> Sections { get; }
+    HistoryHomeSection HistorySection { get; }
+    HistoryDataSection ActiveData { get; }
+    bool IsLoading { get; }
     Task ReloadAsync(CancellationToken cancellationToken);
     Task RefreshFavoritesOnlyAsync(CancellationToken cancellationToken);
     Task RefreshHistoryOnlyAsync(CancellationToken cancellationToken);

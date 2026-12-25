@@ -25,13 +25,13 @@ function Save([string]$Path, [string]$Value) {
 function AtomicCopy([string]$Source, [string]$Destination) {
     $temp = "$Destination.stage-$PID"
     Copy-Item -LiteralPath $Source -Destination $temp -Force
-    if (Test-Path -LiteralPath $Destination) { [IO.File]::Replace($temp, $Destination, $null) }
+    if (Test-Path -LiteralPath $Destination) { [IO.File]::Replace($temp, $Destination, [NullString]::Value) }
     else { [IO.File]::Move($temp, $Destination) }
 }
 function AtomicSave([string]$Path, [string]$Value) {
     $temp = "$Path.stage-$PID"
     [IO.File]::WriteAllText($temp, $Value, [Text.UTF8Encoding]::new($false))
-    if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temp, $Path, $null) }
+    if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temp, $Path, [NullString]::Value) }
     else { [IO.File]::Move($temp, $Path) }
 }
 function Prepare {

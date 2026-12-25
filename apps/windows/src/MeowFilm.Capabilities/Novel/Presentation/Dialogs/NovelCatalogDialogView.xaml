@@ -3,9 +3,9 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- MaxWidth="680" HorizontalAlignment="Stretch"
+ Width="516" MaxWidth="580" HorizontalAlignment="Stretch"
  Height="440"
- Margin="12,16,12,112"
+ Margin="12,24,12,16"
  AutomationProperties.Name="目录">
  <Border x:Name="RootCard" CornerRadius="24" Padding="20,10,20,18" BorderThickness="1"
          Translation="0,0,24" TabFocusNavigation="Cycle">
@@ -33,18 +33,22 @@
      <Button x:Name="SortToggleButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="倒序" Height="30" MinHeight="30" Padding="12,0"
              CornerRadius="15" BorderThickness="0" FontSize="12"
+             UseSystemFocusVisuals="False"
              desktop:DesktopCursor.Shape="Hand" Click="SortToggle_Click"/>
      <Button x:Name="TopButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="顶部" Height="30" MinHeight="30" Padding="12,0"
              CornerRadius="15" BorderThickness="0" FontSize="12"
+             UseSystemFocusVisuals="False"
              desktop:DesktopCursor.Shape="Hand" Click="ScrollTop_Click"/>
      <Button x:Name="BottomButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="底部" Height="30" MinHeight="30" Padding="12,0"
              CornerRadius="15" BorderThickness="0" FontSize="12"
+             UseSystemFocusVisuals="False"
              desktop:DesktopCursor.Shape="Hand" Click="ScrollBottom_Click"/>
      <Button x:Name="RefreshButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="刷新" Height="30" MinHeight="30" Padding="12,0"
              CornerRadius="15" BorderThickness="0" FontSize="12"
+             UseSystemFocusVisuals="False"
              desktop:DesktopCursor.Shape="Hand" Click="Refresh_Click"/>
     </StackPanel>
    </Grid>

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using MeowFilm.Desktop;
+using MeowFilm.Desktop.Artwork;
 
 namespace MeowFilm.Capabilities;
 
@@ -14,6 +15,8 @@ public sealed class MusicCatalogSectionView : UserControl
     internal MusicCatalogSection? BoundSection => section;
     internal Shelf? ShelfControl => shelf;
     private ItemsRepeater? grid;
+    private Grid? loadingBody;
+    private MusicCatalogCardLayout currentCardLayout;
     private string presentation = "";
     private readonly CatalogSectionView sectionView = new();
     public MusicCatalogSectionView()
@@ -45,7 +48,7 @@ public sealed class MusicCatalogSectionView : UserControl
         sectionView.ActionText = display.Context?.More is not null ? "查看更多" : "";
         sectionView.ShowAction = display.Context?.More is not null;
         sectionView.ShowRefresh = false;
-        sectionView.ShowLoading = section.IsLoading && section.Items.Count > 0;
+        sectionView.ShowLoading = section.IsLoading && section.Items.Count > 0 && section.Id is not ("search-songs" or "search-playlists");
         if (section.Tabs is { Count: > 0 } tabs)
         {
             var panel = sectionView.Subheader as WrapPanel;
@@ -67,12 +70,13 @@ public sealed class MusicCatalogSectionView : UserControl
         }
         else sectionView.Subheader = null;
         bool playlistList = section.IsPlaylistSection && display.Context?.PlaylistListView == true;
+        bool twoColumn = section.Layout == "ranking" || section.Layout == "songs" || section.Id == "search-songs" || section.Layout == "song-list" || section.Layout == "vip-songs";
+        bool isSongCard = section.IsSongSection || section.Id == "search-songs" || section.Layout is "songs" or "song-list" or "vip-songs";
         var layout = playlistList ? MusicCatalogCardLayout.Row : section.IsBannerSection ? MusicCatalogCardLayout.Banner : section.IsEntrySection ? MusicCatalogCardLayout.Entry
-            : section.IsSongSection ? MusicCatalogCardLayout.Song : section.IsRankingPreviewSection ? MusicCatalogCardLayout.Ranking
+            : isSongCard ? MusicCatalogCardLayout.Song : section.IsRankingPreviewSection ? MusicCatalogCardLayout.Ranking
             : section.IsRankingCoverSection ? MusicCatalogCardLayout.RankCover : section.IsArtistSection ? MusicCatalogCardLayout.Artist
             : section.IsAlbumChart ? MusicCatalogCardLayout.AlbumRank : section.IsArtistUpdatesSection ? MusicCatalogCardLayout.Row : MusicCatalogCardLayout.Playlist;
-        foreach (var card in display.Cards) { card.Presentation = layout; card.AttachContext(display.Context); }
-        bool twoColumn = section.Layout == "ranking" || section.Layout == "songs" || section.Id == "search-songs" || section.Layout == "song-list" || section.Layout == "vip-songs";
+        currentCardLayout = layout;
         bool albumList = section.Layout == "album" || section.IsAlbumChart || section.Layout == "album-list";
         string next = twoColumn ? "two-column" : albumList || playlistList ? "list"
             : section.IsGridSection || section.IsArtistSection || section.IsArtistUpdatesSection ? "grid"
@@ -83,13 +87,35 @@ public sealed class MusicCatalogSectionView : UserControl
             if (next is "grid" or "two-column" or "list")
             {
                 shelf = null;
-                grid = new ItemsRepeater { Layout = next == "two-column" ? new UniformGridLayout { MinItemWidth = 400, MinItemHeight = 66, MinColumns = 2 } : next == "list" ? new StackLayout() : new UniformGridLayout { MinItemWidth = section.IsArtistSection ? 150 : 124, MinItemHeight = 180 } };
-                grid.ItemTemplate = MusicCatalogCardTemplates.Shared["CardViewTemplate"] as DataTemplate;
+                if (grid is not null)
+                {
+                    grid.ElementPrepared -= Grid_ElementPrepared;
+                    grid.ElementClearing -= Grid_ElementClearing;
+                }
+                double twoColHeight = layout == MusicCatalogCardLayout.Ranking ? 154 : 66;
+                grid = new ItemsRepeater
+                {
+                    Layout = next == "two-column"
+                        ? new UniformGridLayout { MinItemWidth = 400, MinItemHeight = twoColHeight, MaximumRowsOrColumns = 2, MinColumnSpacing = 20, MinRowSpacing = layout == MusicCatalogCardLayout.Ranking ? 20 : 8, ItemsStretch = UniformGridLayoutItemsStretch.Fill }
+                        : next == "list"
+                            ? new StackLayout { Spacing = 4 }
+                            : new UniformGridLayout { MinItemWidth = section.IsArtistSection ? 150 : 124, MinItemHeight = section.IsArtistSection ? 204 : 180, MinColumnSpacing = 16, MinRowSpacing = 16, ItemsStretch = UniformGridLayoutItemsStretch.Fill },
+                    ItemTemplate = MusicCatalogCardTemplates.Shared["CardViewTemplate"] as DataTemplate
+                };
+                ArtworkItemsScope.SetItemKeySelector(grid, item => ((MusicCatalogCard)item).Key);
+                ArtworkItemsScope.SetItemResourcesSelector(grid, item => MusicCatalogCardView.ArtworkResources((MusicCatalogCard)item));
+                grid.ElementPrepared += Grid_ElementPrepared;
+                grid.ElementClearing += Grid_ElementClearing;
                 sectionView.Body = grid;
             }
             else
             {
-                grid = null;
+                if (grid is not null)
+                {
+                    grid.ElementPrepared -= Grid_ElementPrepared;
+                    grid.ElementClearing -= Grid_ElementClearing;
+                    grid = null;
+                }
                 shelf = new Shelf { RowsPerColumn = next == "songs" ? 3 : 1 };
                 shelf.HorizontalOffsetCommitted += Shelf_OffsetCommitted;
                 shelf.SetArtworkItemKeySelector(item => ((MusicCatalogCardView)item).Card!.Key);
@@ -99,13 +125,64 @@ public sealed class MusicCatalogSectionView : UserControl
         }
         if (shelf is not null)
         {
+            foreach (var card in display.Cards) { card.Presentation = layout; card.AttachContext(display.Context); }
             shelf.IsBanner = section.IsBannerSection;
             shelf.ImageAspectRatio = section.IsBannerSection ? 2.56 : section.IsSongShelfSection ? 0.0 : 1.0;
             shelf.MinimumCardWidth = section.IsRankingCoverSection ? 120 : section.IsEntrySection ? 150 : section.IsSongShelfSection ? 290 : 124;
             shelf.HorizontalOffset = section.HorizontalOffset;
             if (!ReferenceEquals(shelf.ItemsSource, display.Cards)) shelf.ItemsSource = display.Cards;
         }
-        if (grid is not null) { grid.ItemsSource = display.Cards; if (section.IsLoading && section.Items.Count == 0) { sectionView.ShowAction = false; sectionView.Body = new Grid { Height = section.Id == "search-songs" ? 68 : section.Id == "search-playlists" ? 180 : 68, Children = { new ProgressRing { Width = 22, Height = 22, IsActive = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } } }; } }
+        if (grid is not null)
+        {
+            if (!ReferenceEquals(grid.ItemsSource, display.Items)) grid.ItemsSource = display.Items;
+            for (int i = 0; i < display.Items.Count; i++)
+            {
+                if (grid.TryGetElement(i) is MusicCatalogCardView realized)
+                {
+                    realized.Presentation = currentCardLayout;
+                    realized.AttachContext(display.Context);
+                    realized.UpdateCard(display.Items[i]);
+                }
+            }
+            if (section.IsLoading && section.Items.Count == 0)
+            {
+                sectionView.ShowAction = false;
+                sectionView.Body = EnsureLoadingBody(section.Id == "search-playlists" ? 180 : 68);
+            }
+            else if (!ReferenceEquals(sectionView.Body, grid))
+            {
+                sectionView.Body = grid;
+            }
+        }
+    }
+    private void Grid_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (args.Element is not MusicCatalogCardView view) return;
+        view.Presentation = currentCardLayout;
+        view.AttachContext(display?.Context);
+        if (display is not null && args.Index >= 0 && args.Index < display.Items.Count)
+            view.UpdateCard(display.Items[args.Index]);
+    }
+    private static void Grid_ElementClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
+    {
+        if (args.Element is MusicCatalogCardView view) view.AttachContext(null);
+    }
+    private Grid EnsureLoadingBody(double height)
+    {
+        loadingBody ??= new Grid
+        {
+            Children =
+            {
+                new ProgressRing
+                {
+                    Width = 22, Height = 22, IsActive = true,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            }
+        };
+        loadingBody.Height = height;
+        return loadingBody;
     }
     private void Shelf_OffsetCommitted(object? sender, double offset) { if (section is not null) section.HorizontalOffset = offset; }
     private void ApplySectionTabVisual(Button button, MusicCatalogTab tab)

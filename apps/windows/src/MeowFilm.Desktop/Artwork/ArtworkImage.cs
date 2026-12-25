@@ -77,7 +77,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private CompositionLinearGradientBrush? fadeBrush;
     private Compositor? registeredCompositor;
     private ContainerVisual? transitionHost;
-    private readonly List<(SpriteVisual Visual, CompositionSurfaceBrush? Surface, CompositionMaskBrush? Mask, CompositionLinearGradientBrush? Fade, CompositionScopedBatch Batch, TypedEventHandler<CompositionScopedBatch, object> Handler)> outgoingVisuals = [];
+    private readonly List<(SpriteVisual Visual, CompositionSurfaceBrush? Surface, CompositionMaskBrush? Mask, CompositionLinearGradientBrush? Fade, CompositionScopedBatch Batch, TypedEventHandler<object, CompositionBatchCompletedEventArgs> Handler)> outgoingVisuals = [];
     private IArtworkLease? lease;
     private ArtworkService? loader;
     private ArtworkItemsScope.Binding? itemsBinding;
@@ -216,6 +216,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             owner = null;
             if (prior is null || !ReferenceEquals(prior.presentation, this)) return;
             prior.presentation = null;
+            prior.viewport.Sync(prior.WantsViewport);
             if (!prior.viewport.Admitted)
             {
                 prior.viewport.Reset(prior.WantsViewport);
@@ -488,7 +489,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             spriteVisual = incoming;
             transitionHost.Children.InsertAtTop(incoming);
             var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-            TypedEventHandler<CompositionScopedBatch, object>? completed = null;
+            TypedEventHandler<object, CompositionBatchCompletedEventArgs>? completed = null;
             completed = (_, _) =>
             {
                 transitionHost?.Children.Remove(outgoing);

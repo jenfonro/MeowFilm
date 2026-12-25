@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
-using Windows.Devices.Display.Core;
 
 namespace MeowFilm.Media;
 
@@ -17,6 +16,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     private const uint DxgiFormatR16G16B16A16Float = 10;
     private const uint FeatureLevel110 = 0xb000;
     private const uint D3DDriverTypeHardware = 1;
+    private const uint D3DDriverTypeWarp = 5;
     private const uint MonitorDefaultToPrimary = 1;
     private const uint MonitorDefaultToNearest = 2;
     private const int DxgiColorSpaceRgbFullG2084NoneP2020 = 12;
@@ -44,7 +44,6 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     private readonly nint[] backBuffers = new nint[2];
     private nint multithread;
     private TaskCompletionSource firstPresent = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly DisplayManager displayManager;
     private bool displayDirty;
     private Task lastBind = Task.CompletedTask;
     private Task? disposal;
@@ -71,9 +70,6 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         this.target = target;
         this.onDisplayHdrChanged = onDisplayHdrChanged;
         updateCallback = _ => NotifyUpdate();
-        displayManager = DisplayManager.Create(DisplayManagerOptions.None);
-        displayManager.Changed += DisplayChanged;
-        displayManager.Start();
         target.TargetChanged += SurfaceChanged;
         renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "meowfilm-mpv-d3d11" };
         renderThread.SetApartmentState(ApartmentState.MTA);
@@ -181,6 +177,12 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         int hr = D3D11CreateDevice(0, D3DDriverTypeHardware, 0,
             D3D11CreateDeviceBgraSupport, levels, (uint)levels.Length,
             D3D11SdkVersion, out device, out _, out immediateContext);
+        if (hr < 0)
+        {
+            hr = D3D11CreateDevice(0, D3DDriverTypeWarp, 0,
+                D3D11CreateDeviceBgraSupport, levels, (uint)levels.Length,
+                D3D11SdkVersion, out device, out _, out immediateContext);
+        }
         Marshal.ThrowExceptionForHR(hr);
         Marshal.ThrowExceptionForHR(Marshal.QueryInterface(immediateContext, in MpvNative.MultithreadIid, out multithread));
         var multiTable = Marshal.ReadIntPtr(multithread);
@@ -323,12 +325,6 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         present = Marshal.GetDelegateForFunctionPointer<PresentDelegate>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(swapChain), 8 * IntPtr.Size));
     }
 
-    private void DisplayChanged(DisplayManager sender, DisplayManagerChangedEventArgs args)
-    {
-        lock (targetGate) displayDirty = true;
-        SurfaceChanged(null, EventArgs.Empty);
-    }
-
     private void SurfaceChanged(object? sender, EventArgs args)
     {
         if (disposed) return;
@@ -337,6 +333,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         {
             pendingTarget = next;
             hasPendingTarget = true;
+            displayDirty = true;
         }
         NotifyUpdate();
     }
@@ -505,9 +502,6 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
             disposed = true;
         }
         target.TargetChanged -= SurfaceChanged;
-        displayManager.Changed -= DisplayChanged;
-        displayManager.Stop();
-        displayManager.Dispose();
         lifetime.Cancel();
         update.Set();
         if (renderThread.IsAlive && Thread.CurrentThread != renderThread) renderThread.Join();

@@ -180,9 +180,11 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
             request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Token);
         }
         using (request)
-        var session = await lease.Start.Task.ConfigureAwait(false);
-        request.Token.ThrowIfCancellationRequested();
-        return await invoke(session, request.Token).ConfigureAwait(false);
+        {
+            var session = await lease.Start.Task.ConfigureAwait(false);
+            request.Token.ThrowIfCancellationRequested();
+            return await invoke(session, request.Token).ConfigureAwait(false);
+        }
     }
     private SessionLease NewSessionLease()
     {

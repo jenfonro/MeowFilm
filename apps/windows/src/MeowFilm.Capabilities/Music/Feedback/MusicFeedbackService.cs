@@ -211,7 +211,7 @@ public sealed class MusicFeedbackService : IAsyncDisposable
     public async Task DrainAsync(CancellationToken token = default)
     {
         while (true) { Task[] tasks; lock (gate) tasks = pending.ToArray(); if (tasks.Length == 0) break; await Task.WhenAll(tasks).WaitAsync(token).ConfigureAwait(false); }
-        await outbox.DrainAsync(token).ConfigureAwait(false);
+        if (outbox.IsInitialized) await outbox.DrainAsync(token).ConfigureAwait(false);
     }
     public async Task PrepareShutdownAsync(CancellationToken token = default)
     {

@@ -14,10 +14,10 @@ public sealed partial class MusicLyricRowView : UserControl
     [ThreadStatic] private static SolidColorBrush? selectedWordNormalBrush;
     [ThreadStatic] private static SolidColorBrush? selectedWordHighlightBrush;
 
-    private static SolidColorBrush SelectedTextBrush => selectedTextBrush ??= DesktopVisual.Brush("#2563EB");
-    private static SolidColorBrush UnselectedTextBrush => unselectedTextBrush ??= DesktopVisual.Brush("#2563EB");
-    private static SolidColorBrush SelectedWordNormalBrush => selectedWordNormalBrush ??= DesktopVisual.Brush("#8B898C");
-    private static SolidColorBrush SelectedWordHighlightBrush => selectedWordHighlightBrush ??= DesktopVisual.Brush("#F4F3F6");
+    private static SolidColorBrush SelectedTextBrush => selectedTextBrush ??= DesktopVisual.Brush("#93C5FD");
+    private static SolidColorBrush UnselectedTextBrush => unselectedTextBrush ??= DesktopVisual.Brush("#DCE2EE");
+    private static SolidColorBrush SelectedWordNormalBrush => selectedWordNormalBrush ??= DesktopVisual.Brush("#E8EEF7");
+    private static SolidColorBrush SelectedWordHighlightBrush => selectedWordHighlightBrush ??= DesktopVisual.Brush("#93C5FD");
 
     private readonly List<MusicLyricWordView> wordPool = [];
     private MusicLyricCoordinator? lyrics;
@@ -54,7 +54,7 @@ public sealed partial class MusicLyricRowView : UserControl
         AttachWordsToPresenter(); Refresh(force: true);
     }
 
-    internal void RefreshPresentation() => Refresh();
+    internal void RefreshPresentation(bool force = false) => Refresh(force);
 
     private void AttachWordsToPresenter()
     {
@@ -145,5 +145,7 @@ public sealed partial class MusicLyricRowView : UserControl
         RomanizationText.Visibility = RomanizationText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private Brush? TryBrush(string key) => Resources.TryGetValue(key, out object value) ? value as Brush : null;
+    private Brush? TryBrush(string key) =>
+        presenter is not null && presenter.Resources.TryGetValue(key, out object pv) && pv is Brush pb ? pb :
+        Resources.TryGetValue(key, out object value) ? value as Brush : null;
 }

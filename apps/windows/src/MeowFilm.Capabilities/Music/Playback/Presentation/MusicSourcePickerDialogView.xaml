@@ -93,7 +93,7 @@
         </Button>
        </DataTemplate>
       </ListView.ItemTemplate>
-     <ListView.Footer><desktop:PagedFooterSentinel Reached="PagedFooter_Reached"/><Grid x:Name="SourceFooter" Height="36" Margin="0,4,0,0" HorizontalAlignment="Stretch">
+     <ListView.Footer><StackPanel><desktop:PagedFooterSentinel Reached="PagedFooter_Reached"/><Grid x:Name="SourceFooter" Height="36" Margin="0,4,0,0" HorizontalAlignment="Stretch">
       <ProgressRing x:Name="SourceLoadingRing" Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center"
        IsActive="{x:Bind Playback.ShowInitialSourcesLoading, Mode=OneWay}" Visibility="{x:Bind Playback.ShowInitialSourcesLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
        AutomationProperties.Name="加载音源"/>
@@ -103,7 +103,7 @@
        Visibility="{x:Bind Playback.ShowLoadMoreSources, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="加载更多"/>
       <TextBlock x:Name="NoMoreSourcesText" Text="暂无更多" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"
        Visibility="{x:Bind Playback.ShowNoMoreSources, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
-     </Grid></ListView.Footer></ListView>
+     </Grid></StackPanel></ListView.Footer></ListView>
   </Grid>
  </desktop:ModalDialogChrome.BodyContent></desktop:ModalDialogChrome>
 </UserControl>

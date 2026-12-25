@@ -484,9 +484,9 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         catch (OperationCanceledException) { return; }
         try { await FlushTouchesAsync(CancellationTokenSource.CreateLinkedTokenSource(token, scopeToken).Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
-        finally { lock (touchGate) { touchDelay?.Dispose(); touchDelay = null; } }
         catch (StorageException error) when (error.Error == StorageError.Closed) { }
         catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "touch.failed", null, error: error); }
+        finally { lock (touchGate) { touchDelay?.Dispose(); touchDelay = null; } }
     }
 
     private async Task FlushTouchesAsync(CancellationToken cancellationToken = default)

@@ -92,7 +92,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         });
     }
 
-    internal object DebugOpenDialog(string dialog, string? sourceId = null)
+    internal object DebugOpenDialog(string dialog, string? sourceId = null, string? initialText = null)
     {
         switch (dialog)
         {
@@ -101,6 +101,11 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
                 var source = sourceId is null ? module.Sources.Sources.FirstOrDefault() : module.Sources.Sources.FirstOrDefault(x => x.InstallationId == sourceId);
                 if (source is null) throw DebugApiException.NotFound("Novel source not found.");
                 Run(ct => EditSourceAsync(source, source.Protocol, ct)); break;
+            case "import_sources":
+            case "import_source_url":
+                SetTab("sources");
+                Run(ct => ImportFromAsync(this, ct, initialText ?? ""));
+                break;
             case "groups": Run(ct => ManageGroupsAsync(true, ct)); break;
             case "new_rule": SetTab("rules"); Run(ct => EditRuleAsync(new NovelRule { Order = module.Library.Rules.Count }, ct)); break;
             case "new_clean_rule": SetTab("clean"); Run(ct => EditSearchRuleAsync(new NovelSearchCleanRule(Guid.NewGuid().ToString("N"), ""), ct)); break;
@@ -328,9 +333,9 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
 
     private Task ImportSourceUrlAsync(CancellationToken token) => ImportFromAsync(this, token);
 
-    internal async Task ImportFromAsync(FrameworkElement owner, CancellationToken token)
+    internal async Task ImportFromAsync(FrameworkElement owner, CancellationToken token, string initialValue = "")
     {
-        var input = new NovelImportInputDialogView("书源地址或 JSON 内容", "", rows: 4, automationId: "novel.source.import.text");
+        var input = new NovelImportInputDialogView("书源地址或 JSON 内容", initialValue, rows: 4, automationId: "novel.source.import.text");
         JsonElement preview = default;
         if (await ShowActionDialogAsync(owner, "导入书源", input, input.ShowError, async () =>
         {
@@ -348,10 +353,11 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
                 var items = new JsonArray(); var failures = new JsonArray(); int offset = 0;
                 foreach (var result in results)
                 {
+                    int baseOffset = offset;
                     foreach (var item in result.GetProperty("items").EnumerateArray()) { items.Add(JsonNode.Parse(item.GetRawText())); offset++; }
                     foreach (var failure in result.GetProperty("failures").EnumerateArray())
                     {
-                        var copy = JsonNode.Parse(failure.GetRawText())!.AsObject(); copy["index"] = copy["index"]!.GetValue<int>() + offset; failures.Add(copy);
+                        var copy = JsonNode.Parse(failure.GetRawText())!.AsObject(); copy["index"] = copy["index"]!.GetValue<int>() + baseOffset; failures.Add(copy);
                     }
                 }
                 preview = JsonSerializer.Deserialize<JsonElement>(new JsonObject { ["items"] = items, ["failures"] = failures }.ToJsonString());

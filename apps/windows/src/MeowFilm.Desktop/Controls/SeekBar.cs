@@ -193,7 +193,7 @@ public sealed class SeekBar : Slider
         pointerPreviewX = double.NaN;
         CancelScrub();
         StopProgressAnimation();
-        RefreshHover(false, false, false, allowAnimation: false);
+        RefreshHover(false, false, allowAnimation: false);
         ClosePreview();
     }
 

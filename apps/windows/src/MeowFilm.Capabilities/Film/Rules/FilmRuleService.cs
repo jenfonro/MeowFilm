@@ -86,7 +86,7 @@ public sealed class FilmRuleService : IAsyncDisposable
     {
         Validate(candidate);
         var normalized = FilterNonempty(candidate);
-        if (saved is { } current && SameRules(current, normalized))
+        if (storageRevision != StorageRevision.Empty && saved is { } current && SameRules(current, normalized))
             return Copy(current);
         var before = saved is null ? null : Copy(saved);
         storageRevision = await FilmRulesStore.SaveAsync(database, normalized, storageRevision, token).ConfigureAwait(false);
@@ -335,7 +335,7 @@ public sealed class FilmRuleService : IAsyncDisposable
         var current = GetSavedSnapshot();
         var next = new FilmRuleSet
         {
-            EpisodeCleanRegexRules = current.EpisodeCleanRegexRules,
+            EpisodeCleanRegexRules = TryGetStringArray(rulesEl, "episodeCleanRegexRules", out var ecr) ? ecr : current.EpisodeCleanRegexRules,
             EpisodeRules = TryParseMatchRules(rulesEl, "episodeRules", out var er) ? er : current.EpisodeRules,
             MovieRules = TryParseMatchRules(rulesEl, "movieRules", out var mr) ? mr : current.MovieRules,
             AggregateRegexRules = TryGetStringArray(rulesEl, "aggregateRegexRules", out var ar) ? ar : current.AggregateRegexRules,

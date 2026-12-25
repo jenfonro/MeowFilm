@@ -155,14 +155,14 @@ internal sealed class HistoryDebugAdapter(HistoryPage page) : IDebugModuleAdapte
                 if (cmd == "clear_history")
                 {
                     var dom = DebugParams.GetString(parameters, "domain")?.Trim().ToLowerInvariant() ?? page.SelectedTab;
-                    var targetController = dom == "novel" ? page.NovelController : page.FilmController;
+                    IHistoryDomainProvider targetController = dom == "novel" ? page.NovelController : page.FilmController;
                     await targetController.ClearHistoryDirectAsync(cancellationToken);
                     return new { executed = true, domain = targetController.Domain, command = cmd };
                 }
                 if (cmd == "request_clear_history")
                 {
                     var dom = DebugParams.GetString(parameters, "domain")?.Trim().ToLowerInvariant() ?? page.SelectedTab;
-                    var targetController = dom == "novel" ? page.NovelController : page.FilmController;
+                    IHistoryDomainProvider targetController = dom == "novel" ? page.NovelController : page.FilmController;
                     _ = targetController.InvokeSectionActionAsync(targetController.HistorySection, page.DialogOwner);
                     return new { requested = true, domain = targetController.Domain, command = cmd };
                 }

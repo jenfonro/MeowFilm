@@ -259,7 +259,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         return kind == "favorites"
             ? snapshot.Library.Collections.Any(c => c.CollectionId == "favorites" && c.Order.Length > 0)
             : snapshot.Library.Collections.Any(c => c.Kind == "playlist" && !c.Deleted && c.Order.Length > 0)
-              || snapshot.Library.NetworkPlaylists.Any(p => p.Present && p.SongCount.GetValueOrDefault() > 0);
+              || snapshot.Library.NetworkPlaylists.Any(p => p.Present && p.SongCount > 0);
     }
 
     public async Task<MusicLibrarySyncResult> GetStateAsync(CancellationToken cancellationToken = default)

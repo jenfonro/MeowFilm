@@ -15,6 +15,7 @@ public sealed class AppCachePreferences(IStorageDatabase database) : AppSettings
 
     public int ImageCacheLimitMb { get; private set; }
     public long LimitBytes => ImageCacheLimitMb <= 0 ? 0L : ImageCacheLimitMb * 1024L * 1024L;
+    public Task LoadAsync() => base.LoadAsync();
 
     public void AttachStores(SQLiteArtworkDiskStore diskStore, ArtworkService globalArtwork)
     {
