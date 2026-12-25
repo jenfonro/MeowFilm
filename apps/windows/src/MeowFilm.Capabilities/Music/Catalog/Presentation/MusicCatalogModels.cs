@@ -51,7 +51,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         bool DirectPlay = true, JsonElement? PlaybackSource = null, string RankText = "", string SalesText = "",
         bool IsCloudFavorites = false, bool IsManagedPlaylist = false, int? Count = null,
         string Label = "", MusicCatalogCoverReference? CoverRef = null, bool UsesSongDisplay = true, string ChannelKind = "",
-        string ContextText = "", long? PlayCount = null, string CoverLabel = "")
+        string ContextText = "", long? PlayCount = null, string CoverLabel = "", string AlbumId = "")
     {
         this.Id = Id;
         this.title = Title;
@@ -90,6 +90,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         this.contextText = ContextText;
         this.playCount = PlayCount;
         this.CoverLabel = CoverLabel;
+        this.AlbumId = AlbumId;
     }
 
     public string Id { get; }
@@ -124,6 +125,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
     public bool UsesSongDisplay { get; }
     public string ChannelKind { get; }
     public string CoverLabel { get; }
+    public string AlbumId { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private string title, subtitle, cover;
@@ -242,37 +244,29 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
     public bool CanFavorite => Available && Kind == "song" && Song is not null;
     public bool CanSimilar => CanFavorite && Recommendations.RecommendationJson.NativeId(Song!.Record).Length > 0;
     public bool CanHeartbeatFavorites => CanOpen && Platform == "wy" && IsCloudFavorites;
-    public string AlbumId => Song is { } song && song.Record.Sources.Length > 0
-        ? StorageValueJson.ScalarText(StorageValueJson.Field(song.Record.Sources[0].WireExtras, "albumId")) ?? "" : "";
     public bool CanAlbum => CanFavorite && Platform == "wy" && AlbumId.Length > 0;
     public string Key => Platform + "/" + (StableKey.Length > 0 ? StableKey : Kind + "/" + Identity);
     public string ArtworkIdentity => Song?.Id is { Length: > 0 } id ? id : Key;
     public string ContentKey => Platform + "/" + Kind + "/" + Identity;
     private string Identity => MemberId.Length > 0 ? MemberId : ActionId.Length > 0 ? ActionId : Song?.Id ?? Id;
-    public bool Equals(MusicCatalogCard? other) => ReferenceEquals(this, other) || other is not null && (
+    public bool SameCardContent(MusicCatalogCard other) => (
         Id, title, subtitle, cover, Kind, Platform,
         Song, ActionId, PageCode, Available, ErrorCode, StableKey,
         Action, Locator, MemberId, Preview, UpdateFrequency, Presentation,
         DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay,
         PlaybackSource, RankText, SalesText, IsCloudFavorites, IsManagedPlaylist, Count,
         Label, CoverRef, UsesSongDisplay, ChannelKind, contextText, playCount,
-        CoverLabel, initializedPreview, isSelected, PropertyChanged).Equals((
+        CoverLabel, AlbumId, initializedPreview, isSelected).Equals((
         other.Id, other.title, other.subtitle, other.cover, other.Kind, other.Platform,
         other.Song, other.ActionId, other.PageCode, other.Available, other.ErrorCode, other.StableKey,
         other.Action, other.Locator, other.MemberId, other.Preview, other.UpdateFrequency, other.Presentation,
         other.DayOfMonth, other.Decoration, other.RequiresAccount, other.Display, other.Placement, other.DirectPlay,
         other.PlaybackSource, other.RankText, other.SalesText, other.IsCloudFavorites, other.IsManagedPlaylist, other.Count,
         other.Label, other.CoverRef, other.UsesSongDisplay, other.ChannelKind, other.contextText, other.playCount,
-        other.CoverLabel, other.initializedPreview, other.isSelected, other.PropertyChanged));
+        other.CoverLabel, other.AlbumId, other.initializedPreview, other.isSelected));
+    public bool Equals(MusicCatalogCard? other) => ReferenceEquals(this, other) || other is not null && Key == other.Key;
     public override bool Equals(object? obj) => obj is MusicCatalogCard other && Equals(other);
-    public override int GetHashCode() => (
-        Id, title, subtitle, cover, Kind, Platform,
-        Song, ActionId, PageCode, Available, ErrorCode, StableKey,
-        Action, Locator, MemberId, Preview, UpdateFrequency, Presentation,
-        DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay,
-        PlaybackSource, RankText, SalesText, IsCloudFavorites, IsManagedPlaylist, Count,
-        Label, CoverRef, UsesSongDisplay, ChannelKind, contextText, playCount,
-        CoverLabel, initializedPreview, isSelected, PropertyChanged).GetHashCode();
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(Key);
     public static bool operator ==(MusicCatalogCard? left, MusicCatalogCard? right) => Equals(left, right);
     public static bool operator !=(MusicCatalogCard? left, MusicCatalogCard? right) => !Equals(left, right);
     internal MusicCatalogCard WithKind(string kind)
@@ -281,7 +275,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
             Available, ErrorCode, StableKey, Action, Locator, MemberId, Preview, UpdateFrequency, Presentation,
             DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay, PlaybackSource, RankText,
             SalesText, IsCloudFavorites, IsManagedPlaylist, Count, Label, CoverRef, UsesSongDisplay, ChannelKind,
-            contextText, playCount, CoverLabel);
+            contextText, playCount, CoverLabel, AlbumId);
         copy.initializedPreview = initializedPreview;
         copy.isSelected = isSelected;
         copy.PropertyChanged = PropertyChanged;
@@ -419,7 +413,8 @@ public static class MusicCatalogDto
         string platform = song.Sources.Length > 0 ? song.Sources[0].Platform : "";
         string nativeId = SongJson.NativeId(song);
         return new(song.SongId, song.Title, song.Artist, song.CoverUrl, "song", platform,
-            SongRow.FromRecord(song), nativeId, MemberId: nativeId);
+            SongRow.FromRecord(song), nativeId, MemberId: nativeId,
+            AlbumId: song.Sources.FirstOrDefault(source => source.Platform == platform)?.AlbumName ?? "");
     }
 
     internal static MusicCatalogCard Collection(MusicSearchPlaylistRecord item) =>
@@ -495,7 +490,7 @@ public static class MusicCatalogDto
             Label: Text(item, "label"), ChannelKind: Text(Field(action, "channel"), "channelKind"),
             CoverRef: Text(reference, "kind") == "playlist" && Text(reference, "id").Length > 0
                 ? new("playlist", Text(reference, "id")) : null, UsesSongDisplay: false,
-            ContextText: Text(item, "contextText"), PlayCount: LongNumber(item, "playCount"), CoverLabel: Text(item, "coverLabel"));
+            ContextText: Text(item, "contextText"), PlayCount: LongNumber(item, "playCount"), CoverLabel: Text(item, "coverLabel"), AlbumId: Text(item, "albumId"));
     }
     private static MusicCatalogCard SongCard(JsonElement item, string platform) =>
         new(Text(item, "songId"), Text(item, "title"), Text(item, "artist"), Text(item, "cover_url"), "song", platform,

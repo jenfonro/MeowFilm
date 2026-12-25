@@ -87,7 +87,12 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         retryAfterRebind: null,
         runAfterSave: false);
 
-    public Task SetAsync(MusicLibrarySyncPlatformRow row, string kind, bool enabled, bool confirmed)
+    public Task<bool> RequiresEnableSyncChoiceAsync(string kind, CancellationToken cancellationToken = default) => service.RequiresEnableSyncChoiceAsync(kind, cancellationToken);
+
+    public Task<MusicLibrarySyncResult> DownloadPlatformPlaylistsAsync(string platform, CancellationToken cancellationToken = default) =>
+        service.DownloadPlatformPlaylistsAsync(platform, cancellationToken);
+
+    public Task SetAsync(MusicLibrarySyncPlatformRow row, string kind, bool enabled, bool confirmed, MusicSyncEnableMode mode = MusicSyncEnableMode.Merge)
     {
         if (!confirmed || !CanEdit || !Platforms.Contains(row) || kind is not ("favorites" or "playlists"))
             return Task.CompletedTask;
@@ -98,11 +103,11 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         return ExecuteWorkAsync(
             token => isClosed()
                 ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
-                : service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token),
+                : service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token, mode),
             clearRebind: true,
             matchesReadback: () => row.Favorites == favorites && row.Playlists == playlists,
             rebindPlatformCandidate: platform,
-                retryAfterRebind: token => service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token),
+                retryAfterRebind: token => service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token, mode),
             runAfterSave: true);
     }
 
@@ -166,9 +171,10 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
             if (clearRebind) SetRebindPlatform("");
             if (runAfterSave && IsActive)
             {
-                result = await service.RunAsync(CancellationToken.None);
-                Apply(result);
-                if (!result.Ok) throw new MusicOperationException(result.Code);
+                _ = service.RunAsync(CancellationToken.None).ContinueWith(task =>
+                {
+                    if (task.IsCompletedSuccessfully) dispatcher?.TryEnqueue(() => Apply(task.Result));
+                }, TaskScheduler.Default);
             }
         }
         finally { busy = false; Changed(nameof(CanEdit)); }

@@ -186,21 +186,24 @@ CREATE TABLE windows_music_playback_sources (
     rec_duration REAL,
     rec_img TEXT,
     rec_quality_known INTEGER CHECK (rec_quality_known IS NULL OR rec_quality_known IN (0, 1)),
-    PRIMARY KEY (account_scope, song_id, entry_kind)
+    CHECK (expires_until_ms >= updated_at_ms),
+    PRIMARY KEY (account_scope, song_id, entry_kind, signature)
 ) STRICT;
 
 CREATE INDEX idx_windows_music_playback_sources_cap ON windows_music_playback_sources(account_scope, entry_kind, updated_at_ms, song_id);
 CREATE INDEX idx_windows_music_playback_sources_updated ON windows_music_playback_sources(updated_at_ms, account_scope, song_id);
+CREATE INDEX idx_windows_music_playback_sources_expires ON windows_music_playback_sources(expires_until_ms);
 
 CREATE TABLE windows_music_playback_source_rec_artists (
     account_scope TEXT NOT NULL,
     song_id TEXT NOT NULL,
     entry_kind TEXT NOT NULL,
+    signature TEXT NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
     name TEXT NOT NULL,
-    PRIMARY KEY (account_scope, song_id, entry_kind, position),
-    FOREIGN KEY (account_scope, song_id, entry_kind)
-        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind) ON DELETE CASCADE
+    PRIMARY KEY (account_scope, song_id, entry_kind, signature, position),
+    FOREIGN KEY (account_scope, song_id, entry_kind, signature)
+        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind, signature) ON DELETE CASCADE
 ) STRICT;
 
 -- Bounded third-party recording wire metadata for cached playback pointers.
@@ -208,6 +211,7 @@ CREATE TABLE windows_music_playback_source_rec_extras (
     account_scope TEXT NOT NULL,
     song_id TEXT NOT NULL,
     entry_kind TEXT NOT NULL,
+    signature TEXT NOT NULL,
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
@@ -223,14 +227,14 @@ CREATE TABLE windows_music_playback_source_rec_extras (
         AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
     CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
         ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
-    PRIMARY KEY (account_scope, song_id, entry_kind, node_id),
-    FOREIGN KEY (account_scope, song_id, entry_kind)
-        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind) ON DELETE CASCADE,
-    FOREIGN KEY (account_scope, song_id, entry_kind, parent_id)
-        REFERENCES windows_music_playback_source_rec_extras(account_scope, song_id, entry_kind, node_id)
+    PRIMARY KEY (account_scope, song_id, entry_kind, signature, node_id),
+    FOREIGN KEY (account_scope, song_id, entry_kind, signature)
+        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind, signature) ON DELETE CASCADE,
+    FOREIGN KEY (account_scope, song_id, entry_kind, signature, parent_id)
+        REFERENCES windows_music_playback_source_rec_extras(account_scope, song_id, entry_kind, signature, node_id)
 ) STRICT;
 
-CREATE INDEX idx_windows_music_playback_source_rec_extras_parent ON windows_music_playback_source_rec_extras(account_scope, song_id, entry_kind, parent_id);
+CREATE INDEX idx_windows_music_playback_source_rec_extras_parent ON windows_music_playback_source_rec_extras(account_scope, song_id, entry_kind, signature, parent_id);
 
 CREATE TABLE windows_music_audio_files (
     resource_key TEXT PRIMARY KEY NOT NULL,
@@ -415,6 +419,8 @@ CREATE TABLE windows_music_home_cards (
 ) STRICT;
 
 CREATE INDEX idx_windows_music_home_cards_parent ON windows_music_home_cards(section_uid, tab_uid, card_index);
+CREATE UNIQUE INDEX idx_windows_music_home_cards_without_tab ON windows_music_home_cards(section_uid, card_index) WHERE tab_uid IS NULL;
+CREATE UNIQUE INDEX idx_windows_music_home_cards_with_tab ON windows_music_home_cards(section_uid, tab_uid, card_index) WHERE tab_uid IS NOT NULL;
 CREATE INDEX idx_windows_music_home_cards_tab ON windows_music_home_cards(tab_uid);
 CREATE INDEX idx_windows_music_home_cards_locator ON windows_music_home_cards(locator_uid);
 CREATE INDEX idx_windows_music_home_cards_action ON windows_music_home_cards(action_uid);
@@ -485,5 +491,4 @@ CREATE TABLE windows_novel_book_candidate_extras (
         REFERENCES windows_novel_book_candidate_extras(identity_key, installation_id, book_url, node_id)
 ) STRICT;
 
-CREATE INDEX idx_windows_novel_book_candidates_position ON windows_novel_book_candidates(identity_key, position);
 CREATE INDEX idx_windows_novel_book_candidate_extras_parent ON windows_novel_book_candidate_extras(identity_key, installation_id, book_url, parent_id);

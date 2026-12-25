@@ -20,8 +20,13 @@ internal static unsafe class ArtworkRaster
             {
                 using var data = SKData.Create((IntPtr)pinned, bytes.Length);
                 using var codec = SKCodec.Create(data);
-                if (codec is null || codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Gif) ||
-                    codec.Info.Width != width || codec.Info.Height != height)
+                if (codec is null || codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Gif))
+                    throw new ArtworkException("ARTWORK_FORMAT");
+                bool swapped = codec.EncodedOrigin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop
+                    or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+                int expectedWidth = swapped ? height : width;
+                int expectedHeight = swapped ? width : height;
+                if (codec.Info.Width != expectedWidth || codec.Info.Height != expectedHeight)
                     throw new ArtworkException("ARTWORK_FORMAT");
                 return Decode(codec, tier);
             }
@@ -37,8 +42,9 @@ internal static unsafe class ArtworkRaster
         double scale = Math.Min(1d, (int)tier / (double)Math.Max(original.Width, original.Height));
         int width = Math.Max(1, (int)Math.Round(original.Width * scale));
         int height = Math.Max(1, (int)Math.Round(original.Height * scale));
-        var size = codec.EncodedFormat == SKEncodedImageFormat.Webp
-            ? new SKSizeI(width, height) : codec.GetScaledDimensions((float)scale);
+        var size = codec.EncodedFormat == SKEncodedImageFormat.Webp || scale >= 1d || codec.EncodedOrigin != SKEncodedOrigin.TopLeft
+            ? new SKSizeI(original.Width, original.Height)
+            : codec.GetScaledDimensions((float)scale);
         CheckDimensions(size.Width, size.Height);
         try
         {
@@ -73,29 +79,45 @@ internal static unsafe class ArtworkRaster
         }
         if (bytes.Length >= 4 && bytes[0] == 255 && bytes[1] == 216)
         {
-            if (bytes[^2] != 255 || bytes[^1] != 217) throw new ArtworkException("ARTWORK_FORMAT");
+            int end = bytes.Length;
+            while (end > 4 && bytes[end - 1] == 0) end--;
+            var trimmed = bytes[..end];
+            bool hasTerminalEoi = trimmed[^2] == 255 && trimmed[^1] == 217;
             int position = 2;
-            while (position < bytes.Length)
+            (int Width, int Height)? sof = null;
+            bool hasSos = false;
+            while (position < trimmed.Length)
             {
-                if (bytes[position++] != 255) break;
-                while (position < bytes.Length && bytes[position] == 255) position++;
-                if (position >= bytes.Length) break;
-                byte marker = bytes[position++];
-                if (marker is 0 or 216 or 217 or 218) break;
+                if (trimmed[position++] != 255) break;
+                while (position < trimmed.Length && trimmed[position] == 255) position++;
+                if (position >= trimmed.Length) break;
+                byte marker = trimmed[position++];
+                if (marker is 0 or 216 or 217) break;
+                if (marker == 218) { hasSos = true; break; }
                 if (marker == 1 || marker is >= 208 and <= 215) continue;
-                if (position + 2 > bytes.Length) break;
-                int size = BinaryPrimitives.ReadUInt16BigEndian(bytes[position..]);
-                if (size < 2 || size > bytes.Length - position) break;
-                if (marker is 192 or 193 or 194 or 195 or 197 or 198 or 199 or 201 or 202 or 203 or 205 or 206 or 207)
+                if (position + 2 > trimmed.Length) break;
+                int size = BinaryPrimitives.ReadUInt16BigEndian(trimmed[position..]);
+                if (size < 2 || size > trimmed.Length - position) break;
+                if (sof is null && marker is 192 or 193 or 194 or 195 or 197 or 198 or 199 or 201 or 202 or 203 or 205 or 206 or 207)
                 {
                     if (size < 8) break;
-                    return (BinaryPrimitives.ReadUInt16BigEndian(bytes[(position + 5)..]),
-                        BinaryPrimitives.ReadUInt16BigEndian(bytes[(position + 3)..]));
+                    sof = (BinaryPrimitives.ReadUInt16BigEndian(trimmed[(position + 5)..]),
+                        BinaryPrimitives.ReadUInt16BigEndian(trimmed[(position + 3)..]));
+                    if (hasTerminalEoi) return sof.Value;
                 }
                 position += size;
             }
+            if (sof is { } dims && (hasTerminalEoi || (hasSos && ContainsJpegEoi(trimmed[position..]))))
+                return dims;
         }
         throw new ArtworkException("ARTWORK_FORMAT");
+    }
+
+    private static bool ContainsJpegEoi(ReadOnlySpan<byte> scanAndTail)
+    {
+        for (int i = scanAndTail.Length - 2; i >= 0; i--)
+            if (scanAndTail[i] == 255 && scanAndTail[i + 1] == 217) return true;
+        return false;
     }
 
     private static void RequireCompletePng(ReadOnlySpan<byte> bytes)

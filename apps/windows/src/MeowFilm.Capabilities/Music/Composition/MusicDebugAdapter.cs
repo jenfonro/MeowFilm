@@ -5,7 +5,7 @@ using MeowFilm.Desktop;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Standalone debug control adapter for the music capability.</summary>
-internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModuleAdapter
+internal sealed partial class MusicDebugAdapter(MusicCapability capability) : IDebugModuleAdapter
 {
     private static readonly IReadOnlyList<string> MusicTargets =
     [
@@ -97,6 +97,8 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             case "music.playlist":
             {
                 var id = DebugParams.GetString(parameters, "id");
+                var name = DebugParams.GetString(parameters, "name");
+                var index = DebugParams.GetInt(parameters, "index");
                 var platform = DebugParams.GetString(parameters, "platform");
                 var remoteId = DebugParams.GetString(parameters, "remoteId");
                 if (!string.IsNullOrWhiteSpace(platform) && !string.IsNullOrWhiteSpace(remoteId))
@@ -107,6 +109,22 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 if (!string.IsNullOrWhiteSpace(id))
                 {
                     await capability.NavigateAsync(capability.Library.NetworkPlaylists.FirstOrDefault(row => row.Id == id)?.Route ?? (id == "favorites" ? id : "playlist/" + id), cancellationToken);
+                    return true;
+                }
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    var named = capability.Library.Playlists.FirstOrDefault(row => string.Equals(row.Name, name, StringComparison.OrdinalIgnoreCase))
+                        ?? capability.Library.NetworkPlaylists.FirstOrDefault(row => string.Equals(row.Name, name, StringComparison.OrdinalIgnoreCase))
+                        ?? throw DebugApiException.NotFound($"Playlist '{name}' not found.");
+                    await capability.NavigateAsync(named.Route, cancellationToken);
+                    return true;
+                }
+                if (index is { } idx)
+                {
+                    var all = capability.Library.Playlists.Concat(capability.Library.NetworkPlaylists).ToArray();
+                    if (idx < 0 || idx >= all.Length)
+                        throw DebugApiException.InvalidArgument($"Playlist index {idx} out of range (0..{Math.Max(0, all.Length - 1)}).");
+                    await capability.NavigateAsync(all[idx].Route, cancellationToken);
                     return true;
                 }
                 var first = capability.Library.Playlists.FirstOrDefault() ?? capability.Library.NetworkPlaylists.FirstOrDefault();
@@ -229,30 +247,106 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 }
                 if (group == "filter")
                 {
-                    if (capability.Library.IsHistory) await capability.Library.SelectHistoryDateAsync(id ?? capability.Library.HistoryDates[index ?? 0]);
-                    else await capability.Explore.SelectTagAsync(index is { } tagIndex ? capability.Explore.CatalogTags[tagIndex] : capability.Explore.CatalogTags.First(tag => tag.Id == id));
+                    if (capability.Library.IsHistory)
+                    {
+                        string dateKey;
+                        if (!string.IsNullOrWhiteSpace(id)) dateKey = id;
+                        else
+                        {
+                            int dateIndex = index ?? 0;
+                            if (dateIndex < 0 || dateIndex >= capability.Library.HistoryDates.Count)
+                                throw DebugApiException.InvalidArgument($"History date index {dateIndex} out of range (count={capability.Library.HistoryDates.Count}).");
+                            dateKey = capability.Library.HistoryDates[dateIndex];
+                        }
+                        await capability.Library.SelectHistoryDateAsync(dateKey);
+                    }
+                    else
+                    {
+                        MusicCatalogTag tag;
+                        if (index is { } tagIndex)
+                        {
+                            if (tagIndex < 0 || tagIndex >= capability.Explore.CatalogTags.Count)
+                                throw DebugApiException.InvalidArgument($"Catalog tag index {tagIndex} out of range (count={capability.Explore.CatalogTags.Count}).");
+                            tag = capability.Explore.CatalogTags[tagIndex];
+                        }
+                        else
+                        {
+                            tag = capability.Explore.CatalogTags.FirstOrDefault(item => item.Id == id)
+                                ?? throw DebugApiException.NotFound($"Catalog tag '{id}' not found.");
+                        }
+                        await capability.Explore.SelectTagAsync(tag);
+                    }
                 }
                 else if (group == "section-tab")
                 {
                     var tabs = ResolveSection(ActiveSections, parameters).Tabs ?? throw DebugApiException.InvalidState("No section tabs.");
-                    var tab = index is { } tabIndex ? tabs[tabIndex] : tabs.First(tab => tab.Id == id);
+                    MusicCatalogTab tab;
+                    if (index is { } tabIndex)
+                    {
+                        if (tabIndex < 0 || tabIndex >= tabs.Count)
+                            throw DebugApiException.InvalidArgument($"Section tab index {tabIndex} out of range (count={tabs.Count}).");
+                        tab = tabs[tabIndex];
+                    }
+                    else
+                    {
+                        tab = tabs.FirstOrDefault(item => item.Id == id)
+                            ?? throw DebugApiException.NotFound($"Section tab '{id}' not found.");
+                    }
                     if (capability.Home.IsActive) capability.Home.SelectSectionTab(tab);
                     else if (capability.Explore.IsActive) capability.Explore.SelectSectionTab(tab);
                     else capability.Detail.SelectSectionTab(tab);
                 }
-                else await capability.Explore.SelectChannelAsync(index is { } channelIndex ? capability.Explore.ChannelTabs[channelIndex] : capability.Explore.ChannelTabs.First(card => card.ActionId == id || card.Id == id));
+                else
+                {
+                    MusicCatalogCard channel;
+                    if (index is { } channelIndex)
+                    {
+                        if (channelIndex < 0 || channelIndex >= capability.Explore.ChannelTabs.Count)
+                            throw DebugApiException.InvalidArgument($"Channel tab index {channelIndex} out of range (count={capability.Explore.ChannelTabs.Count}).");
+                        channel = capability.Explore.ChannelTabs[channelIndex];
+                    }
+                    else
+                    {
+                        channel = capability.Explore.ChannelTabs.FirstOrDefault(card => card.ActionId == id || card.Id == id)
+                            ?? throw DebugApiException.NotFound($"Channel tab '{id}' not found.");
+                    }
+                    await capability.Explore.SelectChannelAsync(channel);
+                }
                 return new { selected = id };
             case "list.item.invoke":
                 if (capability.Library.IsActive && capability.Library.IsArchives)
                 {
-                    var archive = DebugParams.GetInt(parameters, "index") is { } archiveIndex ? capability.Library.Archives[archiveIndex]
-                        : capability.Library.Archives.First(row => row.Id == DebugParams.GetString(parameters, "id"));
+                    ArchivedPlaylist archive;
+                    if (DebugParams.GetInt(parameters, "index") is { } archiveIndex)
+                    {
+                        if (archiveIndex < 0 || archiveIndex >= capability.Library.Archives.Count)
+                            throw DebugApiException.InvalidArgument($"Archive index {archiveIndex} out of range (count={capability.Library.Archives.Count}).");
+                        archive = capability.Library.Archives[archiveIndex];
+                    }
+                    else
+                    {
+                        var archiveId = DebugParams.GetString(parameters, "id");
+                        archive = capability.Library.Archives.FirstOrDefault(row => row.Id == archiveId)
+                            ?? throw DebugApiException.NotFound($"Archive '{archiveId}' not found.");
+                    }
                     if (DebugParams.GetString(parameters, "verb") == "delete") await capability.Library.DeleteArchiveAsync(archive.Id);
                     else await capability.Library.RestoreArchiveAsync(archive.Id);
                     return new { invoked = true, id = archive.Id };
                 }
                 var songs = capability.ActiveSongs;
-                var song = DebugParams.GetInt(parameters, "index") is { } songIndex ? songs[songIndex] : songs.First(row => row.Id == DebugParams.GetString(parameters, "id"));
+                SongRow song;
+                if (DebugParams.GetInt(parameters, "index") is { } songIndex)
+                {
+                    if (songIndex < 0 || songIndex >= songs.Count)
+                        throw DebugApiException.InvalidArgument($"Song index {songIndex} out of range (count={songs.Count}).");
+                    song = songs[songIndex];
+                }
+                else
+                {
+                    var songId = DebugParams.GetString(parameters, "id");
+                    song = songs.FirstOrDefault(row => row.Id == songId)
+                        ?? throw DebugApiException.NotFound($"Song '{songId}' not found.");
+                }
                 string command = DebugParams.GetString(parameters, "verb") ?? "play";
                 if (IsDetail) capability.Detail.CatalogSelectedSong = song; else capability.Library.SelectedSong = song;
                 if (command == "favorite") await capability.Library.FavoriteSongAsync(song);
@@ -507,9 +601,10 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             }
             case "volume":
             {
-                int vol = DebugParams.GetInt(parameters, "volume") ?? DebugParams.GetInt(parameters, "value")
-                    ?? throw DebugApiException.InvalidArgument("playback.volume requires integer 'volume'.");
-                capability.Playback.Volume = vol;
+                double vol = DebugParams.GetDouble(parameters, "volume") ?? DebugParams.GetDouble(parameters, "value")
+                    ?? throw DebugApiException.InvalidArgument("playback.volume requires numeric 'volume'.");
+                if (vol < 0 || vol > 1) throw DebugApiException.InvalidArgument("playback.volume must be between 0 and 1.");
+                capability.Playback.Volume = (int)Math.Round(vol * 100);
                 await capability.Playback.SaveVolumeAsync();
                 return BuildMusicPlayerSnapshot();
             }
@@ -659,6 +754,22 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             case "queue":
                 await capability.OpenPlayQueueAsync();
                 return new { invoked = true, button = key };
+            case "source_picker":
+            {
+                bool open = DebugParams.GetBool(parameters, "open") ?? true;
+                bool isOpen = await capability.Presentation.Player.SetDebugSourcePickerOpenAsync(open);
+                return new
+                {
+                    open = isOpen,
+                    hasSourceChoices = capability.Playback.HasSourceChoices,
+                    count = capability.Playback.SourceChoices.Count,
+                    choices = capability.Playback.SourceChoices.Select((c, idx) => new
+                    {
+                        index = idx, key = c.Key, provider = c.Provider, platform = c.Platform,
+                        quality = c.QualitySymbol, current = c.Current, selectable = c.Selectable
+                    }).ToArray()
+                };
+            }
             case "desktop_lyrics":
                 await capability.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleDesktopLyrics);
                 return new { invoked = true, button = key, desktopLyrics = DescribeDesktopLyrics() };
@@ -760,13 +871,17 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             modeText = playback.ModeText,
             canPlay = playback.CanPlay,
             canStep = playback.CanStep,
+            desiredPlaying = playback.DesiredPlaying,
             isPlaybackBusy = playback.IsPlaybackBusy,
             isMatchingSource = playback.IsMatchingSource,
+            hasSourceChoices = playback.HasSourceChoices,
+            sourceChoiceCount = playback.SourceChoices.Count,
             qualityButtonLabel = playback.QualityButtonLabel,
             canOpenQualityMenu = playback.CanOpenQualityMenu,
             canTogglePlayback = playback.CanTogglePlayback,
             canSeek = playback.CanSeek,
             canFavoriteCurrent = playback.CanFavoriteCurrent,
+            isCurrentFavorite = playback.IsCurrentFavorite,
             canAddCurrentToPlaylist = playback.CanAddCurrentToPlaylist,
             canChangePlaybackMode = queue.CanChangePlaybackMode,
             queueIndex = queueIdx,
@@ -786,20 +901,29 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
         switch (command)
         {
             case "play":
-                if (!capability.Playback.IsPlaying)
-                {
-                    if (capability.Playback.OwnsCurrent && capability.PlaybackDevice.HasMedia)
-                        await capability.Playback.ResumePlaybackAsync();
-                    else if (capability.Playback.HasCurrent)
-                        await capability.Playback.TogglePlaybackAsync();
-                }
+                if (capability.Playback.HasCurrent)
+                    await capability.Playback.ResumePlaybackAsync();
+                else if (capability.Playback.CanPlay && !capability.Playback.DesiredPlaying)
+                    await capability.Playback.TogglePlaybackAsync();
                 return BuildMusicPlayerSnapshot();
             case "pause":
-                if (capability.Playback.IsPlaying) await capability.Playback.TogglePlaybackAsync();
-                else if (capability.Playback.OwnsCurrent) await capability.PlaybackDevice.PauseAsync();
+                await capability.Playback.PausePlaybackAsync();
                 return BuildMusicPlayerSnapshot();
             case "toggle":
                 await capability.Playback.TogglePlaybackAsync();
+                return BuildMusicPlayerSnapshot();
+            case "mute":
+                capability.Playback.Volume = capability.Playback.Volume == 0 ? 100 : 0;
+                await capability.Playback.SaveVolumeAsync();
+                return BuildMusicPlayerSnapshot();
+            case "rate":
+                var rate = DebugParams.GetDouble(parameters, "rate") ?? DebugParams.GetDouble(parameters, "value") ?? throw DebugApiException.InvalidArgument("rate requires numeric value.");
+                await capability.Playback.ChangePlaybackRateAsync(Math.Round(rate, 1));
+                return BuildMusicPlayerSnapshot();
+            case "volume":
+                var volume = DebugParams.GetDouble(parameters, "volume") ?? DebugParams.GetDouble(parameters, "value") ?? throw DebugApiException.InvalidArgument("volume requires numeric value.");
+                if (volume < 0 || volume > 1) throw DebugApiException.InvalidArgument("volume must be between 0 and 1.");
+                capability.Playback.Volume = (int)Math.Round(volume * 100); await capability.Playback.SaveVolumeAsync();
                 return BuildMusicPlayerSnapshot();
             case "stop":
                 await capability.Playback.StopAsync();
@@ -858,6 +982,22 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 await capability.Playback.SelectSourceChoiceAsync(choice);
                 return BuildMusicPlayerSnapshot();
             }
+            case "source_picker":
+            {
+                bool open = DebugParams.GetBool(parameters, "open") ?? true;
+                bool isOpen = await capability.Presentation.Player.SetDebugSourcePickerOpenAsync(open);
+                return new
+                {
+                    open = isOpen,
+                    hasSourceChoices = capability.Playback.HasSourceChoices,
+                    count = capability.Playback.SourceChoices.Count,
+                    choices = capability.Playback.SourceChoices.Select((c, idx) => new
+                    {
+                        index = idx, key = c.Key, provider = c.Provider, platform = c.Platform,
+                        quality = c.QualitySymbol, current = c.Current, selectable = c.Selectable
+                    }).ToArray()
+                };
+            }
             case "desktop_lyrics":
             {
                 var open = DebugParams.GetBool(parameters, "open");
@@ -882,16 +1022,38 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             tabs = capability.Presentation.Settings.DescribeDebugTabs(),
             playbackQualityRequest = settingsController.PlaybackQualityRequest,
             playbackQualityOptions = settingsController.PlaybackQualityOptions,
-            accounts = accounts.Accounts.Select(a => new
+            accounts = accounts.Accounts.Select(a =>
             {
-                platform = a.Platform,
-                name = a.Name,
-                state = a.State,
-                stateText = a.StateText,
-                displayName = a.DisplayName,
-                userId = a.UserId,
-                hasSession = a.HasSession
+                var row = accounts.PlatformSettings.FirstOrDefault(r => r.Platform == a.Platform);
+                return new
+                {
+                    platform = a.Platform,
+                    name = a.Name,
+                    state = a.State,
+                    stateText = a.StateText,
+                    displayName = row?.DisplayName ?? a.DisplayName,
+                    userId = a.UserId,
+                    hasSession = a.HasSession,
+                    avatar = row?.Avatar ?? a.Avatar,
+                    membership = row?.Membership ?? "",
+                    canRefresh = row?.CanRefresh ?? false,
+                    isRefreshing = row?.IsRefreshing ?? false,
+                    detailsStatus = row?.DetailsStatus ?? "",
+                    feedbackEnabled = row?.FeedbackEnabled ?? false,
+                    favoritesSyncEnabled = row?.FavoritesSyncEnabled ?? false,
+                    playlistsSyncEnabled = row?.PlaylistsSyncEnabled ?? false
+                };
             }).ToArray(),
+            sync = new
+            {
+                isActive = accounts.LibrarySync.IsActive,
+                canEdit = accounts.LibrarySync.CanEdit,
+                hasConfirmation = accounts.LibrarySync.HasConfirmation,
+                confirmation = accounts.LibrarySync.Confirmation,
+                needsAccountRebind = accounts.LibrarySync.NeedsAccountRebind,
+                rebindPlatform = accounts.LibrarySync.RebindPlatform,
+                status = accounts.LibrarySync.Status
+            },
             sources = settingsController.Sources.Items.Select((s, idx) => new
             {
                 index = idx,
@@ -977,7 +1139,120 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             if (!close) await capability.Accounts.LogoutAccountAsync(capability.Accounts.Accounts.First(item => item.Platform == platform), confirm);
             return new { platform, closed = close };
         }
+        if (cmd == "account.refresh")
+        {
+            var platform = (DebugParams.GetString(parameters, "platform") ?? DebugParams.GetString(parameters, "provider") ?? "").Trim().ToLowerInvariant();
+            var row = capability.Accounts.PlatformSettings.FirstOrDefault(item => item.Platform == platform)
+                ?? throw DebugApiException.InvalidArgument($"Unknown music platform '{platform}'.");
+            if (!capability.Accounts.LibrarySync.IsActive) await capability.Accounts.ActivatePlatformSettingsAsync(cancellationToken);
+            await row.RefreshDetailsAsync();
+            string? avatarError = null;
+            object[] avatarImages = [];
+            if (!string.IsNullOrWhiteSpace(row.Avatar))
+            {
+                try
+                {
+                    using var _ = await capability.ArtworkLoader.AcquireAsync(row.Avatar, cancellationToken);
+                    using var __ = await capability.ArtworkLoader.AcquireAsync(row.Avatar, cancellationToken, MeowFilm.Desktop.Artwork.ArtworkPixelTier.Compact);
+                    if (capability.Presentation.Settings.IsLoaded)
+                    {
+                        (capability.Presentation.Settings.XamlRoot?.Content as Microsoft.UI.Xaml.UIElement)?.UpdateLayout();
+                        capability.Presentation.Settings.UpdateLayout();
+                        var mounted = FindLoadedArtworkImages(capability.Presentation.Settings, row.Avatar);
+                        foreach (var avatarImage in mounted)
+                        {
+                            using var ___ = await avatarImage.PrepareForPresentationAsync(cancellationToken);
+                        }
+                        avatarImages = mounted.Select(img => (object)img.DescribeDebugImage()).ToArray();
+                    }
+                }
+                catch (Exception ex) { avatarError = ex.Message; }
+            }
+            return new { command = cmd, platform, displayName = row.DisplayName, membership = row.Membership, avatar = row.Avatar, avatarLoaded = string.IsNullOrEmpty(avatarError) && !string.IsNullOrWhiteSpace(row.Avatar), avatarError, avatarImages, canRefresh = row.CanRefresh, isRefreshing = row.IsRefreshing, status = row.DetailsStatus };
+        }
+        if (cmd == "account.download_playlists")
+        {
+            var platform = (DebugParams.GetString(parameters, "platform") ?? DebugParams.GetString(parameters, "provider") ?? "").Trim().ToLowerInvariant();
+            var row = capability.Accounts.PlatformSettings.FirstOrDefault(item => item.Platform == platform)
+                ?? throw DebugApiException.InvalidArgument($"Unknown music platform '{platform}'.");
+            var res = await capability.Accounts.DownloadPlatformPlaylistsAsync(row.Platform, cancellationToken);
+            return new { command = cmd, platform, ok = res.Ok, code = res.Code, phase = res.Phase, status = capability.Accounts.LibrarySync.Status };
+        }
+        if (cmd == "account.feedback.set")
+        {
+            var platform = (DebugParams.GetString(parameters, "platform") ?? DebugParams.GetString(parameters, "provider") ?? "").Trim().ToLowerInvariant();
+            var row = capability.Accounts.PlatformSettings.FirstOrDefault(item => item.Platform == platform)
+                ?? throw DebugApiException.InvalidArgument($"Unknown music platform '{platform}'.");
+            bool enabled = DebugParams.GetBool(parameters, "enabled") ?? DebugParams.GetBool(parameters, "value")
+                ?? throw DebugApiException.InvalidArgument("account.feedback.set requires boolean 'enabled'.");
+            if (!capability.Accounts.LibrarySync.IsActive) await capability.Accounts.ActivatePlatformSettingsAsync(cancellationToken);
+            await capability.Accounts.SetPlatformFeedbackAsync(row, enabled);
+            return new { command = cmd, platform, feedbackEnabled = row.FeedbackEnabled };
+        }
+        if (cmd == "account.sync.set")
+        {
+            var platform = (DebugParams.GetString(parameters, "platform") ?? DebugParams.GetString(parameters, "provider") ?? "").Trim().ToLowerInvariant();
+            var row = capability.Accounts.PlatformSettings.FirstOrDefault(item => item.Platform == platform)
+                ?? throw DebugApiException.InvalidArgument($"Unknown music platform '{platform}'.");
+            var kind = (DebugParams.GetString(parameters, "kind") ?? "").Trim().ToLowerInvariant();
+            if (kind is not ("favorites" or "playlists"))
+                throw DebugApiException.InvalidArgument("account.sync.set requires 'kind' ('favorites' or 'playlists').");
+            bool enabled = DebugParams.GetBool(parameters, "enabled") ?? DebugParams.GetBool(parameters, "value")
+                ?? throw DebugApiException.InvalidArgument("account.sync.set requires boolean 'enabled'.");
+            var modeRaw = DebugParams.GetString(parameters, "mode")?.Trim().ToLowerInvariant();
+            if (!capability.Accounts.LibrarySync.IsActive) await capability.Accounts.ActivatePlatformSettingsAsync(cancellationToken);
+            if (enabled && string.IsNullOrEmpty(modeRaw) && await capability.Accounts.LibrarySync.RequiresEnableSyncChoiceAsync(kind, cancellationToken))
+            {
+                _ = capability.RunAsync(() => capability.Accounts.SetPlatformSyncAsync(row, kind, true));
+                await Task.Yield();
+                return new { command = cmd, platform, kind, enabled, dialogOpened = true };
+            }
+            var mode = modeRaw is "overwrite" or "overwrite_remote" or "overwriteremote"
+                ? Sync.MusicSyncEnableMode.OverwriteRemote
+                : Sync.MusicSyncEnableMode.Merge;
+            await capability.Accounts.LibrarySync.SetAsync(row.Sync, kind, enabled, true, mode);
+            return new
+            {
+                command = cmd, platform, kind, dialogOpened = false,
+                favoritesSyncEnabled = row.FavoritesSyncEnabled,
+                playlistsSyncEnabled = row.PlaylistsSyncEnabled,
+                hasConfirmation = capability.Accounts.LibrarySync.HasConfirmation,
+                confirmation = capability.Accounts.LibrarySync.Confirmation,
+                status = capability.Accounts.LibrarySync.Status
+            };
+        }
+        if (cmd == "account.sync.confirm")
+        {
+            if (!capability.Accounts.LibrarySync.IsActive) await capability.Accounts.ActivatePlatformSettingsAsync(cancellationToken);
+            if (DebugParams.GetBool(parameters, "dialog") == true)
+            {
+                _ = capability.RunAsync(capability.Accounts.ConfirmPlatformSyncAsync);
+                await Task.Yield();
+                return new { command = cmd, dialogOpened = true };
+            }
+            await capability.Accounts.LibrarySync.ConfirmAsync(true);
+            return new { command = cmd, hasConfirmation = capability.Accounts.LibrarySync.HasConfirmation, status = capability.Accounts.LibrarySync.Status };
+        }
         throw DebugApiException.InvalidArgument($"Unsupported music settings command '{cmd}'.");
+    }
+
+    private static List<MeowFilm.Desktop.Artwork.ArtworkImage> FindLoadedArtworkImages(
+        Microsoft.UI.Xaml.DependencyObject root, string address)
+    {
+        var matches = new List<MeowFilm.Desktop.Artwork.ArtworkImage>();
+        void Walk(Microsoft.UI.Xaml.DependencyObject node)
+        {
+            if (node is MeowFilm.Desktop.Artwork.ArtworkImage img && img.IsLoaded &&
+                string.Equals(img.Address, address, StringComparison.Ordinal))
+            {
+                matches.Add(img);
+            }
+            int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+                Walk(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(node, i));
+        }
+        Walk(root);
+        return matches;
     }
 
 }

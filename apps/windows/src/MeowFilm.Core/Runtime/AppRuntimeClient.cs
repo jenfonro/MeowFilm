@@ -80,14 +80,16 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
     public bool IsConnected => ConnectedSession is not null;
     public string? BaseUrl => ConnectedSession?.BaseUrl;
     public int? RuntimePid => ConnectedSession?.ProcessId;
-    public Task<DebugNodeInvokeResult> InvokeDebugAsync(string path, JsonElement? input, TimeSpan timeout,
-        CancellationToken cancellationToken) => ConnectedSession is { } session
-        ? session.InvokeDebugRawAsync(path, input, timeout, cancellationToken)
-        : Task.FromException<DebugNodeInvokeResult>(DebugApiException.RuntimeUnavailable("Node runtime is not connected."));
-    public Task<DebugNodeForwardResult> SendNodeDebugRequestAsync(HttpMethod method, string path, object? body,
-        TimeSpan timeout, CancellationToken cancellationToken) => ConnectedSession is { } session
-        ? session.SendNodeDebugRequestAsync(method, path, body, timeout, cancellationToken)
-        : Task.FromResult(new DebugNodeForwardResult(false, 503, null, "RUNTIME_UNAVAILABLE"));
+    public async Task<DebugNodeInvokeResult> InvokeDebugAsync(string path, JsonElement? input, TimeSpan timeout, CancellationToken cancellationToken)
+    { var session = await WaitForSessionAsync(cancellationToken).ConfigureAwait(false); return await session.InvokeDebugRawAsync(path, input, timeout, cancellationToken).ConfigureAwait(false); }
+    public async Task<DebugNodeForwardResult> SendNodeDebugRequestAsync(HttpMethod method, string path, object? body, TimeSpan timeout, CancellationToken cancellationToken)
+    { var session = await WaitForSessionAsync(cancellationToken).ConfigureAwait(false); return await session.SendNodeDebugRequestAsync(method, path, body, timeout, cancellationToken).ConfigureAwait(false); }
+    private async Task<IRuntimeSession> WaitForSessionAsync(CancellationToken token)
+    {
+        SessionLease lease; lock (gate) { if (closed || current is null) throw DebugApiException.RuntimeUnavailable("Node runtime is not connected."); lease = current; }
+        try { var session = await lease.Start.Task.WaitAsync(token).ConfigureAwait(false); if (!session.IsConnected) throw DebugApiException.RuntimeUnavailable("Node runtime is not connected."); return session; }
+        catch (BridgeException) { throw; } catch (OperationCanceledException) { throw; } catch { throw DebugApiException.RuntimeUnavailable("Node runtime is not connected."); }
+    }
     public Task<RuntimeConnection> CaptureConnectionAsync(CancellationToken cancellationToken = default) =>
         ExecuteAsync((session, token) => session.CaptureConnectionAsync(token), cancellationToken);
     public async IAsyncEnumerable<JsonElement> EventsAsync(string module, Guid sessionId, long after = 0,
@@ -171,10 +173,18 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
                 throw new BridgeException("CLOSED");
             lease = current;
         }
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Token);
-        var session = await lease.Start.Task.ConfigureAwait(false);
-        request.Token.ThrowIfCancellationRequested();
-        return await invoke(session, request.Token).ConfigureAwait(false);
+        CancellationTokenSource request;
+        lock (gate)
+        {
+            if (closed || !ReferenceEquals(current, lease)) throw new BridgeException("CLOSED");
+            request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Token);
+        }
+        using (request)
+        {
+            var session = await lease.Start.Task.ConfigureAwait(false);
+            request.Token.ThrowIfCancellationRequested();
+            return await invoke(session, request.Token).ConfigureAwait(false);
+        }
     }
     private SessionLease NewSessionLease()
     {
@@ -248,15 +258,9 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
             }
             await StartSessionAsync(next).ConfigureAwait(false);
             var session = await next.Start.Task.ConfigureAwait(false);
-            lock (gate)
-            {
-                if (closed || !session.IsConnected) throw new BridgeException("CLOSED");
-                // Admission is reopened atomically with publishing the lease.
-                // Shutdown cannot win between the closed check and Resume.
-                foreach (var scope in selected) scope.ResumeAfterRuntimeRecovery();
-                recoveryFailed = false;
-                completion.TrySetResult();
-            }
+            lock (gate) { if (closed || !session.IsConnected) throw new BridgeException("CLOSED"); recoveryFailed = false; }
+            foreach (var scope in selected) scope.ResumeAfterRuntimeRecovery();
+            completion.TrySetResult();
         }
         catch (Exception error)
         {
@@ -296,7 +300,7 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
             if (failed) completion.TrySetException(new BridgeException("INTERNAL"));
             else completion.TrySetResult();
         }
-        finally { lease.Disconnected.Dispose(); lease.Cancellation.Dispose(); }
+        finally { lease.Disconnected.Dispose(); lock (gate) lease.Cancellation.Dispose(); }
     }
     public ValueTask DisposeAsync()
     {

@@ -10,6 +10,8 @@ using System.IO;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Composition;
 using Windows.System;
 using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
@@ -21,9 +23,9 @@ using WinSize = Windows.Foundation.Size;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Native paragraph/UTF-16 layout. The current chapter retains images admitted by its viewport.</summary>
-public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisposable
+public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisposable
 {
-    private const double BaseHorizontalGutter = 45, BaseTopPadding = 44, BaseBottomPadding = 30,
+    private const double BaseHorizontalGutter = 28, BaseTopPadding = 44, BaseBottomPadding = 30,
         ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 26;
     private double PadX => BaseHorizontalGutter + appearance.Margin;
     private double PadTop => BaseTopPadding + appearance.TopMargin;
@@ -31,7 +33,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private sealed record Row(int Block, int Offset, double Y, double Height, CanvasTextLayout? Layout = null, double TextY = 0, string Image = "", double Width = 0, double ImageOffset = 0, double ImageHeight = 0);
     private sealed class ImageLease
     {
-        internal CancellationTokenSource Cancellation { get; } = new();
+        internal bool Released;
         internal CanvasBitmap? Bitmap;
         internal Task Task = System.Threading.Tasks.Task.CompletedTask;
     }
@@ -56,8 +58,8 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private bool dirty = true, disposed, resourcesPaused, highContrast;
     private Color background = Microsoft.UI.Colors.White, foreground = Microsoft.UI.Colors.Black;
     private CanvasBitmap? backgroundImage;
-    private readonly Microsoft.UI.Xaml.Controls.Image frame = new() { Stretch = XamlMedia.Stretch.Fill, IsHitTestVisible = false };
-    private readonly Microsoft.UI.Xaml.Controls.Image previous = new() { Stretch = XamlMedia.Stretch.Fill, IsHitTestVisible = false };
+    private readonly Microsoft.UI.Xaml.Controls.Image frame = new() { Stretch = XamlMedia.Stretch.None, IsHitTestVisible = false };
+    private readonly Microsoft.UI.Xaml.Controls.Image previous = new() { Stretch = XamlMedia.Stretch.None, IsHitTestVisible = false };
     private readonly Microsoft.UI.Xaml.Controls.Border coverShadow = new()
     {
         Width = 10,
@@ -92,6 +94,9 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private readonly Stopwatch frameClock = new();
     private double lastFrameTime;
     private double dragStartX, dragDisplacement, dragLastX, dragLastTime, dragVelocity;
+    private double scrollVelocity;
+    private bool momentumActive;
+    private const double TileHeight = 512d;
     private int dragDirection, dragOriginalPage;
     private bool pageDragging;
     private readonly Stopwatch dragClock = new();
@@ -125,24 +130,26 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         AutomationProperties.SetName(this, "小说正文");
         Loaded += (_, _) =>
         {
+            if (disposed) return;
             DetachRoot();
             xamlRoot = XamlRoot;
             if (xamlRoot is not null) xamlRoot.Changed += RootChanged;
-            XamlMedia.CompositionTarget.Rendering += Rendering; frameClock.Restart(); lastFrameTime = 0;
+            frameClock.Restart(); lastFrameTime = 0;
             ResumeImages();
             Reflow();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            XamlMedia.CompositionTarget.Rendering -= Rendering; frameClock.Stop();
+            StopRendering(); frameClock.Stop();
             DetachRoot(); ReleaseAllImages();
             backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null;
         };
-        contrastObservation = DesktopTheme.Observe(this, () => Reflow());
+        contrastObservation = DesktopTheme.Observe(this, () => { if (!disposed && !resourcesPaused) Reflow(); });
         SystemAppearance.Changed += HighContrastChanged;
         SizeChanged += (_, _) =>
         {
+            if (disposed || resourcesPaused) return;
             double nextTextWidth = Math.Max(1, ActualWidth - (BaseHorizontalGutter + appearance.Margin) * 2);
             resizePending = true;
             resizeTimer.Stop();
@@ -159,6 +166,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         {
             resizeTimer.Stop();
             resizePending = false;
+            if (disposed || resourcesPaused) return;
             if (resizeNeedsLayout) Reflow();
             else InvalidateVisual();
         };
@@ -238,11 +246,26 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         double now = frameClock.Elapsed.TotalSeconds, dt = Math.Clamp(now - lastFrameTime, 0, .1); lastFrameTime = now;
         if (appearance.Mode != "scroll" || dirty || pressedPointer is not null || !DesktopVisual.IsVisible(this)) return;
+        bool changed = false;
+        if (momentumActive)
+        {
+            offset = Math.Clamp(offset + scrollVelocity * dt, 0, Math.Max(0, totalHeight - ActualHeight));
+            scrollVelocity *= Math.Pow(0.035, dt);
+            changed = true;
+            if (Math.Abs(scrollVelocity) < 2) { scrollVelocity = 0; momentumActive = false; }
+        }
         double distance = wheelTarget - offset;
-        if (Math.Abs(distance) < .05) return;
-        offset += Math.Abs(distance) < .5 ? distance : distance * Math.Min(1, dt * 18);
-        PublishPosition();
+        if (Math.Abs(distance) >= .05)
+        {
+            offset += Math.Abs(distance) < .5 ? distance : distance * Math.Min(1, dt * 18);
+            changed = true;
+        }
+        if (changed) PublishPosition();
+        if (!momentumActive && Math.Abs(wheelTarget - offset) < .05) StopRendering();
     }
+    private void StartRendering() { if (!IsLoaded) return; XamlMedia.CompositionTarget.Rendering -= Rendering; XamlMedia.CompositionTarget.Rendering += Rendering; }
+    private void StopRendering() { XamlMedia.CompositionTarget.Rendering -= Rendering; }
+
     private void CaptureViewportAnchor()
     {
         if (session?.Chapter is not { } chapter) return;
@@ -342,13 +365,13 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         CaptureViewportAnchor(); LoadVisibleImages();
         if (appearance.Mode == "scroll" && bufferValid && offset >= bufferOriginY && offset + ActualHeight <= bufferOriginY + drawHeight &&
-            (bufferOriginY == 0 || offset - bufferOriginY >= ActualHeight * .5) &&
-            (bufferOriginY + drawHeight >= totalHeight || bufferOriginY + drawHeight - offset - ActualHeight >= ActualHeight * .5))
+            (bufferOriginY == 0 || offset - bufferOriginY >= TileHeight * .5) &&
+            (bufferOriginY + drawHeight >= totalHeight || bufferOriginY + drawHeight - offset - ActualHeight >= TileHeight * .5))
             frameTransform.Y = -(offset - bufferOriginY);
         else InvalidateVisual();
         PositionChanged?.Invoke(this, EventArgs.Empty);
     }
-    private void Reflow()
+    internal void Reflow()
     {
         if (disposed) return;
         StopTurn(); bufferValid = false; pendingAnchor ??= CaptureAnchor(); dirty = true; InvalidateVisual();
@@ -493,8 +516,8 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         EnsureLayout();
         if (ActualWidth < 1 || ActualHeight < 1) return;
         bool scroll = appearance.Mode == "scroll";
-        drawHeight = scroll ? ActualHeight * 3 : ActualHeight;
-        bufferOriginY = scroll ? Math.Max(0, offset - ActualHeight) : offset;
+        drawHeight = scroll ? ActualHeight + TileHeight * 2 : ActualHeight;
+        bufferOriginY = scroll ? Math.Max(0, offset - TileHeight) : offset;
         drawOffset = bufferOriginY;
         frame.Height = drawHeight; frame.VerticalAlignment = Xaml.VerticalAlignment.Top;
         if (Math.Abs(frame.ActualHeight - drawHeight) > 0.5)
@@ -538,7 +561,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 }
                 else if (row.Image.Length > 0)
                 {
-                    using var imageClip = context.CreateLayer(1, new Rect(x, row.Y - drawOffset, textWidth, row.Height));
                     if (images.TryGetValue(row.Block, out var image) && image.Bitmap is { } bitmap)
                         context.DrawImage(bitmap, new Rect((ActualWidth - row.Width) / 2, row.Y - drawOffset - row.ImageOffset, row.Width, row.ImageHeight));
                     else
@@ -554,12 +576,45 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private void StopTurn()
     {
         turnAnimation?.Stop(); turnAnimation = null; pendingTurn = 0;
+        if (!disposed && IsLoaded && XamlRoot is { IsHostVisible: true })
+        {
+            var fv = ElementCompositionPreview.GetElementVisual(frame);
+            var pv = ElementCompositionPreview.GetElementVisual(previous);
+            fv.StopAnimation("Offset");
+            pv.StopAnimation("Offset");
+            fv.Offset = Vector3.Zero;
+            pv.Offset = Vector3.Zero;
+        }
         previous.Source = null; frameTransform.X = previousTransform.X = 0;
         coverShadow.Visibility = Xaml.Visibility.Collapsed; coverShadowTransform.X = 0;
     }
     private void ClearFrame()
     {
         StopTurn(); frame.Source = null; raster.Clear();
+    }
+    internal void ApplyAnchor(NovelAnchor nextAnchor)
+    {
+        StopTurn();
+        anchor = nextAnchor;
+        pendingAnchor = nextAnchor;
+        dirty = true;
+        bufferValid = false;
+        if (!resourcesPaused && IsLoaded && DesktopVisual.IsVisible(this))
+            InvalidateVisual();
+    }
+
+    internal void SuspendForHiddenHost()
+    {
+        resourcesPaused = true;
+        StopRendering();
+        resizeTimer.Stop();
+        resizePending = false;
+        ClearFrame();
+        backgroundRequest?.Cancel();
+        backgroundRequest = null;
+        backgroundImage?.Dispose();
+        backgroundImage = null;
+        ReleaseAllImages();
     }
     private void AnimateTurn(int delta)
     {
@@ -572,36 +627,34 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private void StartTurn()
     {
         int direction = pendingTurn; pendingTurn = 0;
-        var animation = new XamlAnimation.Storyboard(); turnAnimation = animation;
-        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(previous, appearance.Mode == "cover" && direction > 0 ? 2 : 0);
-        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(coverShadow, 3);
-        if (appearance.Mode == "cover" && direction > 0)
+        if (disposed || resourcesPaused || !IsLoaded || !DesktopVisual.IsVisible(this) ||
+            appearance.Mode is "none" or "scroll" || !SystemAppearance.AnimationsEnabled || ActualWidth < 1)
+        { StopTurn(); return; }
+        var compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
+        var frameVisual = ElementCompositionPreview.GetElementVisual(frame);
+        var previousVisual = ElementCompositionPreview.GetElementVisual(previous);
+        float width = (float)ActualWidth;
+        float fromFrame = appearance.Mode == "cover" && direction > 0 ? 0 : direction * width + (float)dragDisplacement;
+        float toFrame = appearance.Mode == "cover" && direction > 0 ? 0 : 0;
+        float fromPrevious = appearance.Mode == "cover" && direction > 0 ? (float)(-ActualWidth + dragDisplacement) : (float)dragDisplacement;
+        float toPrevious = direction * -width;
+        var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, .61f), new Vector2(.36f, 1f));
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        var duration = TimeSpan.FromMilliseconds(Math.Max(1, appearance.AnimateMs));
+        var a = compositor.CreateVector3KeyFrameAnimation(); a.InsertKeyFrame(0, new Vector3(fromFrame, 0, 0)); a.InsertKeyFrame(1, new Vector3(toFrame, 0, 0), easing); a.Duration = duration;
+        var b = compositor.CreateVector3KeyFrameAnimation(); b.InsertKeyFrame(0, new Vector3(fromPrevious, 0, 0)); b.InsertKeyFrame(1, new Vector3(toPrevious, 0, 0), easing); b.Duration = duration;
+        frameVisual.StartAnimation("Offset", a); previousVisual.StartAnimation("Offset", b);
+        turnAnimation = null; dragDisplacement = 0;
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            coverShadow.Visibility = Xaml.Visibility.Visible;
-            Add(previousTransform, dragDisplacement, -ActualWidth);
-            Add(coverShadowTransform, dragDisplacement + ActualWidth, 0);
-        }
-        else if (appearance.Mode == "cover")
-        {
-            coverShadow.Visibility = Xaml.Visibility.Visible;
-            Add(frameTransform, -ActualWidth + dragDisplacement, 0);
-            Add(coverShadowTransform, dragDisplacement, ActualWidth);
-        }
-        else
-        {
-            coverShadow.Visibility = Xaml.Visibility.Collapsed;
-            Add(frameTransform, direction * ActualWidth + dragDisplacement, 0);
-            Add(previousTransform, dragDisplacement, -direction * ActualWidth);
-        }
-        dragDisplacement = 0;
-        animation.Completed += (_, _) => { if (ReferenceEquals(turnAnimation, animation)) StopTurn(); };
-        animation.Begin();
-        void Add(XamlMedia.TranslateTransform transform, double from, double to)
-        {
-            var change = new XamlAnimation.DoubleAnimation { From = from, To = to, Duration = new Xaml.Duration(TimeSpan.FromMilliseconds(appearance.AnimateMs)) };
-            XamlAnimation.Storyboard.SetTarget(change, transform); XamlAnimation.Storyboard.SetTargetProperty(change, "X");
-            animation.Children.Add(change);
-        }
+            if (disposed || resourcesPaused || !IsLoaded || XamlRoot is not { IsHostVisible: true }) return;
+            frameVisual.StopAnimation("Offset");
+            previousVisual.StopAnimation("Offset");
+            frameVisual.Offset = Vector3.Zero;
+            previousVisual.Offset = Vector3.Zero;
+            StopTurn();
+        });
+        batch.End();
     }
     private void LoadBackground()
     {
@@ -654,7 +707,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 catch (Exception error)
                 {
                     DebugLog.Warn(DebugCategories.Novel, "reader.image", "visual.failed", new { url }, error: error);
-                    if (!lease.Cancellation.IsCancellationRequested) ReportError?.Invoke("正文图片加载失败");
+                    if (!lease.Released) ReportError?.Invoke("正文图片加载失败");
                 }
             }
             async Task Load(CancellationToken ct)
@@ -671,7 +724,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 catch (Exception error)
                 {
                     DebugLog.Warn(DebugCategories.Novel, "reader.image", "load.failed", new { url }, error: error);
-                    if (!lease.Cancellation.IsCancellationRequested) ReportError?.Invoke("正文图片加载失败");
+                    if (!lease.Released) ReportError?.Invoke("正文图片加载失败");
                     return;
                 }
                 finally
@@ -697,7 +750,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 catch (Exception error)
                 {
                     DebugLog.Warn(DebugCategories.Novel, "reader.image", "decode.failed", new { url }, error: error);
-                    if (!lease.Cancellation.IsCancellationRequested) ReportError?.Invoke("正文图片加载失败");
+                    if (!lease.Released) ReportError?.Invoke("正文图片加载失败");
                 }
             }
         }
@@ -716,7 +769,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 DebugLog.Warn(DebugCategories.Novel, "reader.image", "drain.failed", new { index }, error: error);
                 ReportError?.Invoke("图片资源释放失败");
             }
-            finally { lease.Cancellation.Dispose(); }
+            finally { lease.Released = true; }
         }
     }
     private void ReleaseAllImages() { foreach (int index in images.Keys.ToArray()) ReleaseImage(index); }
@@ -726,24 +779,16 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         await Task.WhenAll(releasing.Concat(backgrounds).ToArray());
     }
     internal void ResumeImages() { resourcesPaused = false; LoadBackground(); LoadVisibleImages(); InvalidateVisual(); }
-    private void Pressed(object sender, PointerRoutedEventArgs e)
+    private void BeginPointerContact(Point point)
     {
-        var point = e.GetCurrentPoint(this);
-        if (!point.Properties.IsLeftButtonPressed && e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
-        if (pressedPointer is not null) return;
-        Focus(Xaml.FocusState.Pointer);
-        if (!CapturePointer(e.Pointer)) return;
         wheelTarget = offset; StopTurn();
-        dragStartX = dragLastX = point.Position.X; dragLastTime = 0; dragVelocity = 0; dragClock.Restart();
-        pressedPointer = e.Pointer.PointerId;
-        dragged = false; pressed = new(point.Position.X, point.Position.Y);
-        e.Handled = true;
+        dragStartX = dragLastX = point.X; dragLastTime = 0; dragVelocity = 0; dragClock.Restart();
+        dragged = false; pressed = new(point.X, point.Y);
     }
-    private void Released(object sender, PointerRoutedEventArgs e)
+    private void EndPointerContact(Point end)
     {
-        if (pressedPointer != e.Pointer.PointerId || pressed is not { } start) return;
-        var position = e.GetCurrentPoint(this).Position; var end = new Point(position.X, position.Y);
-        bool moved = dragged; pressed = null; pressedPointer = null; ReleasePointerCapture(e.Pointer);
+        if (pressed is not { } start) return;
+        bool moved = dragged; pressed = null;
         if (pageDragging)
         {
             pageDragging = false;
@@ -751,41 +796,56 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             if (commit) { pendingTurn = dragDirection; StartTurn(); PublishPosition(); }
             else
             {
-                var animation = new XamlAnimation.Storyboard(); turnAnimation = animation;
-                void Return(XamlMedia.TranslateTransform transform, double target)
+                pendingTurn = 0;
+                var compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
+                var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+                var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, .61f), new Vector2(.36f, 1f));
+                var duration = TimeSpan.FromMilliseconds(Math.Max(1, appearance.AnimateMs));
+                var fv = ElementCompositionPreview.GetElementVisual(frame); var pv = ElementCompositionPreview.GetElementVisual(previous);
+                var fa = compositor.CreateVector3KeyFrameAnimation(); fa.InsertKeyFrame(0, new Vector3((float)frameTransform.X,0,0)); fa.InsertKeyFrame(1, Vector3.Zero, easing); fa.Duration = duration;
+                var pa = compositor.CreateVector3KeyFrameAnimation(); pa.InsertKeyFrame(0, new Vector3((float)previousTransform.X,0,0)); pa.InsertKeyFrame(1, Vector3.Zero, easing); pa.Duration = duration;
+                fv.StartAnimation("Offset", fa); pv.StartAnimation("Offset", pa);
+                batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
                 {
-                    var change = new XamlAnimation.DoubleAnimation { To = target, Duration = new Xaml.Duration(TimeSpan.FromMilliseconds(appearance.AnimateMs)) };
-                    XamlAnimation.Storyboard.SetTarget(change, transform); XamlAnimation.Storyboard.SetTargetProperty(change, "X"); animation.Children.Add(change);
-                }
-                Return(previousTransform, 0); Return(frameTransform, appearance.Mode == "cover" && dragDirection > 0 ? 0 : dragDirection * ActualWidth);
-                animation.Completed += (_, _) => { page = dragOriginalPage; offset = pages[page]; StopTurn(); InvalidateVisual(); };
-                animation.Begin();
+                    if (disposed || resourcesPaused || !IsLoaded || XamlRoot is null || dragOriginalPage < 0 || dragOriginalPage >= pages.Count) return;
+                    page = dragOriginalPage;
+                    offset = pages[page];
+                    StopTurn();
+                    InvalidateVisual();
+                }); batch.End();
             }
         }
-        else if (!moved) HandleClick(end);
-        else if (appearance.Mode != "scroll" && Math.Abs(end.X - dragStartX) > ActualWidth * .18) Turn(end.X < dragStartX ? 1 : -1);
-        e.Handled = true;
+        else if (!moved) { scrollVelocity = 0; momentumActive = false; HandleClick(end); }
+        else if (appearance.Mode == "scroll")
+        {
+            double dy = end.Y - start.Y;
+            double max = Math.Max(0, totalHeight - ActualHeight);
+            if (Math.Abs(dy) >= 64 && ((dy > 0 && offset <= .5) || (dy < 0 && offset >= max - .5)))
+                Turn(dy > 0 ? -1 : 1);
+            else { momentumActive = Math.Abs(scrollVelocity) > 2; if (momentumActive) StartRendering(); }
+        }
+        else if (Math.Abs(end.X - dragStartX) > ActualWidth * .18) Turn(end.X < dragStartX ? 1 : -1);
     }
-    private void Moved(object sender, PointerRoutedEventArgs e)
+    private bool UpdatePointerContact(Point point)
     {
-        if (pressedPointer != e.Pointer.PointerId || pressed is not { } start) return;
-        var point = e.GetCurrentPoint(this).Position;
+        if (pressed is not { } start) return false;
         if (appearance.Mode == "scroll")
         {
-            if (Math.Abs(point.Y - start.Y) < 3 && !dragged) return;
-            ScrollDrag(start.Y - point.Y); pressed = point; dragged = true; e.Handled = true; return;
+            if (Math.Abs(point.Y - start.Y) < 3 && !dragged) return false;
+            ScrollDrag(start.Y - point.Y); pressed = point; dragged = true; return true;
         }
-        if (appearance.Mode is not ("cover" or "slide")) return;
+        if (appearance.Mode is not ("cover" or "slide")) return false;
         double displacement = point.X - dragStartX;
-        if (!dragged && Math.Abs(displacement) < 8) return;
+        if (!dragged && Math.Abs(displacement) < 8) return false;
         dragged = true;
+        DragStarted?.Invoke(this, EventArgs.Empty);
         double now = dragClock.Elapsed.TotalMilliseconds;
         dragVelocity = (point.X - dragLastX) / Math.Max(1, now - dragLastTime); dragLastX = point.X; dragLastTime = now;
         if (!pageDragging)
         {
             TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
             EnsureLayout(); dragDirection = displacement < 0 ? 1 : -1;
-            if (page + dragDirection < 0 || page + dragDirection >= pages.Count) return;
+            if (page + dragDirection < 0 || page + dragDirection >= pages.Count) return false;
             dragOriginalPage = page; RenderFrame(); previous.Source = raster.Snapshot();
             page += dragDirection; offset = pages[page]; RenderFrame(); pageDragging = true;
             Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(previous, appearance.Mode == "cover" && dragDirection > 0 ? 2 : 0);
@@ -805,12 +865,49 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             previousTransform.X = dragDisplacement;
             frameTransform.X = dragDirection * ActualWidth + dragDisplacement;
         }
+        return true;
+    }
+    internal void DebugSimulatePointerDrag(Point start, Point end, int steps)
+    {
+        EnsureLayout();
+        BeginPointerContact(start);
+        int count = Math.Max(1, steps);
+        for (int i = 1; i <= count; i++)
+        {
+            double t = (double)i / count;
+            UpdatePointerContact(new Point(start.X + (end.X - start.X) * t, start.Y + (end.Y - start.Y) * t));
+        }
+        EndPointerContact(end);
+    }
+    private void Pressed(object sender, PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed && e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+        if (pressedPointer is not null) return;
+        Focus(Xaml.FocusState.Pointer);
+        InteractionStarted?.Invoke(this, EventArgs.Empty);
+        if (!CapturePointer(e.Pointer)) return;
+        pressedPointer = e.Pointer.PointerId;
+        BeginPointerContact(new Point(point.Position.X, point.Position.Y));
         e.Handled = true;
+    }
+    private void Released(object sender, PointerRoutedEventArgs e)
+    {
+        if (pressedPointer != e.Pointer.PointerId || pressed is null) return;
+        var position = e.GetCurrentPoint(this).Position; var end = new Point(position.X, position.Y);
+        pressedPointer = null; ReleasePointerCapture(e.Pointer);
+        EndPointerContact(end);
+        e.Handled = true;
+    }
+    private void Moved(object sender, PointerRoutedEventArgs e)
+    {
+        if (pressedPointer != e.Pointer.PointerId || pressed is null) return;
+        if (UpdatePointerContact(e.GetCurrentPoint(this).Position)) e.Handled = true;
     }
     private void ScrollDrag(double distance)
     {
         TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
-        EnsureLayout(); offset = Math.Clamp(offset + distance, 0, Math.Max(0, totalHeight - ActualHeight)); wheelTarget = offset; PublishPosition();
+        EnsureLayout(); offset = Math.Clamp(offset + distance, 0, Math.Max(0, totalHeight - ActualHeight)); wheelTarget = offset; scrollVelocity = distance / Math.Max(.001, dragClock.Elapsed.TotalSeconds); dragClock.Restart(); PublishPosition();
     }
     internal void HandleViewportClick(Point viewportPoint, WinSize viewportSize)
     {
@@ -846,7 +943,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             double maximum = Math.Max(0, totalHeight - ActualHeight);
             bool atRest = Math.Abs(wheelTarget - offset) < .1;
             if (atRest && (delta < 0 && offset >= maximum - .1 || delta > 0 && offset <= .1)) Turn(delta < 0 ? 1 : -1);
-            else wheelTarget = Math.Clamp(wheelTarget - delta, 0, maximum);
+            else { wheelTarget = Math.Clamp(wheelTarget - delta, 0, maximum); StartRendering(); }
         }
         else Turn(delta < 0 ? 1 : -1);
     }
@@ -874,7 +971,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     public void Dispose()
     {
         if (disposed) return; disposed = true; resizeTimer.Stop(); sources.Changed -= SourcesChanged;
-        XamlMedia.CompositionTarget.Rendering -= Rendering; frameClock.Stop();
+        StopRendering(); frameClock.Stop();
         DetachRoot(); ClearFrame();
         SystemAppearance.Changed -= HighContrastChanged;
         contrastObservation.Dispose();

@@ -39,7 +39,7 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
     {
         var ordered = policy.Platforms.Concat(policy.Enabled.Except(policy.Platforms)).Where(policy.Enabled.Contains)
             .SelectMany(name => song.Sources.Where(item => item.Platform == name && (selected is null || item.SourceKey == selected))).ToArray();
-        if (await cache.ReadAsync(song.SongId) is { } cached && ordered.FirstOrDefault()?.SourceKey == cached.SourceKey)
+        if (await cache.ReadAsync(song.SongId) is { } cached && ordered.Any(item => item.SourceKey == cached.SourceKey))
             return new("ready", cached.Lines.Select(line => new MusicLyricLineRecord(line.TimeSec, line.Text, line.Translation,
                 line.Romanization, line.EndSec, line.Words?.Select(word => new MusicLyricWordRecord(word.TimeSec, word.Text, word.DurationSec, word.OffsetSec)).ToArray() ?? [])).ToArray(), cached.SourceKey);
         var installations = sources;
@@ -50,17 +50,23 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
             {
                 string id = row.Platform == "kg" ? row.Hash!.ToUpperInvariant() : row.Platform == "tx" ? row.SongMid! : NativeMusicSong.InfoId(row);
                 var album = StorageValueJson.Field(row.WireExtras, "albumAudioId");
-                var value = await platform.ReadAsync(row.Platform, "lyrics", new { id, musicInfo = new
-                { songmid = id, hash = row.Hash, albumAudioId = album is null ? null : StorageValueJson.ScalarText(album) } }, CancellationToken.None);
-                lines = MusicLyricTiming.ParseLinesRecord(value.GetProperty("text").GetString()!, value.GetProperty("translation").GetString()!,
-                    row.Duration ?? song.Duration ?? 0, value.GetProperty("romanization").GetString()!);
+                try
+                {
+                    var value = await platform.ReadAsync(row.Platform, "lyrics", new { id, musicInfo = new
+                    { songmid = id, hash = row.Hash, albumAudioId = album is null ? null : StorageValueJson.ScalarText(album) } }, CancellationToken.None);
+                    lines = MusicLyricTiming.ParseLinesRecord(value.GetProperty("text").GetString()!, value.GetProperty("translation").GetString()!,
+                        row.Duration ?? song.Duration ?? 0, value.GetProperty("romanization").GetString()!);
+                }
+                catch (Exception) when (!closed) { lines = []; }
             }
             if (lines.Length == 0 && row.Platform is ("wy" or "kw" or "mg"))
             {
                 foreach (var installation in installations.Items.Where(item => item.Enabled))
                 {
                     if (installation.Capabilities is { } caps && (!caps.TryGetValue(row.Platform, out var capability) || !capability.SupportsAction("lyric"))) continue;
-                    var value = await scripts.InvokeLyricsAsync(installation.InstallationId, row.Platform, song, row.SourceKey);
+                    JsonElement value;
+                    try { value = await scripts.InvokeLyricsAsync(installation.InstallationId, row.Platform, song, row.SourceKey); }
+                    catch (Exception) when (!closed) { continue; }
                     string Text(string field) => value.TryGetProperty(field, out var text) ? text.GetString()! : "";
                     lines = value.ValueKind == JsonValueKind.String
                         ? MusicLyricTiming.ParseLinesRecord(value.GetString()!, duration: song.Duration ?? 0)

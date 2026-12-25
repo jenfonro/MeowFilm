@@ -23,6 +23,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
     public IReadOnlyDictionary<MediaShortcutAction, string> GlobalErrors { get; private set; } =
         new ReadOnlyDictionary<MediaShortcutAction, string>(new Dictionary<MediaShortcutAction, string>());
     public event EventHandler? RegistrationRefreshRequested;
+    public Task LoadAsync() => base.LoadAsync();
 
     private static MediaControlPreferences Snapshot(MediaControlPreferences value) =>
         new(value.GlobalEnabled, value.SystemMediaEnabled, Array.AsReadOnly(value.Bindings.OrderBy(binding => binding.Action).ToArray()));
@@ -150,7 +151,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
                     !TryGetString(item, "action", out var actionStr) ||
                     !Enum.TryParse<MediaShortcutAction>(actionStr, ignoreCase: true, out var action) ||
                     !Enum.IsDefined(action))
-                    continue;
+                    throw new StorageException(StorageError.Corrupt);
                 MediaShortcutGesture? local = bindingsByAction.GetValueOrDefault(action)?.Local;
                 MediaShortcutGesture? global = bindingsByAction.GetValueOrDefault(action)?.Global;
                 if (item.TryGetProperty("local", out var localEl))
@@ -162,10 +163,8 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
             foreach (var pair in imported) bindingsByAction[pair.Key] = pair.Value;
         }
         var finalCandidate = new MediaControlPreferences(globalEnabled, systemEnabled, bindingsByAction.Values.OrderBy(b => b.Action).ToArray());
-        if (MediaShortcutGestures.ValidationError(finalCandidate) is null)
-        {
-            await SaveAsync(finalCandidate);
-        }
+        if (MediaShortcutGestures.ValidationError(finalCandidate) is { }) throw new StorageException(StorageError.Corrupt);
+        await SaveAsync(finalCandidate);
     }
 
     private static MediaShortcutGesture? TryParseGesture(JsonElement el, MediaShortcutGesture? fallback)

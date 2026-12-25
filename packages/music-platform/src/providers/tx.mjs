@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Pinned QQMusicApi / meowmusic recipes; see LICENSES/NOTICE.md.
 import { randomInt } from 'node:crypto';
-import { array, record, collection, durationSeconds, first, hasMoreFlag, images, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, rows, scalar, text, txSong } from '../model.mjs';
+import { array, record, collection, durationSeconds, first, hasMoreFlag, images, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, roundedInteger, rows, scalar, text, txSong } from '../model.mjs';
 import { cookieFields, hex } from '../protocols.mjs';
 import { lyricTracks, qrcLyrics } from '../lyrics.mjs';
 import { fail } from '../errors.mjs';
@@ -164,7 +164,7 @@ export const txProvider = {
     return { url: mediaURL(row.purl, 'https://isure.stream.qqmusic.qq.com/'), headers: {},
       requestQuality: quality, actualQuality: '', qualityVerified: false, full: true,
       duration: durationSeconds(track?.interval) ?? durationSeconds(musicInfo.duration), size: 0,
-      expiresAt: data.expiration == null ? null : Date.now() + Math.min(120, number(data.expiration)) * 1000 };
+      expiresAt: data.expiration == null ? null : roundedInteger(Date.now() + Math.min(120, number(data.expiration)) * 1000) };
   },
   async 'audio.options'(c, { id }) {
     const track = await details(c, input(id)), file = track.file ?? {};

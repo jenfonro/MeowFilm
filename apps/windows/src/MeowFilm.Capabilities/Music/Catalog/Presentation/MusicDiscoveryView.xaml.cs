@@ -13,7 +13,7 @@ public partial class MusicDiscoveryView : UserControl
     public MusicDiscoveryController? Discovery { get; private set; }
     private MusicDiscoveryController? observed;
     private MusicPlaybackCoordinator? playback;
-    private readonly HashSet<(FrameworkElement Row, MusicDiscoverySong Song)> rows = [];
+    private readonly Dictionary<FrameworkElement, MusicDiscoverySong> rows = [];
 
     public MusicDiscoveryView()
     {
@@ -74,26 +74,26 @@ public partial class MusicDiscoveryView : UserControl
     {
         if (string.IsNullOrEmpty(e.PropertyName) ||
             e.PropertyName is nameof(MusicPlaybackCoordinator.CurrentSongId) or nameof(MusicPlaybackCoordinator.PlaybackPresentationKey) or
-                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy) or nameof(MusicPlaybackCoordinator.IsClockAdvancing))
+                nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsPlaybackBusy))
             RefreshSongRows();
     }
 
     private void SongRow_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: MusicDiscoverySong song } row) return;
-        rows.Add((row, song));
+        rows[row] = song;
         UpdateSongRow(row, song);
     }
 
     private void SongRow_Unloaded(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement row) return;
-        rows.RemoveWhere(item => ReferenceEquals(item.Row, row));
+        rows.Remove(row);
     }
 
     private void RefreshSongRows()
     {
-        foreach (var (row, song) in rows.ToArray()) UpdateSongRow(row, song);
+        foreach (var pair in rows.ToArray()) UpdateSongRow(pair.Key, pair.Value);
     }
 
     private void UpdateSongRow(FrameworkElement row, MusicDiscoverySong song)

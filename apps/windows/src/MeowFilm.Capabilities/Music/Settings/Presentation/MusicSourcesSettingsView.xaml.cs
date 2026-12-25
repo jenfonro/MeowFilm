@@ -78,7 +78,19 @@ public sealed partial class MusicSourcesSettingsView : UserControl
             platforms.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
     }
     private async Task SaveAsync(string key, Func<Task> work)
-    { var windowRoot = XamlRoot?.Content as UIElement; try { await work(); NoticeOutlet.Clear(windowRoot, key); } catch (OperationCanceledException) { throw; } catch (Exception error) { if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key); else NoticeOutlet.Post(this, MusicErrors.ErrorText(error), key); throw; } }
+    {
+        var windowRoot = XamlRoot?.Content as UIElement;
+        try { await work(); NoticeOutlet.Clear(windowRoot, key); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception error)
+        {
+            string? code = MusicErrors.ErrorCode(error);
+            string text = code == "CORRUPT_STORAGE" ? "存储损坏" : MusicErrors.ErrorText(error);
+            if (!IsLoaded || !DesktopVisual.IsVisible(this) || code == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, text, key);
+            else NoticeOutlet.Post(this, text, key);
+            throw;
+        }
+    }
     private async Task<bool> RunAsync(string key, Func<Task> action) { try { await SaveAsync(key, action); return true; } catch (OperationCanceledException) { return false; } catch { return false; } }
     private async void SourceEnabled_Click(object sender, RoutedEventArgs e)
     { if (sender is CheckBox box && (box.Tag as MusicSourceRow ?? box.DataContext as MusicSourceRow) is { } row) { await RunAsync("music.sources", () => Settings.SetEnabledAsync(row, box.IsChecked == true)); box.IsChecked = Settings.Items.FirstOrDefault(item => item.Key == row.Key)?.Enabled ?? row.Enabled; } }

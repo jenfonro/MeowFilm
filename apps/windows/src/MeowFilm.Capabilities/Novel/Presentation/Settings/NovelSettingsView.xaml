@@ -34,11 +34,12 @@
    </Border>
    <Grid Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}">
     <desktop:ManagementList x:Name="SourceList" AutomationProperties.Name="书源列表"/>
-    <StackPanel x:Name="SearchRulePanel" Visibility="Collapsed" Spacing="12">
-     <CheckBox x:Name="AutoSwitchCheck" Content="首次打开阅读器加载失败自动换源" IsChecked="True" FontWeight="Normal" Click="AutoSwitch_Click"/>
-     <Button Content="新增搜索净化规则" FontWeight="Normal" Click="AddSearchRule_Click" HorizontalAlignment="Left"/>
-     <desktop:ManagementList x:Name="SearchRuleList" AutomationProperties.Name="搜索净化规则列表"/>
-    </StackPanel>
+    <Grid x:Name="SearchRulePanel" Visibility="Collapsed" RowSpacing="12">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+     <CheckBox Grid.Row="0" x:Name="AutoSwitchCheck" Content="首次打开阅读器加载失败自动换源" IsChecked="True" FontWeight="Normal" Click="AutoSwitch_Click"/>
+     <Button Grid.Row="1" Content="新增搜索净化规则" FontWeight="Normal" Click="AddSearchRule_Click" HorizontalAlignment="Left"/>
+     <desktop:ManagementList Grid.Row="2" x:Name="SearchRuleList" AutomationProperties.Name="搜索净化规则列表"/>
+    </Grid>
     <desktop:ManagementList x:Name="RuleList" Visibility="Collapsed" AutomationProperties.Name="替换规则列表"/>
    </Grid>
   </Grid>

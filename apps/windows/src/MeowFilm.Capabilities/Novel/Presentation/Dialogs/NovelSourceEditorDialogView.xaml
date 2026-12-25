@@ -3,19 +3,11 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- MinWidth="560" MaxWidth="760" MaxHeight="700"
+ Width="760" MaxHeight="700"
  AutomationProperties.Name="编辑书源">
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="0" TabFocusNavigation="Cycle">
-  <desktop:DockPanel>
-   <Border desktop:DockPanel.Dock="Top" MinHeight="52" Padding="16,8,16,8">
-    <Grid>
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="Auto"/>
-     </Grid.ColumnDefinitions>
-     <TextBlock Text="编辑书源" Style="{StaticResource Capability.Text}" FontSize="18"
-                Margin="0" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-     <StackPanel x:Name="ToolsPanel" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+ <desktop:ModalDialogChrome x:Name="DialogChrome" Width="760" Title="编辑书源" CloseRequested="DialogChrome_CloseRequested">
+  <desktop:ModalDialogChrome.HeaderActions>
+   <StackPanel x:Name="ToolsPanel" Orientation="Horizontal" VerticalAlignment="Center">
       <ComboBox x:Name="ProtocolBox" Width="118" Height="34" MinHeight="34" Margin="0,0,4,0"
                 Style="{StaticResource MeowFilm.ComboBox}"
                 desktop:DropdownPlacement.Enabled="True"
@@ -47,24 +39,18 @@
               Width="32" Height="32" MinHeight="32" Margin="4,0,0,0" Padding="0"
               AutomationProperties.Name="导出书源"
               Click="ExportDraft_Click"/>
-      <Button x:Name="CloseButton" Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}" Margin="4,0,0,0"
-              AutomationProperties.Name="关闭"
-              AutomationProperties.AutomationId="novel.dialog.close"
-              Click="Cancel_Click"/>
-     </StackPanel>
-    </Grid>
-   </Border>
-   <Border desktop:DockPanel.Dock="Bottom" Style="{StaticResource MeowFilm.DialogFooter}"
-           BorderThickness="0" Padding="16,12,16,12"
-           AutomationProperties.AutomationId="novel.dialog.footer">
+   </StackPanel>
+  </desktop:ModalDialogChrome.HeaderActions>
+  <desktop:ModalDialogChrome.BodyContent>
+  <local:NovelSourceEditor x:Name="Editor" x:FieldModifier="internal" Margin="12"/>
+  </desktop:ModalDialogChrome.BodyContent>
+  <desktop:ModalDialogChrome.FooterContent>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
      <Button x:Name="CancelButton" Content="取消" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72"
              AutomationProperties.Name="取消" Click="Cancel_Click"/>
      <Button x:Name="SaveButton" Content="保存" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="72"
              AutomationProperties.Name="保存" Click="Save_Click"/>
     </StackPanel>
-   </Border>
-   <local:NovelSourceEditor x:Name="Editor" x:FieldModifier="internal" Margin="12,0,12,12"/>
-  </desktop:DockPanel>
- </Border>
+  </desktop:ModalDialogChrome.FooterContent>
+ </desktop:ModalDialogChrome>
 </UserControl>

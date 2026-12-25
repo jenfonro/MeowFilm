@@ -126,7 +126,8 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
     try {
       accountRevision(account);
       const configured = Object.entries(credentialView(providers.get(id), account.credentials))
-        .filter(([, value]) => value !== '' && value !== 0).map(([name]) => name);
+        .filter(([name, value]) => name === 'password' ? value !== '' :
+          typeof value === 'string' ? value.trim() !== '' : value !== 0).map(([name]) => name);
       return { provider: id, revision: account.revision, configured: configured.length > 0, fields: configured,
         status: configured.length ? account.status ?? 'signedIn' : 'signedOut' };
     } catch (error) {
@@ -378,10 +379,17 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
       const login = { provider, account, session: value.session, expiresAt: value.expiresAt,
         status: 'pending', controller: new AbortController() };
       // The upstream challenge lifetime is a real resource boundary, not a polling loop.
-      login.expiryTimer = setTimeout(() => {
+      const expire = () => {
+        const remaining = value.expiresAt - now();
+        if (remaining > 0) {
+          login.expiryTimer = setTimeout(expire, Math.min(remaining, 2147483647));
+          login.expiryTimer.unref?.();
+          return;
+        }
         void terminateLogin(login, 'expired');
         logins.delete(sessionId);
-      }, value.expiresAt - now());
+      };
+      login.expiryTimer = setTimeout(expire, Math.min(value.expiresAt - now(), 2147483647));
       login.expiryTimer.unref?.();
       logins.set(sessionId, login);
       debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${provider.id}`, event: 'pan.login.started', data: { provider: provider.id } });

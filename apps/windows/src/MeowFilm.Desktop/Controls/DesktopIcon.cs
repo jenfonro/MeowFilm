@@ -7,7 +7,7 @@ namespace MeowFilm.Desktop;
 public enum DesktopIconKind
 {
     Play, Pause, Previous, Next, Volume, VolumeMute, Settings, More, Add, Remove, Close, Check,
-    ChevronLeft, ChevronRight, ChevronDown, Fullscreen, ExitFullscreen
+    ChevronLeft, ChevronRight, ChevronDown, Fullscreen, ExitFullscreen, Refresh, DesktopLyrics, Edit, Delete, PictureInPicture, PopIn, Book, Info, Catalog, Sun, Moon, Popout, Pin, DockBack
 }
 
 public sealed class DesktopIcon : UserControl
@@ -49,7 +49,29 @@ public sealed class DesktopIcon : UserControl
         [DesktopIconKind.ChevronRight] = [new("M 9,5 L 16,12 L 9,19", 1.8)],
         [DesktopIconKind.ChevronDown] = [new("M 5,9 L 12,16 L 19,9", 1.8)],
         [DesktopIconKind.Fullscreen] = [new("M 4,9 V 4 H 9 M 15,4 H 20 V 9 M 4,15 V 20 H 9 M 15,20 H 20 V 15", 1.75)],
-        [DesktopIconKind.ExitFullscreen] = [new("M 9,4 V 9 H 4 M 15,4 V 9 H 20 M 4,15 H 9 V 20 M 20,15 H 15 V 20", 1.75)]
+        [DesktopIconKind.ExitFullscreen] = [new("M 9,4 V 9 H 4 M 15,4 V 9 H 20 M 4,15 H 9 V 20 M 20,15 H 15 V 20", 1.75)],
+        [DesktopIconKind.Refresh] =
+        [
+            new("M 17.75,16.82 A 7.5,7.5 0 1 1 18.5,8.25", 1.75),
+            new("M 18.8,3.8 V 8.4 H 14.2", 1.75)
+        ],
+        [DesktopIconKind.DesktopLyrics] = [new("M 4,5 H 20 V 17 H 4 Z M 8,20 H 16",1.5)],
+        [DesktopIconKind.Edit] = [new("M 5,19 L 7,14 L 17,4 L 20,7 L 10,17 Z",1.5)],
+        [DesktopIconKind.Delete] = [new("M 5,7 H 19 M 9,7 V 4 H 15 V 7 M 7,7 L 8,20 H 16 L 17,7",1.5)],
+        [DesktopIconKind.PictureInPicture] = [new("M 3,5 H 21 V 19 H 3 Z M 12,12 H 19 V 17 H 12 Z",1.5)],
+        [DesktopIconKind.PopIn] = [new("M 4,4 H 20 V 20 H 4 Z M 8,8 H 16 V 16 H 8 Z",1.5)],
+        [DesktopIconKind.Book] = [new("M 4,5 H 11 A 2,2 0 0 1 13,7 V 20 A 2,2 0 0 0 11,18 H 4 Z M 20,5 H 13 A 2,2 0 0 0 11,7 V 20 A 2,2 0 0 1 13,18 H 20 Z",1.5)],
+        [DesktopIconKind.Info] = [new("M 12,4 A 8,8 0 1 0 12,20 A 8,8 0 1 0 12,4 Z M 12,10 V 16 M 12,7.5 V 7.5",1.6)],
+        [DesktopIconKind.Catalog] = [new("M 5,6 H 19 M 5,12 H 19 M 5,18 H 19",1.7)],
+        [DesktopIconKind.Sun] =
+        [
+            new("M 12,8 A 4,4 0 1 0 12,16 A 4,4 0 1 0 12,8 Z", 1.7),
+            new("M 12,2.5 V 5 M 12,19 V 21.5 M 2.5,12 H 5 M 19,12 H 21.5 M 5.3,5.3 L 7.1,7.1 M 16.9,16.9 L 18.7,18.7 M 18.7,5.3 L 16.9,7.1 M 7.1,16.9 L 5.3,18.7", 1.7)
+        ],
+        [DesktopIconKind.Moon] = [new("M 9.5,4 A 8.38,8.38 0 1 0 20,14.5 A 7.7,7.7 0 0 1 9.5,4 Z", 1.7)],
+        [DesktopIconKind.Popout] = [new("M 13,4 H 20 V 11 M 20,4 L 11,13 M 18,13 V 20 H 4 V 6 H 11",1.5)],
+        [DesktopIconKind.Pin] = [new("M 8,4 H 16 L 15,10 L 19,14 H 13 V 21 L 11,19 V 14 H 5 L 9,10 Z",1.5)],
+        [DesktopIconKind.DockBack] = [new("M 4,5 H 20 V 19 H 4 Z M 9,9 L 6,12 L 9,15 M 6,12 H 15",1.5)]
     };
 
     public DesktopIconKind Kind { get => (DesktopIconKind)GetValue(KindProperty); set => SetValue(KindProperty, value); }

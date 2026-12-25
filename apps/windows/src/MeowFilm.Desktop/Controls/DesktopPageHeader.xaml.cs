@@ -42,6 +42,7 @@ public partial class DesktopPageHeader : UserControl
     private Presentation? presentation;
     private EventHandler? headerChanged;
     private CancellationTokenSource? lifetime;
+    private readonly HashSet<Task> inFlightActions = [];
 
     public DesktopPageHeader()
     {
@@ -201,7 +202,11 @@ public partial class DesktopPageHeader : UserControl
         {
             try { previous.Cancel(); }
             catch (Exception) { /* Contributor cancellation failures cannot reopen a retired presentation. */ }
-            finally { previous.Dispose(); }
+            finally
+            {
+                if (inFlightActions.Count == 0) previous.Dispose();
+                else _ = Task.WhenAll(inFlightActions).ContinueWith(_ => previous.Dispose(), TaskScheduler.Default);
+            }
         }
     }
 

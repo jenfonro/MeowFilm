@@ -59,6 +59,8 @@ internal static class NovelSourceStore
                 Text: row.GetNullableString(3), Integer: row.GetNullableInt64(4), Real: row.GetNullableDouble(5),
                 Children: row.GetBool(6), Pay: row.GetBool(7)))
             .ToLookup(row => row.Id, StringComparer.Ordinal);
+        if (hints.SelectMany(group => group).GroupBy(row => (row.Id, row.Key)).Any(group => group.Count() > 1))
+            throw new StorageException(StorageError.Corrupt);
         sources = sources.Select(source =>
         {
             var values = hints[source.InstallationId].ToDictionary(value => value.Key, StringComparer.Ordinal);
@@ -109,8 +111,11 @@ internal static class NovelSourceStore
 
     internal static void Save(DatabaseSession db, StoredNovelSourceRow source)
     {
-        if (db.Scalar<long>("SELECT 1 FROM novel_sources WHERE source_url=$url AND installation_id<>$id LIMIT 1",
-            ("$url", source.SourceUrl), ("$id", source.InstallationId)) == 1) throw new MeowFilm.Core.Runtime.BridgeException("SOURCE_INTEGRITY");
+        if (string.IsNullOrWhiteSpace(source.InstallationId) || string.IsNullOrWhiteSpace(source.SourceUrl))
+            throw new StorageException(StorageError.InvalidRequest);
+        // Validate URL uniqueness before mutating the row; callers execute this inside one transaction.
+        if (db.Scalar<long>("SELECT COUNT(*) FROM novel_sources WHERE source_url=$url AND installation_id<>$id", ("$url", source.SourceUrl), ("$id", source.InstallationId)) > 0)
+            throw new StorageException(StorageError.InvalidRequest);
         db.Execute("""
             INSERT INTO novel_sources(
                 installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol)

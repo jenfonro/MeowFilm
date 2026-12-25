@@ -114,7 +114,10 @@ public sealed class NovelSearch
         activeHolders += value ? 1 : -1;
         if (!value && activeHolders == 0) admission?.Cancel();
         else if (value && activeHolders == 1 && admission is { IsCancellationRequested: true } && currentBatch.IsCompleted)
+        {
             admission.Dispose();
+            admission = null;
+        }
     }
     internal void ReleaseHolder(NovelSearchConsumer consumer, bool wasActive)
     {

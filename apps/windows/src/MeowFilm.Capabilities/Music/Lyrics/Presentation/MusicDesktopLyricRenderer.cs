@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 using System.Runtime.InteropServices;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Geometry;
@@ -62,10 +63,16 @@ internal static class MusicDesktopLyricRenderer
         internal bool WasShrunk { get; }
         internal TextGeometry(CanvasDevice device, string text, double size, double width, FlowDirection direction)
         {
-            using (var naturalLayout = BuildLayout(device, text, Math.Max(MinFittedFontSize, (float)size), direction))
-                NaturalWidthDip = MeasureWidth(naturalLayout) + ComputeStrokeRadius(Math.Max(MinFittedFontSize, (float)size)) * 2f + 4f;
+            var naturalLayout = BuildLayout(device, text, Math.Max(MinFittedFontSize, (float)size), direction);
+            NaturalWidthDip = MeasureWidth(naturalLayout) + ComputeStrokeRadius(Math.Max(MinFittedFontSize, (float)size)) * 2f + 4f;
             WasShrunk = double.IsFinite(width) && width > 20 && NaturalWidthDip > width;
-            Layout = CreateFittedLayout(device, text, (float)size, width, direction, out float fitted);
+            float fitted;
+            if (!double.IsFinite(width) || width >= NaturalWidthDip)
+            {
+                Layout = naturalLayout;
+                fitted = Math.Max(MinFittedFontSize, (float)size);
+            }
+            else { Layout = CreateFittedLayout(device, text, (float)size, width, direction, out fitted); naturalLayout.Dispose(); }
             StrokeRadius = ComputeStrokeRadius(fitted);
             ComputeMetrics(Layout, StrokeRadius, out float x, out float y, out float w, out float h);
             OriginX = x; OriginY = y; Width = w; Height = h;
@@ -147,7 +154,9 @@ internal static class MusicDesktopLyricRenderer
         Color strokeColor, GeometryCache cache)
     {
         if (words.Count == 0) return null;
-        string fullText = string.Concat(words.Select(w => w.Text));
+        var builder = new StringBuilder();
+        foreach (var word in words) builder.Append(word.Text);
+        string fullText = builder.ToString();
         if (string.IsNullOrWhiteSpace(fullText)) return null;
 
         return ExecuteWithDeviceRecovery(device =>

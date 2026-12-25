@@ -141,7 +141,7 @@ export const kgProvider = {
       for (const key of ['sort', 'tags', 'intro', 'pic']) if (row[key] != null) locator[key] = row[key];
       return { id, name, cover: images(row.cover, row.imgurl), count: optionalNumber(row.count),
         source: 'kg', engine: 'Kugou', ownerId: owner, owned: own, relationship: own ? 'owned' : 'subscribed',
-        kind: own && special && ['我喜欢', '我喜欢的音乐'].includes(name) ? 'favorites' : 'playlist',
+        kind: own && (special && ['我喜欢', '我喜欢的音乐'].includes(name) || name === '默认收藏') ? 'favorites' : 'playlist',
         writable: own && !special, locator,
         action: { type: own || global ? 'playlist' : 'unsupported', id: own ? id : global, locator: own ? locator : null },
         available: own || Boolean(global) };

@@ -26,7 +26,9 @@ export function parseSetCookie(source, now = Date.now()) {
   let maxAge, expires; cookie.secure = false; cookie.httpOnly = false; cookie.sameSite = null;
   for (const attribute of attributes) {
     const index = attribute.indexOf('='), name = (index < 0 ? attribute : attribute.slice(0, index)).trim().toLowerCase();
-    const value = index < 0 ? '' : attribute.slice(index + 1).trim();
+    const rawValue = index < 0 ? '' : attribute.slice(index + 1);
+    if (/\r|\n|\0/.test(rawValue)) return null;
+    const value = rawValue.trim();
     if (name === 'domain') cookie.domain = value;
     else if (name === 'path') cookie.path = value;
     else if (name === 'secure') cookie.secure = true;
@@ -35,7 +37,7 @@ export function parseSetCookie(source, now = Date.now()) {
     else if (name === 'max-age' && /^-?\d+$/.test(value)) maxAge = Number(value);
     else if (name === 'expires' && Number.isFinite(Date.parse(value))) expires = Date.parse(value);
   }
-  cookie.expires = maxAge === undefined ? expires ?? null : maxAge <= 0 ? -Infinity : now + maxAge * 1000;
+  cookie.expires = maxAge === undefined ? expires ?? null : maxAge <= 0 ? 0 : now + Math.min(maxAge, Math.floor((Number.MAX_SAFE_INTEGER - now) / 1000)) * 1000;
   return cookie;
 }
 export const domainMatches = (host, domain) => host === domain || (!isIP(host) && host.endsWith(`.${domain}`));

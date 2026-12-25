@@ -45,6 +45,6 @@ export function createPlatformCache() {
     for (const [key, flight] of flights) if (predicate(key)) { flights.delete(key); flight.controller.abort(new MusicPlatformError('CANCELLED')); }
     return { clearedEntries, clearedBytes };
   }
-  return Object.freeze({ key: keyOf, get: key => values.get(key)?.value, set(key, value) { const bytesForValue = sizeOf(value); remove(key); values.set(key, { value, bytes: bytesForValue, expiresAt: Infinity }); bytes += bytesForValue; }, run, clear, diagnostics,
+  return Object.freeze({ key: keyOf, run, clear, diagnostics,
     async close() { clear(); } });
 }

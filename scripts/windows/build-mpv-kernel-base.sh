@@ -25,7 +25,8 @@ cp "$spirv_pc" "$prefix/lib/pkgconfig/spirv-cross-c-shared.pc"
 sed -i 's/^Name:.*/Name: spirv-cross-c-shared/' "$prefix/lib/pkgconfig/spirv-cross-c-shared.pc"
 sed -i 's/-lspirv-cross-c$/-lspirv-cross-c/' "$prefix/lib/pkgconfig/spirv-cross-c.pc"
 spirv_sdk="$prefix/lib/pkgconfig/spirv-cross-c-shared.pc"
-sed -i "s|^prefix=.*|prefix=$(cygpath -m \"$prefix\")|; s|^exec_prefix=.*|exec_prefix=\${prefix}|; s|^libdir=.*|libdir=\${prefix}/lib|" "$spirv_sdk"
+sdk_prefix=$(cygpath -m "$prefix")
+sed -i "s|^prefix=.*|prefix=$sdk_prefix|; s|^exec_prefix=.*|exec_prefix=\${prefix}|; s|^libdir=.*|libdir=\${prefix}/lib|" "$spirv_sdk"
 
 shaderc_build="$build_dir/shaderc"
 "$MFK_CMAKE" -S "$(cygpath -m "$source_dir/shaderc")" -B "$(cygpath -m "$shaderc_build")" \

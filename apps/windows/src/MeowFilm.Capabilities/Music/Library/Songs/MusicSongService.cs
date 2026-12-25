@@ -8,6 +8,7 @@ public sealed class MusicSongService(IStorageDatabase database)
     private readonly object tempGate = new();
     private readonly Dictionary<string, MusicSongRecord> temporary = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> tempSourceOwners = new(StringComparer.Ordinal);
+    private const int TemporarySongLimit = 2048;
     public event Action<IReadOnlySet<string>>? SongMetadataChanged;
 
     public Task<MusicSongRecord?> ReadSongAsync(string songId, CancellationToken token = default) =>
@@ -95,16 +96,18 @@ public sealed class MusicSongService(IStorageDatabase database)
     {
         lock (tempGate)
         {
-            var before = new Dictionary<string, MusicSongRecord>(temporary, StringComparer.Ordinal);
-            var ownersBefore = new Dictionary<string, string>(tempSourceOwners, StringComparer.Ordinal);
+            var undo = new Dictionary<string, (bool HadSong, MusicSongRecord? Song)>(StringComparer.Ordinal);
+            var ownerUndo = new Dictionary<string, (bool HadOwner, string? Owner)>(StringComparer.Ordinal);
             void Rollback()
             {
                 lock (tempGate)
                 {
-                    temporary.Clear(); foreach (var pair in before) temporary.Add(pair.Key, pair.Value);
-                    tempSourceOwners.Clear(); foreach (var pair in ownersBefore) tempSourceOwners.Add(pair.Key, pair.Value);
+                    foreach (var (id, state) in undo) { if (state.HadSong) temporary[id] = state.Song!; else temporary.Remove(id); }
+                    foreach (var (key, state) in ownerUndo) { if (state.HadOwner) tempSourceOwners[key] = state.Owner!; else tempSourceOwners.Remove(key); }
                 }
             }
+            void TrackSong(string id) { if (!undo.ContainsKey(id)) undo[id] = (temporary.TryGetValue(id, out var song), song); }
+            void TrackOwner(string key) { if (!ownerUndo.ContainsKey(key)) ownerUndo[key] = (tempSourceOwners.TryGetValue(key, out var owner), owner); }
             try
             {
                 string? Owner(string key) => db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", key)) ?? tempSourceOwners.GetValueOrDefault(key);
@@ -125,12 +128,12 @@ public sealed class MusicSongService(IStorageDatabase database)
                     if (id is null && NativeMusicSong.IsOnline(incoming))
                     {
                         var identity = NativeMusicSong.ReadIdentity(incoming);
-                        IReadOnlyList<string> candidates = identity.Fingerprint.Length == 0 || identity.Duration <= 0 ? [] : db.Query(
-                            "SELECT song_id FROM music_songs WHERE match_key=$key AND baseline_duration BETWEEN $low AND $high ORDER BY song_id",
-                            row => row.GetString(0), ("$key", identity.Fingerprint), ("$low", identity.Duration - 5.001), ("$high", identity.Duration + 5.001));
+                        IReadOnlyList<string> candidates = identity.Fingerprint.Length == 0 ? [] : db.Query(
+                            "SELECT song_id FROM music_songs WHERE match_key=$key ORDER BY song_id",
+                            row => row.GetString(0), ("$key", identity.Fingerprint));
                         var matches = MusicSongStore.LoadSongsBatch(db, candidates).Values.Concat(temporary.Values).Where(song =>
                             NativeMusicSong.IsOnline(song) && NativeMusicSong.ReadIdentity(song).Compatible(identity)).DistinctBy(song => song.SongId).ToArray();
-                        if (matches.Length == 1) id = matches[0].SongId;
+                        if (matches.Length > 0) id = matches[0].SongId;
                     }
                     var persistedPrev = id is null ? null : MusicSongStore.ReadRecord(db, id);
                     var previous = persistedPrev ?? (id is null ? null : temporary.GetValueOrDefault(id));
@@ -144,13 +147,16 @@ public sealed class MusicSongService(IStorageDatabase database)
                     {
                         if (!saved.ContentEquals(persistedPrev)) MusicSongStore.SaveIncremental(db, saved, persistedPrev, NativeMusicSong.Fingerprint(saved),
                             NativeMusicSong.NormalText((saved.Title + " " + saved.Artist).Trim()));
+                        TrackSong(id);
                         temporary.Remove(id);
-                        foreach (string key in tempSourceOwners.Where(pair => pair.Value == id).Select(pair => pair.Key).ToArray()) tempSourceOwners.Remove(key);
+                        foreach (string key in tempSourceOwners.Where(pair => pair.Value == id).Select(pair => pair.Key).ToArray()) { TrackOwner(key); tempSourceOwners.Remove(key); }
                     }
                     else
                     {
+                        TrackSong(id);
                         temporary[id] = saved;
-                        foreach (var source in saved.Sources) tempSourceOwners[source.SourceKey] = id;
+                        foreach (var source in saved.Sources) { TrackOwner(source.SourceKey); tempSourceOwners[source.SourceKey] = id; }
+                        EvictTemporaryLocked();
                     }
                     if (!saved.ContentEquals(previous)) changed.Add(id);
                     result.Add(Project(db, saved));
@@ -158,6 +164,16 @@ public sealed class MusicSongService(IStorageDatabase database)
                 return (result.ToArray(), changed, Rollback);
             }
             catch { Rollback(); throw; }
+        }
+    }
+
+    private void EvictTemporaryLocked()
+    {
+        while (temporary.Count > TemporarySongLimit)
+        {
+            string? victim = temporary.Keys.FirstOrDefault(id => !tempSourceOwners.Values.Contains(id, StringComparer.Ordinal));
+            if (victim is null) break;
+            temporary.Remove(victim);
         }
     }
 

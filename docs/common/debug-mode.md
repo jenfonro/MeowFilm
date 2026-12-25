@@ -67,6 +67,7 @@ Windows（Named Pipe，[apps/windows/runtime/bootstrap.mjs](../../apps/windows/r
   "debug": {
     "enabled": true,
     "sessionId": "20261120T173000Z-12345",
+  "sessionToken": "<session-token>",
     "sessionDir": "<abs-session-dir>",
     "inlineLimit": 2048,
     "eventBytesLimit": 16384,
@@ -158,6 +159,8 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 - iOS 内嵌 Node 与主进程同 PID，`runtimePid` 等于主进程 `pid` 或 `null`。
 
 ### 3.2 `session.json` 格式
+
+Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送 `X-Meow-Debug-Token: <sessionToken>`，并严格校验请求 `Host` 与会话绑定的本地监听主机和端口。iOS 保持 token-free，不要求该请求头。
 
 与 `active-session.json` 同结构，额外补充环境信息 `environment`（操作系统版本、CPU 架构、设备型号/模拟器标识、.NET 或 Swift/iOS 运行时版本、Node 版本、DPI/屏幕分辨率）以及退出时的 `exitSummary`（退出码、是否干净排空、最后错误）。
 
@@ -555,7 +558,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `search <query> [--domain music\|film\|novel] [--tab <t>]` | 调用 `ui/action` (`search.submit`) |
 | `wait-search` / `wait-playback` | 按影视搜索与播放语义等待。 |
 | `wait <condition> [--timeout <ms>] [--param k=v]` | 调用 `POST /debug/v1/ui/wait` |
-| `playback [state\|play\|pause\|toggle\|stop\|next\|prev\|seek <sec>\|rate <r>\|volume <0..1>\|mute\|aspect\|pip_start\|pip_stop\|select_episode\|select_source\|select_line\|select_candidate\|select_video_track\|select_audio_track\|select_subtitle_track]` | 调用 `/debug/v1/playback/*` |
+| `playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <0.0..1.0>|mute|aspect|pip_start|pip_stop|panel|shortvideo|fullscreen|select_season|switch|pan|quality|block|retry|episodes_more|search_more|toggle_favorite|select_chapter|read_tracks|desktop_lyrics|mode|play_queue_index|desiredPlaying|select_episode|select_source|select_line|select_candidate|select_video_track|select_audio_track|select_subtitle_track]` | 调用 `/debug/v1/playback/*` |
 | `novel <command> [--param k=v]` | 调用 `/debug/v1/novel/command` |
 | `batch` | 执行带动态参数、条件等待与证据收集的多步动作。 |
 | `cat-import` / `cat-wait` / `film-sites` | 管理猫源及批量影视站点启停。 |

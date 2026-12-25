@@ -23,6 +23,8 @@ export class NativeEngine {
     source, guestSource, guestHelpers = [],
     allowDeadlineControl = false, onHostCall, onEvent, signal, timeoutMs = 0, cleanupTimeoutMs = 100,
   }) {
+    if (timeoutMs !== 0 && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) throw fault('INVALID_ARGUMENT');
+    if (!Number.isSafeInteger(cleanupTimeoutMs) || cleanupTimeoutMs <= 0) throw fault('INVALID_ARGUMENT');
     this.pending = new Map();
     this.hostTasks = new Set();
     this.hostControllers = new Map();
@@ -120,6 +122,7 @@ export class NativeEngine {
   }
 
   async call(method, args = [], { scope = 0, signal, timeoutMs = 0 } = {}) {
+    if (timeoutMs !== 0 && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) throw fault('INVALID_ARGUMENT');
     if (this.closing) throw fault('STALE_SESSION');
     if (signal?.aborted) throw fault(signal.reason?.code === 'TIMEOUT' ? 'TIMEOUT' : 'CANCELLED');
     // Native invoke snapshots args before returning, including TypedArray views.

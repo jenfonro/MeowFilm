@@ -1,26 +1,38 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <ResourceDictionary.ThemeDictionaries>
-  <ResourceDictionary x:Key="Default">
-   <SolidColorBrush x:Key="Film.Brush.ScoreBadge" Color="#EC4899"/>
-   <SolidColorBrush x:Key="Film.Brush.TextBadge" Color="#F97316"/>
-   <SolidColorBrush x:Key="Film.Brush.BadgeForeground" Color="#FFFFFF"/>
-   <SolidColorBrush x:Key="Film.Brush.SiteBackground" Color="#F8FAFC"/>
-   <SolidColorBrush x:Key="Film.Brush.SiteBorder" Color="#E2E8F0"/>
-   <SolidColorBrush x:Key="Film.Brush.CardSubtitle" Color="#6B7280"/>
+  <ResourceDictionary x:Key="Light">
+   <SolidColorBrush x:Key="Catalog.Brush.ScoreBadge" Color="#BE185D"/>
+   <SolidColorBrush x:Key="Catalog.Brush.TextBadge" Color="#C2410C"/>
+   <SolidColorBrush x:Key="Catalog.Brush.BadgeForeground" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="Catalog.Brush.SiteBackground" Color="#F8FAFC"/>
+   <SolidColorBrush x:Key="Catalog.Brush.SiteBorder" Color="#E2E8F0"/>
+   <SolidColorBrush x:Key="Catalog.Brush.CardSubtitle" Color="#6B7280"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverSurface" Color="#EFF4F1"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverGlyph" Color="#71847A"/>
+   <SolidColorBrush x:Key="Catalog.Brush.CoverHover" Color="#38000000"/>
   </ResourceDictionary>
-  <ResourceDictionary x:Key="HighContrast">
-   <SolidColorBrush x:Key="Film.Brush.ScoreBadge" Color="{ThemeResource SystemColorHighlightColor}"/>
-   <SolidColorBrush x:Key="Film.Brush.TextBadge" Color="{ThemeResource SystemColorHighlightColor}"/>
-   <SolidColorBrush x:Key="Film.Brush.BadgeForeground" Color="{ThemeResource SystemColorHighlightTextColor}"/>
-   <SolidColorBrush x:Key="Film.Brush.SiteBackground" Color="{ThemeResource SystemColorWindowColor}"/>
-   <SolidColorBrush x:Key="Film.Brush.SiteBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
-   <SolidColorBrush x:Key="Film.Brush.CardSubtitle" Color="{ThemeResource SystemColorWindowTextColor}"/>
+<ResourceDictionary x:Key="Dark">
+   <SolidColorBrush x:Key="Catalog.Brush.ScoreBadge" Color="#BE185D"/>
+   <SolidColorBrush x:Key="Catalog.Brush.TextBadge" Color="#C2410C"/>
+   <SolidColorBrush x:Key="Catalog.Brush.BadgeForeground" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="Catalog.Brush.SiteBackground" Color="#242A35"/>
+   <SolidColorBrush x:Key="Catalog.Brush.SiteBorder" Color="#4B5563"/>
+   <SolidColorBrush x:Key="Catalog.Brush.CardSubtitle" Color="#D1D5DB"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverSurface" Color="#242A35"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverGlyph" Color="#D1D5DB"/>
+   <SolidColorBrush x:Key="Catalog.Brush.CoverHover" Color="#38000000"/>
+  </ResourceDictionary>
+<ResourceDictionary x:Key="HighContrast">
+   <SolidColorBrush x:Key="Catalog.Brush.ScoreBadge" Color="{ThemeResource SystemColorHighlightColor}"/>
+   <SolidColorBrush x:Key="Catalog.Brush.TextBadge" Color="{ThemeResource SystemColorHighlightColor}"/>
+   <SolidColorBrush x:Key="Catalog.Brush.BadgeForeground" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+   <SolidColorBrush x:Key="Catalog.Brush.SiteBackground" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="Catalog.Brush.SiteBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
+   <SolidColorBrush x:Key="Catalog.Brush.CardSubtitle" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverSurface" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.NoCoverGlyph" Color="{ThemeResource SystemColorWindowTextColor}"/>
+   <SolidColorBrush x:Key="Catalog.Brush.CoverHover" Color="{ThemeResource SystemColorWindowTextColor}"/>
   </ResourceDictionary>
- </ResourceDictionary.ThemeDictionaries>
- <SolidColorBrush x:Key="Card.CoverHover" Color="#38000000"/>
+</ResourceDictionary.ThemeDictionaries>
 </ResourceDictionary>

@@ -41,7 +41,8 @@ public sealed class NativeHttpMediaOptions
 
     internal static void ApplyUserInfo(HttpRequestMessage request)
     {
-        if (request.Headers.Contains("Authorization") || request.RequestUri!.UserInfo.Length == 0) return;
+        if (request.Headers.Contains("Authorization") || request.RequestUri!.UserInfo.Length == 0 ||
+            !request.RequestUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return;
         string userInfo = request.RequestUri.UserInfo;
         int separator = userInfo.IndexOf(':');
         string username = Uri.UnescapeDataString(separator < 0 ? userInfo : userInfo[..separator]);

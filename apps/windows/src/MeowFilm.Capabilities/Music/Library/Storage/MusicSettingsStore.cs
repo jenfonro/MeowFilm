@@ -5,6 +5,19 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicSettingsStore
 {
+    internal static bool ReadShowTranslation(DatabaseSession db, string scope)
+    {
+        return db.TryQuerySingle("SELECT show_translation FROM windows_music_lyric_preferences WHERE scope=$scope",
+            r => r.GetBool(0), out bool value, ("$scope", scope)) ? value : true;
+    }
+
+    internal static void WriteShowTranslation(DatabaseSession db, string scope, bool value)
+    {
+        db.Execute("""
+            INSERT INTO windows_music_lyric_preferences(scope,show_translation) VALUES($scope,$value)
+            ON CONFLICT(scope) DO UPDATE SET show_translation=excluded.show_translation
+            """, ("$scope", scope), ("$value", value ? 1 : 0));
+    }
     private static void EnsurePlaybackSettingsRow(DatabaseSession db, string scope) =>
         db.Execute("INSERT OR IGNORE INTO music_playback_settings(scope) VALUES($scope)", ("$scope", scope));
 
@@ -502,10 +515,10 @@ internal static class MusicSettingsStore
             return null;
 
         var platforms = new Dictionary<string, MusicSyncPlatformRecord>(StringComparer.Ordinal);
-        foreach (var (plat, fav, pls, acc) in db.Query("""
-            SELECT platform,favorites,playlists,account_id FROM windows_music_sync_platforms WHERE scope=$scope ORDER BY platform
-            """, r => (r.GetString(0), r.GetBool(1), r.GetBool(2), r.GetNullableString(3) ?? ""), ("$scope", scope)))
-            platforms[plat] = new MusicSyncPlatformRecord(fav, pls, acc);
+        foreach (var (plat, fav, pls, ofav, opls, acc) in db.Query("""
+            SELECT platform,favorites,playlists,overwrite_favorites,overwrite_playlists,account_id FROM windows_music_sync_platforms WHERE scope=$scope ORDER BY platform
+            """, r => (r.GetString(0), r.GetBool(1), r.GetBool(2), r.GetBool(3), r.GetBool(4), r.GetNullableString(5) ?? ""), ("$scope", scope)))
+            platforms[plat] = new MusicSyncPlatformRecord(fav, pls, acc, ofav, opls);
 
         MusicSyncPendingRecord? pending = null;
         if (st.POp is not null)
@@ -630,9 +643,9 @@ internal static class MusicSettingsStore
             db.Execute("DELETE FROM windows_music_sync_platforms WHERE scope=$scope", ("$scope", scope));
             foreach (var (plat, entry) in value.Platforms)
                 db.Execute("""
-                    INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,account_id)
-                    VALUES($scope,$plat,$fav,$pls,$acc)
-                    """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists), ("$acc", entry.AccountId));
+                    INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,overwrite_favorites,overwrite_playlists,account_id)
+                    VALUES($scope,$plat,$fav,$pls,$ofav,$opls,$acc)
+                    """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists), ("$ofav", entry.OverwriteFavorites), ("$opls", entry.OverwritePlaylists), ("$acc", entry.AccountId));
         }
         else
         {
@@ -644,13 +657,15 @@ internal static class MusicSettingsStore
             {
                 if (previous.Platforms.TryGetValue(plat, out var prevEntry) && prevEntry == entry) continue;
                 db.Execute("""
-                    INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,account_id)
-                    VALUES($scope,$plat,$fav,$pls,$acc)
+                    INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,overwrite_favorites,overwrite_playlists,account_id)
+                    VALUES($scope,$plat,$fav,$pls,$ofav,$opls,$acc)
                     ON CONFLICT(scope,platform) DO UPDATE SET
                         favorites=excluded.favorites,
                         playlists=excluded.playlists,
+                        overwrite_favorites=excluded.overwrite_favorites,
+                        overwrite_playlists=excluded.overwrite_playlists,
                         account_id=excluded.account_id
-                    """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists), ("$acc", entry.AccountId));
+                    """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists), ("$ofav", entry.OverwriteFavorites), ("$opls", entry.OverwritePlaylists), ("$acc", entry.AccountId));
             }
         }
 

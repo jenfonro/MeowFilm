@@ -12,8 +12,8 @@
       <local:AspectRatioDecorator IsHitTestVisible="False" AspectRatio="16,9">
        <Grid IsHitTestVisible="False" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="10">
         <artwork:ArtworkImage IsHitTestVisible="False" ShowRetry="False" Address="{x:Bind Image, Mode=OneWay}" DisplayIdentity="{x:Bind Image, Mode=OneWay}" SmartCrop="True" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
-        <local:FilmHoverShade IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
-        <local:FilmPlayMark IsHitTestVisible="False" Opacity="0" IsActive="{x:Bind IsSelected, Mode=OneWay}" IsPlaying="{x:Bind IsPlaying, Mode=OneWay}" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
+        <local:CardHoverShade IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
+        <local:CardPlayMark IsHitTestVisible="False" Opacity="0" IsActive="{x:Bind IsSelected, Mode=OneWay}" IsPlaying="{x:Bind IsPlaying, Mode=OneWay}" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
         <Border IsHitTestVisible="False" Background="#B8000000" CornerRadius="5" Padding="7,3" Margin="10" HorizontalAlignment="Right" VerticalAlignment="Bottom" Visibility="{x:Bind HasDuration, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
          <TextBlock IsHitTestVisible="False" Text="{x:Bind Duration, Mode=OneWay}" Foreground="White" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" />
         </Border>
@@ -40,7 +40,7 @@
      <Button x:Name="MovieTile" Tag="{x:Bind}" Click="Candidate_Click" Style="{StaticResource Film.CandidatePill}" Margin="0,0,8,8" local:CardMotion.Enabled="True" local:CardMotion.HoverScale="0.02" AutomationProperties.Name="{x:Bind DisplayLabel}" AutomationProperties.ItemStatus="{x:Bind CurrentStatus, Mode=OneWay}">
       <Grid>
        <Border Background="{ThemeResource MeowFilm.Brush.Hover}" CornerRadius="16" />
-       <Border Background="#4D22C55E" CornerRadius="16" Opacity="0" local:CardMotion.Host="{Binding ElementName=MovieTile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
+       <Border Background="{ThemeResource MeowFilm.Brush.AccentSoft}" CornerRadius="16" Opacity="0" local:CardMotion.Host="{Binding ElementName=MovieTile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
        <TextBlock Text="{x:Bind DisplayLabel}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="12,6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
       </Grid>
      </Button>
@@ -66,8 +66,8 @@
        <Border x:Name="RowHover" Background="{ThemeResource MeowFilm.Brush.Hover}" Grid.ColumnSpan="3" Margin="-10" CornerRadius="14" IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
        <Grid IsHitTestVisible="False" Width="148" Height="83" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="8" VerticalAlignment="Center">
         <artwork:ArtworkImage IsHitTestVisible="False" ShowRetry="False" Address="{x:Bind Image, Mode=OneWay}" DisplayIdentity="{x:Bind Image, Mode=OneWay}" SmartCrop="True" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
-        <local:FilmHoverShade IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
-        <local:FilmPlayMark IsHitTestVisible="False" Width="36" Height="36" Opacity="0" IsActive="{x:Bind IsSelected, Mode=OneWay}" IsPlaying="{x:Bind IsPlaying, Mode=OneWay}" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
+        <local:CardHoverShade IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
+        <local:CardPlayMark IsHitTestVisible="False" Width="36" Height="36" Opacity="0" IsActive="{x:Bind IsSelected, Mode=OneWay}" IsPlaying="{x:Bind IsPlaying, Mode=OneWay}" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" local:CardMotion.KeepVisible="{x:Bind IsSelected, Mode=OneWay}" />
        </Grid>
        <StackPanel IsHitTestVisible="False" Grid.Column="2" VerticalAlignment="Center">
         <TextBlock IsHitTestVisible="False" Text="{x:Bind Label, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextWrapping="Wrap" Style="{StaticResource Film.EpisodeLabel}" />

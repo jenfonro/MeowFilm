@@ -17,18 +17,15 @@
   <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="28" /><Setter Property="Padding" Value="10,4" />
   <Setter Property="CornerRadius" Value="14" /><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}" /><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}" /><Setter Property="BorderThickness" Value="1" />
-  <Setter Property="FontWeight" Value="Normal" /><Setter Property="FontSize" Value="12" />
+  <Setter Property="FontSize" Value="12" />
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
    <Grid x:Name="ChipRoot" Background="Transparent">
     <VisualStateManager.VisualStateGroups>
      <VisualStateGroup x:Name="CommonStates">
-      <VisualState x:Name="Normal" /><VisualState x:Name="PointerOver" /><VisualState x:Name="Pressed" /><VisualState x:Name="Disabled" />
+      <VisualState x:Name="Normal" /><VisualState x:Name="PointerOver" /><VisualState x:Name="Pressed" /><VisualState x:Name="Disabled" /><VisualState x:Name="Checked"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
       <VisualState x:Name="CheckedPointerOver"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
       <VisualState x:Name="CheckedPressed"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
-     </VisualStateGroup>
-     <VisualStateGroup x:Name="CheckStates">
-      <VisualState x:Name="Checked"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
-      <VisualState x:Name="Unchecked" /><VisualState x:Name="Indeterminate" />
+      <VisualState x:Name="CheckedDisabled"><VisualState.Setters><Setter Target="ChipBorder.Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" /><Setter Target="ChipBorder.BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" /><Setter Target="ChipContent.Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" /></VisualState.Setters></VisualState>
      </VisualStateGroup>
     </VisualStateManager.VisualStateGroups>
     <Border x:Name="ChipBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
@@ -71,7 +68,7 @@
   <Setter Property="Background" Value="Transparent" />
   <Setter Property="BorderThickness" Value="0" />
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}" />
-  <Setter Property="FontWeight" Value="Normal" />
+
  </Style>
  <Style x:Key="Film.Tile" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="Background" Value="Transparent" />
@@ -133,7 +130,7 @@
   <Setter Property="Padding" Value="0" /><Setter Property="CornerRadius" Value="17" />
   <Setter Property="Background" Value="#14FFFFFF" /><Setter Property="Foreground" Value="#EBFFFFFF" />
   <Setter Property="BorderBrush" Value="#24FFFFFF" /><Setter Property="BorderThickness" Value="1" />
-  <Setter Property="FontWeight" Value="Normal" /><Setter Property="FontSize" Value="12" />
+  <Setter Property="FontSize" Value="12" />
   <Setter Property="Template" Value="{StaticResource Film.PlayerButtonTemplate}" />
   <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
  </Style>
@@ -151,45 +148,24 @@
  </Style>
  <Style x:Key="Film.PlayerTime" TargetType="TextBlock">
   <Setter Property="Foreground" Value="#D1FFFFFF" /><Setter Property="FontSize" Value="12" />
-  <Setter Property="FontWeight" Value="Normal" /><Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+  <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
  </Style>
  <Style x:Key="Film.PlayerStatus" TargetType="TextBlock">
   <Setter Property="Foreground" Value="#F5F8FAFC" /><Setter Property="FontSize" Value="15" />
-  <Setter Property="FontWeight" Value="Normal" /><Setter Property="TextWrapping" Value="Wrap" />
+  <Setter Property="TextWrapping" Value="Wrap" />
  </Style>
- <Style x:Key="Film.PlayerSeek" TargetType="local:FilmBufferedSlider">
-  <Setter Property="IsThumbToolTipEnabled" Value="False" /><Setter Property="IsTabStop" Value="True" />
-  <Setter Property="MinHeight" Value="0" /><Setter Property="Height" Value="14" />
-  <Setter Property="Padding" Value="0" /><Setter Property="Background" Value="#40FFFFFF" />
-  <Setter Property="Foreground" Value="#FFFF0033" /><Setter Property="ManipulationMode" Value="None" />
+ <Style x:Key="Film.PlayerSeek" TargetType="desktop:SeekBar">
+  <Setter Property="IsTabStop" Value="True" /><Setter Property="MinHeight" Value="0" /><Setter Property="Height" Value="14" />
+  <Setter Property="Padding" Value="0" /><Setter Property="RailBrush" Value="#40FFFFFF" /><Setter Property="PlayedBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" />
+  <Setter Property="TrackHeight" Value="2" /><Setter Property="ManipulationMode" Value="None" />
   <Setter Property="UseSystemFocusVisuals" Value="True" /><Setter Property="IsFocusEngagementEnabled" Value="True" />
-  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="local:FilmBufferedSlider">
-   <Grid x:Name="SliderContainer" Background="Transparent">
-    <VisualStateManager.VisualStateGroups>
-     <VisualStateGroup x:Name="CommonStates">
-      <VisualState x:Name="Normal" /><VisualState x:Name="PointerOver" /><VisualState x:Name="Pressed" />
-      <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="SliderContainer.Opacity" Value="0.45" /></VisualState.Setters></VisualState>
-     </VisualStateGroup>
-    </VisualStateManager.VisualStateGroups>
-    <Grid x:Name="HorizontalTemplate" Height="{TemplateBinding Height}" Background="Transparent">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-     <Rectangle x:Name="HorizontalTrackRect" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Background}" VerticalAlignment="Center" />
-     <Rectangle x:Name="BufferTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="#99FFFFFF" HorizontalAlignment="Stretch" VerticalAlignment="Center" IsHitTestVisible="False" RenderTransformOrigin="0,0.5" />
-     <Rectangle x:Name="PlayedTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" HorizontalAlignment="Stretch" VerticalAlignment="Center" IsHitTestVisible="False" RenderTransformOrigin="0,0.5" />
-     <Rectangle x:Name="HorizontalDecreaseRect" Grid.Column="0" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="Transparent" VerticalAlignment="Center" />
-     <Thumb x:Name="HorizontalThumb" Grid.Column="1" Width="{TemplateBinding ThumbSize}" Height="{TemplateBinding ThumbSize}" Background="{TemplateBinding Foreground}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
-      <Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="{TemplateBinding Background}" /></ControlTemplate></Thumb.Template>
-     </Thumb>
-    </Grid>
-   </Grid>
-  </ControlTemplate></Setter.Value></Setter>
+  <Setter Property="CacheBrush" Value="#99FFFFFF" />
  </Style>
  <Style x:Key="Film.PlayerPillButton" TargetType="Button" BasedOn="{StaticResource Film.PlayerButton}">
   <Setter Property="Height" Value="30" /><Setter Property="MinWidth" Value="0" /><Setter Property="Padding" Value="8,0" />
  </Style>
- <Style x:Key="Film.PlayerVolume" TargetType="local:FilmBufferedSlider" BasedOn="{StaticResource Film.PlayerSeek}">
-  <Setter Property="TrackHeight" Value="4" /><Setter Property="ThumbSize" Value="10" />
-  <Setter Property="Width" Value="86" /><Setter Property="MinWidth" Value="0" /><Setter Property="Foreground" Value="#E6FFFFFF" />
+ <Style x:Key="Film.PlayerVolume" TargetType="Slider">
+  <Setter Property="Height" Value="14" /><Setter Property="MinWidth" Value="0" /><Setter Property="Foreground" Value="#E6FFFFFF" />
  </Style>
  <Style x:Key="Film.PlayerSettingsPanel" TargetType="Border">
   <Setter Property="Background" Value="#EB121212" /><Setter Property="CornerRadius" Value="12" />
@@ -197,7 +173,7 @@
   <Setter Property="Padding" Value="10" /><Setter Property="MinWidth" Value="240" /><Setter Property="MaxWidth" Value="300" />
  </Style>
  <Style x:Key="Film.PlayerSettingsTitle" TargetType="TextBlock">
-  <Setter Property="Foreground" Value="White" /><Setter Property="FontSize" Value="13" /><Setter Property="FontWeight" Value="Normal" />
+  <Setter Property="Foreground" Value="White" /><Setter Property="FontSize" Value="13" />
  </Style>
  <Style x:Key="Film.PlayerOption" TargetType="Button" BasedOn="{StaticResource Film.PlayerTextButton}">
   <Setter Property="Height" Value="32" /><Setter Property="Padding" Value="6,0" /><Setter Property="CornerRadius" Value="12" />
@@ -210,7 +186,7 @@
  </Style>
  <Style x:Key="Film.PlayerMenuItem" TargetType="MenuFlyoutItem" BasedOn="{StaticResource MeowFilm.MenuItem}">
   <Setter Property="Foreground" Value="#F5FFFFFF" /><Setter Property="Background" Value="Transparent" />
-  <Setter Property="FontWeight" Value="Normal" /><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}" />
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}" />
   <Setter Property="Padding" Value="12,7" />
  </Style>
  <Style x:Key="Film.PlayerMenuSeparator" TargetType="MenuFlyoutSeparator">
@@ -245,7 +221,7 @@
     </VisualStateGroup>
    </VisualStateManager.VisualStateGroups>
    <Grid.ColumnDefinitions><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-   <FontIcon x:Name="CheckGlyph" Glyph="&#xE73E;" FontSize="12" Foreground="#22C55E" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" />
+   <FontIcon x:Name="CheckGlyph" Glyph="&#xE73E;" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Accent}" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" />
    <TextBlock x:Name="TextBlock" Grid.Column="1" Margin="6,0,0,0" Text="{TemplateBinding Text}" Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
   </Grid>
  </ControlTemplate>
@@ -253,7 +229,7 @@
   <Setter Property="Foreground" Value="#F5FFFFFF" />
   <Setter Property="Background" Value="Transparent" />
   <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}" />
-  <Setter Property="FontWeight" Value="Normal" />
+
   <Setter Property="Padding" Value="8,7" />
   <Setter Property="Template" Value="{StaticResource Film.PlayerToggleMenuItemTemplate}" />
  </Style>

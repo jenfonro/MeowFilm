@@ -10,6 +10,7 @@ public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<
     public const string StorageOwner = "app.appearance.v1";
     private StorageRevision storageRevision = StorageRevision.Empty;
     public string ThemeColor { get; private set; } = AppearanceColors.DefaultColor;
+    public Task LoadAsync() => base.LoadAsync();
     protected override async Task<string> ReadAsync()
     {
         var (saved, revision) = await database.ReadSnapshotAsync(db =>
@@ -21,7 +22,9 @@ public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<
             return (value, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        return saved is not null && AppearanceColors.TryParse(saved, out var parsed) ? AppearanceColors.Hex(parsed) : AppearanceColors.DefaultColor;
+        if (saved is null) return AppearanceColors.DefaultColor;
+        if (!AppearanceColors.TryParse(saved, out var parsed)) throw new StorageException(StorageError.Corrupt);
+        return AppearanceColors.Hex(parsed);
     }
     protected override void Apply(string value) { if (ThemeColor != value) { ThemeColor = value; Notify(nameof(ThemeColor)); } }
     public Task SaveAsync(string color)
@@ -60,7 +63,7 @@ public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<
     }
     public async Task ImportTransferJsonAsync(JsonElement block)
     {
-        if (!SettingsTransferJson.TryGetString(block, "themeColor", out var value) || !AppearanceColors.TryParse(value, out var parsed)) return;
+        if (!SettingsTransferJson.TryGetString(block, "themeColor", out var value) || !AppearanceColors.TryParse(value, out var parsed)) throw new StorageException(StorageError.Corrupt);
         if (!CanEdit) await LoadAsync();
         await SaveAsync(AppearanceColors.Hex(parsed));
     }

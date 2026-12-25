@@ -1,6 +1,8 @@
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { BridgeError, HTTP_PROTOCOL, decodeJSONValue, validateSession } from '@meowfilm/runtime-bridge';
+import { registerProtectedPort } from '@meowfilm/runtime-bridge/transport';
 import { createStorageHost } from '@meowfilm/storage';
 import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
 import { createNodeDebug, parseDebugHandshake, serializeDebugError } from './debug.mjs';
@@ -10,9 +12,10 @@ const DEBUG_ERROR_SYMBOL = Symbol.for('meowfilm.platformBootstrapDebug');
 
 function parseChannelConfiguration(bytes, { expectedSessionId } = {}) {
   const value = decodeJSONValue(bytes);
-  if (value === null || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['sessionId', 'dataRoot', 'debug'].includes(key)) ||
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['sessionId', 'sessionToken', 'dataRoot', 'debug'].includes(key)) ||
       !Object.hasOwn(value, 'sessionId') ||
       !Object.hasOwn(value, 'dataRoot') ||
+      value.sessionToken !== undefined && (typeof value.sessionToken !== 'string' || !value.sessionToken) ||
       typeof value.dataRoot !== 'string' || !isAbsolute(value.dataRoot)) {
     throw new BridgeError('INVALID_REQUEST');
   }
@@ -57,6 +60,7 @@ export async function startRuntimeOnChannel(stream, {
   let length = 0, chunks = [];
   let acceptConfig, rejectConfig, rejectStopped;
   let removeProcessHooks;
+  const protectedPorts = new Set();
 
   const config = new Promise((yes, no) => { acceptConfig = yes; rejectConfig = no; });
   const interrupted = new Promise((_, no) => { rejectStopped = no; });
@@ -98,6 +102,8 @@ export async function startRuntimeOnChannel(stream, {
       } finally {
         try { await storageHost?.close(); }
         finally {
+          for (const release of protectedPorts) release();
+          protectedPorts.clear();
           stream.off('data', data);
           stream.off('end', ended);
           stream.off('close', ended);
@@ -110,6 +116,7 @@ export async function startRuntimeOnChannel(stream, {
           }
           log('info', 'bootstrap.close.end', activeSessionId ? { sessionId: activeSessionId } : undefined,
             { durationMs: debug ? performance.now() - closeStart : undefined });
+          await debug?.flush?.();
         }
       }
     })();
@@ -136,7 +143,7 @@ export async function startRuntimeOnChannel(stream, {
     });
   }
 
-  const data = bytes => {
+  const data = async bytes => {
     if (stopped) return;
     if (configured) { stop('INVALID_REQUEST'); return; }
     const newline = bytes.indexOf(10);
@@ -154,6 +161,14 @@ export async function startRuntimeOnChannel(stream, {
       activeSessionId = value.sessionId;
       if (value.debug) {
         debug = createNodeDebug(value.debug);
+        let controlPort = value.debug.controlPort;
+        if (controlPort === undefined && value.debug.sessionDir) {
+          try {
+            const session = JSON.parse(await readFile(join(value.debug.sessionDir, 'session.json'), 'utf8'));
+            if (Number.isInteger(session.port) && session.port > 0 && session.port <= 65535) controlPort = session.port;
+          } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        }
+        if (controlPort !== undefined) protectedPorts.add(registerProtectedPort(controlPort));
         for (const item of bufferedStages.splice(0)) log('info', 'bootstrap.stage', item);
         log('info', 'bootstrap.configured', {
           sessionId: value.sessionId,
@@ -203,6 +218,8 @@ export async function startRuntimeOnChannel(stream, {
     runtime = createAppRuntime({
         product,
         sessionId: configuration.sessionId,
+        ...(configuration.sessionToken === undefined ? {} : { sessionToken: configuration.sessionToken }),
+        ...(configuration.sessionToken === undefined ? {} : { sessionToken: configuration.sessionToken }),
         debug,
         storageHost,
         modules,
@@ -235,7 +252,9 @@ export async function startRuntimeOnChannel(stream, {
     const failure = stopped && stopError ? stopError : error;
     log('error', 'bootstrap.failed', activeSessionId ? { sessionId: activeSessionId } : undefined, { error: failure });
     await close().catch(() => {});
-    const output = wrapError && !(failure instanceof BridgeError) ? new BridgeError('INVALID_RESPONSE') : failure;
+    const output = wrapError && !(failure instanceof BridgeError)
+      ? new BridgeError(['INVALID_REQUEST', 'METHOD_NOT_FOUND', 'PERMISSION_DENIED', 'CLOSED', 'CANCELLED', 'TIMEOUT', 'INVALID_RESPONSE'].includes(failure?.code) ? failure.code : 'INVALID_RESPONSE')
+      : failure;
     if (debug && output && typeof output === 'object' && Object.isExtensible(output)) {
       Object.defineProperty(output, DEBUG_ERROR_SYMBOL, {
         value: { debug, cause: failure },

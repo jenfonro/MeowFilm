@@ -51,7 +51,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     public FilmDataSection ActiveData { get; private set; }
     public bool IsHome { get; private set; } = true;
     public bool IsData { get; private set; }
-    public CatalogCardMetrics CardMetrics => CatalogCardMetrics.Film;
+    public CatalogCardMetrics CardMetrics => CatalogCardMetrics.Portrait;
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler<string>? OperationFailed;
     internal FilmCatalogController(FilmSourceService sources, IRuntimeClient runtime, Func<FilmCardItem, Task> openPlayback, Func<Task> openData)
@@ -69,7 +69,6 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     public bool ShowHomeStatus => showHomeStatus;
     public string HomeStatusText => homeStatusText;
     public bool CanRetryHome => showHomeStatus && SelectedSourceKey is not null;
-    public bool CanImportHome => false;
     private void SourcesChanged(object? sender, EventArgs e)
     {
         if (dispatcher?.HasThreadAccess == true) RefreshSources();
@@ -100,7 +99,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(ShowHomeLoading)); Changed(nameof(CanRetryHome));
             return;
         }
-        if (SelectedSourceKey != selected.Key || !selected.IsBuiltin && !catSnapshots.ContainsKey(selected.Key))
+        if (IsHome && !stopping && !disposed && (SelectedSourceKey != selected.Key || !selected.IsBuiltin && !catSnapshots.ContainsKey(selected.Key)))
             _ = SelectSourceAsync(selected.Key);
         Changed(nameof(HasSections));
     }
@@ -119,7 +118,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             showHomeStatus = false; homeLoading = false; homeStatusText = "";
             Changed(nameof(ShowHomeStatus)); Changed(nameof(ShowHomeLoading)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
             Changed(nameof(HasSections)); Changed("BrowseSections"); Changed(nameof(BrowseActiveData));
-            if (IsHome) foreach (var section in Sections) _ = StartSectionLoad(section);
+            if (IsHome) foreach (var section in Sections.Where(section => section.State != CatalogSectionState.Ready)) _ = StartSectionLoad(section);
             return;
         }
         Sections.Clear(); DataSections.Clear();
@@ -192,7 +191,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         }
         else
         {
-            if (ActiveData.CanSeedFromHome) ActiveData.Seed(Sections.Single(s => s.Key == ActiveData.Key).Items);
+            if (ActiveData.CanSeedFromHome) ActiveData.Seed(Sections.FirstOrDefault(s => s.Key == ActiveData.Key)?.Items ?? []);
             if (dataRequest is null && ActiveData.State != CatalogSectionState.Ready)
                 _ = StartDataLoad(ActiveData, DataPageSize, replace: true);
         }
@@ -284,7 +283,6 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     Task ICatalogBrowseController.RetrySectionAsync(CatalogHomeSection section) =>
         section is FilmHomeSection s ? RetrySectionAsync(s) : Task.CompletedTask;
     Task ICatalogBrowseController.RetryHomeAsync() => SelectedSourceKey is { } key ? SelectSourceAsync(key) : Task.CompletedTask;
-    Task ICatalogBrowseController.ImportHomeAsync(Microsoft.UI.Xaml.FrameworkElement owner) => Task.CompletedTask;
     Task ICatalogBrowseController.ActivateCardAsync(ICatalogCardDisplay card) =>
         card is IFilmCardDisplay film ? openPlayback(film.ToCard()) : Task.CompletedTask;
     Task ICatalogBrowseController.RefreshDataAsync() => RefreshDataAsync();

@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
-using Windows.System;
 using Windows.Foundation;
 
 namespace MeowFilm.Capabilities;
@@ -14,8 +13,6 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
     private readonly Action closeRequested;
     private MenuFlyout? contextMenu;
     private bool switching;
-    private double lastScrollOffset;
-    private readonly PointerEventHandler wheelHandler;
 
     public MusicPlaybackCoordinator Playback { get; }
 
@@ -24,13 +21,10 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         Playback = playback;
         this.closeRequested = closeRequested;
         InitializeComponent();
-        wheelHandler = SourceChoicesScroll_PointerWheelChanged;
-        SourceChoicesScroll.AddHandler(UIElement.PointerWheelChangedEvent, wheelHandler, handledEventsToo: true);
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             contextMenu?.Hide();
-            SourceChoicesScroll.RemoveHandler(UIElement.PointerWheelChangedEvent, wheelHandler);
         };
     }
 
@@ -82,24 +76,7 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         if (Playback.CanLoadMoreSources) _ = RunAsync(Playback.LoadMoreSourcesAsync);
     }
 
-    private void SourceChoicesScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
-    {
-        double offset = SourceChoicesScroll.VerticalOffset;
-        if (SourceChoicesScroll.ScrollableHeight > 0 && offset >= SourceChoicesScroll.ScrollableHeight - 32 && offset > lastScrollOffset) TryLoadMore();
-        lastScrollOffset = offset;
-    }
-
-    private void SourceChoicesScroll_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
-    {
-        if (e.GetCurrentPoint(SourceChoicesScroll).Properties.MouseWheelDelta < 0 &&
-            SourceChoicesScroll.VerticalOffset >= SourceChoicesScroll.ScrollableHeight - 32) TryLoadMore();
-    }
-
-    private void SourceChoicesScroll_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key is VirtualKey.End or VirtualKey.PageDown or VirtualKey.Down &&
-            SourceChoicesScroll.VerticalOffset >= SourceChoicesScroll.ScrollableHeight - 32) TryLoadMore();
-    }
+    private void PagedFooter_Reached(object sender, EventArgs e) => TryLoadMore();
 
     private async void LoadMoreSources_Click(object sender, RoutedEventArgs e)
     {
@@ -115,5 +92,5 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         catch (Exception error) { NoticeOutlet.Post(windowRoot ?? this, MusicErrors.ErrorText(error), Playback); }
     }
 
-    private void CloseSources_Click(object sender, RoutedEventArgs e) => closeRequested();
+    private void CloseSources_Click(object? sender, EventArgs e) => closeRequested();
 }

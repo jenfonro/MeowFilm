@@ -27,6 +27,8 @@ public sealed class RuntimeBundle
             var entry = manifest.GetProperty("entry").GetString()!;
             if (string.IsNullOrWhiteSpace(entry) || !entry.EndsWith(".mjs", StringComparison.Ordinal)) Invalid();
             var entryPath = Path.GetFullPath(Path.Combine(root, entry.Replace('/', Path.DirectorySeparatorChar)));
+            var rootPrefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!entryPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) Invalid();
             if (!File.Exists(entryPath)) Invalid();
             return new RuntimeBundle(root, entryPath, expectedProduct);
         }

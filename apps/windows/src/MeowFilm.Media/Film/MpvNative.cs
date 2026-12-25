@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text.Json;
 using MeowFilm.Core.Media;
 
@@ -24,10 +23,6 @@ internal static class MpvNative
         var root = receipt.RootElement;
         if (root.GetProperty("schema").GetInt32() != 1 ||
             root.GetProperty("identity").GetString() != MpvKernelBuild.Identity)
-            throw new PlaybackException(PlaybackError.NativeUnavailable);
-        using var stream = File.OpenRead(binary);
-        string checksum = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-        if (!string.Equals(checksum, root.GetProperty("dllSha256").GetString(), StringComparison.Ordinal))
             throw new PlaybackException(PlaybackError.NativeUnavailable);
         return NativeLibrary.Load(binary);
     }

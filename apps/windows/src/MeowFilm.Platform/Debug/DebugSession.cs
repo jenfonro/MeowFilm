@@ -5,12 +5,13 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Platform.Debug;
 
-public sealed class DebugSession : IDebugLogger, IDisposable
+public sealed partial class DebugSession : IDebugLogger, IDisposable
 {
     // FILE_APPEND_DATA | SYNCHRONIZE (deliberately omitting FILE_WRITE_DATA) forces
     // the Windows kernel to atomically position every WriteFile call at the true EOF,
@@ -95,6 +96,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
         appVersion = ResolveAppVersion();
 
         SessionId = $"{startedAt:yyyyMMdd'T'HHmmss'Z'}-{pid}";
+        SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         SessionsRoot = Path.Combine(DebugRoot, "sessions");
         SessionDir = Path.Combine(SessionsRoot, SessionId);
         LogsDir = Path.Combine(SessionDir, "logs");
@@ -117,6 +119,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
     public string SessionsRoot { get; }
     public string DataRoot { get; }
     public string SessionId { get; }
+    public string SessionToken { get; }
     public string SessionDir { get; }
     public string LogsDir { get; }
     public string BlobsDir { get; }
@@ -130,6 +133,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
     public string ControlUrl { get { lock (configGate) return controlUrl; } }
     public string BindAddress { get { lock (configGate) return bindAddress; } }
     public int Port { get { lock (configGate) return port; } }
+    public int ControlPort => Port;
     public string? RuntimeBaseUrl { get { lock (configGate) return runtimeBaseUrl; } }
     public int? RuntimePid { get { lock (configGate) return runtimePid; } }
     public bool FirstChanceExceptions { get { lock (configGate) return firstChanceExceptions; } }
@@ -746,6 +750,8 @@ public sealed class DebugSession : IDebugLogger, IDisposable
 
     public string ResolveSessionDirectory(string? sessionId)
     {
+        if (sessionId is not null && (string.IsNullOrWhiteSpace(sessionId) || sessionId.Contains(Path.DirectorySeparatorChar) || sessionId.Contains(Path.AltDirectorySeparatorChar)))
+            throw new DebugApiException(400, "INVALID_REQUEST", "Invalid session id.");
         if (string.IsNullOrWhiteSpace(sessionId) || string.Equals(sessionId, SessionId, StringComparison.Ordinal))
             return SessionDir;
         var candidate = Path.GetFullPath(Path.Combine(SessionsRoot, sessionId.Trim()));
@@ -840,6 +846,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                 ["appVersion"] = appVersion,
                 ["pid"] = pid,
                 ["sessionId"] = SessionId,
+                ["sessionToken"] = SessionToken,
                 ["sessionDir"] = SessionDir,
                 ["controlUrl"] = ctrlUrl,
                 ["bind"] = bind,

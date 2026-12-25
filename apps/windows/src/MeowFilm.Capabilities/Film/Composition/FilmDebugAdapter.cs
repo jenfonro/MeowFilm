@@ -39,8 +39,25 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         switch (target)
         {
             case "film.home":
+            {
+                var wantedSource = DebugParams.GetString(parameters, "sourceId")
+                    ?? DebugParams.GetString(parameters, "siteKey")
+                    ?? DebugParams.GetString(parameters, "source");
+                if (!string.IsNullOrWhiteSpace(wantedSource))
+                {
+                    await capability.Sources.InitializeAsync(cancellationToken);
+                    var matched = capability.Sources.Videos
+                        .Where(v => v.Options.Enabled && v.Options.HomeVisible)
+                        .FirstOrDefault(v =>
+                            string.Equals(v.Key.SiteKey, wantedSource, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(v.Name, wantedSource, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals($"{v.Key.InstallationId}:{v.Key.SiteKey}", wantedSource, StringComparison.OrdinalIgnoreCase))
+                        ?? throw DebugApiException.NotFound($"Film home source not found or not home-visible: '{wantedSource}'.");
+                    await capability.Catalog.SelectSourceAsync(matched.Key);
+                }
                 await capability.NavigateAsync(FilmCapability.HomeRoute, cancellationToken);
                 return true;
+            }
             case "film.data":
             {
                 var category = DebugParams.GetString(parameters, "category");
@@ -180,8 +197,14 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         Task.FromResult<object?>(null);
 
     private object BuildHomeDebugContent(int maxItems) => new DebugContent("film.home", "sections",
+        Loading: capability.Catalog.ShowHomeLoading,
         Sections: capability.Catalog.Sections.Select((section, index) => (object)Section(index, section.Key, section.Title, "rail", true, section.Items, maxItems)).ToArray(),
-        Player: BuildFilmPlayerSnapshot());
+        Player: BuildFilmPlayerSnapshot()).WithExtra(new
+        {
+            selectedSource = capability.Sources.Videos.FirstOrDefault(v => v.Key == capability.Catalog.SelectedSourceKey) is { } sel
+                ? new { installationId = sel.Key.InstallationId, siteKey = sel.Key.SiteKey, name = sel.Name }
+                : null
+        });
 
     private object BuildDataDebugContent(int maxItems)
     {
@@ -302,6 +325,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             bufferedSec = Math.Round(filmPlayback.BufferedUntil, 3),
             canSeek = filmPlayback.CanSeek,
             paused = filmPlayback.HasOutput && !filmPlayback.IsPlaying && !filmPlayback.IsBuffering,
+            desiredPlaying = filmPlayback.DesiredPlaying,
             buffering = filmPlayback.IsBuffering,
             videoSize = filmPlayback.VideoWidth > 0 && filmPlayback.VideoHeight > 0
                 ? new { width = filmPlayback.VideoWidth, height = filmPlayback.VideoHeight } : null,
@@ -340,10 +364,10 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             {
                 submittedPictures = diag.SubmittedFrames,
                 droppedFrames = diag.DroppedFrames,
-                renderFps = Math.Round(diag.RenderFps, 2),
+                renderFps = diag.RenderFps is double renderFps ? Math.Round(renderFps, 2) : (double?)null,
                 decoderFrameDropCount = diag.DecoderFrameDropCount,
-                cacheTimeSec = Math.Round(diag.CacheTimeSeconds, 3),
-                demuxerCacheSec = Math.Round(diag.DemuxerCacheDurationSeconds, 3),
+                cacheTimeSec = diag.CacheTimeSeconds is double cacheTime ? Math.Round(cacheTime, 3) : (double?)null,
+                demuxerCacheSec = diag.DemuxerCacheDurationSeconds is double demuxerCache ? Math.Round(demuxerCache, 3) : (double?)null,
                 hardwareDecoding = diag.HardwareDecoding,
                 displayHdrEnabled = diag.DisplayHdrEnabled,
                 toneMapped = diag.ToneMapped,
@@ -362,7 +386,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         var session = capability.PlaybackSession;
         var view = capability.DebugView.PlaybackViewControl;
         if (command is "read_tracks" or "select_subtitle_track" or "select_chapter") _ = RequirePage();
-        if ((command is "pause" or "volume" or "read_tracks" or "select_video_track" or "select_audio_track" or "select_subtitle_track" or "select_chapter")
+        if ((command is "volume" or "read_tracks" or "select_video_track" or "select_audio_track" or "select_subtitle_track" or "select_chapter")
             && !session.HasOutput) throw DebugApiException.InvalidState("No active native film output.");
         string Text(string name, string? alternate = null) => DebugParams.GetString(parameters, name)
             ?? (alternate is null ? null : DebugParams.GetString(parameters, alternate))
@@ -382,6 +406,19 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 await session.CommandAsync("shortvideo", new { enabled });
                 break;
             }
+            case "shortvideo_swipe":
+            {
+                var shortPage = RequirePage();
+                if (!shortPage.ShortVideo)
+                    throw DebugApiException.InvalidState("Short-video mode is not enabled.");
+                double deltaRatio = DebugParams.GetDouble(parameters, "deltaRatio")
+                    ?? DebugParams.GetDouble(parameters, "ratio")
+                    ?? -0.35;
+                object swipe;
+                try { swipe = await view.DebugShortVideoSwipeAsync(deltaRatio, cancellationToken); }
+                catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+                return new { swipe, player = BuildFilmPlayerSnapshot() };
+            }
             case "panel":
                 string panel = Text("panel");
                 if (panel is not ("settings" or "pan" or "quality" or "rate" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
@@ -391,10 +428,14 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             case "play":
             case "toggle":
                 if (session.HasOutput) await session.SetPausedAsync(command == "toggle" && session.IsPlaying);
-                else if (session.Playback is { CanPlay: true } playable) await session.PlayAsync(playable);
+                else if (command == "toggle") await session.SetDesiredPlayingAsync(true);
+                else if (session.Playback is { CanPlay: true } playable) { await session.SetDesiredPlayingAsync(true); await session.PlayAsync(playable); }
                 else throw DebugApiException.InvalidState("No active film output or playable film page.");
                 break;
-            case "pause": await session.SetPausedAsync(true); break;
+            case "pause":
+                if (session.HasOutput) await session.SetPausedAsync(true);
+                else await session.SetDesiredPlayingAsync(false);
+                break;
             case "stop":
                 if (session.HasSession || session.HasOutput) await session.StopPlaybackAsync();
                 break;

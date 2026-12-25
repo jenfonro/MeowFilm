@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
@@ -67,7 +68,11 @@ internal sealed class NativeBorderlessChildHost : IDisposable
         _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
         nint region = CreateRectRgn(-2, -2, -1, -1);
         try { var blur = new DwmBlurBehind { Flags = 0x1 | 0x2, Enable = true, Region = region }; _ = DwmEnableBlurBehindWindow(hwnd, ref blur); }
-        finally { DeleteObject(region); }
+        finally
+        {
+            if (region != 0 && !DeleteObject(region))
+                DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics", "blur_region_cleanup_failed");
+        }
     }
 
     public static nint EraseBackgroundBlack(nint hwnd, nint hdc)

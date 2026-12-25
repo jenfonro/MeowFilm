@@ -230,12 +230,24 @@ public static class DesktopVisual
     }
     private static object? Find(ResourceDictionary resources, string key, string? themeKey)
     {
-        if (themeKey is not null && resources.ThemeDictionaries.TryGetValue(themeKey, out var theme) &&
-            theme is ResourceDictionary themed && themed.TryGetValue(key, out var themedValue)) return themedValue;
-        if (themeKey is not null)
-            for (int index = resources.MergedDictionaries.Count - 1; index >= 0; index--)
-                if (resources.MergedDictionaries[index].ThemeDictionaries.TryGetValue(themeKey, out var mergedTheme) &&
-                    mergedTheme is ResourceDictionary merged && merged.TryGetValue(key, out var mergedValue)) return mergedValue;
+        if (themeKey is not null && FindThemed(resources, key, themeKey) is { } themedValue) return themedValue;
         return resources.TryGetValue(key, out var value) ? value : null;
+    }
+    private static object? FindThemed(ResourceDictionary resources, string key, string themeKey)
+    {
+        if (resources.ThemeDictionaries.Count > 0)
+        {
+            if (resources.ThemeDictionaries.TryGetValue(themeKey, out var exact) &&
+                exact is ResourceDictionary exactDict && exactDict.TryGetValue(key, out var exactValue))
+                return exactValue;
+            if (themeKey != "HighContrast" &&
+                resources.ThemeDictionaries.TryGetValue("Default", out var fallback) &&
+                fallback is ResourceDictionary fallbackDict && fallbackDict.TryGetValue(key, out var fallbackValue))
+                return fallbackValue;
+        }
+        for (int index = resources.MergedDictionaries.Count - 1; index >= 0; index--)
+            if (FindThemed(resources.MergedDictionaries[index], key, themeKey) is { } mergedValue)
+                return mergedValue;
+        return null;
     }
 }

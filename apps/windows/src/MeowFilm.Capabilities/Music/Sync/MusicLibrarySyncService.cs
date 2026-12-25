@@ -7,6 +7,8 @@ using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities.Sync;
 
+public enum MusicSyncEnableMode { Merge, OverwriteRemote }
+
 public sealed record MusicLibrarySyncResult(
     bool Ok,
     string Code,
@@ -181,18 +183,19 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
             lock (gate) MusicRules.Require(!closed && !stopping, "CLOSED");
             MusicRules.Require(await controls.WaitAsync(0, cancellationToken).ConfigureAwait(false), "SYNC_BUSY");
             Task<MusicLibrarySyncResult> work;
+            MusicLibrarySyncResult result;
             try
             {
                 lock (gate) { MusicRules.Require(!closed && !stopping, "CLOSED"); controlling = true; }
                 Invalidate(); await DrainRound(cancellationToken).ConfigureAwait(false);
                 work = RunOnce(cancellationToken, platform, hasControl: true);
+                result = await work.ConfigureAwait(false);
             }
             finally
             {
                 lock (gate) { controlling = false; MaybeSchedulePendingLocalEditLocked(); }
                 controls.Release();
             }
-            var result = await work.ConfigureAwait(false);
             if (!result.Ok) return new MusicNetworkPlaylistSyncStatus(false, Code: result.Code);
             string? firstIssue = result.Issues.Count > 0 ? result.Issues[0].Code : null;
             return new MusicNetworkPlaylistSyncStatus(true, State: result.LocalOnly ? "local-only" : "synced",
@@ -201,7 +204,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         catch (Exception error) { return new MusicNetworkPlaylistSyncStatus(false, Code: MusicLibrarySyncEngine.Error(error)); }
     }
 
-    private Task<MusicLibrarySyncResult> RunOnce(CancellationToken cancellationToken, string? networkPlatform = null, bool hasControl = false)
+    private Task<MusicLibrarySyncResult> RunOnce(CancellationToken cancellationToken, string? networkPlatform = null, bool hasControl = false, bool downloadOnly = false)
     {
         lock (gate)
         {
@@ -216,7 +219,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
                 {
                     void Check() { lock (gate) MusicRules.Require(!closed && !stopping && ReferenceEquals(roundCancellation, source), "STALE_SESSION"); }
                     return await new MusicLibrarySyncEngine(library, songs, exclusions, sessions, client, Check, source.Token)
-                        .RunAsync(networkPlatform).ConfigureAwait(false);
+                        .RunAsync(networkPlatform, downloadOnly).ConfigureAwait(false);
                 }
                 catch (Exception e) { return MusicLibrarySyncResult.Failed(MusicLibrarySyncEngine.Error(e)); }
                 finally
@@ -233,6 +236,30 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
             }, CancellationToken.None);
             return round;
         }
+    }
+
+    public async Task<MusicLibrarySyncResult> DownloadPlatformPlaylistsAsync(string platform, CancellationToken ct = default)
+    {
+        MusicRules.Require(MusicCollectionService.SyncPlatforms.Contains(platform), "INVALID_REQUEST");
+        lock (gate) MusicRules.Require(!closed && !stopping, "CLOSED");
+        MusicRules.Require(await controls.WaitAsync(0, ct).ConfigureAwait(false), "SYNC_BUSY");
+        try
+        {
+            lock (gate) controlling = true;
+            Invalidate(); await DrainRound(ct).ConfigureAwait(false);
+            return await RunOnce(ct, platform, hasControl: true, downloadOnly: true).ConfigureAwait(false);
+        }
+        finally { lock (gate) { controlling = false; MaybeSchedulePendingLocalEditLocked(); } controls.Release(); }
+    }
+
+    public async Task<bool> RequiresEnableSyncChoiceAsync(string kind, CancellationToken ct = default)
+    {
+        MusicRules.Require(kind is "favorites" or "playlists", "INVALID_REQUEST");
+        var snapshot = await library.ReadLibrarySyncAsync(ct).ConfigureAwait(false);
+        return kind == "favorites"
+            ? snapshot.Library.Collections.Any(c => c.CollectionId == "favorites" && c.Order.Length > 0)
+            : snapshot.Library.Collections.Any(c => c.Kind == "playlist" && !c.Deleted && c.Order.Length > 0)
+              || snapshot.Library.NetworkPlaylists.Any(p => p.Present && p.SongCount > 0);
     }
 
     public async Task<MusicLibrarySyncResult> GetStateAsync(CancellationToken cancellationToken = default)
@@ -252,7 +279,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
     }
 
     public Task<MusicLibrarySyncResult> SetPlatformAsync(string platform, bool favorites, bool playlists,
-        long ifRevision, bool confirm, CancellationToken cancellationToken = default) =>
+        long ifRevision, bool confirm, CancellationToken cancellationToken = default, MusicSyncEnableMode mode = MusicSyncEnableMode.Merge) =>
         MutateControlAsync(ifRevision, confirm, async (data, state, token) =>
         {
             MusicRules.Require(MusicCollectionService.SyncPlatforms.Contains(platform), "INVALID_REQUEST");
@@ -272,7 +299,11 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
                 }), "ACCOUNT_REBIND_REQUIRED");
                 accountId = lease.UserId;
             }
-            platforms[platform] = new MusicSyncPlatformRecord(favorites, playlists, accountId);
+            bool overwriteFavorites = mode == MusicSyncEnableMode.OverwriteRemote && favorites && !currentSettings.Favorites;
+            bool overwritePlaylists = mode == MusicSyncEnableMode.OverwriteRemote && playlists && !currentSettings.Playlists;
+            platforms[platform] = new MusicSyncPlatformRecord(favorites, playlists, accountId,
+                overwriteFavorites || currentSettings.OverwriteFavorites,
+                overwritePlaylists || currentSettings.OverwritePlaylists);
             return (data, state with { Platforms = platforms, Approved = null, Confirmation = null });
         }, cancellationToken);
 
@@ -440,12 +471,9 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         {
             var state = await GetStateAsync(ct);
             if (!state.Ok) throw new MusicOperationException(string.IsNullOrEmpty(state.Code) ? "STORAGE" : state.Code);
-            bool favorites = false, playlists = false;
-            if (TryGetObject(block, platform, out var value))
-            {
-                favorites = TryGetBool(value, "favorites", out bool f) && f;
-                playlists = TryGetBool(value, "playlists", out bool p) && p;
-            }
+            if (!TryGetObject(block, platform, out var value)) continue;
+            bool favorites = TryGetBool(value, "favorites", out bool f) && f;
+            bool playlists = TryGetBool(value, "playlists", out bool p) && p;
             var current = state.Platforms?.GetValueOrDefault(platform);
             if (current is not null && current.Favorites == favorites && current.Playlists == playlists) continue;
             var saved = await SetPlatformAsync(platform, favorites, playlists, state.Revision, confirm: true, ct);

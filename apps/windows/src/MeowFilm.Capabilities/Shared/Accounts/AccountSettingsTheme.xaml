@@ -2,6 +2,11 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop">
+ <ResourceDictionary.ThemeDictionaries>
+  <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="Account.QrRefreshOverlay" Color="#66000000"/><SolidColorBrush x:Key="Account.QrRefreshForeground" Color="#FFFFFF"/></ResourceDictionary>
+  <ResourceDictionary x:Key="Dark"><SolidColorBrush x:Key="Account.QrRefreshOverlay" Color="#99000000"/><SolidColorBrush x:Key="Account.QrRefreshForeground" Color="#FFFFFF"/></ResourceDictionary>
+  <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="Account.QrRefreshOverlay" Color="{ThemeResource SystemColorHighlightColor}"/><SolidColorBrush x:Key="Account.QrRefreshForeground" Color="{ThemeResource SystemColorHighlightTextColor}"/></ResourceDictionary>
+ </ResourceDictionary.ThemeDictionaries>
  <Style x:Key="Login.Segment" TargetType="RadioButton">
   <Setter Property="desktop:DesktopCursor.Shape" Value="Hand"/>
   <Setter Property="MinHeight" Value="36"/><Setter Property="Height" Value="36"/>
@@ -15,7 +20,7 @@
    <Grid>
     <Grid.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>
      <ResourceDictionary x:Key="Light"><StaticResource x:Key="Login.Segment.CheckedBackground" ResourceKey="MeowFilm.Brush.Surface"/><StaticResource x:Key="Login.Segment.CheckedForeground" ResourceKey="MeowFilm.Brush.Text"/></ResourceDictionary>
-     <ResourceDictionary x:Key="Default"><StaticResource x:Key="Login.Segment.CheckedBackground" ResourceKey="MeowFilm.Brush.Surface"/><StaticResource x:Key="Login.Segment.CheckedForeground" ResourceKey="MeowFilm.Brush.Text"/></ResourceDictionary>
+     <ResourceDictionary x:Key="Dark"><SolidColorBrush x:Key="Login.Segment.CheckedBackground" Color="#242A35"/><SolidColorBrush x:Key="Login.Segment.CheckedForeground" Color="#F3F4F6"/></ResourceDictionary>
      <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="Login.Segment.CheckedBackground" Color="{ThemeResource SystemColorHighlightColor}"/><SolidColorBrush x:Key="Login.Segment.CheckedForeground" Color="{ThemeResource SystemColorHighlightTextColor}"/></ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries></ResourceDictionary></Grid.Resources>
     <VisualStateManager.VisualStateGroups>
@@ -66,7 +71,7 @@
   <Setter Property="MinHeight" Value="38"/>
  </Style>
  <Style x:Key="Account.LoginSurface" TargetType="local:AccountLoginSurface">
-  <Setter Property="MinWidth" Value="340"/><Setter Property="MaxWidth" Value="380"/><Setter Property="Padding" Value="20"/>
+  <Setter Property="Width" Value="{StaticResource MeowFilm.Size.DialogWidth}"/><Setter Property="MinWidth" Value="{StaticResource MeowFilm.Size.DialogWidth}"/><Setter Property="MaxWidth" Value="{StaticResource MeowFilm.Size.DialogWidth}"/><Setter Property="Padding" Value="20"/>
   <Setter Property="TabFocusNavigation" Value="Cycle"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="local:AccountLoginSurface">
    <Border Style="{StaticResource Settings.PopupSurface}" CornerRadius="12" Padding="{TemplateBinding Padding}">

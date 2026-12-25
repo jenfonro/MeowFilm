@@ -20,7 +20,7 @@ export function createMetadataSettings(dataRoot, id, openDatabase) {
   if (!Object.hasOwn(defaults, id)) throw metadataFailure('INVALID_REQUEST');
   const database = openDatabase(dataRoot), keys = Object.keys(defaults[id]);
   const table = `${id}_settings`;
-  let snapshot, rowRevision = 0, dirty = true, activeRead, tail = Promise.resolve();
+  let snapshot, dirty = true, activeRead;
   const resettableBases = id === 'tmdb' ? ['apiBase', 'imageBase'] : ['apiBase', 'searchBase', 'imageBase'];
   const isCorruptError = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
   const revision = value => createHash('sha256').update(stringifyJSONValue([id,
@@ -30,16 +30,14 @@ export function createMetadataSettings(dataRoot, id, openDatabase) {
     if (!dirty && snapshot) return snapshot;
     if (activeRead) return activeRead;
     const task = Promise.resolve().then(async () => { try {
-      let nextSnapshot, nextRowRevision = rowRevision;
+      let nextSnapshot;
       {
         const [owner, row] = await database.snapshot([readOwnerRevision(id),
-          { sql: `SELECT ${columns[id].join(',')},row_revision FROM ${table} WHERE singleton=1`, rows: true }]);
+          { sql: `SELECT ${columns[id].join(',')} FROM ${table} WHERE singleton=1`, rows: true }]);
         if ((owner?.[0]?.revision ?? 0) === 0) {
           nextSnapshot = { ...defaults[id] };
-          nextRowRevision = 0;
         } else {
         const [storedRow] = row;
-        nextRowRevision = storedRow?.row_revision ?? 0;
         nextSnapshot = storedRow ? Object.fromEntries(keys.map((key,index) => {
           const raw = storedRow[columns[id][index]];
           return [key, key === 'includeAdult' ? Boolean(raw)
@@ -48,7 +46,6 @@ export function createMetadataSettings(dataRoot, id, openDatabase) {
         }
       }
       if (activeRead === task) {
-        rowRevision = nextRowRevision;
         snapshot = nextSnapshot;
         dirty = false;
       }
@@ -65,6 +62,6 @@ export function createMetadataSettings(dataRoot, id, openDatabase) {
     ready, read,
     invalidate() { activeRead = undefined; dirty = true; },
     async get() { return visible(await read()); },
-    close() { return disposal ??= (async () => { await Promise.allSettled([ready,tail]); await database?.close(); })(); },
+    close() { return disposal ??= (async () => { await Promise.allSettled([ready]); await database?.close(); })(); },
   };
 }

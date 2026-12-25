@@ -348,25 +348,7 @@ public partial class Shelf : UserControl
         UpdateButtons();
     }
 
-    protected override Size MeasureOverride(Size availableSize)
-    {
-        if (Visibility == Visibility.Visible && double.IsFinite(availableSize.Width) && availableSize.Width > 0)
-        {
-            var (target, gap) = LayoutMetrics();
-            var (count, pitch) = MeasureCards(availableSize.Width, target, MaximumCardWidth, gap, IsBanner);
-            if (ItemsHost?.ItemsPanelRoot is ItemsWrapGrid grid) grid.ItemWidth = pitch;
-            hasMeasuredWidth = true;
-            if (count != visibleCards || Math.Abs(pitch - CardWidth) > 0.01)
-            {
-                visibleCards = count;
-                CardWidth = pitch;
-                if (ItemsHost is not null)
-                    for (int i = 0; i < ItemsHost.Items.Count; i++)
-                        if (ItemsHost.ContainerFromIndex(i) is ListViewItem item) SizeCard(item);
-            }
-        }
-        return base.MeasureOverride(availableSize);
-    }
+    protected override Size MeasureOverride(Size availableSize) => base.MeasureOverride(availableSize);
 
     private void SizeCard(SelectorItem item)
     {

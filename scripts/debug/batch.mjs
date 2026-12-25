@@ -36,7 +36,7 @@ async function command(step, vars, global = {}, session = null) {
     throw new Error('Batch poll timed out');
   }
   const old=process.stdout.write; let text=''; process.stdout.write=function(chunk){text+=String(chunk);return true;};
-  const args=[...(session?.endpoint?['--endpoint',session.endpoint]:global.endpoint?['--endpoint',global.endpoint]:[]),...(session?.debugDir?['--debug-dir',session.debugDir]:global.debugDir?['--debug-dir',global.debugDir]:[]),'--json',step.cmd,...(step.args??[])];
+  const args=[...(session?.endpoint?['--endpoint',session.endpoint]:global.endpoint?['--endpoint',global.endpoint]:[]),...(session?.debugDir?['--debug-dir',session.debugDir]:global.debugDir?['--debug-dir',global.debugDir]:[]),...(session?.sessionToken||global.token?['--token',session?.sessionToken||global.token]:[]),'--json',step.cmd,...(step.args??[])];
   try {const code=await runCli(args);if(code!==0)throw new Error(`Batch command failed: ${step.cmd}`);}finally{process.stdout.write=old;}
   try{return JSON.parse(text);}catch{return text;}
 }

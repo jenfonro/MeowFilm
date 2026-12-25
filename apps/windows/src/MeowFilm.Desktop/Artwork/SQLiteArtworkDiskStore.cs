@@ -140,7 +140,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             {
                 return db.TryQuerySingle(
                     "SELECT filename, bytes, updated_at_ms FROM cached_images WHERE resource_key=$key",
-                    r => (Filename: r.GetString(0), Bytes: r.GetInt32(1), UpdatedAt: r.GetInt64(2)),
+                    r => (Filename: r.GetString(0), Bytes: r.GetInt64(1), UpdatedAt: r.GetInt64(2)),
                     out var hit,
                     ("$key", resourceKey))
                     ? ((string Filename, int Bytes, long UpdatedAt)?)hit
@@ -223,13 +223,13 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
 
     private async Task WriteCoreAsync(string resourceKey, byte[] encoded, CancellationToken token)
     {
-        await RecoverOnceAsync(token).ConfigureAwait(false);
         bool lockEntered = false;
         string? newlyCreated = null;
         try
         {
             await writes.WaitAsync(token).ConfigureAwait(false);
             lockEntered = true;
+            await RecoverOnceAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
 
             newlyCreated = await files.WriteAsync(encoded, token).ConfigureAwait(false);
@@ -464,23 +464,29 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
 
     private void TrackTouch(string resourceKey, long now)
     {
+        var (scopeToken, entered) = TryEnterWork(out _);
+        if (!entered) return;
         pendingTouches.AddOrUpdate(resourceKey, now, (_, prior) => Math.Max(prior, now));
         lock (touchGate)
         {
-            touchDelay?.Cancel(); touchDelay?.Dispose();
-            touchDelay = new CancellationTokenSource();
-            _ = FlushTouchesAfterDelayAsync(touchDelay.Token);
+            if (touchDelay is null)
+            {
+                touchDelay = new CancellationTokenSource();
+                _ = FlushTouchesAfterDelayAsync(touchDelay.Token, scopeToken);
+            }
         }
+        LeaveWork();
     }
 
-    private async Task FlushTouchesAfterDelayAsync(CancellationToken token)
+    private async Task FlushTouchesAfterDelayAsync(CancellationToken token, CancellationToken scopeToken)
     {
         try { await Task.Delay(1500, token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return; }
-        try { await FlushTouchesAsync(token).ConfigureAwait(false); }
+        try { await FlushTouchesAsync(CancellationTokenSource.CreateLinkedTokenSource(token, scopeToken).Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         catch (StorageException error) when (error.Error == StorageError.Closed) { }
         catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "touch.failed", null, error: error); }
+        finally { lock (touchGate) { touchDelay?.Dispose(); touchDelay = null; } }
     }
 
     private async Task FlushTouchesAsync(CancellationToken cancellationToken = default)
@@ -569,8 +575,8 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         try { lifetime.Cancel(); }
         catch (ObjectDisposedException) { }
         await waitDrain.ConfigureAwait(false);
-        lock (touchGate) { touchDelay?.Cancel(); touchDelay?.Dispose(); touchDelay = null; }
-        await FlushTouchesAsync().ConfigureAwait(false);
+        lock (touchGate) { touchDelay?.Cancel(); touchDelay = null; }
+        try { await FlushTouchesAsync().ConfigureAwait(false); } catch (StorageException error) when (error.Error == StorageError.Closed) { }
         await writes.WaitAsync().ConfigureAwait(false);
         try
         {

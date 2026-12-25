@@ -28,4 +28,5 @@ public interface IDesktopDataManagement
     Task<bool> ImportAsync(FrameworkElement owner);
     Task ExportToFileAsync(string path, CancellationToken cancellationToken = default);
     Task ImportFromFileAsync(string path, CancellationToken cancellationToken = default);
+    Task ImportFromUrlAsync(string url, CancellationToken cancellationToken = default);
 }

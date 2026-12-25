@@ -4,6 +4,15 @@ namespace MeowFilm.Capabilities.Library;
 
 public sealed partial class MusicCollectionService
 {
+    public Task<bool> IsFavoritesEmptyAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(db => db.Scalar<long?>("SELECT 1 FROM music_collection_songs WHERE scope=$scope AND collection_id='favorites' LIMIT 1", ("$scope", scope)) is null, cancellationToken);
+
+    public Task<bool> IsLocalLibraryEmptyAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(db => db.Scalar<long?>("""
+            SELECT 1 WHERE EXISTS (SELECT 1 FROM music_collection_songs WHERE scope=$scope AND collection_id='favorites')
+               OR EXISTS (SELECT 1 FROM music_collections WHERE scope=$scope AND kind='playlist' AND deleted=0)
+               OR EXISTS (SELECT 1 FROM windows_music_network_playlists WHERE scope=$scope AND present=1)
+            """, ("$scope", scope)) is null, cancellationToken);
     public Task<HashSet<string>> ReadFavoriteIndexAsync(CancellationToken cancellationToken = default) =>
         ReadAsync(db =>
         {
@@ -58,7 +67,10 @@ public sealed partial class MusicCollectionService
             var library = LibraryState(doc);
             MusicRules.Require(!library.NetworkPlaylists.Any(r => r.PlaylistId == id), "READ_ONLY");
             var c = FindCollection(library, id);
-            var songs = SlicePage(c.Order, offset, limit, songId => SongReference(doc, songId));
+            var pageIds = c.Order.Skip((int)Math.Min(offset, c.Order.Length)).Take(limit).ToArray();
+            var batch = MusicSongStore.LoadSongsBatch(doc, pageIds);
+            if (batch.Count != pageIds.Length) throw new MusicLibraryException("CORRUPT_LIBRARY");
+            var songs = pageIds.Select(id => MusicSongService.Project(doc, batch[id])).ToArray();
             return new MusicCollectionDetail(
                 MusicCollectionSummaryRecord.FromCollection(c),
                 songs,
@@ -73,8 +85,8 @@ public sealed partial class MusicCollectionService
             MusicRules.Require(MusicRules.IsValidId(id));
             var library = LibraryState(doc);
             var c = FindCollection(library, id);
-            string? member = c.Order.FirstOrDefault(songId => songId == song.SongId || SongReference(doc, songId).Sources.Any(source => song.Sources.Any(other => other.SourceKey == source.SourceKey)));
-            return new MusicCollectionMembership(member is not null, member, c.Revision);
+            var membership = MusicCollectionsStore.GetCollectionMembership(doc, scope, id, song.SongId, song.Sources.Select(s => s.SourceKey).ToArray());
+            return membership;
         }, cancellationToken);
 
     public Task<MusicLibrarySearchPage> SearchLibraryAsync(string query, long offset = 0, int limit = 50, CancellationToken cancellationToken = default) =>
@@ -115,7 +127,7 @@ public sealed partial class MusicCollectionService
             var created = new MusicCollectionRecord(newId, name, "playlist", 1, true, false, true, order, [], intents);
             collections.Add(created);
             long nextLibRev = checked(library.LibraryRevision + 1);
-            SaveLibrary(doc, library with
+            SaveLibrary(doc, library, library with
             {
                 StateRevision = nextLibRev,
                 LibraryRevision = nextLibRev,
@@ -135,7 +147,7 @@ public sealed partial class MusicCollectionService
             int idx = collections.FindIndex(x => x.CollectionId == c.CollectionId);
             collections[idx] = c with { Deleted = true, Revision = checked(c.Revision + 1) };
             long nextLibRev = checked(library.LibraryRevision + 1);
-            SaveLibrary(doc, library with
+            SaveLibrary(doc, library, library with
             {
                 StateRevision = nextLibRev,
                 LibraryRevision = nextLibRev,
@@ -259,7 +271,7 @@ public sealed partial class MusicCollectionService
             int idx = Array.FindIndex(collections, x => x.CollectionId == c.CollectionId);
             collections[idx] = updated;
             long nextLibRev = checked(library.LibraryRevision + 1);
-            SaveLibrary(doc, library with
+            SaveLibrary(doc, library, library with
             {
                 StateRevision = nextLibRev,
                 LibraryRevision = nextLibRev,

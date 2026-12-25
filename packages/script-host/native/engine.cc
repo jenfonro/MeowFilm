@@ -292,7 +292,9 @@ std::string Engine::CurrentError(JSContext* ctx) {
 void Engine::Initialize() {
   runtime = JS_NewRuntime();
   Check(runtime != nullptr, "RESOURCE_LIMIT"); snapshot.runtimeCount = 1;
-  JS_SetMaxStackSize(runtime, kThreadStackBytes - 512 * 1024);
+  const bool isPortable = spec.Get("guestSource").kind == Value::String;
+  baseStackBytes = isPortable ? kPortableStackBytes : kDefaultStackBytes;
+  JS_SetMaxStackSize(runtime, baseStackBytes);
   JS_SetInterruptHandler(runtime, Interrupt, this);
   JS_SetHostExecutionOwnerSelector(runtime, JobExecutionTask);
   auto* initTask = NewTask(runtime, initialization);
@@ -638,7 +640,20 @@ void Engine::Run() {
         if (!ShouldInterrupt()) {
           JSContext* ctx;
           if (JS_ExecutePendingJob(runtime, &ctx) < 0 && ctx) {
-            QValue ignored(ctx, JS_GetException(ctx));
+            Value detail = ExceptionDetail(ctx);
+            std::string code = detail.Get("code").Text();
+            if (stopping.load()) code = "STALE_SESSION";
+            else if (interrupted) code = CancelCode(interrupted->Status());
+            detail.Set("kind", Value::Str("microtask"));
+            detail.Set("reason", Value::Str("script"));
+            detail.Set("operation", Value::Str("microtask"));
+            detail.Set("code", Value::Str(code));
+            auto* jobControl = TaskControl(task);
+            auto message = std::make_unique<Message>();
+            message->type = "event"; message->name = "diagnostic";
+            message->code = code; message->value = std::move(detail);
+            message->scope = jobControl ? jobControl->scope : 0;
+            Send(std::move(message));
           }
         }
         if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
@@ -772,7 +787,28 @@ JSValue Engine::CrossResult(JSContext* ctx, JSValueConst, int argc, JSValueConst
     QValue value(destination, JS_UNDEFINED);
     if (rejected) {
       JS_Throw(ctx, JS_DupValue(ctx, argc ? argv[0] : JS_UNDEFINED));
-      value.value = QError(destination, engine.CurrentError(ctx));
+      Value detail = ExceptionDetail(ctx);
+      std::string code = detail.Get("code").Text();
+      if (engine.stopping.load()) code = "STALE_SESSION";
+      else if (engine.interrupted) code = CancelCode(engine.interrupted->Status());
+      else {
+        auto* control = TaskControl(JS_GetHostTaskContext(engine.runtime));
+        if (control && control->Status()) code = CancelCode(control->Status());
+      }
+      value.value = QError(destination, code);
+      if (!JS_IsException(value.value)) {
+        const auto& msg = detail.Get("message");
+        if (msg.kind == Value::String && !msg.string.empty()) {
+          QValue msgVal(destination, JS_NewStringUTF16(destination,
+            reinterpret_cast<const uint16_t*>(msg.string.data()), msg.string.size()));
+          if (JS_IsException(msgVal.value)) {
+            if (JS_HasException(destination)) { QValue ignored(destination, JS_GetException(destination)); }
+          } else if (JS_DefinePropertyValueStr(destination, value.value, "message",
+              msgVal.Release(), JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
+            if (JS_HasException(destination)) { QValue ignored(destination, JS_GetException(destination)); }
+          }
+        }
+      }
     } else {
       auto budget = engine.MakeBudget();
       value.value = ToQuick(destination, FromQuick(ctx, argc ? argv[0] : JS_UNDEFINED, 0, &budget));
@@ -876,9 +912,18 @@ JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
       case 11: {
         Check(!context.guest && !engine.crossingGuest, "UNSUPPORTED_OPTION");
         Check(argc == 1 && JS_IsFunction(ctx, argv[0]) && !JS_IsAsyncFunction(argv[0]));
+        struct StackScope {
+          JSRuntime* runtime;
+          size_t previous;
+          StackScope(JSRuntime* rt, size_t next, size_t prev) : runtime(rt), previous(prev) {
+            JS_SetMaxStackSize(runtime, next);
+          }
+          ~StackScope() { JS_SetMaxStackSize(runtime, previous); }
+        };
         QValue result(ctx, JS_UNDEFINED);
         {
           FlagScope active(engine.preprocessing);
+          StackScope stack(engine.runtime, kPreprocessStackBytes, engine.baseStackBytes);
           result.value = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
         }
         // Restore before inspecting errors or returning to any caller. Never

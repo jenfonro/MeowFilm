@@ -77,7 +77,7 @@ public partial class MusicCatalogView : UserControl
         homeDisplay.SetContext(homeContext);
         foreach (var page in channels.Values) page.Display.SetContext(exploreContext);
     }
-    private void Changed(object? sender, PropertyChangedEventArgs args) { Refresh(); if (sender == Explore && args.PropertyName is null or "" or nameof(MusicExploreController.VipSign)) Bindings.Update(); }
+    private void Changed(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is null or "" || args.PropertyName is nameof(MusicExploreController.ChannelTabs) or nameof(MusicExploreController.ChannelSections) or nameof(MusicExploreController.CurrentChannelKey) or nameof(MusicExploreController.HasChannelTabs) or nameof(MusicExploreController.HasCatalogTags) or nameof(MusicExploreController.HasVipCards) or nameof(MusicHomeController.IsLoading) or nameof(MusicExploreController.IsLoading)) Refresh(); if (sender == Explore && args.PropertyName == nameof(MusicExploreController.VipSign)) Bindings.Update(); }
     internal void ClearChannelPages()
     {
         foreach (var page in channels.Values)
@@ -148,8 +148,5 @@ public partial class MusicCatalogView : UserControl
         ellipse.Fill = day.Signed ? signDaySignedBackgroundBrush ??= DesktopVisual.Brush("#18FF3B4D") : DesktopVisual.TransparentBrush;
     }
     private void Tag_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogTag tag }) Run(() => explore.SelectTagAsync(tag)); }
-    private void HomeScrolled(object? sender, ScrollViewerViewChangedEventArgs args)
-    { if (!args.IsIntermediate && Home is { CanLoadMore: true } home && HomeScroll.ScrollableHeight - HomeScroll.VerticalOffset < 240) Run(home.LoadMoreAsync); }
-    private void ExploreScrolled(object? sender, ScrollViewerViewChangedEventArgs args)
-    { if (!args.IsIntermediate && Explore is { CanLoadMore: true } explore && CatalogScroll.ScrollableHeight - CatalogScroll.VerticalOffset < 240) Run(explore.LoadMoreAsync); }
+
 }

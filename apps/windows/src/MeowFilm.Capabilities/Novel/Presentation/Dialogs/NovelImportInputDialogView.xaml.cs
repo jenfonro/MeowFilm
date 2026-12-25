@@ -20,6 +20,8 @@ public sealed partial class NovelImportInputDialogView : UserControl
         InputBox.Text = initialValue;
         InputBox.PlaceholderText = placeholder ?? "";
         InputBox.AcceptsReturn = rows > 1;
+        InputBox.TextWrapping = rows > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        ScrollViewer.SetHorizontalScrollBarVisibility(InputBox, rows == 1 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
         InputBox.Height = rows > 1 ? Math.Max(92, rows * 23 + 16) : 40;
         InputBox.Padding = rows > 1 ? new(12, 8, 12, 8) : new(12, 0, 12, 0);
         InputBox.VerticalContentAlignment = rows > 1 ? VerticalAlignment.Top : VerticalAlignment.Center;

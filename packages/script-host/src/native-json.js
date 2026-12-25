@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { createJSONCodec, parseJSONText, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
+import { createJSONCodec, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { NativeEngine } from './native-engine.js';
 import { nativeKernelIdentity } from './native-loader.js';
 import { raceSignal } from './scope.js';
@@ -7,11 +7,15 @@ import { raceSignal } from './scope.js';
 export { nativeKernelIdentity };
 
 const fault = code => Object.assign(new Error(code), { code });
+const { parseJSONText: parseUnlimitedJSON } = createJSONCodec(
+  () => { throw fault('INVALID_ARGUMENT'); },
+  { unlimitedDepth: true },
+);
 
 function bootstrap(source) {
   return `(() => {
     const { parseJSONText: parse, stringifyJSONValue: stringify } =
-      (${createJSONCodec.toString()})(() => { throw { code: 'INVALID_ARGUMENT' }; });
+      (${createJSONCodec.toString()})(() => { throw { code: 'INVALID_ARGUMENT' }; }, { unlimitedDepth: true });
     for (const name of ['__meowHost', '__meowEmit', '__meowNative', '__meowTaskContext',
       '__meowGuest', '__meowCore', '__meowHostArgs', 'setTimeout', 'setInterval',
       'clearTimeout', 'clearInterval']) delete globalThis[name];
@@ -21,7 +25,7 @@ function bootstrap(source) {
     if (typeof process !== 'function') throw { code: 'INVALID_ARGUMENT' };
     return {
       async invoke(text) {
-        const result = stringify(await process(parse(text, -Infinity)), -Infinity);
+        const result = stringify(await process(parse(text, { unlimitedDepth: true })));
         if (typeof result !== 'string') throw { code: 'INVALID_ARGUMENT' };
         return result;
       }
@@ -157,7 +161,7 @@ export class NativeJsonProgram {
         });
         if (this.#closed) throw fault('STALE_SESSION');
         if (entry.signal?.aborted) throw fault('CANCELLED');
-        this.#settle(entry, null, parseJSONText(text, -Infinity));
+        this.#settle(entry, null, parseUnlimitedJSON(text, { unlimitedDepth: true }));
       } catch (error) {
         if (this.#closed) error = fault('STALE_SESSION');
         else if (entry.signal?.aborted) error = fault('CANCELLED');

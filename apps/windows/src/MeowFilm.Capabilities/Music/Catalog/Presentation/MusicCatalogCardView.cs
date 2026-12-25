@@ -143,7 +143,7 @@ public sealed class MusicCatalogCardView : UserControl
     private void OnPlaylistsChanged(object? sender, NotifyCollectionChangedEventArgs e) => SyncFavorite(force: true);
     private void OnFavoritesChanged() => SyncFavorite(force: true);
 
-    private async void SyncFavorite(bool force = false)
+    private void SyncFavorite(bool force = false)
     {
         var button = favoriteButton;
         var card = observed;
@@ -158,14 +158,7 @@ public sealed class MusicCatalogCardView : UserControl
         if (!force && samePair) return;
         if (!samePair) { button.IsFavorited = false; AutomationProperties.SetName(button, "收藏"); }
         syncedFavoriteButton = button; syncedFavoriteSong = song;
-        bool favorited;
-        try { favorited = await currentLibrary.IsSongFavoritedAsync(song); }
-        catch (Exception error)
-        {
-            currentLibrary.ReportUiError(error);
-            if (ReferenceEquals(observed, card)) { syncedFavoriteButton = null; syncedFavoriteSong = null; }
-            return;
-        }
+        bool favorited = currentLibrary.IsSongFavorited(song);
         if (!ReferenceEquals(favoriteButton, button) || !ReferenceEquals(observed, card)) return;
         button.IsFavorited = favorited;
         AutomationProperties.SetName(button, favorited ? "取消收藏" : "收藏");

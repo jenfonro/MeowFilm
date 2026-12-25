@@ -152,7 +152,7 @@
      </Grid>
     </Grid>
     <Button x:Name="QueueDismissSurface" Grid.RowSpan="2" Grid.ColumnSpan="2" Canvas.ZIndex="28" Visibility="Collapsed" Background="Transparent" BorderThickness="0" Padding="0" IsTabStop="False" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Template="{StaticResource MeowFilm.ContentButtonTemplate}" Click="OnQueueDismissClick" AutomationProperties.Name="收起播放列表"/>
-    <Border x:Name="QueueSurface" Translation="0,0,16" Grid.RowSpan="2" Grid.ColumnSpan="2" Canvas.ZIndex="30" Width="386" Margin="0,76,12,16" HorizontalAlignment="Right" Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Visibility="Collapsed">
+    <Border x:Name="QueueSurface" TabFocusNavigation="Cycle" Translation="0,0,16" Grid.RowSpan="2" Grid.ColumnSpan="2" Canvas.ZIndex="30" Width="386" Margin="0,76,12,16" HorizontalAlignment="Right" Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Visibility="Collapsed">
      <Border.RenderTransform><TranslateTransform x:Name="QueueTransform"/></Border.RenderTransform>
      <Border.Shadow><ThemeShadow/></Border.Shadow>
      <ContentControl x:Name="QueueHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>

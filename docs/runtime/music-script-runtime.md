@@ -24,7 +24,7 @@ Content-Type: application/octet-stream
 | `sources.list` | `{}` → `{revision,items}`；只读安装事实，不执行脚本；网络来源同时返回 `origin.host` 与 `origin.url` |
 | `sources.detail` | `{installationId}` → `{item}`；网络源详情包含完整更新地址 |
 | `sources.add` | `{installationId,sourceRevision}` → `{item}`；消费完整文件候选，创建停用安装 |
-| `sources.download` | `{url}` → `{item}`；运行器分配 UUID，下载并创建停用网络安装 |
+| `sources.download` | `{url,installationId?}` → `{item}`；未提供时运行器分配 UUID；提供现有 installationId 时在原安装上 reconcile 更新，保留身份并恢复 UUID 关联 |
 | `sources.edit` | `{installationId,name?,url?}`；只改显示名与网络地址，不改变来源类型 |
 | `sources.update` | `{installationId,sourceRevision?}`；文件必须指定候选，网络只从保存地址下载 |
 | `sources.rollback` | `{installationId}`；交换 current 与 previous |
@@ -79,3 +79,6 @@ KV 不设单值、site 或安装的字节/键数配额，也不设键字符串�
 LX timer、microtask 和 request 回调的调用、返回值吸收及同步／异步异常分类均受活跃来源的原执行控制；正常回调异常只诊断，退休来源的晚回调保留 session 语义且不能重新取得存储权限。网络 I/O 仍由 session 持有，失败跨线程只传安全分类，进入可信回调后才构造公开 Error；成功响应不额外包装或复制字节。
 
 LX 使用逐实例原生线程及 QuickJS Runtime，脚本宿主来源策略为 [`scripts/script-host-native.json`](../../scripts/script-host-native.json)。客户端影视规则的独立 QuickJS 策略不属于本模块。其他来源的 [capability ABI](source-capability-abi.md) 是独立输入契约，不互换 site/action/quality 或数据权限。生命周期边界见[共用核心](script-runtime.md)，外部脚本验收见[动态验收](source-acceptance.md)。
+
+
+`sources.download` 的可选 `installationId` 用于原安装的原位下载协调，不创建替代安装身份；源定义下载并提交后仍使用该 UUID。省略时才分配新 UUID。

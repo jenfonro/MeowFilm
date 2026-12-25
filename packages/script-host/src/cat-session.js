@@ -13,6 +13,7 @@ import { normalizeCatOutput, providerEnabled } from './cat-output.js';
 import { formatShareUrl, parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { isLoopbackHost } from './network-boundary.js';
 import { describeScriptError } from './script-diagnostic.js';
+import { MAX_DECOMPRESSED_BYTES } from './http-transport.js';
 
 const configuredSites = config =>
   config?.video?.sites ?? config?.sites ?? config?.data?.video?.sites ?? config?.data?.sites;
@@ -360,6 +361,12 @@ export class CatSession {
       const data = chunk => {
         if (settled) return;
         length += chunk.length;
+        if (length > MAX_DECOMPRESSED_BYTES) {
+          finish(false, fault('RESOURCE_LIMIT'));
+          try { response?.destroy(); } catch {}
+          try { request?.destroy(); } catch {}
+          return;
+        }
         chunks.push(Buffer.from(chunk));
       };
       const responseFailed = error => finish(false, safeError(error, 'NETWORK_ERROR'));
@@ -511,9 +518,10 @@ export class CatSession {
     const initTimeoutMs = Math.min(AUTO_INIT_TIMEOUT_MS, this.limits.initTimeoutMs);
     const initScope = new ResourceScope(this.root.signal, initTimeoutMs);
     const promise = (async () => {
+      let confirmed = false;
       try {
         const requestInit = async method => {
-          if (initScope.signal.aborted) return { notFound: false };
+          if (initScope.signal.aborted) throw initScope.reason ?? fault('TIMEOUT');
           const scope = new ResourceScope(initScope.signal);
           scope.siteId = siteId;
           scope.requestId = ++this.nextId;
@@ -523,24 +531,37 @@ export class CatSession {
           try {
             await this.contextScope.run(scope, () =>
               this.read(site.api + '/init', {}, scope, method));
-            return { notFound: false };
+            return { ok: true, missingEndpoint: false };
           } catch (error) {
-            if (error?.code === 'UPSTREAM_HTTP_ERROR' && error?.statusCode === 404)
-              return { notFound: true };
-            return { notFound: false };
+            if (error?.code === 'UPSTREAM_HTTP_ERROR' &&
+              (error?.statusCode === 404 || error?.statusCode === 405)) {
+              return { ok: false, missingEndpoint: true, statusCode: error.statusCode };
+            }
+            if (error?.code !== 'UPSTREAM_HTTP_ERROR') {
+              this.diagnose(error, scope);
+            }
+            throw error;
           } finally {
             try { scope.close(); }
             finally { this.invocations.delete(scope.requestId); }
           }
         };
         const first = await requestInit(firstMethod);
-        if (first.notFound && !knownMethod && firstMethod === 'POST' &&
-          this.live && !initScope.signal.aborted)
-          await requestInit('GET');
+        if (first.ok) {
+          confirmed = true;
+        } else if (first.missingEndpoint) {
+          if (!knownMethod && firstMethod === 'POST' &&
+            this.live && !initScope.signal.aborted) {
+            const second = await requestInit('GET');
+            if (second.ok || second.missingEndpoint) confirmed = true;
+          } else {
+            confirmed = true;
+          }
+        }
       } finally {
         try { initScope.close(); }
         finally {
-          if (this.live && !this.root.signal.aborted) this.initedSites.add(siteId);
+          if (confirmed && this.live && !this.root.signal.aborted) this.initedSites.add(siteId);
         }
       }
     })().finally(() => {

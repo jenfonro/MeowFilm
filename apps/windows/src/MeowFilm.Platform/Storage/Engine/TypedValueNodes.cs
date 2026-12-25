@@ -66,7 +66,12 @@ public sealed class StorageValue : IEquatable<StorageValue>
     }
     public static StorageValue FromText(string value) => new(StorageValueKind.Text, false, 0, 0, value ?? throw new StorageException(StorageError.InvalidRequest), null, null);
     public static StorageValue FromArray(IReadOnlyList<StorageValue> items) => new(StorageValueKind.Array, false, 0, 0, null, items, null);
-    public static StorageValue FromObject(IReadOnlyList<StorageValueField> fields) => new(StorageValueKind.Object, false, 0, 0, null, null, fields);
+    public static StorageValue FromObject(IReadOnlyList<StorageValueField> fields)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in fields) if (string.IsNullOrEmpty(field.Name) || !names.Add(field.Name)) throw new StorageException(StorageError.InvalidRequest);
+        return new(StorageValueKind.Object, false, 0, 0, null, null, fields);
+    }
 
     public bool IsEmptyObject => Kind == StorageValueKind.Object && (ObjectFields?.Count ?? 0) == 0;
 
@@ -98,7 +103,8 @@ public sealed class StorageValue : IEquatable<StorageValue>
     }
 
     public override bool Equals(object? obj) => obj is StorageValue other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Kind, BoolValue, IntValue, RealValue, TextValue);
+    public override int GetHashCode() => HashCode.Combine(Kind, BoolValue, IntValue, RealValue, TextValue,
+        ArrayItems?.Count ?? 0, ObjectFields?.Count ?? 0);
 
     private static bool ArrayEquals(IReadOnlyList<StorageValue> left, IReadOnlyList<StorageValue> right)
     {
@@ -303,14 +309,18 @@ public static class TypedValueNodes
         var safeTable = Ident(table);
         var where = string.Join(" AND ", keys.Select((k, i) => $"{Ident(k.Column)}=$k{i}"));
         var keyParams = keys.Select((k, i) => ($"$k{i}", (object?)k.Value)).ToArray();
-        db.Execute($"DELETE FROM {safeTable} WHERE {where}", keyParams);
-        if (value is null || (omitEmptyObject && value.IsEmptyObject)) return;
+        if (value is null || (omitEmptyObject && value.IsEmptyObject))
+        {
+            db.Execute($"DELETE FROM {safeTable} WHERE {where}", keyParams);
+            return;
+        }
 
         var keyCols = string.Join(",", keys.Select(k => Ident(k.Column)));
         var keyPlaceholders = string.Join(",", keys.Select((_, i) => $"$k{i}"));
         var insertSql = $"INSERT INTO {safeTable}({keyCols},node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value) " +
             $"VALUES({keyPlaceholders},$nid,$pid,$pk,$idx,$kind,$bv,$iv,$rv,$tv)";
         var rows = Encode(value);
+        db.Execute($"DELETE FROM {safeTable} WHERE {where}", keyParams);
         var parameters = new (string Name, object? Value)[keys.Length + 9];
         for (int i = 0; i < keys.Length; i++) parameters[i] = keyParams[i];
         foreach (var row in rows)

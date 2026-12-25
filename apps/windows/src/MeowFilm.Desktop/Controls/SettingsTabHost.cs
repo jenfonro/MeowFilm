@@ -27,7 +27,43 @@ public sealed class SettingsTabHost : Grid
     public Panel? TabsHost
     {
         get => tabsHost ?? Children.OfType<Panel>().FirstOrDefault();
-        set { tabsHost = value; RefreshTabs(); }
+        set
+        {
+            if (value is not null && !IsDescendantPanel(value))
+                throw new ArgumentException("TabsHost must be a descendant panel.", nameof(value));
+            tabsHost = value; RefreshTabs();
+        }
+    }
+
+    private bool IsDescendantPanel(Panel candidate)
+    {
+        HashSet<DependencyObject> visited = new(ReferenceEqualityComparer.Instance) { this };
+
+        bool Visit(DependencyObject child) =>
+            ReferenceEquals(child, candidate) || (visited.Add(child) && Walk(child));
+
+        bool Walk(DependencyObject node)
+        {
+            if (node is Panel panel)
+            {
+                foreach (var child in panel.Children)
+                    if (Visit(child)) return true;
+            }
+            if (node is Border { Child: { } borderChild } && Visit(borderChild)) return true;
+            if (node is ContentControl { Content: UIElement contentChild } && Visit(contentChild)) return true;
+            if (node is ContentPresenter { Content: UIElement presenterChild } && Visit(presenterChild)) return true;
+            if (node is ScrollViewer { Content: UIElement scrollChild } && Visit(scrollChild)) return true;
+            if (node is Viewbox { Child: { } viewboxChild } && Visit(viewboxChild)) return true;
+            if (IsLoaded)
+            {
+                int count = VisualTreeHelper.GetChildrenCount(node);
+                for (int i = 0; i < count; i++)
+                    if (Visit(VisualTreeHelper.GetChild(node, i))) return true;
+            }
+            return false;
+        }
+
+        return Walk(this);
     }
 
     public SettingsTabHost()
@@ -59,7 +95,7 @@ public sealed class SettingsTabHost : Grid
         DetachTabs();
         Children.Remove(indicator);
         visual = null;
-        positioned = wasVisible = false;
+        positioned = wasVisible = selectionQueued = layoutQueued = false;
     }
 
     public void RefreshTabs()
@@ -128,8 +164,8 @@ public sealed class SettingsTabHost : Grid
             if (!layoutQueued && tabs.Any(tab => tab.IsChecked == true && tab.Visibility == Visibility.Visible && tab.ActualWidth <= 0))
                 layoutQueued = DispatcherQueue.TryEnqueue(() =>
                 {
-                    UpdateIndicator(animate: false);
                     layoutQueued = false;
+                    UpdateIndicator(animate: false);
                 });
             return;
         }

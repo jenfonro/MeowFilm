@@ -107,3 +107,6 @@ Legado 的发现、搜索、详情、目录与正文通过 adapter 业务请求�
 `WEB_INTERACTION_REQUIRED` 的 HTTP 202 判定仅用于搜索／发现的列表提取：没有 init 且不含脚本、模板或变量读取的静态 bookList 零匹配，响应为 `text/html`，body 为空或只含空白、注释、script／style，且页面包含可执行脚本时才触发。带状态与响应头的显式 Web 请求结果也适用；详情、目录与正文不套用此列表判定。正常静态空页、其他未匹配页面及动态／init 规则保留原有结果语义，不自动执行挑战、按域名特判、借用用户 Cookie 或绕过登录。
 
 来源声明动作及错误归因见[外部来源验收契约](source-acceptance.md)。
+
+
+source Web broker 的响应必须在 `cancelled` 与 `result` 两种 payload 中择一；二者不能同传。事件流以 `after: -1` 建立时重放当前快照，后续只发送较新序号的快照。其余共用校验及 JSON 边界以 `docs/common/` 对应契约为唯一来源，本文件只描述 Reader 专属输入与行为。

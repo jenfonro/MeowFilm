@@ -25,6 +25,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
     private int calls, physical;
     private bool closed;
     private TaskCompletionSource drained = Completed();
+    private readonly HashSet<Task> cancelTasks = [];
     private Task? disposal;
 
     /// <summary>Synchronous invalidation only; subscriber errors cannot change a committed result.</summary>
@@ -117,7 +118,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         var state = states[platform]; state.Identity = new(); state.LoginIdentity = new();
         state.Active?.Cancellation.Cancel(); state.Active = null; state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null;
         state.Current = null; state.Verified = null; state.Challenge = null; FenceDetailsLocked(platform);
-        return protocol.CancelAsync(platform);
+        var cancel = protocol.CancelAsync(platform); cancelTasks.Add(cancel); _ = cancel.ContinueWith(_ => { lock (gate) cancelTasks.Remove(cancel); }, TaskScheduler.Default); return cancel;
     }
     private Operation StartLogin(string platform, CancellationToken cancellation, bool poll = false, bool preserve = false)
     {
@@ -125,7 +126,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         lock (gate)
         {
             AccountRules.Require(!closed, "CLOSED"); var state = states[platform];
-            if (!poll && !preserve) { state.LoginIdentity = new(); state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null; state.Challenge = null; _ = protocol.CancelAsync(platform); }
+            if (!poll && !preserve) { state.LoginIdentity = new(); state.LoginActive?.Cancellation.Cancel(); state.LoginActive = null; state.Challenge = null; var cancel = protocol.CancelAsync(platform); cancelTasks.Add(cancel); _ = cancel.ContinueWith(_ => { lock (gate) cancelTasks.Remove(cancel); }, TaskScheduler.Default); }
             else if (!preserve) AccountRules.Require(state.LoginActive is null, "BUSY");
             var op = new Operation(platform, state.LoginIdentity, cancellation, true); state.LoginActive = op; return op;
         }
@@ -514,6 +515,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             }
             pending = drained.Task;
         }
+        Task[] cancels; lock (gate) cancels = cancelTasks.ToArray();
+        await Task.WhenAll(cancels).WaitAsync(cancellationToken).ConfigureAwait(false);
         foreach (var platform in AccountRules.Platforms) Notify(platform);
         await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
     }

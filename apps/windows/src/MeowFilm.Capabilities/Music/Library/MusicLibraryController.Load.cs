@@ -31,8 +31,11 @@ public sealed partial class MusicLibraryController
                         date = dates.Contains(date) ? date : dates.FirstOrDefault();
                         if (date is not null && await history.ReadDayAsync(date) is { } day)
                         {
-                            var records = await songs.ReadSongsAsync(day.Songs.Select(song => song.SongId).ToArray());
-                            rows = day.Songs.Skip(target.Offset).Take(100).Select(song => SongRow.FromRecord(records[song.SongId])).ToArray();
+                            var pageSongs = day.Songs.Skip(target.Offset).Take(100).ToArray();
+                            var records = await songs.ReadSongsAsync(pageSongs.Select(song => song.SongId).ToArray());
+                            if (records.Count != pageSongs.Select(song => song.SongId).Distinct(StringComparer.Ordinal).Count())
+                                throw new MusicLibraryException("CORRUPT_HISTORY");
+                            rows = pageSongs.Select(song => SongRow.FromRecord(records[song.SongId])).ToArray();
                             count = day.Songs.Length;
                         }
                         title = "最近播放";

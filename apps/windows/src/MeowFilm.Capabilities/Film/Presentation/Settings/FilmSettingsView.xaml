@@ -20,7 +20,7 @@
     </desktop:SettingsTabHost>
    </ScrollViewer>
   </Border>
-  <Grid x:Name="MetadataPage" Grid.Row="1" Visibility="Collapsed">
+  <Grid x:Name="MetadataPage" x:Load="False" Grid.Row="1" Visibility="Collapsed">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto" />
     <RowDefinition />
@@ -94,9 +94,9 @@
     </ContentControl>
    </ScrollViewer>
   </Grid>
-  <ScrollViewer x:Name="BusinessPage" Grid.Row="1" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
-  <local:PanAccountsView x:Name="PanPage" Grid.Row="1" Visibility="Collapsed" />
-  <ScrollViewer x:Name="PanInterceptionPage" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="内置网盘接管设置">
+  <ScrollViewer x:Name="BusinessPage" x:Load="False" Grid.Row="1" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
+  <local:PanAccountsView x:Name="PanPage" x:Load="False" Grid.Row="1" Visibility="Collapsed" />
+  <ScrollViewer x:Name="PanInterceptionPage" x:Load="False" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="内置网盘接管设置">
    <StackPanel>
     <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重新读取内置网盘接管设置" />
     <Border Style="{StaticResource Settings.Section}">
@@ -152,11 +152,20 @@
        </Border>
       </StackPanel>
      </ContentControl>
-     <ContentControl x:Name="SiteCleanHost" HorizontalContentAlignment="Stretch" />
+     <Border x:Name="SiteCleanHost" Style="{StaticResource Settings.Section}" HorizontalAlignment="Stretch">
+       <StackPanel>
+        <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBlock Text="站点净化设置" Style="{StaticResource Settings.SectionTitle}" />
+         <Button Grid.Column="1" Content="保存" Click="SiteCleanSave_Click" Style="{StaticResource Settings.PrimaryButton}" IsEnabled="{x:Bind SiteCleanIdle, Mode=OneWay}" />
+        </Grid>
+        <TextBlock Text="关键字匹配规则" Margin="0,0,0,8" />
+        <TextBox x:Name="SiteCleanKeywords" Style="{StaticResource Settings.TextBox}" TextWrapping="NoWrap" AutomationProperties.Name="站点净化关键词" />
+       </StackPanel>
+      </Border>
     </StackPanel>
    </ScrollViewer>
   </Grid>
-  <Grid x:Name="CatsPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
+  <Grid x:Name="CatsPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto" />
     <RowDefinition />
@@ -192,7 +201,7 @@
     </desktop:ManagementList.RowTemplate>
    </desktop:ManagementList>
   </Grid>
-  <Grid x:Name="VideosPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
+  <Grid x:Name="VideosPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto" />
     <RowDefinition />
@@ -209,12 +218,11 @@
      <DataTemplate x:DataType="local:FilmSettingsVideoRow">
       <Grid Loaded="VideoRow_Loaded">
        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
-        <Border Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-         <TextBlock Text="聚合" Style="{StaticResource FilmSettings.AggregateText}" Margin="6,0" />
-        </Border>
-        <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="0" />
-       </StackPanel>
+       <Grid Grid.Column="0" Margin="6,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"><TextBlock Text="聚合" Style="{StaticResource FilmSettings.AggregateText}" Margin="6,0" /></Border>
+        <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+       </Grid>
        <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsInteractive="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="2" Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="3" Tag="home" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />

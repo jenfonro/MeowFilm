@@ -100,3 +100,11 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 端侧数据库结构、driver、启动生命周期与已实测行为分别见 [iOS 存储](../ios/storage.md)、[Windows 本地存储](../windows/protected-storage.md)；运行器的启动通道和具体变更通知见 [Runtime bridge](../runtime/runtime-bridge.md)。
 
 普通开库只核对当前数据库身份、schema hash 与连接配置，不执行全库 `foreign_key_check` 或业务关系扫描；写事务启用外键约束，所选业务关系在实际消费处解析。
+
+### 影视播放 owner 分拆与启动隔离
+
+`film.playback.library` 与 `film.playback.session` 是相互独立的 CAS owner：前者仅提交影视收藏及其库关系，后者仅提交会话、历史、人工匹配和屏蔽等播放态；两者分别使用 `owner_revisions`，不得以共享快照或单一 revision 代替。两者 schema version 均固定为 `1`，不识别旧版本或迁移字段。
+
+任一数据库在启动时降级（无法打开、身份校验失败或 schema 不匹配）时，应用只进入隔离的 shell，禁止业务读写；用户可从 shell 发起明确的数据重置，重置完成并重新初始化后才恢复业务。不得以空库、默认值或缓存内容掩盖降级状态。
+
+设置转移导入采用 omit-preserve 语义：输入中省略的 owner、字段或集合保持目标现值；仅对导入载荷明确提供的值执行 CAS 提交。空集合只有在载荷明确声明为空时才清空，不把缺失字段解释为删除。

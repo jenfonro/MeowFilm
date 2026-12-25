@@ -54,7 +54,8 @@ internal sealed class NativeMusicSearchDiscovery(MusicAccountOwner accounts, Mus
     {
         lock (flights)
         {
-            var value = cache[activeAccount];
+            if (!cache.TryGetValue(activeAccount, out var value))
+                return new([], [], [], [], [], 0);
             offset = value.Suggestions.Length == 0 ? 0 : (offset + 6) % value.Suggestions.Length;
             return value with { Recommended = value.Suggestions.Skip(offset).Concat(value.Suggestions.Take(offset)).Take(6).ToArray() };
         }

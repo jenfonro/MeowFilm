@@ -18,7 +18,7 @@ internal sealed class SelectedFileSnapshotException(SelectedFileSnapshotError er
 internal static class SelectedFileSnapshot
 {
     internal static async Task<SelectedFileSnapshotData> ReadAsync(string selectedPath, string extension,
-        CancellationToken cancellation)
+        CancellationToken cancellation, int maxBytes = 16 * 1024 * 1024)
     {
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(selectedPath))
@@ -32,7 +32,7 @@ internal static class SelectedFileSnapshot
         {
             await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
-            if (stream.Length > int.MaxValue)
+            if (stream.Length > maxBytes)
                 throw new SelectedFileSnapshotException(SelectedFileSnapshotError.TooLarge);
             var bytes = new byte[(int)stream.Length];
             int offset = 0;
@@ -42,7 +42,7 @@ internal static class SelectedFileSnapshot
                 if (read == 0) break;
                 offset += read;
             }
-            if (offset != bytes.Length) Array.Resize(ref bytes, offset);
+            if (offset != bytes.Length) throw new SelectedFileSnapshotException(SelectedFileSnapshotError.ReadFailed);
             return new SelectedFileSnapshotData(bytes, Path.GetFileName(fullPath));
         }
         catch (OperationCanceledException) { throw new OperationCanceledException(cancellation); }

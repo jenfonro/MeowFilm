@@ -10,6 +10,7 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
     private bool confirming;
 
     internal event Action? ConfirmRequested;
+    internal Func<Task>? ConfirmAsync { get; set; }
     internal event Action? CancelRequested;
     internal event Action? ExitRequested;
     internal bool IsOpen => Parent is DesktopModalHost host && host.IsPresented(this);
@@ -64,7 +65,9 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
 
     private void OnConfirmClick(object sender, RoutedEventArgs e)
     {
-        if (IsOpen && !IsPending) ConfirmRequested?.Invoke();
+        if (!IsOpen || IsPending) return;
+        if (ConfirmAsync is not null) _ = ConfirmAsync();
+        else ConfirmRequested?.Invoke();
     }
 
     private void OnExitClick(object sender, RoutedEventArgs e)
@@ -80,35 +83,36 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
     DesktopDebugDialogDescription IDesktopDebugModal.DescribeDebugDialog() => new(
         Id: "user-data-reset",
         Kind: "user-data-reset",
-        FallbackTitle: confirming ? "清除全部本机数据" : "清除未完成",
-        Message: confirming ? "清空本机数据确认框" : "清空本机数据失败提示框",
+        FallbackTitle: confirming ? "清除全部本机数据" : IsPending ? DialogTitle.Text : "清除未完成",
+        Message: confirming ? "清空本机数据确认框" : IsPending ? "正在清空本机数据" : "清空本机数据失败提示框",
         Surface: DialogSurface,
         Buttons: confirming
             ? [new("取消", "cancel", !IsPending), new("确认清除", "confirm", !IsPending, "清除全部数据")]
             : [new("退出", "exit", !IsPending), new("重试清除", "confirm", !IsPending)]);
 
-    Task<object> IDesktopDebugModal.HandleDebugActionAsync(string act)
+    async Task<object> IDesktopDebugModal.HandleDebugActionAsync(string act)
     {
         if (act is "cancel" or "dismiss" or "close")
         {
             if (!confirming || IsPending)
                 throw DebugApiException.InvalidState("User data reset dialog cannot be cancelled in its current state.");
             CancelRequested?.Invoke();
-            return Task.FromResult<object>(new { dialog = "user-data-reset", action = "cancel" });
+            return new { dialog = "user-data-reset", action = "cancel" };
         }
         if (act == "exit")
         {
             if (confirming || IsPending)
                 throw DebugApiException.InvalidState("Exit action is only available after reset failure.");
             ExitRequested?.Invoke();
-            return Task.FromResult<object>(new { dialog = "user-data-reset", action = "exit" });
+            return new { dialog = "user-data-reset", action = "exit" };
         }
         if (act == "confirm")
         {
             if (IsPending)
                 throw DebugApiException.InvalidState("User data reset is currently in progress.");
-            ConfirmRequested?.Invoke();
-            return Task.FromResult<object>(new { dialog = "user-data-reset", action = "confirm" });
+            if (ConfirmAsync is not null) await ConfirmAsync();
+            else ConfirmRequested?.Invoke();
+            return new { dialog = "user-data-reset", action = "confirm" };
         }
         throw DebugApiException.InvalidArgument($"Unsupported action '{act}' for dialog 'user-data-reset'.");
     }

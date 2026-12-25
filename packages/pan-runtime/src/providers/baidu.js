@@ -150,8 +150,9 @@ async function pages(ctx, auth, path, query, limit, consume, options = {}) {
         consume(item, root);
       }
     }
-    if (!content.list.length || !added) return root;
-    if (!morePages(pagination, content, content.list.length, limit)) return root;
+    const more = morePages(pagination, content, content.list.length, limit);
+    if (more && (!content.list.length || !added)) requireValue(false, 'UPSTREAM_FORMAT');
+    if (!more) return root;
   }
 }
 
@@ -185,17 +186,9 @@ async function transferFile(file, ctx) {
   const login = await api(ctx, auth, '/api/loginStatus', { clienttype: '1', web: '1', channel: 'web', version: '0' },
     { optionalErrno: true });
   const token = loginStatusToken(login);
-  let found = false;
-  await pages(ctx, auth, '/api/list', {
-    clienttype: '0', app_id: '250528', web: '1', order: 'time', desc: '1',
-  }, 9999, item => {
-    if (isDirectory(item.isdir) && item.path === directory) found = true;
+  await api(ctx, auth, '/api/create', { a: 'commit', bdstoken: token, clienttype: '0', web: '1' }, {
+    method: 'POST', form: { path: directory, isdir: '1', block_list: '[]' }, allowed: ['31066', '-8'],
   });
-  if (!found) {
-    await api(ctx, auth, '/api/create', { a: 'commit', bdstoken: token, clienttype: '0', web: '1' }, {
-      method: 'POST', form: { path: directory, isdir: '1', block_list: '[]' }, allowed: ['31066', '-8'],
-    });
-  }
   await verify(ctx, auth, file.surl, file.password);
   let fsid = file.fileId;
   if (/^[+-]?\d+$/.test(fsid)) {

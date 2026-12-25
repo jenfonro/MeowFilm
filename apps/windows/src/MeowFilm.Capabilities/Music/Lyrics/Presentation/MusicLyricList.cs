@@ -76,11 +76,12 @@ public sealed class MusicLyricList : ListView
         SelectionMode = ListViewSelectionMode.None;
         Header = leadingSpace;
         Footer = trailingSpace;
-        Loaded += (_, _) => { if (lyrics is not null) { lyrics.PropertyChanged -= LyricsChanged; lyrics.PropertyChanged += LyricsChanged; } SetVisible(hostVisible && Visibility == Visibility.Visible); };
+        Loaded += (_, _) => { AttachScrollViewer(scrollViewer ?? GetTemplateChild("ScrollViewer") as ScrollViewer); if (lyrics is not null) { lyrics.PropertyChanged -= LyricsChanged; lyrics.PropertyChanged += LyricsChanged; } SetVisible(hostVisible && Visibility == Visibility.Visible); };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             SetVisible(false);
+            UnwatchRow();
             DetachScrollViewer();
             DisposeTimeline();
             if (lyrics is not null) lyrics.PropertyChanged -= LyricsChanged;
@@ -126,6 +127,11 @@ public sealed class MusicLyricList : ListView
             foreach (var row in realized.Values) row.RefreshPresentation();
             RefreshWords();
         }
+    }
+    internal void RefreshPalette()
+    {
+        foreach (var row in realized.Values) row.RefreshPresentation(force: true);
+        RefreshWords();
     }
     private void OnListPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
@@ -181,6 +187,7 @@ public sealed class MusicLyricList : ListView
     private void SetVisible(bool value)
     {
         isVisible = value;
+        if (value) AttachScrollViewer(scrollViewer ?? GetTemplateChild("ScrollViewer") as ScrollViewer);
         if (scrollViewer is not null)
         {
             scrollViewer.ViewChanged -= OnViewChanged;
@@ -669,7 +676,7 @@ public sealed class MusicLyricList : ListView
         {
             if (word.Word is { } data)
             {
-                double end = data.Time + Math.Max(0, data.Duration);
+                double end = data.Time + (double.IsFinite(data.Duration) ? Math.Max(0, data.Duration) : 0);
                 if (end > maxWordEnd) maxWordEnd = end;
             }
         }

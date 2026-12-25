@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed NetEase recipes from api-enhanced / iWebPlus / meowmusic; see LICENSES/NOTICE.md.
-import { array, record, images, collection, encodeProtocolJSON, first, hasMoreFlag, image, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, rows, scalar, text, wySong, decodeJSON } from '../../model.mjs';
+import { array, record, images, collection, encodeProtocolJSON, first, hasMoreFlag, image, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, roundedInteger, rows, scalar, text, wySong, decodeJSON } from '../../model.mjs';
 import { browseCard, browsePage, browseSection, channelDescriptor, songCard } from '../../content.mjs';
 import { fail } from '../../errors.mjs';
 import { randomInt } from 'node:crypto';
@@ -223,13 +223,15 @@ export const wyProvider = {
     let count;
     if (continuation) count = number(continuation.count, 0, 'INVALID_REQUEST');
     const listId = continuation?.playlistId ?? playlistId ?? (await favorite(c)).id;
-    if (!listId) return wyBatch(c, 'heartbeat', [], { entry, accountId: account.userId },
+    if (!listId) return wyBatch(c, 'heartbeat', [], { entry, playlistId: null, startMusicId: null,
+      songId: songId ?? null, fromHome: entry === 'favorites', count: 0, accountId: account.userId },
       { entrySong: null, continuation: null });
     const list = continuation ? null : await wyPlaylist(c, { id: listId }, true);
     const known = new Map((list?.items ?? []).map(song => [idOf(song), song]));
     const choices = (list?.items ?? []).filter(song => idOf(song));
     const seed = continuation?.startMusicId ?? songId ?? (choices.length ? idOf(choices[randomInt(choices.length)]) : null);
-    if (!seed) return wyBatch(c, 'heartbeat', [], { entry, playlistId: listId, accountId: account.userId },
+    if (!seed) return wyBatch(c, 'heartbeat', [], { entry, playlistId: listId, startMusicId: null,
+      songId: songId ?? null, fromHome: entry === 'favorites', count: 0, accountId: account.userId },
       { entrySong: null, continuation: null });
     if (!continuation) count = list.memberIds.length;
     const currentSong = input(songId ?? seed), fromHome = entry === 'favorites';
@@ -269,7 +271,8 @@ export const wyProvider = {
       try { return typeof value === 'string' ? decodeJSON(Buffer.from(value)) : value; }
       catch { fail('INVALID_RESPONSE'); }
     };
-    const body = record(data?.data), next = optionalNumber(body.offset);
+    const body = record(data?.data), rawNext = optionalNumber(body.offset);
+    const next = Number.isSafeInteger(rawNext) ? rawNext : null;
     const more = hasMoreFlag(body.hasMore);
     const result = wyBatch(c, 'queue-recommendations', array(body.songList), { seedSongId },
       { offset: next, hasMore: more }, map(body.algMap), map(body.sourceMap));
@@ -329,7 +332,8 @@ export const wyProvider = {
       : Object.keys(levelMap).find(key => levelMap[key] === row.level) ?? '';
     return { url: mediaURL(row.url), headers: {}, requestQuality: quality,
       actualQuality, qualityVerified: Boolean(actualQuality),
-      duration, size: number(row.size), expiresAt: row.expi == null ? null : Date.now() + number(row.expi) * 1000, full: true };
+      duration, size: roundedInteger(row.size),
+      expiresAt: row.expi == null ? null : roundedInteger(Date.now() + number(row.expi) * 1000), full: true };
   },
   async 'audio.options'(c) {
     return { qualities: c.account ? Object.keys(levelMap) : ['128k'] };

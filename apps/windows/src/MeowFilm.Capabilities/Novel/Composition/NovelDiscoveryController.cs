@@ -10,7 +10,7 @@ using static MeowFilm.Capabilities.NovelCapability;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalogBrowseController
+internal sealed partial class NovelDiscoveryController(NovelCapability owner) : ICatalogBrowseController
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public string OperationErrorText(Exception error) => owner.OperationErrorText(error);
@@ -21,6 +21,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
     private bool disposed => owner.IsStopping;
     private CancellationTokenSource discoveryLifetime = new();
     private readonly Dictionary<NovelHomeSection, CancellationTokenSource> sectionRequests = [];
+    private readonly NovelOperationLifetime operationLifetime = new();
     private readonly HashSet<Task> discoveryOperations = [];
     private CancellationTokenSource? homeRequest;
     private CancellationTokenSource? dataRequest;
@@ -56,7 +57,10 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         _ => ""
     };
     public bool CanRetryHome => !HasSections && HomeState is NovelDiscoveryState.Failed or NovelDiscoveryState.Cancelled;
-    public bool CanImportHome => !HasSections && ExploreSource is null && HomeState == NovelDiscoveryState.Unavailable;
+    public string HomeActionText => "导入书源";
+    public bool CanHomeAction => !HasSections && ExploreSource is null && HomeState == NovelDiscoveryState.Unavailable;
+    public Task InvokeHomeActionAsync(FrameworkElement element) =>
+        !stopping && !disposed ? owner.ImportSourcesAsync(element, owner.PresentationToken) : Task.CompletedTask;
     CatalogDataSection ICatalogBrowseController.BrowseActiveData =>
         DataSections.Contains(ActiveNovelData) ? ActiveNovelData : CatalogDataSection.Empty;
     string ICatalogBrowseController.DataRefreshAutomationName => "刷新分类书籍";
@@ -536,9 +540,6 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
 
     Task ICatalogBrowseController.RetryHomeAsync() =>
         !stopping && !disposed && IsHome ? EnsureHomeLoadedAsync(owner.PresentationToken, forceReloadKinds: true) : Task.CompletedTask;
-
-    Task ICatalogBrowseController.ImportHomeAsync(FrameworkElement element) =>
-        !stopping && !disposed ? owner.ImportSourcesAsync(element, owner.PresentationToken) : Task.CompletedTask;
 
     Task ICatalogBrowseController.ActivateCardAsync(ICatalogCardDisplay card) =>
         card is NovelCardItem item ? owner.OpenBookAsync(item.Book, owner.PresentationToken) : Task.CompletedTask;

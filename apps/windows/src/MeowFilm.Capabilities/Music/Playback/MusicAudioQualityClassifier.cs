@@ -8,10 +8,10 @@ internal static class MusicAudioQualityClassifier
     internal static AudioFileInfoRecord ApplyMeasured(AudioFileInfoRecord receipt, AudioStreamInfo? stream, long? totalBytes, double durationSeconds, string evidence)
     {
         stream ??= AudioStreamInfo.Empty;
-        long bitrate = stream.Bitrate > 0
+        long bitrate = stream.Bitrate > 0 && stream.Bitrate <= int.MaxValue
             ? stream.Bitrate
             : totalBytes is > 0 && double.IsFinite(durationSeconds) && durationSeconds > 0
-                ? (long)Math.Round(totalBytes.Value * 8.0 / durationSeconds)
+                ? (long)Math.Clamp(Math.Round(totalBytes.Value * 8.0 / durationSeconds), 0, long.MaxValue)
                 : 0;
         var updated = receipt with
         {

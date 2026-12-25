@@ -8,6 +8,8 @@ namespace MeowFilm.Desktop;
 /// <summary>
 /// Process-wide cached access to OS visual settings and fast color parsing.
 /// Eliminates repeated WinRT COM allocations and XamlReader calls on UI hot paths.
+/// Changed is raised synchronously on the thread delivering the underlying WinRT notification;
+/// subscribers must dispatch to their owning UI thread before touching XAML objects.
 /// </summary>
 public static class SystemAppearance
 {

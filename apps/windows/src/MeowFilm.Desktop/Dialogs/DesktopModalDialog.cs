@@ -16,6 +16,7 @@ public sealed class DesktopDialogRequest
     public string? SecondaryButtonText { get; init; }
     public string? CloseButtonText { get; init; } = "取消";
     public DesktopDialogDefaultButton DefaultButton { get; init; } = DesktopDialogDefaultButton.Close;
+    public double Width { get; init; } = 420;
     public double MinWidth { get; init; } = 320;
     public double MaxWidth { get; init; } = 460;
     public bool DismissOnOutside { get; init; } = true;

@@ -51,7 +51,8 @@ public sealed partial class NovelWebInteractionView : UserControl
                 this,
                 dismissOnOutside: false,
                 onOpened: OnOpened,
-                cancellationToken: pending.Token);
+                cancellationToken: pending.Token,
+                stack: true);
         }
         finally
         {

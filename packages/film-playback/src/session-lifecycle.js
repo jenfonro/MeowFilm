@@ -625,13 +625,22 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     runtime.tracked(session.playback.reportQueue);
   }
 
+  async function drainShortVideoNeighbors(session, predicate = () => true) {
+    const neighbors = session.playback.shortVideoNeighbors;
+    if (!neighbors) return;
+    const entries = [...neighbors.entries()].filter(([, entry]) => predicate(entry));
+    for (const [key] of entries) neighbors.delete(key);
+    await Promise.all(entries.map(([, entry]) => entry.release?.()));
+  }
+
   async function stop(session) {
+    await drainShortVideoNeighbors(session);
     session.playback.shortVideo = false;
     session.playback.shortVideoPrefetchKey = null;
     session.playback.stopped = true;
     session.playback.stage = 'stopped';
     const current = session.playback.current;
-    session.playback.current?.release?.();
+    const release = session.playback.current?.release?.();
     session.playback.current = null;
     session.playback.activeResolution = null;
     session.candidates.activeSearch = null;
@@ -639,7 +648,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     session.entry.activeInit = null;
     session.metadata.activeTask = null;
     let error;
-    try { await saveHistory(session, current); } catch (caught) { error = caught; }
+    try { await release; await saveHistory(session, current); } catch (caught) { error = caught; }
     report(session, 'stopped', current, true);
     if (error) session.playback.error = codeOf(error);
     runtime.publish(session);
@@ -665,6 +674,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function releaseSession(session, input = {}) {
+    if (!input.keepMedia || input.forceDestroy) await drainShortVideoNeighbors(session);
     session.playback.shortVideo = false;
     session.playback.shortVideoPrefetchKey = null;
     if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 && session.sse.attachmentId && input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
@@ -747,6 +757,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         session.metadata.views.clear();
         session.metadata.sources = session.metadata.sources.filter(r => r.provider !== domain);
       }
+      await drainShortVideoNeighbors(session, entry => matchesSource(entry.candidate.source) || matchesAccount(entry.candidate.panProvider));
       const affectedResults = session.candidates.results.filter(r => matchesSource(r.source));
       for (const res of affectedResults) {
         for (const [id, cand] of session.candidates.items) {

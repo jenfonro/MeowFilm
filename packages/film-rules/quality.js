@@ -1,4 +1,5 @@
 // Single source of truth for film playback quality grade normalization.
+export const SERVER_QUALITY_ORDER = Object.freeze(['8k', '4k_hdr', '4k_fps', '4k', '2k', '1080p', '720p']);
 // Self-contained (no outer references) so it can be imported directly in Node
 // and serialized into the QuickJS rule kernel by packages/film-playback/src/rules.js.
 export function qualityKey(value) {
@@ -34,7 +35,7 @@ export function formatQualityBadge(rawQuality) {
 }
 
 export function qualityBadgeFromDimensions(width, height) {
-  const maxEdge = Math.max(width, height);
-  return maxEdge >= 7000 ? '8K' : maxEdge >= 3000 ? '4K' : maxEdge >= 2400 ? '2K'
-    : maxEdge >= 1800 ? '1080P' : maxEdge >= 1200 ? '720P' : '';
+  const shortEdge = Math.min(width, height);
+  return shortEdge >= 4000 ? '8K' : shortEdge >= 2000 ? '4K' : shortEdge >= 1440 ? '2K'
+    : shortEdge >= 1080 ? '1080P' : shortEdge >= 720 ? '720P' : '';
 }

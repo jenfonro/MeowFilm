@@ -14,10 +14,10 @@ public sealed partial class MusicLyricRowView : UserControl
     [ThreadStatic] private static SolidColorBrush? selectedWordNormalBrush;
     [ThreadStatic] private static SolidColorBrush? selectedWordHighlightBrush;
 
-    private static SolidColorBrush SelectedTextBrush => selectedTextBrush ??= DesktopVisual.Brush("#EBEAED");
-    private static SolidColorBrush UnselectedTextBrush => unselectedTextBrush ??= DesktopVisual.Brush("#8B898C");
-    private static SolidColorBrush SelectedWordNormalBrush => selectedWordNormalBrush ??= DesktopVisual.Brush("#8B898C");
-    private static SolidColorBrush SelectedWordHighlightBrush => selectedWordHighlightBrush ??= DesktopVisual.Brush("#F4F3F6");
+    private static SolidColorBrush SelectedTextBrush => selectedTextBrush ??= DesktopVisual.Brush("#93C5FD");
+    private static SolidColorBrush UnselectedTextBrush => unselectedTextBrush ??= DesktopVisual.Brush("#DCE2EE");
+    private static SolidColorBrush SelectedWordNormalBrush => selectedWordNormalBrush ??= DesktopVisual.Brush("#E8EEF7");
+    private static SolidColorBrush SelectedWordHighlightBrush => selectedWordHighlightBrush ??= DesktopVisual.Brush("#93C5FD");
 
     private readonly List<MusicLyricWordView> wordPool = [];
     private MusicLyricCoordinator? lyrics;
@@ -54,7 +54,7 @@ public sealed partial class MusicLyricRowView : UserControl
         AttachWordsToPresenter(); Refresh(force: true);
     }
 
-    internal void RefreshPresentation() => Refresh();
+    internal void RefreshPresentation(bool force = false) => Refresh(force);
 
     private void AttachWordsToPresenter()
     {
@@ -120,10 +120,14 @@ public sealed partial class MusicLyricRowView : UserControl
             lastSelected = selected;
             lastActiveLine = activeLine;
             lastHighContrast = contrast;
-            var normal = contrast ? SystemAppearance.GetElementBrush(selected ? UIElementType.Highlight : UIElementType.WindowText) : (selected ? SelectedTextBrush : UnselectedTextBrush);
+            var normal = contrast ? SystemAppearance.GetElementBrush(selected ? UIElementType.Highlight : UIElementType.WindowText) :
+                (TryBrush(selected ? "LyricHighlight" : "LyricNormal") ?? (selected ? SelectedTextBrush : UnselectedTextBrush));
             PlainText.Foreground = LyricTranslation.Foreground = RomanizationText.Foreground = normal;
-            var wordNormal = selected ? SelectedWordNormalBrush : UnselectedTextBrush;
-            var wordHighlight = selected ? SelectedWordHighlightBrush : UnselectedTextBrush;
+            var wordNormal = TryBrush("LyricUnsung") ?? (selected ? SelectedWordNormalBrush : UnselectedTextBrush);
+            var wordHighlight = TryBrush("LyricHighlight") ?? SelectedWordHighlightBrush;
+            var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(this);
+            visual.Scale = activeLine ? new System.Numerics.Vector3(1.08f, 1.08f, 1) : System.Numerics.Vector3.One;
+            visual.Opacity = selected ? 1f : .72f;
             for (int i = 0; i < WordsPanel.Children.Count; i++)
             {
                 if (WordsPanel.Children[i] is MusicLyricWordView word)
@@ -140,4 +144,8 @@ public sealed partial class MusicLyricRowView : UserControl
         }
         RomanizationText.Visibility = RomanizationText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private Brush? TryBrush(string key) =>
+        presenter is not null && presenter.Resources.TryGetValue(key, out object pv) && pv is Brush pb ? pb :
+        Resources.TryGetValue(key, out object value) ? value as Brush : null;
 }

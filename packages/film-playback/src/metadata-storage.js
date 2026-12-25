@@ -113,9 +113,6 @@ export function createMetadataStorage(dataRoot, openDatabase) {
             AND (c.expires_at_ms IS NULL OR c.expires_at_ms > ?)
         )`, params: [at] },
       { sql: `DELETE FROM metadata_cache_entries WHERE cache_key IN (
-          SELECT cache_key FROM metadata_cache_entries ORDER BY updated_at_ms DESC, cache_key LIMIT -1 OFFSET 4096
-        )` },
-      { sql: `DELETE FROM metadata_cache_entries WHERE cache_key IN (
           SELECT cache_key FROM (
             SELECT cache_key, row_number() OVER (ORDER BY updated_at_ms DESC, cache_key) AS rank_pos,
               sum(estimated_bytes) OVER (ORDER BY updated_at_ms DESC, cache_key) AS retained

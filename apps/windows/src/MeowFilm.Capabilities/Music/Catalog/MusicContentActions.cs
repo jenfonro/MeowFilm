@@ -52,6 +52,12 @@ public abstract class MusicContentController : INotifyPropertyChanged, IAsyncDis
         Status = MusicErrors.ErrorText(error);
         Changed(nameof(Status));
     }
+    protected void ReportUiError(Exception error, string context)
+    {
+        if (error is OperationCanceledException) return;
+        Status = context + MusicErrors.ErrorText(error);
+        Changed(nameof(Status));
+    }
     protected void ClearStatus() { if (Status.Length == 0) return; Status = ""; Changed(nameof(Status)); }
     public virtual void Activate() { IsActive = true; Changed(nameof(IsActive)); }
     public virtual void Deactivate() { IsActive = false; Changed(nameof(IsActive)); }

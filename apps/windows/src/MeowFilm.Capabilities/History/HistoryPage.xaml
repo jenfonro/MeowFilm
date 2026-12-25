@@ -9,7 +9,7 @@
    <RowDefinition Height="Auto"/>
    <RowDefinition Height="*"/>
   </Grid.RowDefinitions>
-  <StackPanel Margin="40,12,40,4">
+  <StackPanel Margin="40,12,40,14">
    <ItemsControl ItemsSource="{x:Bind Page.Tabs}">
     <ItemsControl.ItemsPanel>
      <ItemsPanelTemplate>
@@ -19,7 +19,7 @@
     <ItemsControl.ItemTemplate>
      <DataTemplate x:DataType="local:HistoryTab">
       <Grid Margin="0,0,28,0">
-       <RadioButton GroupName="HistoryDomainTabs" Content="{x:Bind Label}" Tag="{x:Bind Id}" IsChecked="{x:Bind Selected, Mode=OneWay}" Style="{StaticResource Capability.UnderlineTab}" FontSize="16" AutomationProperties.Name="{x:Bind AccessibleName}" Click="Tab_Click"/>
+       <RadioButton GroupName="HistoryDomainTabs" Content="{x:Bind Label}" Tag="{x:Bind Id}" IsChecked="{x:Bind Selected, Mode=OneWay}" Style="{StaticResource Capability.UnderlineTab}" AutomationProperties.Name="{x:Bind AccessibleName}" Click="Tab_Click"/>
       </Grid>
      </DataTemplate>
     </ItemsControl.ItemTemplate>

@@ -417,7 +417,9 @@ public sealed record MusicLocalLyricRecord(
 public sealed record MusicSyncPlatformRecord(
     bool Favorites,
     bool Playlists,
-    string AccountId);
+    string AccountId,
+    bool OverwriteFavorites = false,
+    bool OverwritePlaylists = false);
 
 public sealed record MusicSyncPendingRecord(
     string Platform,

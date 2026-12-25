@@ -1,13 +1,17 @@
 import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import * as dns from 'node:dns';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { decodeJSONValue } from '@meowfilm/runtime-bridge';
+import * as runtimeTransport from '@meowfilm/runtime-bridge/transport';
 import { fault, requireValue, safeError } from './errors.js';
 import { ResourceScope } from './scope.js';
+import { afterCloseDispatch } from './resource-close.js';
+import { MAX_REQUEST_BODY_BYTES, stripRedirectHeaders } from './http-transport.js';
 import {
-  CatProxyResources, proxyPlaylistInput, readProxyPlaylist,
+  CatProxyResources, clearProxyManifests, proxyPlaylistInput, readProxyPlaylist,
   proxyPlaylistBody, proxyManifestLocation, resolveProxyManifest,
 } from './cat-media-proxy.js';
 
@@ -27,6 +31,30 @@ function cleanHopByHop(input) {
 
 function deleteHeader(headers, name) {
   for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete headers[key];
+}
+
+function createProtectedLookup(port) {
+  return (hostname, options, callback) => {
+    if (typeof options === 'function') { callback = options; options = {}; }
+    dns.lookup(hostname, options, (error, address, family) => {
+      if (error) { callback(error); return; }
+      if (Array.isArray(address)) {
+        for (const entry of address) {
+          if (runtimeTransport.isProtectedSelfAddress(entry.address, port)) {
+            callback(fault('PERMISSION_DENIED'));
+            return;
+          }
+        }
+        callback(null, address);
+        return;
+      }
+      if (runtimeTransport.isProtectedSelfAddress(address, port)) {
+        callback(fault('PERMISSION_DENIED'));
+        return;
+      }
+      callback(null, address, family);
+    });
+  };
 }
 
 export function resolveCatProxyTarget(runtime, url, parts) {
@@ -49,7 +77,10 @@ export function sweepCatProxies(runtime, session) {
     const current = runtime.snapshots.get(entry.session.installationId);
     if (!current || !entry.session.live || entry.session.stopped || !entry.session.worker ||
       entry.session !== runtime.sessions.get(entry.session.installationId) ||
-      session && entry.session === session && !origins?.has(entry.origin)) runtime.proxies.delete(id);
+      session && entry.session === session && !origins?.has(entry.origin)) {
+      clearProxyManifests(entry);
+      runtime.proxies.delete(id);
+    }
   }
 }
 
@@ -117,7 +148,11 @@ export async function listenCatServer(runtime, port) {
 }
 
 export async function handleCatRequest(runtime, request, response) {
-  const origin = `http://127.0.0.1:${runtime.server.address().port}`;
+  const boundPort = runtime.server.address().port;
+  const expectedHost = `127.0.0.1:${boundPort}`;
+  const inboundHost = typeof request.headers.host === 'string' ? request.headers.host.trim().toLowerCase() : '';
+  requireValue(inboundHost === expectedHost, 'PERMISSION_DENIED');
+  const origin = `http://${expectedHost}`;
   const url = new URL(request.url, origin), parts = url.pathname.split('/').filter(Boolean);
   if (parts[0] === 'proxy') return forwardCatProxy(runtime, request, response, url, parts);
   requireValue(parts[0] === 'cat' && parts.length === 4, 'INVALID_ARGUMENT');
@@ -136,9 +171,14 @@ export async function handleCatRequest(runtime, request, response) {
     bodyScope.add(() => {
       if (!request.complete && !request.destroyed) request.destroy();
     });
+    let bodyBytes = 0;
     try {
       await bodyScope.race((async () => {
-        for await (const chunk of request) chunks.push(chunk);
+        for await (const chunk of request) {
+          bodyBytes += chunk.byteLength;
+          requireValue(bodyBytes <= MAX_REQUEST_BODY_BYTES, 'RESOURCE_LIMIT');
+          chunks.push(chunk);
+        }
       })());
     } finally { bodyScope.close(); }
     let payload;
@@ -201,19 +241,29 @@ async function streamCatProxy(runtime, request, response, { entry, snapshot, pat
   response.once('close', responseClosed);
   request.once('aborted', abort);
   try {
-    const proxyOrigin = new URL(`http://${request.headers.host ?? `127.0.0.1:${runtime.aggregatePort}`}`).origin;
+    const boundPort = runtime.server?.address()?.port ?? runtime.aggregatePort;
+    const proxyOrigin = `http://127.0.0.1:${boundPort}`;
     const map = value => runtime.mapSnapshotProxy(entry.session, snapshot, value, proxyOrigin);
     const headers = cleanHopByHop(request.headers);
     deleteHeader(headers, 'x-meow-request-scope');
     // Replace only the aggregate transport's default Host. An explicitly
     // supplied virtual Host belongs to this media request and stays intact.
-    const caller = new URL(request.url, `http://127.0.0.1:${runtime.aggregatePort}`);
+    const caller = new URL(request.url, proxyOrigin);
     if (headers.host?.toLowerCase() === caller.host.toLowerCase()) deleteHeader(headers, 'host');
+    if (upstreamURL) {
+      stripRedirectHeaders(headers, new URL(entry.origin), target, {
+        resetToGet: false,
+        stripCrossOriginCookie: true,
+      });
+    }
     headers['accept-encoding'] = 'identity';
     if (request.aborted || response.destroyed) abort();
     scope.assertOpen();
+    requireValue(!runtimeTransport.isProtectedSelfUrl(target.href), 'PERMISSION_DENIED');
+    const targetPort = Number(target.port || (target.protocol === 'https:' ? 443 : 80));
     client = (target.protocol === 'https:' ? httpsRequest : httpRequest)(target, {
       method: request.method, headers, agent: false,
+      lookup: createProtectedLookup(targetPort),
       ...(target.protocol === 'https:' && !upstreamURL ? { rejectUnauthorized: false } : {}),
     });
     resources.track(client);
@@ -291,8 +341,20 @@ async function streamCatProxy(runtime, request, response, { entry, snapshot, pat
   try { await resources.close(); }
   catch (error) {
     const cleanupFailure = safeError(error, 'SERVICE_ERROR');
-    runtime.proxyCloseFailures.set(entry.session, cleanupFailure);
-    runtime.proxyCloseFailure ??= cleanupFailure;
+    for (const handle of resources.unclosed()) {
+      const debt = { session: entry.session, target: handle, failure: cleanupFailure };
+      runtime.proxyCloseDebts.add(debt);
+      if (typeof handle?.once === 'function') {
+        const detach = afterCloseDispatch(handle, () => {
+          detach();
+          runtime.proxyCloseDebts.delete(debt);
+        });
+        if (handle.closed) {
+          detach();
+          runtime.proxyCloseDebts.delete(debt);
+        }
+      }
+    }
     failure = cleanupFailure;
   }
   client?.off('socket', socketAssigned);

@@ -92,11 +92,12 @@ public sealed record MusicChartRequest(string Platform, string Kind, string Peri
 
 public sealed class MusicPlatformException : Exception
 {
-    internal MusicPlatformException(string code, string? platform = null, string? operation = null)
-        : base(code) { Code = code; Platform = platform; Operation = operation; }
+    internal MusicPlatformException(string code, string? platform = null, string? operation = null, int? retryAfterSeconds = null)
+        : base(code) { Code = code; Platform = platform; Operation = operation; RetryAfterSeconds = retryAfterSeconds; }
     public string Code { get; }
     public string? Platform { get; }
     public string? Operation { get; }
+    public int? RetryAfterSeconds { get; }
     // Deliberately no inner exception, request URI, response, headers or credentials.
     public override string ToString() => $"{nameof(MusicPlatformException)}: {Code}";
 }

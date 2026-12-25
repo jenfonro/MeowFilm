@@ -10,18 +10,23 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
     internal static readonly string[] SyncPlatforms = ["wy", "tx", "kg"];
     public event Action? LocalCollectionsChanged;
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
-    private List<Action> rollbacks = [];
-    private Task<T> WriteTransactionAsync<T>(Func<DatabaseSession, T> write, CancellationToken token) =>
-        database.WriteAsync(db =>
+    private Task<T> WriteTransactionAsync<T>(Func<DatabaseSession, T> write, CancellationToken token)
+    {
+        var rollbacks = new List<Action>();
+        return database.WriteAsync(db =>
         {
-            rollbacks = [];
+            transactionRollbacks.Value = rollbacks;
             try { return write(db); }
             catch { foreach (var rollback in rollbacks.AsEnumerable().Reverse()) rollback(); throw; }
+            finally { transactionRollbacks.Value = null; }
         }, token, commit: commit =>
         {
+            transactionRollbacks.Value = rollbacks;
             try { commit(); rollbacks.Clear(); }
             catch { foreach (var rollback in rollbacks.AsEnumerable().Reverse()) rollback(); throw; }
+            finally { transactionRollbacks.Value = null; }
         });
+    }
     private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token)
     {
         var result = await WriteTransactionAsync(write, token).ConfigureAwait(false);
@@ -29,16 +34,17 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
         return result.Result;
     }
 
+    private static readonly AsyncLocal<List<Action>?> transactionRollbacks = new();
     private MusicSongRecord[] AdoptSongs(DatabaseSession db, IReadOnlyList<MusicSongRecord> songs, bool authoritative = false)
     {
         var adopted = songsService.AdoptInTransaction(db, songs, authoritative, durable: true);
-        rollbacks.Add(adopted.Rollback);
+        transactionRollbacks.Value?.Add(adopted.Rollback);
         return adopted.Songs;
     }
     private static MusicSongRecord SongReference(DatabaseSession db, string songId) =>
         MusicSongService.Project(db, MusicSongStore.ReadRecord(db, songId) ?? throw new MusicLibraryException("SONG_NOT_FOUND"));
-    private static void SaveLibrary(DatabaseSession db, MusicLibraryAreaRecord next) =>
-        MusicCollectionsStore.Save(db, scope, MusicCollectionsStore.ReadRecord(db, scope), next);
+    private static void SaveLibrary(DatabaseSession db, MusicLibraryAreaRecord previous, MusicLibraryAreaRecord next) =>
+        MusicCollectionsStore.Save(db, scope, previous, next);
 
     internal static MusicLibrarySyncStateRecord EmptyLibrarySync() => new(0,
         SyncPlatforms.ToDictionary(platform => platform, _ => new MusicSyncPlatformRecord(false, false, ""), StringComparer.Ordinal),
@@ -76,7 +82,7 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
             long revision = checked(expected.Library.LibraryRevision + (changed ? 1 : 0));
             var library = nextLibrary with { StateRevision = revision, LibraryRevision = revision };
             var state = nextState with { Revision = checked(nextState.Revision + 1) };
-            if (changed) SaveLibrary(db, library);
+            if (changed) SaveLibrary(db, expected.Library, library);
             MusicSettingsStore.WriteLibrarySync(db, scope, MusicSettingsStore.ReadLibrarySync(db, scope), state);
             return (Snapshot: new MusicCollectionSyncSnapshot(library, state), Changed: changed);
         }, token).ConfigureAwait(false);

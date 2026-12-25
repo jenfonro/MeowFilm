@@ -10,6 +10,7 @@ public sealed class AppClosePreferences(IStorageDatabase database) : AppSettings
     public const string StorageOwner = "app.window.v1";
     private StorageRevision storageRevision = StorageRevision.Empty;
     public WindowCloseBehavior Behavior { get; private set; } = WindowCloseBehavior.Ask;
+    public Task LoadAsync() => base.LoadAsync();
     protected override async Task<WindowCloseBehavior> ReadAsync()
     {
         var (saved, revision) = await database.ReadSnapshotAsync(db =>
@@ -21,7 +22,8 @@ public sealed class AppClosePreferences(IStorageDatabase database) : AppSettings
             return (value, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        return saved switch { "minimizeToTray" => WindowCloseBehavior.MinimizeToTray, "exit" => WindowCloseBehavior.Exit, _ => WindowCloseBehavior.Ask };
+        if (saved is null or "ask") return WindowCloseBehavior.Ask;
+        return saved switch { "minimizeToTray" => WindowCloseBehavior.MinimizeToTray, "exit" => WindowCloseBehavior.Exit, _ => throw new StorageException(StorageError.Corrupt) };
     }
     protected override void Apply(WindowCloseBehavior value) { if (Behavior != value) { Behavior = value; Notify(nameof(Behavior)); } }
     public Task SaveAsync(WindowCloseBehavior behavior)
@@ -71,9 +73,9 @@ public sealed class AppClosePreferences(IStorageDatabase database) : AppSettings
     }
     public async Task ImportTransferJsonAsync(JsonElement block)
     {
-        if (!SettingsTransferJson.TryGetString(block, "closeBehavior", out var value)) return;
+        if (!SettingsTransferJson.TryGetString(block, "closeBehavior", out var value)) throw new StorageException(StorageError.Corrupt);
         var behavior = value switch { "minimizeToTray" => WindowCloseBehavior.MinimizeToTray, "exit" => WindowCloseBehavior.Exit, "ask" => WindowCloseBehavior.Ask, _ => (WindowCloseBehavior?)null };
-        if (behavior is null) return;
+        if (behavior is null) throw new StorageException(StorageError.Corrupt);
         if (!CanEdit) await LoadAsync();
         await SaveAsync(behavior.Value);
     }

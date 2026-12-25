@@ -24,6 +24,7 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
         this.closeSurface = closeSurface;
         InitializeComponent();
 
+        Width = request.Width;
         MinWidth = request.MinWidth;
         MaxWidth = request.MaxWidth;
 
@@ -123,9 +124,9 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
                 if (!await request.OnPrimaryAsync()) return;
             }
             catch (OperationCanceledException) { return; }
-            catch (Exception ex)
+            catch (Exception)
             {
-                ErrorSlot.Text = string.IsNullOrWhiteSpace(ex.Message) ? "操作失败" : ex.Message;
+                ErrorSlot.Text = "操作失败，请重试";
                 ErrorSlot.Visibility = Visibility.Visible;
                 ErrorSlot.Margin = new Thickness(0, 14, 0, 0);
                 return;

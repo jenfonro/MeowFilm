@@ -331,8 +331,11 @@ internal static class FilmJson
             !double.IsFinite(number) || number < 0) throw new FilmPlaybackException("INVALID_RESPONSE");
         return number;
     }
-    internal static string Time(double seconds) => TimeSpan.FromSeconds(Math.Max(0, seconds)).ToString(
-        seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
+    internal static string Time(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0 || seconds > TimeSpan.MaxValue.TotalSeconds) throw new FilmPlaybackException("INVALID_RESPONSE");
+        return TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
+    }
 
     internal static string Score(JsonElement value)
     {
@@ -380,7 +383,7 @@ public sealed class FilmSelection(string Id, string Label, string Kind = "", int
 internal sealed record FilmWorkSnapshot(
     string TargetId,
     string Keyword,
-    string Kind,
+    string? Kind,
     string Title,
     string Subtitle,
     string Poster,
@@ -404,7 +407,7 @@ internal sealed record FilmWorkSnapshot(
     internal static FilmWorkSnapshot Read(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new FilmPlaybackException("INVALID_RESPONSE");
-        string kind = FilmJson.Text(value, "kind") is "movie" ? "movie" : "tv";
+        string? kind = FilmJson.Text(value, "kind") is { Length: > 0 } rawKind ? rawKind is "movie" or "tv" ? rawKind : throw new FilmPlaybackException("INVALID_RESPONSE") : null;
         var genres = FilmJson.Array(value, "genres")
             .Select(FilmJson.String)
             .Where(g => g.Length > 0)
@@ -499,7 +502,8 @@ internal sealed record FilmPlayerCurrent(
     string SiteLabel,
     string LineLabel,
     string Path,
-    string FileName)
+    string FileName,
+    string? MediaError = null)
 {
     internal static FilmPlayerCurrent? Read(JsonElement value)
     {
@@ -520,7 +524,7 @@ internal sealed record FilmPlayerCurrent(
             FilmJson.Text(value, "quality"),
             FilmJson.Text(value, "provider") is { Length: > 0 } prov ? prov : null,
             FilmJson.Text(value, "siteLabel"), FilmJson.Text(value, "lineLabel"),
-            FilmJson.Text(value, "path"), FilmJson.Text(value, "fileName"));
+            FilmJson.Text(value, "path"), FilmJson.Text(value, "fileName"), FilmJson.Text(value, "mediaError") is { Length: > 0 } mediaError ? mediaError : null);
     }
 }
 

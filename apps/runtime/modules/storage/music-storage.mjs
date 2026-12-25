@@ -61,11 +61,48 @@ function checkStatements(id, check) {
   return statements;
 }
 
+function upsertInstallationStatements(entry, position, { updateDeclared = true, updateChecks = true } = {}) {
+  const statements = [upsert('music_script_installations', catalogColumns, installationRow(entry, position), ['installation_id'])];
+  if (updateDeclared) statements.push(...declarationStatements(entry.id, entry.declared));
+  if (updateChecks) statements.push(...checkStatements(entry.id, entry.check));
+  return statements;
+}
+
+function updateCheckStatements(id, check) {
+  return [
+    ...checkStatements(id, check),
+    { sql: 'UPDATE music_script_installations SET check_hash=?,checked_at_ms=?,check_failure=? WHERE installation_id=?',
+      params: [check?.contentHash ?? null, check?.checkedAt ?? null, check?.failure ?? null, id] },
+  ];
+}
+
+function updateHeaderStatements(_id, row, position) {
+  return [upsert('music_script_installations', catalogColumns, installationRow(row, position), ['installation_id'])];
+}
+
+function reorderInstallationsStatements(orderedIds) {
+  return orderedIds.map((id, position) => ({
+    sql: 'UPDATE music_script_installations SET position=? WHERE installation_id=?', params: [position, id],
+  }));
+}
+
+function removeInstallationStatements(id) {
+  return [
+    { sql: 'DELETE FROM music_script_kv_entries WHERE installation_id=?', params: [id] },
+    { sql: 'DELETE FROM music_script_installations WHERE installation_id=?', params: [id] },
+  ];
+}
+
 export function createMusicStorage(dataRoot, openDatabase) {
   const database = openDatabase(dataRoot);
   const declarations = new WeakMap();
   let revision = 0;
-  let batchStatements = null;
+
+  async function reloadRevision() {
+    const [state] = await database.snapshot([readOwnerRevision(OWNER)]);
+    revision = state?.[0]?.revision ?? 0;
+    return revision;
+  }
 
   async function load() {
     const [state, installations, sites, actions, qualities, checks, nodes] = await database.snapshot([
@@ -127,41 +164,23 @@ export function createMusicStorage(dataRoot, openDatabase) {
   }
 
   async function transact(statements) {
-    if (batchStatements !== null) {
-      batchStatements.push(...statements);
-      return;
+    if (statements.length === 0) return;
+    try {
+      await database.transaction([commitOwnerRevision(OWNER, revision), ...statements]);
+      revision += 1;
+    } catch (error) {
+      if (error?.code === 'STORAGE_CONFLICT') {
+        await reloadRevision();
+      }
+      throw error;
     }
-    await database.transaction([commitOwnerRevision(OWNER, revision), ...statements]);
-    revision += 1;
   }
-  async function upsertInstallation(entry, position, { updateDeclared = true, updateChecks = true } = {}) {
-    const statements = [upsert('music_script_installations', catalogColumns, installationRow(entry, position), ['installation_id'])];
-    if (updateDeclared) statements.push(...declarationStatements(entry.id, entry.declared));
-    if (updateChecks) statements.push(...checkStatements(entry.id, entry.check));
-    await transact(statements);
-  }
-  async function updateCheck(id, check) {
-    await transact([
-      ...checkStatements(id, check),
-      { sql: 'UPDATE music_script_installations SET check_hash=?,checked_at_ms=?,check_failure=? WHERE installation_id=?',
-        params: [check?.contentHash ?? null, check?.checkedAt ?? null, check?.failure ?? null, id] },
-    ]);
-  }
-  async function updateHeader(id, row, position) {
-    await transact([upsert('music_script_installations', catalogColumns, installationRow(row, position), ['installation_id'])]);
-  }
-  async function reorderInstallations(orderedIds) {
-    const statements = orderedIds.map((id, position) => ({
-      sql: 'UPDATE music_script_installations SET position=? WHERE installation_id=?', params: [position, id],
-    }));
-    await transact(statements);
-  }
-  async function removeInstallation(id) {
-    await transact([
-      { sql: 'DELETE FROM music_script_kv_entries WHERE installation_id=?', params: [id] },
-      { sql: 'DELETE FROM music_script_installations WHERE installation_id=?', params: [id] },
-    ]);
-  }
+
+  const upsertInstallation = (entry, position, options) => transact(upsertInstallationStatements(entry, position, options));
+  const updateCheck = (id, check) => transact(updateCheckStatements(id, check));
+  const updateHeader = (id, row, position) => transact(updateHeaderStatements(id, row, position));
+  const reorderInstallations = orderedIds => transact(reorderInstallationsStatements(orderedIds));
+  const removeInstallation = id => transact(removeInstallationStatements(id));
 
   const queues = new Map();
   function kv(operation, input, check) {
@@ -197,17 +216,33 @@ export function createMusicStorage(dataRoot, openDatabase) {
   async function applyMutations(mutations) {
     if (mutations.length === 0) return;
     const collected = [];
-    batchStatements = collected;
-    try { for (const mutation of mutations) await mutation(); }
-    finally { batchStatements = null; }
-    if (collected.length > 0) {
-      await database.transaction([commitOwnerRevision(OWNER, revision), ...collected]);
-      revision += 1;
+    for (const mutation of mutations) {
+      const statements = typeof mutation === 'function' ? await mutation() : mutation;
+      if (Array.isArray(statements) && statements.length > 0) collected.push(...statements);
     }
+    await transact(collected);
   }
 
+  const statements = Object.freeze({
+    upsertInstallation: upsertInstallationStatements,
+    updateCheck: updateCheckStatements,
+    updateHeader: updateHeaderStatements,
+    reorderInstallations: reorderInstallationsStatements,
+    removeInstallation: removeInstallationStatements,
+  });
+
   return {
-    load, upsertInstallation, updateCheck, updateHeader, reorderInstallations, removeInstallation, applyMutations, readDeclaration, kv,
+    load,
+    reloadRevision,
+    statements,
+    upsertInstallation,
+    updateCheck,
+    updateHeader,
+    reorderInstallations,
+    removeInstallation,
+    applyMutations,
+    readDeclaration,
+    kv,
     async close() { await Promise.allSettled([...queues.values()]); await database.close(); },
   };
 }

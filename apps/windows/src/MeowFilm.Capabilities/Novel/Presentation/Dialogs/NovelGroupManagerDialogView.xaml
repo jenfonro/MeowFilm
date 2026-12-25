@@ -4,22 +4,14 @@
  xmlns:desktop="using:MeowFilm.Desktop"
  MinWidth="400" MaxWidth="480" MaxHeight="600"
  AutomationProperties.Name="分组管理">
- <Border Style="{StaticResource MeowFilm.FloatingSurface}" CornerRadius="12" Padding="20" TabFocusNavigation="Cycle">
-  <Grid RowSpacing="12">
-   <Grid.RowDefinitions>
-    <RowDefinition Height="Auto"/>
-    <RowDefinition Height="*"/>
-    <RowDefinition Height="Auto"/>
-   </Grid.RowDefinitions>
-   <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <TextBlock Text="分组管理" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="18"
-               Margin="0" VerticalAlignment="Center"/>
-    <Button Grid.Column="1" x:Name="AddGroupButton" Content="新增分组" HorizontalAlignment="Right"
-            Style="{StaticResource MeowFilm.Button}" MinHeight="32" Padding="12,5"
-            AutomationProperties.Name="新增分组" Click="AddGroup_Click"/>
-    <Button Grid.Column="2" Content="&#xE711;" Style="{StaticResource MeowFilm.ModalCloseButton}" AutomationProperties.Name="关闭" Click="Done_Click"/>
-   </Grid>
-   <Grid Grid.Row="1" MinHeight="120">
+ <desktop:ModalDialogChrome x:Name="DialogChrome" Width="520" Title="分组管理" CloseRequested="DialogChrome_CloseRequested">
+  <desktop:ModalDialogChrome.HeaderActions>
+   <Button x:Name="AddGroupButton" Content="新增分组" HorizontalAlignment="Right"
+           Style="{StaticResource MeowFilm.Button}" MinHeight="32" Padding="12,5"
+           AutomationProperties.Name="新增分组" Click="AddGroup_Click"/>
+  </desktop:ModalDialogChrome.HeaderActions>
+  <desktop:ModalDialogChrome.BodyContent>
+ <Grid MinHeight="120">
     <ListView x:Name="GroupList" SelectionMode="None" HorizontalContentAlignment="Stretch"
               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
               ScrollViewer.VerticalScrollBarVisibility="Auto">
@@ -48,11 +40,11 @@
     </ListView>
     <TextBlock x:Name="EmptyText" Text="暂无分组" Style="{StaticResource Capability.Muted}" FontSize="14"
                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
-   </Grid>
-   <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
-    <Button x:Name="DoneButton" Content="完成" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="72"
-            AutomationProperties.Name="完成" Click="Done_Click"/>
-   </StackPanel>
   </Grid>
- </Border>
+  </desktop:ModalDialogChrome.BodyContent>
+  <desktop:ModalDialogChrome.FooterContent>
+   <Button x:Name="DoneButton" Content="完成" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="72"
+           HorizontalAlignment="Right" AutomationProperties.Name="完成" Click="Done_Click"/>
+  </desktop:ModalDialogChrome.FooterContent>
+ </desktop:ModalDialogChrome>
 </UserControl>

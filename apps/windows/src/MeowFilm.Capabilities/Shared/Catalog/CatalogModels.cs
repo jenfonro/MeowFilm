@@ -108,7 +108,7 @@ public interface ICatalogCardDisplay
 public readonly record struct CatalogCardMetrics(double MinimumCardWidth, double MaximumCardWidth, double CardGap, double RowGap)
 {
     public static CatalogCardMetrics Default => new(144d, 176d, 16d, 24d);
-    public static CatalogCardMetrics Film => new(156d, 188d, 16d, 24d);
+    public static CatalogCardMetrics Portrait => new(156d, 188d, 16d, 24d);
 }
 
 internal static class CatalogCardCollection
@@ -411,7 +411,8 @@ public interface ICatalogBrowseController : INotifyPropertyChanged
     bool ShowHomeStatus { get; }
     string HomeStatusText { get; }
     bool CanRetryHome { get; }
-    bool CanImportHome { get; }
+    string HomeActionText => "";
+    bool CanHomeAction => false;
     CatalogDataSection BrowseActiveData { get; }
     string DataRefreshAutomationName { get; }
     string DataActionAutomationName => "";
@@ -424,7 +425,7 @@ public interface ICatalogBrowseController : INotifyPropertyChanged
     Task InvokeSectionActionAsync(CatalogHomeSection section, FrameworkElement owner) => Task.CompletedTask;
     Task RetrySectionAsync(CatalogHomeSection section);
     Task RetryHomeAsync();
-    Task ImportHomeAsync(FrameworkElement owner);
+    Task InvokeHomeActionAsync(FrameworkElement owner) => Task.CompletedTask;
     Task ActivateCardAsync(ICatalogCardDisplay card);
     Task RefreshDataAsync();
     Task InvokeDataActionAsync(FrameworkElement owner) => Task.CompletedTask;

@@ -19,7 +19,7 @@ internal static class NovelRuleImport
         if (string.IsNullOrEmpty(rule.Id) || string.IsNullOrEmpty(rule.Pattern) || rule.Name is null || rule.Group is null ||
             rule.Replacement is null || rule.Scope is null || rule.ExcludeScope is null)
             throw new InvalidDataException("替换规则格式不对");
-        if (rule.TimeoutMillisecond <= 0) throw new InvalidDataException("超时毫秒数无效");
+        if (rule.TimeoutMillisecond <= 0 || rule.TimeoutMillisecond > 3000) throw new InvalidDataException("超时毫秒数无效");
     }
 
     internal static async Task<string> FetchUrlAsync(string url, CancellationToken token = default)

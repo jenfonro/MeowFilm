@@ -55,7 +55,9 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal MusicAudioFileCache.PreparedFile? PreparedFile => prepared;
     internal void Own(MusicAudioFileCache.PreparedFile value)
     {
-        streams.TryAdd(value.Work, 0);
+        var work = value.Work;
+        streams.TryAdd(work, 0);
+        _ = work.ContinueWith(t => { streams.TryRemove(work, out _); _ = t.Exception; }, TaskScheduler.Default);
         Interlocked.Exchange(ref prepared, value)?.Dispose();
         if (retired) Interlocked.Exchange(ref prepared, null)?.Dispose();
     }
@@ -140,7 +142,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
                     ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
                 {
-                    Failures[candidate.Key] = code;
+                    Failures[$"{candidate.Key}\0{candidate.Cached}"] = code;
                     if (code == "RATE_LIMITED" && candidate.Provider == "official")
                         markPlatformRateLimited?.Invoke(candidate.Platform);
                 }
@@ -165,7 +167,10 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         }
         var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
         probes.TryAdd(completed, 0);
-        var canceled = Task.Delay(Timeout.Infinite, cancellationToken);
+        _ = completed.ContinueWith(t => { probes.TryRemove(completed, out _); _ = t.Exception; }, TaskScheduler.Default);
+        var canceledSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellationRegistration = cancellationToken.Register(() => canceledSource.TrySetResult());
+        var canceled = canceledSource.Task;
         var winner = await Task.WhenAny(first.Task, completed, canceled);
         if (winner == canceled) cancellationToken.ThrowIfCancellationRequested();
         if (!collect && winner == first.Task)
@@ -245,17 +250,17 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal void RemoveBySourceKey(string sourceKey)
     {
         lock (admissionGate) excludedSourceKeys.TryAdd(sourceKey, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.SourceKey == sourceKey).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.SourceKey == sourceKey).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
     }
     internal void RemoveByProvider(string provider)
     {
         lock (admissionGate) excludedProviders.TryAdd(provider, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.Provider == provider).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.Provider == provider).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
     }
     internal void RemoveByPlatform(string platform)
     {
         lock (admissionGate) excludedPlatforms.TryAdd(platform, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.Platform == platform).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.Platform == platform).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
     }
     internal async Task DrainProviderAsync(string provider) => await DrainMutationWorkAsync(item => item.Provider == provider);
     internal async Task DrainPlatformAsync(string platform) => await DrainMutationWorkAsync(item => item.Platform == platform);
@@ -277,11 +282,23 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal async Task DrainAsync()
     {
         var failures = new List<Exception>();
+        static bool IsFatalDrainFailure(Exception error, bool isRetired) => error switch
+        {
+            OperationCanceledException when isRetired => false,
+            _ when MusicErrors.ErrorCode(error) is { } code &&
+                   code is not ("STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE") => false,
+            _ => true
+        };
         async Task DrainSetAsync(IEnumerable<Task> tasks)
         {
-            Task[] pending = tasks.ToArray();
-            try { await Task.WhenAll(pending); }
-            catch (Exception error) { failures.Add(error); }
+            foreach (var task in tasks.ToArray())
+            {
+                try { await task; }
+                catch (Exception error)
+                {
+                    if (IsFatalDrainFailure(error, retired)) failures.Add(error);
+                }
+            }
         }
         await DrainSetAsync(discoveries.Keys);
         await DrainSetAsync(probes.Keys);

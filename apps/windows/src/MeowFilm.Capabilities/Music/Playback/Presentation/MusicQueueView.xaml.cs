@@ -18,7 +18,7 @@ public partial class MusicQueueView : UserControl
         ArtworkItemsScope.SetItemKeySelector(RecommendationList, item => { var row = (MusicRecommendationCandidate)item; return (row.SessionId, row.Id); });
         ArtworkItemsScope.SetItemResourcesSelector(RecommendationList, item => { var row = (MusicRecommendationCandidate)item; return [new("cover", row.Cover, row.Song.Id)]; });
         Queue.ScrollToCurrentRequested += Queue_ScrollToCurrentRequested;
-        Unloaded += (_, _) => { if (!IsLoaded) Queue.CloseQueueSurface(); };
+        Unloaded += (_, _) => { if (IsLoaded) return; Queue.ScrollToCurrentRequested -= Queue_ScrollToCurrentRequested; Queue.CloseQueueSurface(); };
     }
     private void Queue_ScrollToCurrentRequested(object? sender, EventArgs e)
     {

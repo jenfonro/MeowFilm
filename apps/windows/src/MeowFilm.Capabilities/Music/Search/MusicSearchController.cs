@@ -41,7 +41,6 @@ public sealed class MusicSearchController : MusicContentController
         IsSearchOverview && (SearchSongsLoading || SearchPlaylistsLoading) && OverviewSections.All(section => section.Items.Count == 0));
     public bool ShowSearchLoadingMore => IsActive && ((IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count > 0) ||
         (IsSearchPlaylists && SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) > 0));
-    public bool ShowSearchOverviewLoadingMore => IsActive && IsSearchOverview && (SearchSongsLoading || SearchPlaylistsLoading) && OverviewSections.Any(section => section.Items.Count > 0);
     public bool ShowSearchEmpty => IsActive && ((IsSearchSongs && !SearchSongsLoading && SearchSongsSource.Count == 0) ||
         (IsSearchPlaylists && !SearchPlaylistsLoading && (PlaylistSections.FirstOrDefault()?.Items.Count ?? 0) == 0) ||
         (IsSearchOverview && !SearchSongsLoading && !SearchPlaylistsLoading && OverviewSections.All(section => section.Items.Count == 0)));
@@ -86,7 +85,7 @@ public sealed class MusicSearchController : MusicContentController
         bool changed = ActiveQuery != word;
         ActiveQuery = word; ActiveTab = tab; Activate(); ClearStatus();
         foreach (var (kind, id) in sessionIds.ToArray())
-            if (changed || tab != "overview" && kind != tab) _ = coordinator.CancelAsync(id);
+            if (changed) _ = coordinator.CancelAsync(id);
         if (changed)
         {
             scrollOffsets.Clear();
@@ -155,8 +154,8 @@ public sealed class MusicSearchController : MusicContentController
     {
         var songs = snapshots.GetValueOrDefault("songs")?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
         var playlists = snapshots.GetValueOrDefault("playlists")?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
-        ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: false),
-            new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: false)]);
+        ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading),
+            new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading)]);
         ReconcileSections(PlaylistSections, [new("歌单", playlists, "search-playlists", Layout: "playlist-grid")]);
     }
     private MusicCatalogCard Retain(MusicCatalogCard card)
@@ -184,11 +183,10 @@ public sealed class MusicSearchController : MusicContentController
     private void PolicyChanged(MusicSearchPolicyRecord policy) => _ = Dispatcher.EnqueueAsync(async () =>
     { if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
     private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
-    { coordinator.Invalidate(platform); sessionIds.Clear(); snapshots.Clear(); if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
+    { coordinator.Invalidate(platform); sessionIds.Clear(); snapshots.Clear(); cards.Clear(); MusicSongRowReconciler.Reconcile(SearchSongsSource, []); ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []); if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
     public override void Deactivate()
     {
         base.Deactivate();
-        foreach (var id in sessionIds.Values) _ = coordinator.CancelAsync(id);
     }
     public override async ValueTask DisposeAsync()
     {

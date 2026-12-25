@@ -279,14 +279,12 @@ public partial class MusicDesktopLyricLineView : UserControl
         normalClip.LeftInset = normalClip.RightInset = 0f;
         highlightClip.LeftInset = highlightClip.RightInset = 0f;
 
-        normalExpr?.Dispose();
-        highlightExpr?.Dispose();
-        // Complementary non-overlapping clips: Normal covers [X, W] and Highlight covers [0, X] (mirrored for RTL).
-        normalExpr = compositor.CreateExpressionAnimation("Clamp(p.X, 0.0, w)");
+        // Reuse compositor expressions; only the width parameter changes as rows are remeasured.
+        normalExpr ??= compositor.CreateExpressionAnimation("Clamp(p.X, 0.0, w)");
         normalExpr.SetReferenceParameter("p", sweepProps);
         normalExpr.SetScalarParameter("w", (float)renderedWidth);
 
-        highlightExpr = compositor.CreateExpressionAnimation("Clamp(w - p.X, 0.0, w)");
+        highlightExpr ??= compositor.CreateExpressionAnimation("Clamp(w - p.X, 0.0, w)");
         highlightExpr.SetReferenceParameter("p", sweepProps);
         highlightExpr.SetScalarParameter("w", (float)renderedWidth);
 

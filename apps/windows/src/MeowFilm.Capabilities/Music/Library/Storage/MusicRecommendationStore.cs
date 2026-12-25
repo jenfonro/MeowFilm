@@ -4,6 +4,9 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicRecommendationStore
 {
+    internal static void ClearSession(DatabaseSession db, string scope) =>
+        db.Execute("DELETE FROM windows_music_recommendation_sessions WHERE scope=$scope", ("$scope", scope));
+
     private static void EnsureQueueStateRow(DatabaseSession db, string scope)
     {
         db.Execute("""

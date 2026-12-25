@@ -12,9 +12,24 @@ function createMetadataModule(id, { dataRoot, openDatabase, debug } = {}) {
   const images = createMetadataImageTransport();
   let closed = false, closing, cleanupFailure;
   const stateListeners = new Set();
-  const notifyStateChanged = () => { if (!closed) for (const listener of [...stateListeners]) { try { listener(); } catch {} } };
-  const failure = error => ({ ok: false, contract: spec.contract,
-    code: typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'UPSTREAM_FORMAT' });
+  const notifyStateChanged = () => {
+    if (closed) return;
+    for (const listener of [...stateListeners]) {
+      try { listener(); }
+      catch (error) {
+        debug?.emit({
+          level: 'warn',
+          cat: 'film-catalog',
+          sub: `${id}.state`,
+          event: 'listener.error',
+          error,
+        });
+      }
+    }
+  };
+  const safeCode = (error, fallback = 'UPSTREAM_FORMAT') =>
+    typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : fallback;
+  const failure = error => ({ ok: false, contract: spec.contract, code: safeCode(error) });
   function track(work) {
     active.add(work);
     work.finally(() => active.delete(work)).catch(() => {});
@@ -114,8 +129,18 @@ function createMetadataModule(id, { dataRoot, openDatabase, debug } = {}) {
           });
           const dispose = () => {
             const done = result.dispose();
-            done.catch(() => { cleanupFailure = metadataFailure('NETWORK_ERROR'); })
-              .finally(() => streams.delete(dispose));
+            done.catch(error => {
+              const code = safeCode(error, 'NETWORK_ERROR');
+              cleanupFailure ??= metadataFailure(code, { cause: error });
+              debug?.emit({
+                level: 'warn',
+                cat: 'film-catalog',
+                sub: `${id}.image`,
+                event: 'image.dispose.error',
+                data: { path, code },
+                error,
+              });
+            }).finally(() => streams.delete(dispose));
             return done;
           };
           streams.add(dispose);
@@ -154,8 +179,9 @@ function createMetadataModule(id, { dataRoot, openDatabase, debug } = {}) {
           storeError = metadataFailure(['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code)
             ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
         }
-        if (cleanupFailure || streamResults.some(result => result.status === 'rejected')) {
-          throw cleanupFailure ?? metadataFailure('NETWORK_ERROR');
+        const rejectedStream = streamResults.find(result => result.status === 'rejected');
+        if (cleanupFailure || rejectedStream) {
+          throw cleanupFailure ?? metadataFailure(safeCode(rejectedStream.reason, 'NETWORK_ERROR'), { cause: rejectedStream.reason });
         }
         if (storeError) throw storeError;
       })();

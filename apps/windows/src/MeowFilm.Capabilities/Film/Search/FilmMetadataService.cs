@@ -253,12 +253,7 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
     }
     private static async Task DrainAsync(Task[] operations)
     {
-        try { await Task.WhenAll(operations); }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.FilmCatalog, "metadata", "drain.settled", error: error);
-        }
+        await Task.WhenAll(operations);
     }
     public ValueTask DisposeAsync()
     {

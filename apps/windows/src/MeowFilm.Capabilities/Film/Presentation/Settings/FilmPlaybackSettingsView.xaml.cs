@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MeowFilm.Desktop;
+using MeowFilm.Core.Debug;
 using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
@@ -144,9 +145,13 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     }
     private async Task AfterPendingAsync()
     {
-        if (mutation is { } write) await write;
-        if (reading is { } load) await load;
-        if (active && !stopping) await LoadAsync();
+        while (active && !stopping)
+        {
+            if (mutation is { IsCompleted: false } write) { await write; continue; }
+            if (reading is { IsCompleted: false } load) { await load; continue; }
+            break;
+        }
+        if (active && !stopping && reading is null or { IsCompleted: true }) _ = LoadAsync();
     }
     private async Task ReadAsync()
     {
@@ -181,14 +186,15 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                     BlockTargets.SelectedItem = BlockGroups.FirstOrDefault(group => group.Id == selectedBlock) ?? BlockGroups.FirstOrDefault();
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-                catch (Exception)
+                catch (Exception error)
                 {
-                    if (active && !stopping) { LibraryFailed = true; Notify("匹配记录读取失败"); }
+                    DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "library.read.error", error: error);
+                    if (active && !stopping) { LibraryFailed = true; Notify("匹配记录读取失败：" + error.Message); }
                 }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception) { if (active && !stopping) { ReadFailed = true; Notify("影视设置读取失败"); } }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "preferences.read.error", error: error); if (active && !stopping) { ReadFailed = true; Notify("影视设置读取失败：" + error.Message); } }
         finally
         {
             readBusy = libraryBusy = false; Changed();
@@ -274,8 +280,9 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                 if (active && !stopping && IsLoaded && DesktopVisual.IsVisible(this)) Notify(success);
                 return true;
             }
-            catch (Exception)
+            catch (Exception error)
             {
+                DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "settings.write.error", error: error);
                 // An admitted write belongs to the settings owner, not the selected
                 // section. Its failure is still a notification, never stale row data.
                 Notify("保存失败");

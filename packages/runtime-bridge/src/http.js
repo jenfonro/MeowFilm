@@ -1,10 +1,11 @@
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { BridgeError, HTTP_PROTOCOL } from './errors.js';
 import { decodeJSONValue } from './json.js';
 import { stringifyJSONValue } from './json-value.js';
+import { MAX_REQUEST_BODY_BYTES } from './transport.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$(?![\s\S])/i;
 const streamHeaderNames = new Set(['content-type', 'content-length', 'cache-control', 'etag', 'last-modified']);
@@ -31,6 +32,7 @@ function streamHeaders(reply) {
       reply.status !== 200 || !object(reply.headers) ||
       !(reply.body instanceof Readable) || reply.body.destroyed || reply.body.readableEnded ||
       typeof reply.dispose !== 'function') throw new BridgeError('INVALID_RESPONSE');
+  if (reply.body.readableEmitClose === false) throw new BridgeError('INVALID_RESPONSE');
   const headers = {};
   for (const [name, value] of Object.entries(reply.headers)) {
     const lower = name.toLowerCase();
@@ -110,7 +112,7 @@ async function streamResponse(reply, response, { signal, requestId, contract, on
   }
 }
 
-function readBody(stream, { signal } = {}) {
+function readBody(stream, { signal, maximum = MAX_REQUEST_BODY_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     let chunks = [], length = 0, settled = false;
     function finish(error) {
@@ -126,6 +128,7 @@ function readBody(stream, { signal } = {}) {
     }
     const data = bytes => {
       length += bytes.length;
+      if (length > maximum) { finish(new BridgeError('INVALID_REQUEST')); return; }
       chunks.push(bytes);
     };
     const end = () => finish();
@@ -141,11 +144,14 @@ function readBody(stream, { signal } = {}) {
 }
 
 /** One session listener. Handlers remain owned until they really settle. */
-export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRoute, onClose } = {}) {
+export function createHttpServer({ sessionId = randomUUID(), sessionToken, resolve: resolveRoute, onClose } = {}) {
   validateSession({ sessionId });
+  if (sessionToken !== undefined && (typeof sessionToken !== 'string' || !sessionToken)) invalid();
   if (typeof resolveRoute !== 'function' || onClose !== undefined && typeof onClose !== 'function') invalid();
   const active = new Map(), sockets = new Set();
-  let baseUrl, starting, rebinding, closing, closed = false, sequence = 0, streamCleanupFailed = false;
+  let baseUrl, starting, rebinding, closing, closed = false, sequence = 0;
+  const cleanupFailures = new Set();
+  const closingListeners = new Set();
   const handleRequest = (request, response) => {
     const rawRequestId = request.headers['x-meow-request-id'];
     const requestId = typeof rawRequestId === 'string' && rawRequestId && !active.has(rawRequestId)
@@ -168,6 +174,13 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
       let route;
       try {
         if (closed) { send(403, failed('CLOSED')); request.resume(); return; }
+        const expectedHost = `127.0.0.1:${new URL(baseUrl).port}`;
+        if (request.headers.host !== expectedHost) { send(403, failed('PERMISSION_DENIED')); request.resume(); return; }
+        if (sessionToken !== undefined) {
+          const supplied = request.headers['x-meow-session-token'];
+          const expected = Buffer.from(sessionToken), actual = typeof supplied === 'string' ? Buffer.from(supplied) : Buffer.alloc(0);
+          if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) { send(401, failed('PERMISSION_DENIED')); request.resume(); return; }
+        }
         if (!request.url.startsWith('/') || request.url.startsWith('//')) invalid();
         const url = new URL(request.url, baseUrl);
         if (url.pathname + url.search !== request.url || url.hash) invalid();
@@ -200,7 +213,7 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
             if (route.responseType === 'stream') {
               await streamResponse(result, response, { signal: controller.signal, requestId,
                 contract: route.contract,
-                onCleanupFailure: () => { streamCleanupFailed = true; } }, send);
+                onCleanupFailure: () => { cleanupFailures.add(requestId); } }, send);
               return;
             }
             if (controller.signal.aborted) return;
@@ -220,6 +233,7 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
               response.once('finish', finish); response.once('close', finish);
             });
             owner.current = false;
+            cleanupFailures.delete(requestId);
             active.delete(requestId);
           }
         })();
@@ -286,7 +300,10 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
           current = next;
           baseUrl = nextBaseUrl;
           for (const socket of previous.ownedSockets) socket.destroy();
-          previous.instance.close(() => {});
+          const stopped = new Promise(resolve => previous.instance.close(resolve));
+          closingListeners.add(stopped);
+          stopped.finally(() => closingListeners.delete(stopped));
+          await stopped;
           return nextBaseUrl;
         } finally {
           rebinding = undefined;
@@ -302,10 +319,10 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
         const drained = [...active.values()].map(owner => owner.promise);
         const stopped = new Promise(resolve => current.instance.close(() => resolve()));
         for (const socket of sockets) socket.destroy();
-        const results = await Promise.allSettled([stopped, ...drained]);
+        const results = await Promise.allSettled([stopped, ...closingListeners, ...drained]);
         try { await onClose?.(); }
         finally {
-          if (streamCleanupFailed || results.some(result => result.status === 'rejected')) {
+          if (cleanupFailures.size || results.some(result => result.status === 'rejected')) {
             throw new BridgeError('INVALID_RESPONSE');
           }
         }

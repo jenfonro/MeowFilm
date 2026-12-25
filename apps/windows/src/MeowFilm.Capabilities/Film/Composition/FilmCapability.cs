@@ -44,6 +44,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     private Task? abortion;
     private Task? restoringPresentation;
     private string route = HomeRoute;
+    private Action<DesktopWindow>? registerTrustedWindow;
     private bool stopping;
     private bool disposed;
 
@@ -112,6 +113,11 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public FrameworkElement? CacheSettingsView { get; }
     public FrameworkElement? PlayerView => null;
     public FilmPlaybackSession PlaybackSession => filmPlayback;
+    public Action<DesktopWindow>? RegisterTrustedWindow
+    {
+        get => registerTrustedWindow;
+        set { registerTrustedWindow = value; view.PlaybackViewControl.SetTrustedWindowRegistrar(value); }
+    }
     public FilmCatalogController Catalog { get; }
     public FilmLibrary Library => library;
     public FilmSearchService Search => search;
@@ -137,12 +143,8 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
 
     public async Task PrepareStartupAsync(CancellationToken cancellationToken = default)
     {
-        await rules.InitializeAsync(cancellationToken);
-        await metadata.PreloadAsync(cancellationToken);
-        await sources.InitializeAsync(cancellationToken);
+        await Task.WhenAll(rules.InitializeAsync(cancellationToken), metadata.PreloadAsync(cancellationToken), sources.InitializeAsync(cancellationToken), business.PreloadPreferencesAsync(cancellationToken), panAccounts.PreloadLocalAsync(cancellationToken));
         await sources.PreloadPanInterceptionAsync(cancellationToken);
-        await business.PreloadPreferencesAsync(cancellationToken);
-        await panAccounts.PreloadLocalAsync(cancellationToken);
         settings.HydratePreloaded();
         Catalog.RefreshSources();
         view.SidebarView.Present();
@@ -173,8 +175,12 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         return Task.CompletedTask;
     }
 
-    public string OperationErrorText(Exception error) =>
-        error is ArgumentException ? "无法打开影片页面" : "影片内容加载失败";
+    public string OperationErrorText(Exception error) => error switch
+    {
+        ArgumentException => "无法打开影片页面",
+        StorageException { Error: StorageError.Unavailable } => "影片数据库不可用",
+        _ => "影片内容加载失败"
+    };
 
     private async Task DrainOperationsAsync()
     {

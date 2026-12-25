@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices.WindowsRuntime;
-using SkiaSharp;
 using Microsoft.UI.Xaml.Media.Imaging;
 using MeowFilm.Core.Runtime;
 
@@ -15,11 +14,9 @@ internal static class PanQrImage
         int separator = value.IndexOf(";base64,", StringComparison.Ordinal);
         if (separator < 0) throw new BridgeException("INVALID_RESPONSE");
         byte[] bytes = Convert.FromBase64String(value[(separator + 8)..]);
-        using var decoded = SKBitmap.Decode(bytes);
-        if (decoded is null) throw new BridgeException("INVALID_RESPONSE");
-        using var pixels = decoded.Copy(SKColorType.Bgra8888);
-        var image = new WriteableBitmap(pixels.Width, pixels.Height);
-        using (var output = image.PixelBuffer.AsStream()) output.Write(pixels.Bytes);
+        var decoded = SafeImageDecoder.Decode(bytes, 1024, 1024);
+        var image = new WriteableBitmap(decoded.Width, decoded.Height);
+        using (var output = image.PixelBuffer.AsStream()) output.Write(decoded.Pixels);
         image.Invalidate();
         return image;
     }

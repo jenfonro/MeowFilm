@@ -12,27 +12,33 @@ internal sealed class MusicPreloadCacheObserver(MusicQueueService queue, MusicSo
     private string? observedEntry;
     private MusicSourceSession? session;
     private Task work = Task.CompletedTask;
-    private readonly ConcurrentBag<MusicSourceSession> retired = [];
+    private readonly ConcurrentDictionary<MusicSourceSession, Task> retired = new();
+    private readonly object gate = new();
     private volatile bool closed;
     internal void Observe(string entry, double position, double duration)
     {
-        if (closed || duration <= 0 || duration - position > 30 || observedEntry == entry || !work.IsCompleted) return;
-        observedEntry = entry;
-        work = PrepareAsync(entry);
+        lock (gate)
+        {
+            if (closed || duration <= 0 || duration - position > 30 || observedEntry == entry || !work.IsCompleted) return;
+            observedEntry = entry;
+            work = PrepareAsync(entry);
+        }
     }
     internal async Task DrainAsync()
     {
         await work;
-        await Task.WhenAll(retired.Select(item => item.DrainAsync()));
+        await Task.WhenAll(retired.Values);
     }
     internal void Retire()
     {
-        observedEntry = null;
-        if (Interlocked.Exchange(ref session, null) is { } previous)
+        lock (gate)
         {
-            retired.Add(previous);
-            _ = previous.DisposeAsync().AsTask().ContinueWith(done => { _ = done.Exception; },
-                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            observedEntry = null;
+            if (session is not { } previous) return;
+            session = null;
+            var drain = previous.DisposeAsync().AsTask().ContinueWith(async _ => await previous.DrainAsync(), TaskScheduler.Default).Unwrap();
+            retired[previous] = drain;
+            _ = drain.ContinueWith(_ => retired.TryRemove(KeyValuePair.Create(previous, drain)), TaskScheduler.Default);
         }
     }
     private async Task PrepareAsync(string entry)
@@ -75,6 +81,6 @@ internal sealed class MusicPreloadCacheObserver(MusicQueueService queue, MusicSo
         var pending = session;
         Retire(); await work;
         if (pending is not null) await pending.DrainAsync();
-        await Task.WhenAll(retired.Select(item => item.DrainAsync()));
+        await Task.WhenAll(retired.Values);
     }
 }

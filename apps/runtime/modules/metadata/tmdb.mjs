@@ -1,6 +1,14 @@
 import { isUtf8 } from 'node:buffer';
 import { tmdbQuery } from './tmdb-query.mjs';
-import { isRawJSON, parseJSONText } from '@meowfilm/runtime-bridge/json';
+import { parseJSONText } from '@meowfilm/runtime-bridge/json';
+import {
+  isPlainMetadataObject as object,
+  mapMetadataNetworkError,
+  metadataControlChars as control,
+  metadataFailure,
+  parseHttpBaseURL as baseURL,
+  requireMetadataValue as requireValue,
+} from './network.mjs';
 
 const imageFields = new Set([
   'poster_path', 'backdrop_path', 'profile_path', 'logo_path', 'still_path', 'file_path',
@@ -13,33 +21,15 @@ const entityRelations = [
   'credits', 'aggregate_credits', 'combined_credits', 'movie_credits', 'tv_credits', 'images',
   'recommendations', 'similar', 'belongs_to_collection', 'last_episode_to_air', 'next_episode_to_air',
 ];
-const control = /[\u0000-\u001f\u007f\u2028\u2029]/;
 const sizePattern = /^(?:original|[wh][1-9]\d*)$/;
 const filePattern = /^\/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/;
 const imagePrefix = '/v1/tmdb/images/';
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !isRawJSON(value);
 const record = value => object(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-
-class Failure extends Error {
-  constructor(code, options) { super(code, options); this.code = code; }
-}
-
-function requireValue(condition, code = 'INVALID_REQUEST') {
-  if (!condition) throw new Failure(code);
-}
 
 function imageSize(size) {
   requireValue(typeof size === 'string' && !control.test(size) && sizePattern.test(size));
   return size;
-}
-
-function baseURL(value) {
-  requireValue(typeof value === 'string' && !/[\u0000-\u0020\u007f\\?#]/.test(value));
-  let url;
-  try { url = new URL(value); } catch { throw new Failure('INVALID_REQUEST'); }
-  requireValue(['http:', 'https:'].includes(url.protocol));
-  return url.href.replace(/\/+$/, '');
 }
 
 function queryParams(query) {
@@ -72,7 +62,7 @@ function rewriteImages(value, size, resource) {
         requireValue(object(item), 'UPSTREAM_FORMAT');
         items.push(rewriteImages(item, size));
       } catch (error) {
-        if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT') throw error;
+        if (error?.code !== 'UPSTREAM_FORMAT') throw error;
       }
     }
     if (items.length > 0 || value[key].length === 0) value[key] = items;
@@ -91,7 +81,7 @@ function rewriteImages(value, size, resource) {
   for (const key of entityRelations) if (object(value[key])) {
     try { rewriteImages(value[key], size, key); }
     catch (error) {
-      if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT') throw error;
+      if (error?.code !== 'UPSTREAM_FORMAT') throw error;
       delete value[key];
     }
   }
@@ -119,13 +109,13 @@ function responseData(response, path, size) {
   requireValue(response.status >= 200 && response.status < 300, 'UPSTREAM_HTTP');
   requireValue(!html && isUtf8(response.body), 'UPSTREAM_FORMAT');
   let value;
-  try { value = parseJSONText(text); } catch { throw new Failure('UPSTREAM_FORMAT'); }
+  try { value = parseJSONText(text); } catch { throw metadataFailure('UPSTREAM_FORMAT'); }
   requireValue(object(value) || Array.isArray(value), 'UPSTREAM_FORMAT');
   requireValue(value.success !== false, 'UPSTREAM_HTTP');
   try { value = rewriteImages(value, size, path); }
   catch (error) {
-    if (error instanceof Failure) throw error;
-    throw new Failure('UPSTREAM_FORMAT');
+    if (error?.code) throw error;
+    throw metadataFailure('UPSTREAM_FORMAT', { cause: error });
   }
   if (path === '/3/configuration' && object(value.images)) {
     for (const key of ['base_url', 'secure_base_url']) {
@@ -168,10 +158,7 @@ export async function requestTMDB(input, { settings, request, signal }) {
   try {
     response = await request(url.href, { method: 'GET', headers, signal, followRedirect: true });
   } catch (error) {
-    if (signal?.aborted || error?.name === 'AbortError' ||
-        ['CANCELLED', 'ABORT_ERR'].includes(error?.code)) throw new Failure('CANCELLED');
-    if (['TIMEOUT', 'CLOSED', 'UPSTREAM_HTTP', 'UPSTREAM_FORMAT', 'NOT_CONFIGURED'].includes(error?.code)) throw new Failure(error.code, { cause: error });
-    throw new Failure('NETWORK_ERROR', { cause: error });
+    throw mapMetadataNetworkError(error, signal);
   }
   requireValue(!signal?.aborted, 'CANCELLED');
   return responseData(response, path, size);

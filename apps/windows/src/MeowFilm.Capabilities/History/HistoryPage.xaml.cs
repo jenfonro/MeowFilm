@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -12,7 +13,14 @@ public sealed partial class HistoryPageView : UserControl
         Page = page ?? throw new ArgumentNullException(nameof(page));
         InitializeComponent();
         FilmBrowseHost.Content = new CatalogBrowseView(page.FilmController);
-        NovelBrowseHost.Content = new CatalogBrowseView(page.NovelController);
+        page.PropertyChanged += PageChanged;
+    }
+
+    private void PageChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(HistoryPage.SelectedTab)) return;
+        if (Page.IsNovelSelected && NovelBrowseHost.Content is null)
+            NovelBrowseHost.Content = new CatalogBrowseView(Page.NovelController);
     }
 
     internal void PostNotice(string message) => MeowFilm.Desktop.NoticeOutlet.Post(this, message);

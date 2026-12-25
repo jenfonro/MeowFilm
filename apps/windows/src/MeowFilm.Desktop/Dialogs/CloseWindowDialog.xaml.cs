@@ -63,6 +63,7 @@ public partial class CloseWindowDialog : UserControl, IDesktopDebugModal
     {
         if (act is "cancel" or "dismiss" or "close")
         {
+            if (!TryCancel()) throw DebugApiException.InvalidState("Close dialog is pending.");
             ForceDismissRequested?.Invoke();
             return Task.FromResult<object>(new { dialog = "close-window", action = "cancel" });
         }

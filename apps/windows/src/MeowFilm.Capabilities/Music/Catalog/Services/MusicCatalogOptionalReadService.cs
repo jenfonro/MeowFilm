@@ -10,6 +10,7 @@ internal sealed class MusicCatalogOptionalReadService(MusicNativeCatalogOwner ca
 {
     private sealed record OptionalResult(string Name, string Cover, long? PlayCount, MusicRankPreview[] Songs);
     private readonly Dictionary<string, Task<OptionalResult>> flights = [];
+    private readonly Dictionary<string, OptionalResult> cache = [];
     private readonly HashSet<Task> subscriptions = [];
     internal IMusicContentActions Actions => actions;
     private readonly Dictionary<FrameworkElement, MusicCatalogCard> visibleSlots = [];
@@ -45,14 +46,28 @@ internal sealed class MusicCatalogOptionalReadService(MusicNativeCatalogOwner ca
         var session = card.Platform is "wy" or "tx" or "kg" ? await accounts.AcquireAsync(card.Platform) : null;
         if (!IsActive || session is not null && !accounts.IsCurrent(session)) return;
         string key = (session is null ? "public" : session.Scope + "/" + session.UserId) + "/" + card.Platform + "/" + MusicCatalogDispatcher.PreviewReadKey(card) + "/" + MusicCatalogDispatcher.CollectionReadKey(card);
-        if (!flights.TryGetValue(key, out var flight)) flights[key] = flight = ReadAsync(card);
+        if (!cache.TryGetValue(key, out var result))
+        {
+            if (!flights.TryGetValue(key, out var flight)) flights[key] = flight = ReadAsync(card);
+            try
+            {
+                result = await flight;
+                cache[key] = result;
+                var accountKey = key[..key.IndexOf('/')];
+                var accountEntries = cache.Keys.Where(entry => entry.StartsWith(accountKey + "/", StringComparison.Ordinal)).ToArray();
+                foreach (var stale in accountEntries.Take(Math.Max(0, accountEntries.Length - 64))) cache.Remove(stale);
+            }
+            finally
+            {
+                if (flights.TryGetValue(key, out var current) && ReferenceEquals(current, flight)) flights.Remove(key);
+            }
+        }
         var work = Apply(); subscriptions.Add(work);
         _ = Complete();
         async Task Apply()
         {
             try
             {
-                var result = await flight;
                 if (session is not null && !accounts.IsCurrent(session)) return;
                 card.FillCollectionMetadata(result.Name, result.Cover, result.PlayCount);
                 if (card.CanRequestPreview) card.InitializePreview(result.Songs);

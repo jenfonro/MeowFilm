@@ -47,8 +47,9 @@ async function waitReady({ debugDir, previousSessionId, timeoutMs, onSession, no
   const endpoint = session.controlUrl.replace(/\/+$/, '');
   while (Date.now() < deadline) {
     try {
-      const healthResponse = await fetch(`${endpoint}/debug/v1/health`), health = (await healthResponse.json()).data;
-      const stateResponse = await fetch(`${endpoint}/debug/v1/ui/state`), state = (await stateResponse.json()).data;
+      const headers = session?.sessionToken ? { 'X-Meow-Debug-Token': session.sessionToken } : {};
+      const healthResponse = await fetch(`${endpoint}/debug/v1/health`, { headers }), health = (await healthResponse.json()).data;
+      const stateResponse = await fetch(`${endpoint}/debug/v1/ui/state`, { headers }), state = (await stateResponse.json()).data;
       if (health?.windowReady === true && (noWaitRuntime || health.runtimeConnected === true) && state?.target && state.target !== 'unknown') return { session, health, state, endpoint };
     } catch {}
     await wait(200);
@@ -89,8 +90,8 @@ export async function launch({ target, options = {} }) {
         const child = spawn(exePath, launchArgs, { detached: true, stdio: 'ignore', windowsHide: false }); child.unref();
       }
       const ready = await waitReady({ debugDir, previousSessionId: previous, timeoutMs, noWaitRuntime: Boolean(options.noWaitRuntime), onSession: async session => { pid = session.pid; await updateWindowsSession(runId, { pid, port: session.port, taskName: mode === 'task' ? taskName : null }); } });
-      if (options.seedSettings) await importSettings({ endpoint: ready.endpoint, source: options.seedSettings });
-      return { target, runId, pid, port: ready.session.port, taskName: mode === 'task' ? taskName : null, dataRoot, debugDir, sessionId: ready.session.sessionId, endpoint: ready.endpoint, tempDir: isolated ? base : null };
+      if (options.seedSettings) await importSettings({ endpoint: ready.endpoint, source: options.seedSettings, token: ready.session.sessionToken });
+      return { target, runId, pid, port: ready.session.port, taskName: mode === 'task' ? taskName : null, dataRoot, debugDir, sessionId: ready.session.sessionId, endpoint: ready.endpoint, sessionToken: ready.session.sessionToken ?? null, tempDir: isolated ? base : null };
     } catch (error) { try { await cleanupWindows({ pid, taskName, runId }); } catch {} throw error; }
   }
   if (target === 'ios-sim') {
@@ -111,8 +112,8 @@ export async function launch({ target, options = {} }) {
       const launchArgs = ['simctl', 'launch', '--terminate-running-process', udid, app.bundleId, '--debug', ...(isolated ? ['--debug-dir', launchDebugDir, '--data-root', launchDataRoot] : []), ...(port > 0 ? ['--debug-port', String(port)] : [])];
       command('xcrun', launchArgs);
       const ready = await waitReady({ debugDir: launchDebugDir, previousSessionId: previous, timeoutMs, noWaitRuntime: Boolean(options.noWaitRuntime) });
-      if (options.seedSettings) await importSettings({ endpoint: ready.endpoint, source: options.seedSettings });
-      return { target, runId, executionId, udid, port: ready.session.port, dataRoot: launchDataRoot, debugDir: launchDebugDir, sessionId: ready.session.sessionId, endpoint: ready.endpoint, tempDir: isolated ? base : null };
+      if (options.seedSettings) await importSettings({ endpoint: ready.endpoint, source: options.seedSettings, token: ready.session.sessionToken });
+      return { target, runId, executionId, udid, port: ready.session.port, dataRoot: launchDataRoot, debugDir: launchDebugDir, sessionId: ready.session.sessionId, endpoint: ready.endpoint, sessionToken: ready.session.sessionToken ?? null, tempDir: isolated ? base : null };
     } catch (error) { if (claimed) { try { terminateApp(udid, app.bundleId); } catch {} try { releaseSimulator(executionId); } catch {} } throw error; }
   }
   throw new Error(`Unsupported target: ${target}`);

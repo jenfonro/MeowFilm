@@ -35,7 +35,7 @@ public static class DropdownPlacement
     private static readonly string[] LabelPropertyCandidates = ["Label", "Title", "Name", "Text", "DisplayName"];
     private static readonly string[] ValuePropertyCandidates = ["Id", "Key", "Value", "Code"];
 
-    private static readonly List<ComboBox> mountedComboBoxes = [];
+    private static readonly List<WeakReference<ComboBox>> mountedComboBoxes = [];
     private static ComboBox? activeComboBox;
     private static ShellSearchScope? activeSearchScope;
 
@@ -59,10 +59,10 @@ public static class DropdownPlacement
     }
 
     internal static IReadOnlyList<ComboBox> GetMountedComboBoxes(FrameworkElement root) =>
-        root.GetValue(MountedRegistryProperty) is List<ComboBox> list ? list : mountedComboBoxes;
+        root.GetValue(MountedRegistryProperty) is List<ComboBox> list ? list : mountedComboBoxes.Select(w => w.TryGetTarget(out var c) ? c : null).OfType<ComboBox>().ToArray();
 
     internal static ComboBox? ActiveComboBox =>
-        activeComboBox is { IsDropDownOpen: true } combo ? combo : mountedComboBoxes.FirstOrDefault(item => item.IsDropDownOpen);
+        activeComboBox is { IsDropDownOpen: true } combo ? combo : mountedComboBoxes.Select(w => w.TryGetTarget(out var c) ? c : null).FirstOrDefault(item => item?.IsDropDownOpen == true);
 
     internal static ShellSearchScope? ActiveSearchScope =>
         activeSearchScope is { IsLoaded: true, IsEnabled: true, IsDropDownOpen: true } scope &&
@@ -249,7 +249,7 @@ public static class DropdownPlacement
 
     private static void RegisterCombo(ComboBox combo)
     {
-        if (!mountedComboBoxes.Contains(combo)) mountedComboBoxes.Add(combo);
+        if (!mountedComboBoxes.Any(w => w.TryGetTarget(out var current) && ReferenceEquals(current, combo))) mountedComboBoxes.Add(new WeakReference<ComboBox>(combo));
         if (combo.XamlRoot?.Content is FrameworkElement root)
         {
             if (root.GetValue(MountedRegistryProperty) is not List<ComboBox> list)
@@ -263,7 +263,7 @@ public static class DropdownPlacement
 
     private static void UnregisterCombo(ComboBox combo)
     {
-        mountedComboBoxes.Remove(combo);
+        mountedComboBoxes.RemoveAll(w => !w.TryGetTarget(out var current) || ReferenceEquals(current, combo));
         if (combo.XamlRoot?.Content is FrameworkElement root &&
             root.GetValue(MountedRegistryProperty) is List<ComboBox> list)
             list.Remove(combo);

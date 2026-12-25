@@ -21,6 +21,7 @@ internal sealed partial class MusicAudioFileCache
         private long length, received, visiblePrefix;
         private int readers;
         private bool bodyComplete, published, workFinished, supportsRanges;
+        private bool resourcesDisposed;
         private volatile bool detached;
         private SafeFileHandle? partHandle;
         private Uri? rangeUri;
@@ -122,7 +123,6 @@ internal sealed partial class MusicAudioFileCache
                 if (transferStarted && !bodyComplete && !SourceToken.IsCancellationRequested)
                     failure ??= new IOException(PlaybackError.HttpTruncated);
                 Available.TrySetResult(null); Ready.TrySetResult(null);
-                if (disposed != 0) Cancellation.Dispose();
             }
             Pulse();
             CleanupRetiredFile();
@@ -137,6 +137,13 @@ internal sealed partial class MusicAudioFileCache
                 {
                     releaseLease = leasedFinalName;
                     leasedFinalName = null;
+                }
+                bool canCleanup = workFinished && readers == 0 && disposed != 0;
+                if (canCleanup && !resourcesDisposed)
+                {
+                    resourcesDisposed = true;
+                    Cancellation.Dispose();
+                    dataSignal.Dispose();
                 }
                 remove = workFinished && !published && readers == 0 && (disposed != 0 || detached) ? path : null;
                 if (remove is not null) path = null;

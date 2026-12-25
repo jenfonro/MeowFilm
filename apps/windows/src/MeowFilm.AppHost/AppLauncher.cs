@@ -41,8 +41,8 @@ public static class AppLauncher
         DebugControlHttpServer? debugServer = null;
         ShellWindow? activeShell = null;
         AppRuntimeClient? activeRuntime = null;
-        NativeDatabase? activeDataStore = null;
-        NativeDatabase? activeCacheStore = null;
+        IDebugStorageQueryHost? activeDataStore = null;
+        IDebugStorageQueryHost? activeCacheStore = null;
         bool cleanDrain = true;
         string? lastFatalError = null;
         WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -152,6 +152,7 @@ public static class AppLauncher
         launchWindow.Content = surface;
         var switched = false;
         var exitRequested = false;
+        Task? exitStartupTask = null;
         var allowLaunchClose = false;
         launchWindow.Closing += (_, args) =>
         {
@@ -196,6 +197,13 @@ public static class AppLauncher
 
         async Task ExitStartupAsync()
         {
+            if (exitStartupTask is not null) { await exitStartupTask; return; }
+            exitStartupTask = ExitStartupCoreAsync();
+            await exitStartupTask;
+        }
+
+        async Task ExitStartupCoreAsync()
+        {
             await startupCancellation.CancelAsync();
             if (startupTask is not null) await startupTask;
             allowLaunchClose = true;
@@ -221,6 +229,8 @@ public static class AppLauncher
             IAsyncDisposable? windowAttachment = null;
             ShellWindow? shell = null;
             AppShutdown? shutdown = null;
+            string? storageErrorCode = null;
+            bool permanentDatabaseFailed = false;
             var shellClosed = false;
             var replacing = false;
             Task? exiting = null;
@@ -244,7 +254,7 @@ public static class AppLauncher
                     new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => cacheStore?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => dataStore?.DisposeAsync() ?? ValueTask.CompletedTask)
-                ], sharedParticipants: new IAsyncDisposable?[] { dataManagement as IAsyncDisposable, mediaControls, appearance, closePreferences, cachePreferences, searchHistory }
+                ], sharedParticipants: new IAsyncDisposable?[] { mediaControls, appearance, closePreferences, dataManagement as IAsyncDisposable, cachePreferences, searchHistory }
                     .OfType<IAsyncDisposable>());
             }
             try
@@ -260,14 +270,19 @@ public static class AppLauncher
                 }
                 cancellationToken.ThrowIfCancellationRequested();
                 Directory.CreateDirectory(paths.Documents);
-                paths.SweepTempDirectory();
+                await Task.Run(paths.SweepTempDirectory, cancellationToken);
                 var dataDb = NativeDatabase.OpenData(paths.Documents);
                 dataStore = dataDb;
-                Volatile.Write(ref activeDataStore, dataDb);
+                Volatile.Write(ref activeDataStore, new DebugStorageQueryHost(dataDb));
                 var cacheDb = NativeDatabase.OpenCache(paths.Documents);
                 cacheStore = cacheDb;
-                Volatile.Write(ref activeCacheStore, cacheDb);
-                await Task.WhenAll(dataStore.Ready, cacheStore.Ready);
+                Volatile.Write(ref activeCacheStore, new DebugStorageQueryHost(cacheDb));
+                try { await Task.WhenAll(dataStore.Ready, cacheStore.Ready); }
+                catch (StorageException error)
+                {
+                    storageErrorCode = ClassifyStartupErrorCode(error);
+                    permanentDatabaseFailed = dataStore.Ready.IsFaulted;
+                }
                 DebugLog.Info(DebugCategories.Lifecycle, "storage", "database.ready",
                     new
                     {
@@ -290,24 +305,24 @@ public static class AppLauncher
                 closePreferences = new AppClosePreferences(dataStore);
                 mediaControls = new AppMediaControlSettings(dataStore);
                 cachePreferences = new AppCachePreferences(dataStore);
-                await appearance.LoadAsync();
-                await closePreferences.LoadAsync();
-                await mediaControls.LoadAsync();
-                await cachePreferences.LoadAsync();
+                await Task.WhenAll(
+                    LoadSettingsAsync(appearance.LoadAsync), LoadSettingsAsync(closePreferences.LoadAsync),
+                    LoadSettingsAsync(mediaControls.LoadAsync), LoadSettingsAsync(cachePreferences.LoadAsync));
                 searchHistory = new AppSearchHistory(dataStore);
-                await searchHistory.LoadAsync(cancellationToken);
                 artworkDiskStore = new SQLiteArtworkDiskStore(cacheStore, paths.Documents, cachePreferences.LimitBytes);
                 artwork = new ArtworkService(readTrusted: (reference, token) => ReadArtworkAsync(() => runtime.ReadImageAsync(reference, token)), diskStore: artworkDiskStore);
                 createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules, dispatcher);
                 ValidateModuleComposition(modules);
-                await PrepareModulesAsync(modules, cancellationToken);
+                var prepareTask = PrepareModulesIsolatedAsync(modules, cancellationToken);
                 dataManagement = createDataManagement?.Invoke(appearance, closePreferences, mediaControls, cachePreferences, modules);
                 cachePreferences.AttachStores(artworkDiskStore, artwork);
                 // The shared runtime starts with the App; starting it executes no script.
-                await runtime.StartAsync(cancellationToken);
+                var runtimeStartTask = permanentDatabaseFailed ? Task.CompletedTask : runtime.StartAsync(cancellationToken);
+                await Task.WhenAll(prepareTask, runtimeStartTask);
                 var lifecycle = Lifecycle();
                 Task? resetTask = null;
                 bool resetRequested = false, resetReleased = false, resetCleared = false;
+                bool resetStarted = false, lifecycleClosing = false;
                 Task ResetAsync()
                 {
                     if (resetTask is null || resetTask.IsFaulted || resetTask.IsCanceled) resetTask = RunResetAsync();
@@ -316,13 +331,26 @@ public static class AppLauncher
                 async Task RunResetAsync()
                 {
                     await Task.Yield();
-                    if (!resetRequested) { userData.RequestReset(); resetRequested = true; }
-                    if (!resetReleased) { await lifecycle.CloseAsync(); resetReleased = true; }
-                    if (!resetCleared) { await Task.Run(userData.Clear); resetCleared = true; }
-                    await ReopenAsync();
+                    resetStarted = true;
+                    try
+                    {
+                        if (!resetRequested) { await Task.Run(userData.RequestReset); resetRequested = true; }
+                        if (!resetReleased) { await lifecycle.CloseAsync(); resetReleased = true; }
+                        if (!resetCleared) { await Task.Run(userData.Clear); resetCleared = true; }
+                        await ReopenAsync();
+                    }
+                    finally
+                    {
+                        if (!replacing) resetStarted = false;
+                    }
                 }
                 shell = new ShellWindow(modules, createPages?.Invoke(modules) ?? [],
-                    () => replacing ? lifecycle.CloseAsync() : exiting ??= CloseProcessAsync(),
+                    () =>
+                    {
+                        if (replacing || resetStarted || lifecycleClosing) return lifecycle.CloseAsync();
+                        lifecycleClosing = true;
+                        return exiting ??= CloseProcessAsync();
+                    },
                     appearance, closePreferences, mediaControls: mediaControls,
                     resetUserData: ResetAsync, dataManagement: dataManagement,
                     cachePreferences: cachePreferences, artwork: artwork, searchHistory: searchHistory) { Title = AppIdentity.Name };
@@ -368,6 +396,16 @@ public static class AppLauncher
                     if (shell.Root.IsLoaded) NoticeOutlet.Post(shell.Root, "运行器启动失败，本地功能仍可使用");
                     else shell.Root.Loaded += ShowRuntimeFailure;
                 }
+                if (storageErrorCode is not null)
+                    NoticeOutlet.PostPersistent(shell.Root, $"数据存储无法读取（{storageErrorCode}）。可前往「设置 → 通用 → 数据管理」清除全部数据。");
+                shell.Root.Loaded += LoadSearchHistoryAfterPaint;
+                async void LoadSearchHistoryAfterPaint(object sender, RoutedEventArgs args)
+                {
+                    shell.Root.Loaded -= LoadSearchHistoryAfterPaint;
+                    try { await searchHistory.LoadAsync(cancellationToken); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+                    catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "search.history", "load.failed", error: error); }
+                }
                 switched = true;
                 DebugLog.Info(DebugCategories.Lifecycle, "shell", "shell.activated",
                     new { modules = modules.Select(m => m.Id).ToArray(), quietBackground = quietDebug });
@@ -392,11 +430,18 @@ public static class AppLauncher
                     await RunExitStepAsync("shutdown.stop_playback_error", () => stopPlayback?.Invoke() ?? Task.CompletedTask);
                     await Task.WhenAll(modules.Select(module => RunExitStepAsync(
                         $"shutdown.module_{module.Id}_error", module.PrepareShutdownAsync)));
-                    await RunExitStepAsync("shutdown.search_history_error", () => searchHistory?.DisposeAsync().AsTask() ?? Task.CompletedTask);
-                    await Task.WhenAll(
-                        RunExitStepAsync("shutdown.runtime_error", () => runtime.DisposeAsync().AsTask()),
-                        RunExitStepAsync("shutdown.cache_store_error", () => cacheStore.DisposeAsync().AsTask()),
-                        RunExitStepAsync("shutdown.data_store_error", () => dataStore.DisposeAsync().AsTask()));
+                    try
+                    {
+                        await RunExitStepAsync("shutdown.artwork_store_error", () => artworkDiskStore?.DisposeAsync().AsTask() ?? Task.CompletedTask);
+                        await RunExitStepAsync("shutdown.data_management_error", () => (dataManagement as IAsyncDisposable)?.DisposeAsync().AsTask() ?? Task.CompletedTask);
+                        await RunExitStepAsync("shutdown.settings_error", async () => { if (appearance is not null) await appearance.DisposeAsync(); if (mediaControls is not null) await mediaControls.DisposeAsync(); if (closePreferences is not null) await closePreferences.DisposeAsync(); if (cachePreferences is not null) await cachePreferences.DisposeAsync(); if (searchHistory is not null) await searchHistory.DisposeAsync(); });
+                        await Task.WhenAll(
+                            RunExitStepAsync("shutdown.runtime_error", () => runtime.DisposeAsync().AsTask()),
+                            RunExitStepAsync("shutdown.cache_store_error", () => cacheStore.DisposeAsync().AsTask()),
+                            RunExitStepAsync("shutdown.data_store_error", () => dataStore.DisposeAsync().AsTask()));
+                    }
+                    finally { userData?.Dispose(); }
+                    debugSession?.MarkExiting(Environment.ExitCode, cleanDrain, lastFatalError);
 
                     async Task RunExitStepAsync(string eventName, Func<Task> step)
                     {
@@ -407,6 +452,16 @@ public static class AppLauncher
                             DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", eventName, error: ex);
                             System.Diagnostics.Trace.TraceError($"APP_EXIT_STEP_FAILED:{eventName}");
                         }
+                    }
+                }
+
+                async Task LoadSettingsAsync(Func<CancellationToken, Task> load)
+                {
+                    try { await load(cancellationToken); }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        if (error is StorageException) storageErrorCode ??= ClassifyStartupErrorCode(error);
+                        DebugLog.Warn(DebugCategories.Storage, "settings", "load.failed", error: error);
                     }
                 }
 
@@ -425,7 +480,7 @@ public static class AppLauncher
                         if (!shellClosed) throw new InvalidOperationException("SHUTDOWN_FAILED");
                     }
                     finally { if (!shellClosed) replacing = false; }
-                    if (exitRequested) return;
+                    if (exitRequested) { application.Exit(); return; }
                     switched = false;
                     if (!quietDebug) launchWindow.Activate();
                     await startupCancellation.CancelAsync();
@@ -499,6 +554,17 @@ public static class AppLauncher
         }
         cancellationToken.ThrowIfCancellationRequested();
     }
+
+    private static Task PrepareModulesIsolatedAsync(IReadOnlyList<IDesktopModule> modules, CancellationToken cancellationToken) =>
+        Task.WhenAll(modules.OfType<IDesktopStartupParticipant>().Select(async participant =>
+        {
+            try { await participant.PrepareStartupAsync(cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                DebugLog.Warn(DebugCategories.Lifecycle, "app.launch", "module.prepare_failed", new { module = ((IDesktopModule)participant).Id }, error: error);
+            }
+        }));
 
     internal static void ValidateModuleComposition(IReadOnlyList<IDesktopModule> modules)
     {

@@ -7,13 +7,11 @@ public static class DesktopTheme
 {
     public static readonly DependencyProperty IsHighContrastProperty = DependencyProperty.RegisterAttached(
         "IsHighContrast", typeof(bool), typeof(DesktopTheme), new PropertyMetadata(false));
-    private static int activeOverrides;
     private static readonly List<ContrastObservation> Observations = [];
 
     public static bool GetIsHighContrast(DependencyObject element)
     {
         if (SystemAppearance.IsHighContrast) return true;
-        if (Volatile.Read(ref activeOverrides) == 0) return false;
         for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
             if (node.ReadLocalValue(IsHighContrastProperty) is bool value) return value;
         return false;
@@ -22,9 +20,6 @@ public static class DesktopTheme
     {
         var previous = element.ReadLocalValue(IsHighContrastProperty);
         if (previous is bool existing && existing == value) return;
-        bool hadTrue = previous is true;
-        if (value && !hadTrue) Interlocked.Increment(ref activeOverrides);
-        else if (!value && hadTrue) Interlocked.Decrement(ref activeOverrides);
         element.SetValue(IsHighContrastProperty, value);
         for (int i = Observations.Count - 1; i >= 0; i--)
             if (i < Observations.Count) Observations[i].OnHighContrastChanged(element);

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Security.Cryptography;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 
@@ -14,7 +15,7 @@ namespace MeowFilm.Platform.Debug;
 /// Zero-dependency HTTP/1.1 local debug control server implementing docs/common/debug-mode.md §6.
 /// Uses TcpListener directly to avoid Windows HttpListener URLACL restrictions and support port 0 cleanly.
 /// </summary>
-public sealed class DebugControlHttpServer : IAsyncDisposable
+public sealed partial class DebugControlHttpServer : IAsyncDisposable
 {
     private const int MaxHeaderBytes = 64 * 1024;
     private const int MaxBodyBytes = 16 * 1024 * 1024;
@@ -428,7 +429,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             string? explicitOperation = TryOptionalString(body, "operation");
             var (targetModule, targetOperation, targetPath) = ResolveDebugInvokeTarget(rpcMethod, explicitModule, explicitOperation);
             JsonElement? input = body.TryGetProperty("input", out var inp) ? inp : null;
-            int timeoutMs = body.TryGetProperty("timeoutMs", out var t) ? Math.Clamp(RequireInt(t, "timeoutMs"), 500, 120_000) : 30_000;
+            int timeoutMs = body.TryGetProperty("timeoutMs", out var t) ? Math.Clamp(RequireInt(t, "timeoutMs"), 500, 180_000) : 30_000;
             var runtime = getRuntime();
             if (runtime is null || !runtime.IsConnected)
                 throw DebugApiException.RuntimeUnavailable("Node runtime is not connected.");
@@ -542,6 +543,11 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         string? method, string? explicitModule, string? explicitOperation)
     {
         string module, operation;
+        static void ValidatePart(string value, string name)
+        {
+            if (value.Length == 0 || value.IndexOfAny(['.', '?', '#', '\\']) >= 0 || value.Contains("..", StringComparison.Ordinal))
+                throw DebugApiException.InvalidArgument($"Invalid {name}.");
+        }
         if (explicitModule is not null || explicitOperation is not null)
         {
             if (explicitModule is null || explicitOperation is null)
@@ -595,6 +601,11 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
 
         if (module.Length == 0 || operation.Length == 0 || module.Contains('/') || operation.Contains('/'))
             throw DebugApiException.InvalidArgument("Invalid module or operation path segment.");
+        if (module.Contains("..", StringComparison.Ordinal) || operation.Contains("..", StringComparison.Ordinal) ||
+            module.IndexOfAny(['?', '#', '\\']) >= 0 || operation.IndexOfAny(['?', '#', '\\']) >= 0)
+            throw DebugApiException.InvalidArgument("Invalid module or operation path segment.");
+        ValidatePart(module, "module");
+        ValidatePart(operation, "operation");
         return (module, operation, $"/v1/{module}/{operation}");
     }
 
@@ -684,6 +695,8 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         {
             200 => "OK",
             400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
             413 => "Payload Too Large",
@@ -738,7 +751,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         await stream.FlushAsync(token).ConfigureAwait(false);
     }
 
-    private static async Task<HttpRequestData?> ReadRequestAsync(NetworkStream stream, CancellationToken token)
+    private async Task<HttpRequestData?> ReadRequestAsync(NetworkStream stream, CancellationToken token)
     {
         using var headerBuffer = new MemoryStream();
         var chunk = new byte[4096];
@@ -774,6 +787,14 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             if (colon <= 0) continue;
             headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
         }
+        if (BindAddress is "127.0.0.1" or "::1")
+        {
+            if (!headers.TryGetValue("Host", out var host) || !IsAllowedHost(host))
+                throw new DebugApiException(403, "FORBIDDEN", "Host header is not allowed.");
+        }
+        if (!headers.TryGetValue("X-Meow-Debug-Token", out var tokenHeader) ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(tokenHeader), Encoding.UTF8.GetBytes(session.SessionToken)))
+            throw new DebugApiException(401, "UNAUTHORIZED", "Debug token is missing or invalid.");
 
         long contentLength = 0;
         if (headers.TryGetValue("Content-Length", out var clRaw))
@@ -841,8 +862,10 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 int read = await stream.ReadAsync(buf, token).ConfigureAwait(false);
                 if (read == 0) throw new InvalidOperationException("Incomplete chunked HTTP request body.");
                 raw.Write(buf, 0, read);
+                if (raw.Length - pos > MaxBodyBytes + 8192) throw new DebugApiException(413, DebugErrorCodes.InvalidArgument, "Chunked input exceeds limit.");
             }
             int lineEnd = FindCrlf(raw.GetBuffer(), pos, (int)raw.Length);
+            if (lineEnd - pos > 4096) throw DebugApiException.InvalidArgument("Chunk size header exceeds 4 KiB.");
             var sizeText = Encoding.ASCII.GetString(raw.GetBuffer(), pos, lineEnd - pos).Split(';')[0].Trim();
             if (!long.TryParse(sizeText, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var parsedSize) || parsedSize < 0)
                 throw new InvalidOperationException("Invalid chunked size.");
@@ -861,6 +884,12 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             pos += chunkSize + 2;
         }
         return decoded.ToArray();
+    }
+
+    private bool IsAllowedHost(string host)
+    {
+        var allowed = new[] { $"127.0.0.1:{BoundPort}", $"localhost:{BoundPort}", $"[::1]:{BoundPort}" };
+        return allowed.Any(x => string.Equals(x, host.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
     private static int FindHeaderEnd(byte[] buffer, int length)
@@ -904,8 +933,16 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
     {
         if (disposed) return;
         disposed = true;
-        try { await lifetime.CancelAsync().ConfigureAwait(false); } catch { }
         try { listener.Stop(); } catch { }
+        if (!activeConnections.IsEmpty)
+        {
+            try
+            {
+                await Task.WhenAny(Task.WhenAll(activeConnections.Keys), Task.Delay(250)).ConfigureAwait(false);
+            }
+            catch { }
+        }
+        try { await lifetime.CancelAsync().ConfigureAwait(false); } catch { }
         try { await acceptLoop.ConfigureAwait(false); } catch { }
         try { await Task.WhenAll(activeConnections.Keys).ConfigureAwait(false); } catch { }
         lifetime.Dispose();

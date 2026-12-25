@@ -1,5 +1,7 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
+import * as dns from 'node:dns';
+import * as runtimeTransport from '@meowfilm/runtime-bridge/transport';
 import { requireValue } from '../errors.js';
 import { afterCloseDispatch, ignoreError } from '../resource-close.js';
 import { isLoopbackHost } from '../network-boundary.js';
@@ -21,6 +23,30 @@ function localHeaders(input, scope) {
 }
 
 export const socketError = code => Object.assign(new Error(code), { code });
+
+function createProtectedLookup(port) {
+  return (hostname, options, callback) => {
+    if (typeof options === 'function') { callback = options; options = {}; }
+    dns.lookup(hostname, options, (error, address, family) => {
+      if (error) { callback(error); return; }
+      if (Array.isArray(address)) {
+        for (const entry of address) {
+          if (runtimeTransport.isProtectedSelfAddress(entry.address, port)) {
+            callback(socketError('PERMISSION_DENIED'));
+            return;
+          }
+        }
+        callback(null, address);
+        return;
+      }
+      if (runtimeTransport.isProtectedSelfAddress(address, port)) {
+        callback(socketError('PERMISSION_DENIED'));
+        return;
+      }
+      callback(null, address, family);
+    });
+  };
+}
 
 export function projectHttpRequestOptions(value, managedAgent = agent => agent === false) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -64,7 +90,13 @@ export function facade(services, native, secure) {
         !options.path && !options.socket && !options.lookup && !options.createConnection,
       'PERMISSION_DENIED');
       const mapped = owner.connection(options, secure);
+      const effectivePort = Number(mapped.port || (secure ? 443 : 80));
+      if (!mapped.meowLocal) {
+        const probeUrl = `${secure ? 'https:' : 'http:'}//${requestHost(mapped.host)}:${effectivePort}/`;
+        requireValue(!runtimeTransport.isProtectedSelfUrl(probeUrl), 'PERMISSION_DENIED');
+      }
       const clean = { ...options, host: mapped.host, port: mapped.port,
+        ...(!mapped.meowLocal ? { lookup: createProtectedLookup(effectivePort) } : {}),
         ...(secure ? owner.tlsOptions({ ...agentTls, ...options },
           { client: true, local: Boolean(mapped.meowLocal) }) : {}) };
       const socket = connect.call(this, clean, secure ? callback : undefined);
@@ -171,9 +203,12 @@ export function facade(services, native, secure) {
       const target = services.listener(options.port);
       requireValue(target && target.meowSecure === (requested.protocol === 'https:'), 'UNMAPPED_LOCAL_URL');
       options.hostname = '127.0.0.1'; options.host = '127.0.0.1'; options.port = target.address().port;
-    } else if (loopback) {
-      options.hostname = connectHost(options.hostname);
-      if (options.host !== undefined) options.host = connectHost(options.host);
+    } else {
+      requireValue(!runtimeTransport.isProtectedSelfUrl(requested.href), 'PERMISSION_DENIED');
+      if (loopback) {
+        options.hostname = connectHost(options.hostname);
+        if (options.host !== undefined) options.host = connectHost(options.host);
+      }
     }
     const selectedAgent = options.agent === undefined ? agent : options.agent;
     requireValue(selectedAgent === false || services.agents.has(selectedAgent), 'PERMISSION_DENIED');
@@ -186,6 +221,7 @@ export function facade(services, native, secure) {
         protocol: options.protocol,
         hostname: options.hostname, port: options.port, path: options.path, method: options.method,
         headers: options.headers, auth: options.auth, timeout: options.timeout, agent: selectedAgent,
+        ...(!local && selectedAgent === false ? { lookup: createProtectedLookup(options.port) } : {}),
       };
       const intercepted = !loopback && services.session.interceptor?.request(requested, clean, outbound);
       if (intercepted) {

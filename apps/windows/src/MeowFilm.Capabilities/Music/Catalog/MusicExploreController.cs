@@ -122,10 +122,11 @@ public sealed class MusicExploreController : MusicContentController
         var cursor = append ? page.Continuation : null;
         var identity = (key, cursor?.GetRawText() ?? "");
         if (flights.TryGetValue(identity, out var pending)) return pending;
-        return flights[identity] = TrackAsync(async () =>
+        Task flight = null!;
+        flight = TrackAsync(async () =>
         {
             await Task.Yield();
-            NotifyAll();
+            Changed(nameof(IsLoading)); Changed(nameof(CanLoadMore));
             try
             {
                 var operation = key.Id.Length == 0 ? "channels" : "channel";
@@ -143,8 +144,14 @@ public sealed class MusicExploreController : MusicContentController
                     Publish(page);
                 }
             }
-            finally { flights.Remove(identity); NotifyAll(); }
+            catch (Exception error)
+            {
+                ReportUiError(error, "音乐频道加载失败："); throw;
+            }
+            finally { if (flights.TryGetValue(identity, out var current) && ReferenceEquals(current, flight)) flights.Remove(identity); Changed(nameof(IsLoading)); Changed(nameof(CanLoadMore)); }
         }, () => IsActive && active == key);
+        flights[identity] = flight;
+        return flight;
     }
     private void Publish(ChannelPage page)
     { ReconcileSections(page.Sections, page.Receipts); Reconcile(page.Tags, page.TagReceipts, tag => (tag.Group, tag.Id)); page.TagGroups = page.TagReceipts.GroupBy(tag => tag.Group).Select(group => new MusicCatalogTagGroup(group.Key, group.ToArray())).ToArray(); NotifyAll(); }
@@ -152,6 +159,7 @@ public sealed class MusicExploreController : MusicContentController
     { active = null; lastChannel = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(); });
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
     {
+        foreach (var identity in flights.Keys.Where(identity => identity.Key.Platform == platform).ToArray()) flights.Remove(identity);
         foreach (var cached in pages.Keys.Where(cached => cached.Platform == platform).ToArray()) pages.Remove(cached);
         if (active is not { } key || key.Platform != platform) { NotifyAll(); return; }
         active = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(key.Id, key.PageCode, key.Tag);

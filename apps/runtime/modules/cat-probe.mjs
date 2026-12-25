@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { ScriptHostError } from '@meowfilm/script-host';
-import { isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { isRawJSON, parseJSONText } from '@meowfilm/runtime-bridge/json';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { canonicalJSON } from './json-canonical.mjs';
 
@@ -170,7 +170,7 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
       let value = await invoke(operation, payload, signal);
       checkAborted();
       if (typeof value === 'string') {
-        try { value = JSON.parse(value); }
+        try { value = parseJSONText(value); }
         catch {
           addStep(operation, 'failed', 'INVALID_RESPONSE');
           return null;

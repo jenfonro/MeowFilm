@@ -1,16 +1,16 @@
-async function request(endpoint, path) {
-  const response = await fetch(`${endpoint}${path}`); const value = await response.json();
+async function request(endpoint, path, token) {
+  const response = await fetch(`${endpoint}${path}`, { headers: token ? { 'X-Meow-Debug-Token': token } : {} }); const value = await response.json();
   if (!response.ok) throw new Error(JSON.stringify(value)); return value;
 }
 
-export async function waitPlayback({ endpoint, options = {} }) {
+export async function waitPlayback({ endpoint, token, options = {} }) {
   const deadline = Date.now() + Number(options.timeout ?? 45000);
   let pb;
   do {
-    const response = await request(endpoint, '/debug/v1/playback/state');
+    const response = await request(endpoint, '/debug/v1/playback/state', token);
     let domain = options.domain ?? response.data?.activeOwner;
     if (!domain) {
-      const state = await request(endpoint, '/debug/v1/ui/state');
+      const state = await request(endpoint, '/debug/v1/ui/state', token);
       const target = state.data?.target ?? '';
       domain = String(target).startsWith('film.') ? 'film' : ['music.player', 'music.queue'].includes(target) ? 'music' : undefined;
     }

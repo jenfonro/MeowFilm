@@ -2,10 +2,17 @@ import { isUtf8 } from 'node:buffer';
 import { isRawJSON, parseJSONText } from '@meowfilm/runtime-bridge/json';
 import { CookieJar, parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
 import { normalizeDoubanImageURL } from '@meowfilm/film-playback';
+import {
+  isPlainMetadataObject as object,
+  mapMetadataNetworkError,
+  metadataFailure,
+  metadataStrictControlChars as control,
+  parseHttpBaseURL as baseURL,
+  requireMetadataValue as requireValue,
+} from './network.mjs';
 
 const imageRoute = '/v1/douban/images/';
 const browserUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
-const control = /[\u0000-\u0020\u007f\\]/;
 const imageFields = new Set(['pic', 'pics', 'cover', 'cover_url', 'avatar', 'avatars', 'avatar_url',
   'image', 'images', 'image_url', 'photo', 'photos', 'poster', 'poster_url', 'icon', 'icon_url',
   'thumbnail', 'thumbnail_url', 'thumb', 'banner', 'background', 'background_image']);
@@ -16,16 +23,11 @@ const entityLists = ['items', 'subject_collection_items', 'credits', 'directors'
 const entityRelations = ['subjects', 'contents', 'subject_collection', 'target', 'subject', 'author', 'owner'];
 const redirects = new Set([301, 302, 303, 307, 308]);
 
-class Failure extends Error {
-  constructor(code) { super(code); this.code = code; }
-}
-const requireValue = (value, code = 'INVALID_REQUEST') => { if (!value) throw new Failure(code); };
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !isRawJSON(value);
 function httpURL(value, code) {
   requireValue(typeof value === 'string' && /^https?:\/\//i.test(value) &&
     !control.test(value) && !value.includes('#'), code);
   let parsed;
-  try { parsed = new URL(value); } catch { throw new Failure(code); }
+  try { parsed = new URL(value); } catch { throw metadataFailure(code); }
   requireValue(/^https?:$/.test(parsed.protocol) && parsed.hostname && !parsed.hash, code);
   return parsed;
 }
@@ -35,11 +37,6 @@ function resourcePath(value, code) {
     value.slice(1).split('/').every(part => part.length > 0 && part !== '.' && part !== '..' &&
       /^[A-Za-z0-9._~-]+$/.test(part) && !control.test(part)), code);
   return value;
-}
-function baseURL(value) {
-  const parsed = httpURL(value, 'INVALID_REQUEST');
-  requireValue(!parsed.search && !/[?#]/.test(value));
-  return parsed.href.replace(/\/+$/, '');
 }
 function proxyTemplate(value) {
   requireValue(typeof value === 'string');
@@ -67,7 +64,7 @@ function unwrapProxy(value, template, code) {
   if (!template || !value.startsWith(template.before) || !value.endsWith(template.after)) return value;
   const inner = value.slice(template.before.length, template.after ? -template.after.length : undefined);
   if (!template.encoded) return inner;
-  try { return decodeURIComponent(inner); } catch { throw new Failure(code); }
+  try { return decodeURIComponent(inner); } catch { throw metadataFailure(code); }
 }
 function apiSettings(settings, search) {
   const base = baseURL(search ? settings.searchBase : settings.apiBase);
@@ -84,7 +81,7 @@ function imageReference(value, config) {
   try { return normalizeDoubanImageURL(value, config); }
   catch (error) {
     if (error?.code !== 'UPSTREAM_FORMAT') throw error;
-    throw new Failure(error.code);
+    throw metadataFailure(error.code);
   }
 }
 
@@ -96,7 +93,7 @@ function rewriteDoubanImages(value, settings, path = '') {
     for (const item of items) {
       try { result.push(project(item)); }
       catch (error) {
-        if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT') throw error;
+        if (error?.code !== 'UPSTREAM_FORMAT') throw error;
       }
     }
     requireValue(result.length > 0 || items.length === 0, 'UPSTREAM_FORMAT');
@@ -119,7 +116,7 @@ function rewriteDoubanImages(value, settings, path = '') {
     for (const key of imageFields) if (Object.hasOwn(item, key)) {
       try { result[key] = image(item[key]); }
       catch (error) {
-        if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT' || imageEntity ||
+        if (error?.code !== 'UPSTREAM_FORMAT' || imageEntity ||
             section === key || !object(item[key]) && !Array.isArray(item[key])) throw error;
         delete result[key];
       }
@@ -133,14 +130,14 @@ function rewriteDoubanImages(value, settings, path = '') {
             ['showing', 'recommend', 'recommendations', 'celebrities', 'credits', 'photos',
               'trailers', 'videos', 'episodes', 'works'].includes(section)) ||
           section === key || section === 'celebrities' && key === 'credits');
-        if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT' || requested) throw error;
+        if (error?.code !== 'UPSTREAM_FORMAT' || requested) throw error;
         delete result[key];
       }
     }
     for (const key of entityRelations) if (object(item[key])) {
       try { result[key] = entity(item[key], key); }
       catch (error) {
-        if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT') throw error;
+        if (error?.code !== 'UPSTREAM_FORMAT') throw error;
         delete result[key];
       }
     }
@@ -217,8 +214,7 @@ async function fetchMetadata(initial, config, request, signal, search) {
     try {
       response = await request(applyProxy(current, config.proxy), { headers, signal, method: 'GET', followRedirect: false });
     } catch (error) {
-      throw new Failure(signal?.aborted || error?.name === 'AbortError' || error?.code === 'CANCELLED'
-        ? 'CANCELLED' : 'NETWORK_ERROR');
+      throw mapMetadataNetworkError(error, signal);
     }
     cancelled(signal);
     requireValue(object(response) && Number.isInteger(response.status) && object(response.headers) &&
@@ -234,7 +230,7 @@ async function fetchMetadata(initial, config, request, signal, search) {
       requireValue(typeof location === 'string' && location.length > 0 && !control.test(location), 'UPSTREAM_FORMAT');
       let next;
       try { next = new URL(unwrapProxy(location, config.proxy, 'UPSTREAM_FORMAT'), logical); }
-      catch { throw new Failure('UPSTREAM_FORMAT'); }
+      catch { throw metadataFailure('UPSTREAM_FORMAT'); }
       current = httpURL(next.href, 'UPSTREAM_FORMAT').href;
       continue;
     }
@@ -242,7 +238,7 @@ async function fetchMetadata(initial, config, request, signal, search) {
       let payload;
       try { payload = parseJSONText(body); } catch { /* Non-JSON failures still use the HTTP category. */ }
       requireValue(!object(payload) || !requiresInteraction(payload), 'WEB_INTERACTION_REQUIRED');
-      throw new Failure('UPSTREAM_HTTP');
+      throw metadataFailure('UPSTREAM_HTTP');
     }
     return body;
   }
@@ -273,7 +269,7 @@ export async function requestDouban(input, { settings, request, signal }) {
   const query = queryString(input.query), config = apiSettings(settings, false);
   const body = await fetchMetadata(config.base + input.path + query, config, request, signal, false);
   let payload;
-  try { payload = parseJSONText(body); } catch { throw new Failure('UPSTREAM_FORMAT'); }
+  try { payload = parseJSONText(body); } catch { throw metadataFailure('UPSTREAM_FORMAT'); }
   if (Array.isArray(payload)) {
     return rewriteDoubanImages({ items: payload }, settings, input.path).items;
   }
@@ -301,12 +297,12 @@ function searchData(html) {
         if (--depth !== 0) continue;
         requireValue(/^\s*;/.test(script.slice(index + 1)), 'UPSTREAM_FORMAT');
         try { return parseJSONText(script.slice(start, index + 1)); }
-        catch { throw new Failure('UPSTREAM_FORMAT'); }
+        catch { throw metadataFailure('UPSTREAM_FORMAT'); }
       }
     }
-    throw new Failure('UPSTREAM_FORMAT');
+    throw metadataFailure('UPSTREAM_FORMAT');
   }
-  throw new Failure('UPSTREAM_FORMAT');
+  throw metadataFailure('UPSTREAM_FORMAT');
 }
 function optionalText(value) {
   requireValue(value === undefined || value === null || typeof value === 'string', 'UPSTREAM_FORMAT');
@@ -356,7 +352,7 @@ function searchPayload(payload, query, config) {
     items.push({ layout: 'subject', type_name: kind === 'tv' ? '电视剧' : '电影',
       target_id: id, target_type: kind, target });
   } catch (error) {
-    if (!(error instanceof Failure) || error.code !== 'UPSTREAM_FORMAT') throw error;
+    if (error?.code !== 'UPSTREAM_FORMAT') throw error;
   }
   requireValue(items.length > 0 || payload.items.length === 0, 'UPSTREAM_FORMAT');
   return { banned: '', fuzzy: '', promotion: [], search_egg: null, smart_box: [],

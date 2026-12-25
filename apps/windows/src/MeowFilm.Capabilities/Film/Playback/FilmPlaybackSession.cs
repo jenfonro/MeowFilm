@@ -15,7 +15,7 @@ namespace MeowFilm.Capabilities;
 /// Stable native film owner. Node owns keyword-anchored sessions, source resolution, caching, and library;
 /// this class observes snapshots, fences native publication, and reports exact media occurrences.
 /// </summary>
-public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentModel.INotifyPropertyChanged
+public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.ComponentModel.INotifyPropertyChanged
 {
     private sealed class Input(string occurrenceId, string candidateId, FilmSourceInfo sourceInfo)
     {
@@ -71,6 +71,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     private object debugSnapshot = new { hasSession = false, hasOutput = false, pending = false };
     internal string ExecutionError { get; private set; } = "";
     private double rate = 1;
+    private int desiredPlaying = 1;
     private string? aspect;
     private int progressQueued;
 
@@ -81,6 +82,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         connectRuntime = (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token);
         this.library = library; this.business = business;
         library.Changed += FavoritesChanged;
+        library.HistoryInvalidated += HistoryInvalidated;
         media.StateChanged += OnNativeVolumeCheck;
         this.dispatcher = dispatcher;
         videoSurface = new FilmVideoSurface();
@@ -123,6 +125,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     internal event EventHandler<string>? OperationFailed;
     internal bool IsTransitioning => pending is not null || pendingPublication is not null;
     public FrameworkElement? MediaView => videoSurface;
+    public bool DesiredPlaying => Volatile.Read(ref desiredPlaying) != 0;
     public bool IsPlaying => HasOutput && !MediaPaused;
     internal bool IsBuffering => HasOutput && media.IsBuffering;
     public bool HasOutput => current is { TerminalReported: false } input && HoldsNativeScope(input) && media.HasOutput;
@@ -384,8 +387,12 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             (next.SessionId != previous.SessionId || next.Sequence <= previous.Sequence)) return;
         string error = DisplayError(next);
         string previousError = snapshot is { } old ? DisplayError(old) : "";
+        bool enteringShortVideo = snapshot?.Player.ShortVideo != true && next.Player.ShortVideo;
         bool leavingShortVideo = snapshot?.Player.ShortVideo == true && !next.Player.ShortVideo;
         snapshot = next;
+        media.SetShortVideoEnabled(next.Player.ShortVideo);
+        if (leavingShortVideo) CancelShortVideoPrefetch();
+        if (enteringShortVideo && current is { Started: true } started) StartShortVideoPrefetch(next.SessionId, started.OccurrenceId);
         if (leavingShortVideo && rate != 1)
         {
             rate = 1;
@@ -436,8 +443,12 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         await nativeTransition;
         if (expectedOwner is not null &&
             (!ReferenceEquals(expectedOwner, sessionOwner) || !ReferenceEquals(expectedRequest, playbackRequest))) return false;
-        if (current is { } active && media.Identity == active.OccurrenceId)
+        if (current is { Started: true } active && media.Identity == active.OccurrenceId)
+        {
+            try { await FlushProgressLockedAsync(); } catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "session", "preempt.progress_failed", error: error); }
+            await media.SetPausedAsync(active.OccurrenceId, true);
             await media.StopAsync(active.OccurrenceId);
+        }
         current = null;
         pending = null;
         NotifyMedia();
@@ -529,6 +540,8 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
 
     private async Task CloseCoreAsync(string? closingAttachmentId)
     {
+        CancelShortVideoPrefetch();
+        media.SetShortVideoEnabled(false);
         Exception? failure = null;
         async Task Drain(Task work)
         {
@@ -599,7 +612,9 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     internal static bool IsLocalPlaybackFailure(string code) => code is
         PlaybackError.CommandFailed or PlaybackError.FilmRenderFailed or PlaybackError.FilmDeviceLost or
         PlaybackError.FilmAudioFailed or PlaybackError.AudioDeviceUnavailable or PlaybackError.NativeUnavailable or
-        PlaybackError.Disposed or PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread;
+        PlaybackError.Disposed or PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread or
+        PlaybackError.InvalidRate or PlaybackError.InvalidSeek or PlaybackError.TrackSelectionFailed or
+        PlaybackError.TrackMetadataInvalid or PlaybackError.NotSeekable or PlaybackError.ReleaseFailed;
 
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());
 
@@ -607,6 +622,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     {
         closed = true;
         library.Changed -= FavoritesChanged;
+        library.HistoryInvalidated -= HistoryInvalidated;
         media.StateChanged -= OnNativeVolumeCheck;
         foreach (var retained in playbackPages.Values) retained.Release();
         playbackPages.Clear();
@@ -693,12 +709,12 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
 
     internal Task PauseAsync() => HasOutput ? SetPausedAsync(!MediaPaused) : Task.CompletedTask;
 
-    internal Task SetPausedAsync(bool paused) => Track(ControlMediaAsync(async input =>
+    internal Task SetPausedAsync(bool paused) { Volatile.Write(ref desiredPlaying, paused ? 0 : 1); media.SetDesiredPaused(paused); return Track(ControlMediaAsync(async input =>
     {
         await media.SetPausedAsync(input.OccurrenceId, paused);
         await FlushProgressLockedAsync();
         NotifyMedia();
-    }));
+    })); }
 
     internal Task SeekAsync(double position)
     {
@@ -715,6 +731,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     internal Task RateAsync(double value)
     {
         if (!double.IsFinite(value) || value <= 0) throw new FilmPlaybackException("INVALID_REQUEST");
+        if (!HasOutput) { rate = value; NotifyMedia(); return Task.CompletedTask; }
         return Track(ControlMediaAsync(async input =>
         {
             await media.RateAsync(input.OccurrenceId, value);
@@ -881,7 +898,10 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         playbackRequest = null;
         pendingPublication?.Cancel();
         var request = new Dictionary<string, object?>(input, StringComparer.Ordinal);
-        if (immediateSwitch) StopCurrentNativeOutput();
+        bool shortVideoStep = snapshot?.Player.ShortVideo == true &&
+            request.TryGetValue("mode", out var modeValue) && modeValue as string == "smart" &&
+            request.TryGetValue("action", out var actionValue) && actionValue as string is "next" or "previous";
+        if (immediateSwitch && !shortVideoStep) StopCurrentNativeOutput();
         else if (!request.ContainsKey("paused") && media.HasOutput) request["paused"] = media.IsPaused;
         playbackRequest = request;
         notifiedResolveError = "";
@@ -931,6 +951,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
                     input.Started = true;
                     outputReady = true;
                     Apply(resolution.Snapshot);
+                    if (snapshot?.Player.ShortVideo == true && ReferenceEquals(current, input)) StartShortVideoPrefetch(initialSnapshot.SessionId, input.OccurrenceId);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception error) when (IsActive() && resolution.Mode != "direct" && !IsLocalPlaybackFailure(Code(error)))
@@ -1344,8 +1365,13 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         while (favoriteDirty && !closed)
         {
             favoriteDirty = false;
-            if (Playback is { } page) await page.LoadFavoriteAsync();
+            foreach (var page in playbackPages.Values) await page.LoadFavoriteAsync();
         }
+    }
+
+    private void HistoryInvalidated(object? sender, EventArgs args)
+    {
+        if (!closed) favoriteDirty = true;
     }
 
     public async Task ExecuteMediaShortcutAsync(MediaShortcutAction action)
@@ -1356,8 +1382,7 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
             switch (action)
             {
                 case MediaShortcutAction.TogglePlayback:
-                    if (this.HasOutput) await this.PauseAsync();
-                    else if (Playback is { CanPlay: true } page) await PlayAsync(page);
+                    await TogglePlaybackAsync();
                     break;
                 case MediaShortcutAction.Previous:
                 case MediaShortcutAction.Next:
@@ -1611,14 +1636,14 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
     internal sealed class Transport(IRuntimeClient client)
     {
         private static bool IsMultiStepOperation(string operation) =>
-            operation is "play.resolve" or "session.command" or "session.open" or "play.block";
+            operation is "play.resolve" or "play.prefetch" or "session.command" or "session.open" or "play.block";
 
         internal async Task<JsonElement> CallAsync(string operation, object parameters, CancellationToken token = default)
         {
             var method = "film." + operation;
             var parametersJson = FilmJson.Encode(parameters);
             var envelope = IsMultiStepOperation(operation)
-                ? await client.CallAsync(method, parametersJson, Timeout.InfiniteTimeSpan, token).ConfigureAwait(false)
+                ? await client.CallAsync(method, parametersJson, operation is "play.resolve" or "play.prefetch" ? TimeSpan.FromSeconds(75) : TimeSpan.FromSeconds(45), token).ConfigureAwait(false)
                 : await client.CallAsync(method, parametersJson, token).ConfigureAwait(false);
             if (envelope.ValueKind != JsonValueKind.Object || FilmJson.Text(envelope, "contract") != "film.playback.v1")
                 throw new FilmPlaybackException("INVALID_RESPONSE");

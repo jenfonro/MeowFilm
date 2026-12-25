@@ -173,10 +173,12 @@ function parseStsz(bytes, box) {
   if (!box || box.dataStart + 12 > box.end) throw failure();
   const constant = readU32(bytes, box.dataStart + 4), count = readU32(bytes, box.dataStart + 8);
   if (count > 10_000_000) throw failure('MEDIA_CENC_LIMIT');
-  if (constant) return Array(count).fill(constant);
+  if (constant) return new Uint32Array(count).fill(constant);
   const offset = box.dataStart + 12;
   if (offset + count * 4 > box.end) throw failure();
-  return Array.from({ length: count }, (_, index) => readU32(bytes, offset + index * 4));
+  const sizes = new Uint32Array(count);
+  for (let index = 0; index < count; index++) sizes[index] = readU32(bytes, offset + index * 4);
+  return sizes;
 }
 
 function parseChunkOffsets(bytes, box) {
@@ -184,8 +186,10 @@ function parseChunkOffsets(bytes, box) {
   const count = readU32(bytes, box.dataStart + 4), width = box.type === 'co64' ? 8 : 4;
   const start = box.dataStart + 8;
   if (start + count * width > box.end) throw failure();
-  return Array.from({ length: count }, (_, index) => width === 8
-    ? readU64(bytes, start + index * width) : readU32(bytes, start + index * width));
+  const offsets = width === 8 ? new Float64Array(count) : new Uint32Array(count);
+  for (let index = 0; index < count; index++) offsets[index] = width === 8
+    ? readU64(bytes, start + index * width) : readU32(bytes, start + index * width);
+  return offsets;
 }
 
 function parseStsc(bytes, box) {
@@ -293,7 +297,7 @@ function parseAuxEntries(bytes, start, sizes, protection) {
   return result;
 }
 
-function decryptRanges(bytes, offset, size, encryption, key) {
+function decryptRanges(bytes, offset, size, encryption, key, iv) {
   if (offset < 0 || size < 0 || offset + size > bytes.length) throw failure();
   const ranges = [];
   if (!encryption.pairs) ranges.push({ offset: 0, size });
@@ -308,7 +312,7 @@ function decryptRanges(bytes, offset, size, encryption, key) {
     if (cursor !== size) throw failure();
   }
   if (!ranges.some(range => range.size > 0)) return;
-  const iv = Buffer.alloc(16);
+  iv.fill(0);
   encryption.iv.copy(iv);
   const decipher = createDecipheriv('aes-128-ctr', key, iv);
   const chunkSize = 64 * 1024;
@@ -371,9 +375,10 @@ function abortIfNeeded(signal) {
 function free(bytes, box) { setType(bytes, box.start + 4, 'free'); }
 
 function decryptSamples(bytes, offsets, sizes, entries, key, signal) {
+  const iv = Buffer.alloc(16);
   for (let index = 0; index < sizes.length; index++) {
     abortIfNeeded(signal);
-    decryptRanges(bytes, offsets[index], sizes[index], entries[index], key);
+    decryptRanges(bytes, offsets[index], sizes[index], entries[index], key, iv);
   }
 }
 
@@ -414,8 +419,8 @@ function trackConfigurations(bytes) {
   return configs;
 }
 
-export function transformCencInitSegment(input) {
-  const bytes = mutableBytes(input), tracks = trackConfigurations(bytes), top = boxes(bytes), moov = one(top, 'moov');
+export function transformCencInitSegment(input, { inPlace = false } = {}) {
+  const bytes = inPlace && Buffer.isBuffer(input) ? input : mutableBytes(input), tracks = trackConfigurations(bytes), top = boxes(bytes), moov = one(top, 'moov');
   const moovChildren = boxes(bytes, moov.dataStart, moov.end);
   for (const trak of many(moovChildren, 'trak')) {
     const id = parseTrackId(bytes, trak), track = tracks.get(id);
@@ -469,16 +474,6 @@ function parseTrun(bytes, box, tfhd, trexSize, priorDataEnd) {
   return { sizes, dataOffset, end: dataOffset + sizes.reduce((sum, size) => sum + size, 0) };
 }
 
-function parseTrexSizes(bytes, init) {
-  const top = boxes(init), moov = one(top, 'moov'), result = new Map();
-  if (!moov) return result;
-  for (const trex of many(boxes(bytes, moov.dataStart, moov.end), 'trex')) {
-    if (trex.dataStart + 24 > trex.end) throw failure();
-    result.set(readU32(bytes, trex.dataStart + 4), readU32(bytes, trex.dataStart + 16));
-  }
-  return result;
-}
-
 function parseTrexBoxSizes(bytes, init) {
   const top = boxes(init), moov = one(top, 'moov'), result = new Map();
   if (!moov) return result;
@@ -507,11 +502,11 @@ function protectionAuxBox(bytes, box) {
 }
 
 export function decryptCencMediaSegment(input, tracks, clearKeys, {
-  signal, trexSizes = new Map(), resourceOffset = 0,
+  signal, trexSizes = new Map(), resourceOffset = 0, inPlace = false,
 } = {}) {
   abortIfNeeded(signal);
   if (!Number.isSafeInteger(resourceOffset) || resourceOffset < 0) throw failure('MEDIA_CENC_INVALID');
-  const bytes = mutableBytes(input), top = boxes(bytes), moofs = many(top, 'moof');
+  const bytes = inPlace && Buffer.isBuffer(input) ? input : mutableBytes(input), top = boxes(bytes), moofs = many(top, 'moof');
   if (!moofs.length) return bytes;
   for (const moof of moofs) {
     const moofChildren = boxes(bytes, moof.dataStart, moof.end);
@@ -556,7 +551,7 @@ export function decryptCencMediaSegment(input, tracks, clearKeys, {
 }
 
 export function cencTrackConfigurations(input) { return trackConfigurations(mutableBytes(input)); }
-export function cencTrexSampleSizes(input) {
-  const bytes = mutableBytes(input);
+export function cencTrexSampleSizes(input, { inPlace = false } = {}) {
+  const bytes = inPlace && Buffer.isBuffer(input) ? input : mutableBytes(input);
   return parseTrexBoxSizes(bytes, bytes);
 }

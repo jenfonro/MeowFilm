@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Windows.Foundation;
 using Windows.UI.ViewManagement;
@@ -55,7 +56,7 @@ internal sealed class MusicDesktopLyricsUnlockWindow : Window
             MusicDesktopLyricsNative.SetInputStyle(Handle, false);
             childHost.RefreshChildren();
         }
-        catch { Cleanup(); Close(); throw; }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "desktop-lyrics.unlock", "window_setup_failed", error: error); Cleanup(); Close(); throw; }
         Closed += (_, _) => Cleanup();
     }
     private void Cleanup()

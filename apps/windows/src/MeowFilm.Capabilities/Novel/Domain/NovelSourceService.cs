@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text;
 using static MeowFilm.Core.SettingsTransferJson;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
@@ -23,6 +24,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private readonly HashSet<Task> webPumps = [];
     private readonly HashSet<Task> interactions = [];
     private readonly Dictionary<string, CancellationTokenSource> webRequests = [];
+    private readonly Guid webSessionId = Guid.NewGuid();
     private IReadOnlyList<NovelSource> sources = [];
     private CancellationTokenSource? webObservation;
     private Task? webPump;
@@ -34,7 +36,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
 
     private async Task<JsonElement> CallAsync(string operation, object payload, CancellationToken token)
     {
-        var envelope = await runtime.CallAsync("source.runtime." + operation, payload, Timeout.InfiniteTimeSpan, token);
+        var envelope = await runtime.CallAsync("source.runtime." + operation, payload, TimeSpan.FromSeconds(65), token);
         if (!envelope.GetProperty("ok").GetBoolean()) throw new BridgeException(envelope.GetProperty("code").GetString()!);
         return envelope.GetProperty("value").Clone();
     }
@@ -83,7 +85,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
         return Task.FromResult(sources.First(value => value.InstallationId == source.InstallationId));
     }
-    public bool IsCurrent(NovelSource source) => sources.Any(s => s.InstallationId == source.InstallationId && s.Revision == source.Revision && s.Enabled);
+    public bool IsCurrent(NovelSource source) => sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal).TryGetValue(source.InstallationId, out var current) && current.Revision == source.Revision && current.Enabled;
 
     public Task<JsonElement> InvokeAsync(NovelSource source, string action, object payload, CancellationToken token = default) => work.Run(async ct =>
     {
@@ -144,7 +146,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         await Task.Yield();
         try
         {
-            await foreach (var snapshot in runtime.EventsAsync("source", Guid.NewGuid(), 0, token))
+            await foreach (var snapshot in runtime.EventsAsync("source", webSessionId, -1, token))
             {
                 var requests = snapshot.GetProperty("requests").EnumerateArray().ToArray();
                 lock (gate)
@@ -167,7 +169,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "web", "events.failed", error: error); }
+        catch (Exception error) { lock (gate) foreach (var request in webRequests.Values) request.Cancel(); DebugLog.Warn(DebugCategories.Novel, "web", "events.failed", error: error); }
         finally { lock (gate) { if (ReferenceEquals(webObservation, observation)) webObservation = null; } observation.Dispose(); }
     }
     private async Task ObservePumpAsync(Task operation)
@@ -193,8 +195,8 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         }
         catch (OperationCanceledException) { cancelled = true; }
         catch (Exception error) { cancelled = true; DebugLog.Warn(DebugCategories.Novel, "web", "interaction.failed", error: error); }
-        try { await CallAsync("web.respond", new { id, result, cancelled }, CancellationToken.None); }
-        catch (BridgeException error) when (error.Code == "STALE_SESSION") { }
+        try { await CallAsync("web.respond", cancelled ? (object)new { id, cancelled = true } : new { id, result }, CancellationToken.None); }
+        catch (BridgeException error) when (error.Code is "STALE_SESSION" or "STALE_SOURCE" or "CLOSED" or "CANCELLED") { }
         finally { lock (gate) webRequests.Remove(id); cancellation.Dispose(); }
     }
     public Task<JsonElement> ImportAsync(string? text = null, string? url = null, string? fileName = null,
@@ -225,20 +227,20 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private static readonly HttpClient TextHttpClient = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = true, MaxAutomaticRedirections = 10,
-        UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All,
+        UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.None,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2)
-    }) { Timeout = Timeout.InfiniteTimeSpan };
+    });
 
     internal static async Task<string> FetchTextUrlAsync(string url, CancellationToken token)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             throw new BridgeException("INVALID_REQUEST");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        deadline.CancelAfter(TimeSpan.FromSeconds(65));
         try
         {
             using var response = await TextHttpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            if (!response.IsSuccessStatusCode) throw new BridgeException("UPSTREAM_RESPONSE");
+            if (!response.IsSuccessStatusCode) throw new BridgeException("UPSTREAM_HTTP");
             byte[] bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token);
             try { return new System.Text.UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'); }
             catch (System.Text.DecoderFallbackException) { throw new BridgeException("SOURCE_ENCODING"); }
@@ -280,7 +282,8 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             var metadata = configuration.Sources.FirstOrDefault(s => s.InstallationId == id) ?? throw new BridgeException("SOURCE_NOT_FOUND");
             definitions.Add(await configuration.ReadDefinitionAsync(metadata.Source(), ct));
         }
-        string text = "[" + string.Join(",", definitions.Select(s => s.Definition)) + "]";
+        using var stream = new MemoryStream(); using (var writer = new Utf8JsonWriter(stream)) { writer.WriteStartArray(); foreach (var definition in definitions) using (var doc = JsonDocument.Parse(definition.Definition!)) doc.RootElement.WriteTo(writer); writer.WriteEndArray(); }
+        string text = Encoding.UTF8.GetString(stream.ToArray());
         return NovelJson.Value(new { text });
     }, token);
     private Task<JsonElement> EditAsync(Func<CancellationToken, Task<JsonElement>> update, CancellationToken token) => work.Run(async ct =>
@@ -304,7 +307,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         return NovelJson.Text(value, "reference");
     }
     public Task<byte[]> ReadImageAsync(string reference, CancellationToken token) => runtime is IRuntimeImageClient images
-        ? images.ReadImageAsync(reference, CancellationToken.None) : throw new BridgeException("CAPABILITY_UNAVAILABLE");
+        ? images.ReadImageAsync(reference, token) : throw new BridgeException("CAPABILITY_UNAVAILABLE");
     public async Task ReleaseImageAsync(string reference) => await CallAsync("library.releaseImage", new { reference }, CancellationToken.None);
     internal Task VisualAsync(Func<CancellationToken, Task> action, CancellationToken token = default) => work.Run(async ct =>
     { await action(ct); return true; }, token);
@@ -312,14 +315,16 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
 
     public static string BuildCoverAddress(string installationId, string coverUrl, string? bookUrl = null) =>
         string.IsNullOrWhiteSpace(installationId) || string.IsNullOrWhiteSpace(coverUrl) ? "" :
-        "/novel-cover/v1?installationId=" + Uri.EscapeDataString(installationId) + "&coverUrl=" + Uri.EscapeDataString(coverUrl) +
+        "/novel-cover/v1?installationId=" + Uri.EscapeDataString(installationId) + "&revision=0&coverUrl=" + Uri.EscapeDataString(coverUrl) +
         (bookUrl is null ? "" : "&bookUrl=" + Uri.EscapeDataString(bookUrl));
     public Task<byte[]?> LoadCoverBytesAsync(Uri uri, CancellationToken cancellationToken = default) =>
         LoadCoverBytesAsync(uri.IsAbsoluteUri ? uri.PathAndQuery : uri.OriginalString, cancellationToken);
     public Task<byte[]?> LoadCoverBytesAsync(string address, CancellationToken cancellationToken = default) => work.Run<byte[]?>(async _ =>
     {
-        var query = address[(address.IndexOf('?') + 1)..].Split('&').Select(part => part.Split('=', 2))
-            .ToDictionary(part => Uri.UnescapeDataString(part[0]), part => Uri.UnescapeDataString(part[1]), StringComparer.Ordinal);
+        var parsed = Uri.TryCreate(address, UriKind.Absolute, out var parsedUri) ? parsedUri : null;
+        var queryText = parsed?.Query.TrimStart('?') ?? address[(address.IndexOf('?') + 1)..];
+        var query = queryText.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(part => part.Split('=', 2))
+            .Where(part => part.Length == 2).ToDictionary(part => Uri.UnescapeDataString(part[0]), part => Uri.UnescapeDataString(part[1]), StringComparer.Ordinal);
         await EnsureReadyAsync(cancellationToken);
         var source = sources.FirstOrDefault(s => s.InstallationId == query["installationId"] && s.Enabled)
             ?? throw new BridgeException("SOURCE_DISABLED");
@@ -329,7 +334,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             var image = await CallAsync("library.image", new { installationId = source.InstallationId, revision = source.Revision,
                 url = query["coverUrl"], bookUrl = query.GetValueOrDefault("bookUrl", ""), kind = "cover" }, CancellationToken.None);
             reference = NovelJson.Text(image, "reference");
-            return await ReadImageAsync(reference, CancellationToken.None);
+            return await ReadImageAsync(reference, cancellationToken);
         }
         finally { if (reference is not null) await ReleaseImageAsync(reference); }
     }, cancellationToken);

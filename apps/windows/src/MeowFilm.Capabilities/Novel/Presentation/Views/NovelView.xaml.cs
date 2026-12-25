@@ -13,8 +13,12 @@ namespace MeowFilm.Capabilities;
 
 public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisposable
 {
+    private sealed record DockRestoreState(bool ResumeAuto, bool ShowAutoPanel, NovelAnchor? Anchor);
+
     private readonly NovelCapability module;
-    private readonly NovelSidebarView sidebar;
+    private readonly bool isPopoutHost;
+    private readonly Action<bool>? requestDock;
+    private readonly NovelSidebarView? sidebar;
     private readonly NovelReadingSurface surface;
     private readonly NovelReaderIntroView intro;
     private readonly NovelOperationLifetime saves = new();
@@ -27,10 +31,18 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private bool lastControlsVisible, lastReaderVisible;
     private Point? stagePressed;
     private FrameworkElement? activeIntroModal;
+    private FrameworkElement? activeReaderSheet;
+    private TaskCompletionSource? activeReaderSheetTcs;
+    private bool activeReaderSheetDismissOnOutside;
+    private Func<bool>? activeReaderSheetCanDismiss;
     private Task automaticOperation = Task.CompletedTask;
     private string renderedRoute = "", renderedDataKey = "";
     private NovelBookSession? renderedSession;
     private DesktopWindow? attachedWindow;
+    private NovelReaderWindow? readerWindow;
+    private bool dockingReaderWindow;
+    private DockRestoreState? pendingDockRestore;
+    private TaskCompletionSource? dockReadyTcs;
     private readonly long visibleToken, hostVisibleToken;
     private readonly Dictionary<string, double> scrollPositions = [];
 
@@ -39,10 +51,26 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             ? [BackButton, TopRightActions]
             : [];
 
-    internal string DebugActiveReaderPanel =>
+    private FrameworkElement ReaderModalOwner => ReaderSurface;
+
+    private NovelView ActiveReader => !isPopoutHost && readerWindow is { IsClosed: false } rw ? rw.ReaderView : this;
+
+    internal bool IsReaderPoppedOut => !isPopoutHost && readerWindow is { IsClosed: false };
+    internal object? ReaderWindowBounds => readerWindow is { IsClosed: false } rw ? rw.BoundsState : null;
+    internal FrameworkElement? ReaderWindowRoot => readerWindow is { IsClosed: false } rw ? rw.Root : null;
+    internal FrameworkElement? ActiveInteractionOwner =>
+        readerWindow is { IsClosed: false } rw && DesktopVisual.IsVisible(rw.ReaderView)
+            ? rw.ReaderView
+            : DesktopVisual.IsVisible(this) ? this : null;
+
+    internal bool IsAutoReadPanelOpen => automatic && AutoReadPanel.Visibility == Visibility.Visible;
+    internal NovelAnchor CaptureLiveAnchor() => surface.MaterializeScrollPosition();
+    internal void ApplyReadingAnchor(NovelAnchor nextAnchor) => surface.ApplyAnchor(nextAnchor);
+
+    private string LocalActiveReaderPanel =>
         automatic
             ? (automaticTempPaused ? "auto_pause" : AutoReadPanel.Visibility == Visibility.Visible ? "auto_panel" : "auto_read")
-            : DesktopModalHost.Find(this)?.ActiveContent switch
+            : activeReaderSheet switch
             {
                 NovelCatalogDialogView => "catalog",
                 NovelSwitchSourceDialogView => "switch_source",
@@ -52,12 +80,19 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 _ => ReaderControls.Visibility == Visibility.Visible ? "controls" : "none"
             };
 
-    internal bool DebugAutoReading => automatic;
+    internal string DebugActiveReaderPanel => ActiveReader.LocalActiveReaderPanel;
+    internal bool DebugAutoReading => ActiveReader.automatic;
+    internal string DebugReaderPageStatus => ActiveReader.surface.PageStatus;
+    internal Task<bool> DebugTurnReaderPageAsync(int delta) => ActiveReader.surface.TurnAsync(delta);
 
-    public NovelView(NovelCapability module)
+    public NovelView(NovelCapability module) : this(module, isPopoutHost: false, requestDock: null) { }
+
+    internal NovelView(NovelCapability module, bool isPopoutHost, Action<bool>? requestDock)
     {
         this.module = module;
-        sidebar = new(module);
+        this.isPopoutHost = isPopoutHost;
+        this.requestDock = requestDock;
+        sidebar = isPopoutHost ? null : new(module);
         surface = new NovelReadingSurface(module.Sources) { ReportError = module.Notify };
         intro = new(module);
         suppressAutoSpeedChange = true;
@@ -71,26 +106,58 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         surface.InterceptCanvasTap = InterceptAutoReadPanelTap;
         surface.MapToViewport = pt => (surface.TransformToVisual(Stage).TransformPoint(pt), new Windows.Foundation.Size(Stage.ActualWidth, Stage.ActualHeight));
         surface.TransientMotionInteracted += (_, _) => TemporarilyPauseAutomatic();
+        surface.DragStarted += (_, _) => SetControlsVisible(false);
+        surface.AttachStageInput();
+        ReaderSurface.KeyDown += ReaderSheetLayer_KeyDown;
+        KeyDown += (s, e) => { if (activeReaderSheet is not null && !e.Handled) ReaderSheetLayer_KeyDown(s, e); };
         intro.ControlsRequested = ToggleReaderControls;
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic, fromPage: true);
         surface.RunInteraction = module.RunUi;
-        saveTimer.Tick += (_, _) => { saveTimer.Stop(); module.RunUi(_ => SavePositionAsync()); };
-        autoResumeTimer.Tick += (_, _) => { autoResumeTimer.Stop(); automaticTempPaused = false; };
-        visibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) =>
+        saveTimer.Tick += (_, _) => { saveTimer.Stop(); if (!disposed) module.RunUi(_ => SavePositionCoreAsync()); };
+        autoResumeTimer.Tick += (_, _) => { autoResumeTimer.Stop(); if (!disposed) automaticTempPaused = false; };
+        if (!isPopoutHost)
         {
-            if (!DesktopPresentation.GetIsVisible(this)) PauseReading();
-        });
-        hostVisibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, (_, _) => SyncHostVisible());
-        Loaded += (_, _) => { AttachWindow(); SyncHostVisible(); clock.Restart(); lastFrame = 0; CompositionTarget.Rendering += Rendering; };
+            visibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) =>
+            {
+                if (!disposed && !DesktopPresentation.GetIsVisible(this) && !IsReaderPoppedOut) PauseReadingCore();
+            });
+            hostVisibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, (_, _) => SyncHostVisible());
+        }
+        Loaded += (_, _) =>
+        {
+            if (disposed) return;
+            AttachWindow();
+            if (!isPopoutHost) SyncHostVisible();
+            clock.Restart();
+            lastFrame = 0;
+        };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            CompositionTarget.Rendering -= Rendering;
-            clock.Stop();
             hostVisible = false;
-            PauseReading();
-            module.CancelPresentation();
-            module.Session?.Cancel();
+            if (disposed)
+            {
+                CompositionTarget.Rendering -= Rendering;
+                clock.Stop();
+                DetachWindow();
+                return;
+            }
+            if (isPopoutHost)
+            {
+                CompositionTarget.Rendering -= Rendering;
+                clock.Stop();
+                PauseReadingCore(save: false);
+                DetachWindow();
+                return;
+            }
+            if (!IsReaderPoppedOut)
+            {
+                CompositionTarget.Rendering -= Rendering;
+                clock.Stop();
+                PauseReadingCore();
+                module.CancelPresentation();
+                module.Session?.Cancel();
+            }
             DetachWindow();
         };
     }
@@ -124,6 +191,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private void NotifyCaptionRegionsChanged()
     {
+        if (isPopoutHost) return;
         bool controlsVis = ReaderControls.Visibility == Visibility.Visible;
         bool readerVis = ReaderSurface.Visibility == Visibility.Visible;
         if (controlsVis == lastControlsVisible && readerVis == lastReaderVisible) return;
@@ -145,7 +213,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         }
     }
 
-    internal FrameworkElement SidebarView => sidebar;
+    internal FrameworkElement SidebarView => sidebar ?? throw new InvalidOperationException("Popout novel reader host does not own a sidebar.");
 
     public DesktopHeaderContribution Header => new(
         module.Route switch
@@ -161,7 +229,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     };
 
     public event EventHandler? HeaderChanged;
-    internal void PostNotice(string text) => NoticeOutlet.Post(this, text);
+    internal void PostNotice(string text) => NoticeOutlet.Post(ActiveReader, text);
+    internal Task SavePositionOnlyAsync() => ActiveReader.SavePositionCoreAsync();
 
     private string CurrentDataScrollKey =>
         module.Discovery.ExploreSource is { } src && module.Discovery.DataSections.Contains(module.Discovery.ActiveNovelData)
@@ -192,37 +261,52 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         else if (renderedRoute == NovelCapability.DataRoute) scrollPositions[renderedDataKey] = browseView.DataScrollHost.VerticalOffset;
     }
 
+    private double ComputePaperWidth(NovelAppearance value)
+    {
+        double stageWidth = Stage.ActualWidth > 0 ? Stage.ActualWidth : 960;
+        return stageWidth > 460
+            ? Math.Clamp(value.ContentWidth, 320, Math.Max(320, stageWidth - 96))
+            : Math.Max(320, stageWidth);
+    }
+
+    private double ComputeSheetWidth(double paperWidth)
+    {
+        double stageWidth = Stage.ActualWidth > 0 ? Stage.ActualWidth : paperWidth;
+        return Math.Clamp(paperWidth - 24, 280, Math.Max(280, stageWidth - 24));
+    }
+
     private void UpdatePaperGeometry(NovelAppearance value)
     {
-        double stageWidth = Stage.ActualWidth > 0 ? Stage.ActualWidth : 1280;
-        double paperWidth = stageWidth > 460
-            ? Math.Clamp(value.ContentWidth, 320, Math.Max(320, stageWidth - 140))
-            : Math.Max(320, stageWidth);
+        double paperWidth = ComputePaperWidth(value);
+        double sheetWidth = ComputeSheetWidth(paperWidth);
         Paper.Width = paperWidth;
-
-        double sideGutter = Math.Max(0, (stageWidth - paperWidth) / 2);
-        double sideOffset = Math.Max(12, sideGutter - 36 - 16);
-        LeftSideToolHost.Margin = new Thickness(sideOffset, 0, 0, 132);
-        RightSideTools.Margin = new Thickness(0, 0, sideOffset, 132);
-        AutoReadPanel.Width = Math.Min(560, Math.Max(280, stageWidth - 24));
+        ReaderControls.Width = paperWidth;
+        AutoReadPanel.Width = sheetWidth;
+        if (activeReaderSheet is FrameworkElement sheet &&
+            (sheet is NovelCatalogDialogView or NovelSwitchSourceDialogView or NovelReaderSettingsSheet ||
+             ReferenceEquals(sheet, activeIntroModal)))
+        {
+            sheet.Width = sheetWidth;
+        }
     }
 
     private void Stage_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (ReaderSurface.Visibility == Visibility.Visible)
+        if (!disposed && ReaderSurface.Visibility == Visibility.Visible)
             UpdatePaperGeometry(module.Library.ReadingAppearance);
     }
 
     internal void Present()
     {
         if (disposed) return;
-        sidebar.Present();
-        bool reading = module.Route == NovelCapability.ReaderRoute && module.Session is not null;
-        bool changed = renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session);
-        if (changed) SaveCurrentScrollPosition();
-        BrowseHost.Visibility = reading ? Visibility.Collapsed : Visibility.Visible;
-        ReaderSurface.Visibility = reading ? Visibility.Visible : Visibility.Collapsed;
-        if (reading && module.Session is { } session)
+        sidebar?.Present();
+        bool poppedOut = !isPopoutHost && readerWindow is { IsClosed: false } && module.Session is not null;
+        bool showReader = isPopoutHost ? module.Session is not null : !poppedOut && module.Route == NovelCapability.ReaderRoute && module.Session is not null;
+        bool changed = isPopoutHost ? !ReferenceEquals(renderedSession, module.Session) : renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session);
+        if (!isPopoutHost && changed) SaveCurrentScrollPosition();
+        BrowseHost.Visibility = isPopoutHost || showReader ? Visibility.Collapsed : Visibility.Visible;
+        ReaderSurface.Visibility = showReader ? Visibility.Visible : Visibility.Collapsed;
+        if (showReader && module.Session is { } session)
         {
             var value = module.Library.ReadingAppearance;
             bool highContrast = DesktopTheme.GetIsHighContrast(this);
@@ -270,6 +354,11 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             SourcePill.Foreground = panelFgBrush;
             SourcePill.Content = "换源";
 
+            PopoutButton.Background = panelBrush;
+            PopoutButton.BorderBrush = panelBorderBrush;
+            PopoutButton.Foreground = panelFgBrush;
+            PopoutButton.Visibility = isPopoutHost ? Visibility.Collapsed : Visibility.Visible;
+
             MoreButton.Background = panelBrush;
             MoreButton.BorderBrush = panelBorderBrush;
             MoreButton.Foreground = panelFgBrush;
@@ -297,7 +386,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 sideBtn.BorderBrush = panelBorderBrush;
                 sideBtn.Foreground = panelFgBrush;
             }
-            NightIcon.Text = dark ? "\uE706" : "\uE708";
+            NightIcon.Kind = dark ? DesktopIconKind.Sun : DesktopIconKind.Moon;
             AutomationProperties.SetName(NightButton, dark ? "切换到日间主题" : "切换到夜间主题");
 
             // Bottom bar
@@ -349,8 +438,19 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             IntroHost.Visibility = session.IntroStage ? Visibility.Visible : Visibility.Collapsed;
             ReaderSurfaceHost.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
             LeftSideToolHost.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
-            if (session.IntroStage) intro.Present(session);
-            else { surface.Present(session, value); surface.ResumeImages(); }
+            var dockRestore = !isPopoutHost ? pendingDockRestore : null;
+            if (!isPopoutHost) pendingDockRestore = null;
+            if (session.IntroStage)
+            {
+                intro.Present(session);
+            }
+            else
+            {
+                surface.Present(session, value);
+                if (dockRestore?.Anchor is { } dockAnchor)
+                    surface.ApplyAnchor(dockAnchor);
+                surface.ResumeImages();
+            }
 
             bool canPurchase = !session.IntroStage &&
                 session.Chapter is { IsVip: true, IsPay: false } &&
@@ -366,13 +466,25 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             NextChapterButton.IsEnabled = canNext;
             NextChapterButton.Opacity = canNext ? 1 : 0.45;
 
-            if (changed) SetControlsVisible(false);
+            if (changed && dockRestore is null) SetControlsVisible(false);
             else NotifyCaptionRegionsChanged();
             UpdatePosition();
+            if (dockRestore is { ResumeAuto: true } && !session.IntroStage)
+                StartAutomaticReading(dockRestore.ShowAutoPanel);
+            if (!isPopoutHost)
+            {
+                dockReadyTcs?.TrySetResult();
+                dockReadyTcs = null;
+            }
         }
-        else
+        if (!isPopoutHost && !showReader)
         {
-            PauseReading();
+            if (!poppedOut) PauseReadingCore();
+            if (module.Session is null)
+            {
+                dockReadyTcs?.TrySetResult();
+                dockReadyTcs = null;
+            }
             NotifyCaptionRegionsChanged();
             browseView ??= new CatalogBrowseView(module.Discovery);
             BrowseHost.Content = browseView;
@@ -384,9 +496,14 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             }
         }
         renderedRoute = module.Route;
-        renderedDataKey = CurrentDataScrollKey;
+        renderedDataKey = isPopoutHost ? "" : CurrentDataScrollKey;
         renderedSession = module.Session;
-        if (changed) HeaderChanged?.Invoke(this, EventArgs.Empty);
+        if (!isPopoutHost)
+        {
+            if (changed) HeaderChanged?.Invoke(this, EventArgs.Empty);
+            if (readerWindow is { IsClosed: false } rw)
+                rw.ReaderView.Present();
+        }
     }
 
     private void UpdatePosition()
@@ -407,15 +524,24 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         {
             if (clock.Elapsed.TotalMilliseconds - lastAutoSave < 2500) return;
             lastAutoSave = clock.Elapsed.TotalMilliseconds;
-            module.RunUi(_ => SavePositionAsync());
+            module.RunUi(_ => SavePositionCoreAsync());
         }
         else { saveTimer.Stop(); saveTimer.Start(); }
     }
 
     private void Back_Click(object sender, RoutedEventArgs e)
     {
-        PauseReading();
-        module.RunUi(async _ => { await SavePositionAsync(); module.RequestBack(); });
+        PauseReadingCore();
+        if (isPopoutHost)
+        {
+            module.RunUi(async _ =>
+            {
+                await SavePositionCoreAsync();
+                requestDock?.Invoke(false);
+            });
+            return;
+        }
+        module.RunUi(async _ => { await SavePositionCoreAsync(); module.RequestBack(); });
     }
 
     private void Catalog_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => CatalogAsync(ct));
@@ -425,6 +551,112 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         if (module.Session is { } session) module.RunUi(ct => session.ShelfAsync(ct));
     }
     private void Appearance_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => AppearanceAsync(token: ct));
+    private void Popout_Click(object sender, RoutedEventArgs e)
+    {
+        if (!isPopoutHost) PopoutReader();
+    }
+
+    internal void PopoutReader()
+    {
+        if (isPopoutHost || readerWindow is { IsClosed: false } || module.Route != NovelCapability.ReaderRoute || module.Session is null) return;
+        bool resumeAuto = automatic;
+        bool showAutoPanel = resumeAuto && IsAutoReadPanelOpen;
+        NovelAnchor? currentAnchor = module.Session is { IntroStage: false } ? surface.MaterializeScrollPosition() : null;
+        _ = SavePositionCoreAsync(currentAnchor);
+        CloseActiveReaderModal();
+        PauseReadingCore(save: false);
+        SetControlsVisible(false);
+        surface.SuspendForHiddenHost();
+
+        var popoutView = new NovelView(module, isPopoutHost: true, activateMain => DockReader(activateMain, fromWindowClosing: false));
+        var window = new NovelReaderWindow(popoutView, activateMain => DockReader(activateMain, fromWindowClosing: false));
+        readerWindow = window;
+        module.RegisterTrustedWindow?.Invoke(window);
+        window.Closing += (_, _) =>
+        {
+            if (!dockingReaderWindow)
+                DockReader(activateMainReader: false, fromWindowClosing: true);
+        };
+        Present();
+        if (currentAnchor is not null)
+            popoutView.ApplyReadingAnchor(currentAnchor);
+        window.Show();
+        window.Activate();
+        if (resumeAuto)
+            popoutView.StartAutomaticReading(showAutoPanel);
+    }
+
+    internal void DockReader() => DockReader(activateMainReader: true, fromWindowClosing: false);
+
+    internal async Task DockReaderAsync(CancellationToken token)
+    {
+        if (readerWindow is not { IsClosed: false } window) return;
+        var closedTask = window.ClosedTask;
+        var readyTcs = module.Session is not null
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            : null;
+        dockReadyTcs = readyTcs;
+        DockReader(activateMainReader: true, fromWindowClosing: false);
+        await closedTask.WaitAsync(token);
+        if (readyTcs is not null)
+            await readyTcs.Task.WaitAsync(token);
+    }
+
+    internal void DockReader(bool activateMainReader, bool fromWindowClosing = false)
+    {
+        if (isPopoutHost)
+        {
+            requestDock?.Invoke(activateMainReader);
+            return;
+        }
+        var window = readerWindow;
+        if (window is null) return;
+        readerWindow = null;
+
+        var popout = window.ReaderView;
+        bool resumeAuto = activateMainReader && popout.automatic;
+        bool showAutoPanel = resumeAuto && popout.IsAutoReadPanelOpen;
+        NovelAnchor? latestAnchor = module.Session is { IntroStage: false } ? popout.CaptureLiveAnchor() : null;
+
+        popout.CloseActiveReaderModal();
+        _ = popout.SavePositionCoreAsync(latestAnchor);
+        popout.PauseReadingCore(save: false);
+        window.PrepareClose();
+        popout.Dispose();
+
+        if (activateMainReader && module.Session is not null)
+        {
+            pendingDockRestore = new DockRestoreState(resumeAuto, showAutoPanel, latestAnchor);
+            module.RequestShowReaderInMainWindow();
+            (attachedWindow ?? DesktopWindow.GetWindow(this))?.Activate();
+        }
+        else
+        {
+            pendingDockRestore = null;
+            if (latestAnchor is not null)
+                surface.ApplyAnchor(latestAnchor);
+            dockReadyTcs?.TrySetResult();
+            dockReadyTcs = null;
+        }
+
+        Present();
+
+        if (!fromWindowClosing && !window.IsClosed)
+        {
+            _ = window.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (window.IsClosed) return;
+                dockingReaderWindow = true;
+                try { window.Close(); }
+                finally { dockingReaderWindow = false; }
+            });
+        }
+    }
+
+    internal Task<byte[]> CaptureReaderWindowPngAsync(CancellationToken token) =>
+        readerWindow is { IsClosed: false } rw
+            ? rw.CaptureReaderWindowPngAsync(token)
+            : throw new InvalidOperationException("NOVEL_READER_WINDOW_CLOSED");
 
     private void PreviousChapter_Click(object sender, RoutedEventArgs e)
     {
@@ -465,7 +697,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 AutoReadFloatPill.Visibility = Visibility.Visible;
                 return;
             }
-            PauseReading();
+            PauseReadingCore();
             SetControlsVisible(true);
             return;
         }
@@ -488,19 +720,36 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private void Stage_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (module.Session is null) return;
-        if (e.OriginalSource is DependencyObject source && (DesktopVisual.Contains(ReaderControls, source) || DesktopVisual.Contains(AutoReadFloatPill, source) || DesktopVisual.Contains(AutoReadPanel, source) || DesktopVisual.Contains(Paper, source)))
+        if (ReaderSheetLayer.Visibility == Visibility.Visible) return;
+        if (e.OriginalSource is DependencyObject source && (DesktopVisual.Contains(ReaderControls, source) || DesktopVisual.Contains(AutoReadFloatPill, source) || DesktopVisual.Contains(AutoReadPanel, source) || DesktopVisual.Contains(ReaderSheetLayer, source)))
             return;
         var point = e.GetCurrentPoint(Stage);
         if (!point.Properties.IsLeftButtonPressed) return;
+        surface.ForwardStagePointerPressed(e);
+        if (!module.Session.IntroStage) return;
         stagePressed = point.Position;
     }
 
+    private void Stage_PointerMoved(object sender, PointerRoutedEventArgs e) => surface.ForwardStagePointerMoved(e);
+
     private void Stage_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (ReaderSheetLayer.Visibility == Visibility.Visible) return;
+        if (module.Session is { IntroStage: false })
+        {
+            surface.ForwardStagePointerReleased(e);
+            return;
+        }
         if (stagePressed is not { } start) return;
         stagePressed = null;
         if (module.Session is not { } session) return;
         var end = e.GetCurrentPoint(Stage).Position;
+        surface.ForwardStagePointerReleased(e);
+        if (session.IntroStage && (end.Y - start.Y < -10 || Math.Abs(end.X - start.X) >= 10))
+        {
+            intro.StartReading();
+            return;
+        }
         if (Math.Abs(end.X - start.X) < 10 && Math.Abs(end.Y - start.Y) < 10)
         {
             if (InterceptAutoReadPanelTap()) return;
@@ -511,7 +760,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task PurchaseAsync(CancellationToken token)
     {
-        PauseReading();
+        PauseReadingCore();
         if (module.Session is not { Chapter: { IsVip: true, IsPay: false } chapter } session) return;
         var source = module.Sources.Require(session.Book);
         if (!source.Actions.Contains("payAction")) return;
@@ -524,7 +773,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             CloseButtonText = "取消",
             DefaultButton = DesktopDialogDefaultButton.Primary
         };
-        if (await DesktopModalHost.ShowDialogAsync(this, request, token) == DesktopDialogResult.Primary &&
+        if (await DesktopModalHost.ShowDialogAsync(ReaderModalOwner, request, token) == DesktopDialogResult.Primary &&
             ReferenceEquals(module.Session, session) && session.Book.SourceIdentity == bookIdentity &&
             chapter.ContentEquals(session.Chapter) && module.Sources.IsCurrent(source))
             await session.PurchaseAsync(token);
@@ -538,7 +787,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => module.RunUi(async ct =>
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
         if (module.Session is { } session)
         {
             if (session.IntroStage) await session.LoadMetadataAsync(ct);
@@ -548,7 +797,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private void Night_Click(object sender, RoutedEventArgs e) => module.RunUi(async ct =>
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
         var value = module.Library.Appearance;
         int index = value.Theme == 6 ? 0 : 6;
         var theme = NovelAppearance.Themes[index];
@@ -566,23 +815,28 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task IntroModalAsync(CancellationToken token, Action? onOpened = null)
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
+        SetControlsVisible(false);
         if (module.Session is not { } session) return;
-        var card = new NovelReaderIntroView(module, isModalCard: true);
-        card.DismissRequested = () => DesktopModalHost.CloseFor(this, card);
+        double sheetWidth = ComputeSheetWidth(ComputePaperWidth(module.Library.ReadingAppearance));
+        var card = new NovelReaderIntroView(module, isModalCard: true)
+        {
+            Width = sheetWidth,
+            MaxHeight = 460,
+            Margin = new Thickness(12, 24, 12, 16)
+        };
+        card.DismissRequested = () => CloseReaderSheet(card);
         card.Present(session);
         activeIntroModal = card;
         try
         {
-            await DesktopModalHost.ShowSurfaceAsync(
-                this,
+            await ShowReaderSheetAsync(
                 card,
                 dismissOnOutside: true,
                 onOpened: onOpened,
-                cancellationToken: token,
-                showScrim: false,
+                token: token,
                 horizontalAlignment: HorizontalAlignment.Center,
-                verticalAlignment: VerticalAlignment.Center);
+                verticalAlignment: VerticalAlignment.Bottom);
         }
         finally
         {
@@ -592,10 +846,10 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task ChangeChapterAsync(int index, bool keepAutomatic = false, CancellationToken token = default, bool fromPage = false)
     {
-        if (!keepAutomatic) PauseReading();
+        if (!keepAutomatic) PauseReadingCore();
         if (token == default) token = module.PresentationToken;
         if (module.Session is not { } session || index < -1 || index >= session.Chapters.Count) return;
-        await SavePositionAsync();
+        await SavePositionCoreAsync();
         if (index == -1) { session.ShowIntro(); return; }
         if (fromPage && session.Chapter is { } current && index == current.Index - 1)
             await session.ReadChapterEndAsync(index, token);
@@ -615,23 +869,32 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         }, ct));
     }
 
+    internal void StartAutomaticReading(bool openPanel)
+    {
+        if (disposed || module.Session?.IntroStage != false) return;
+        automatic = true;
+        AutoToolLabel.Text = "退出自动";
+        CompositionTarget.Rendering -= Rendering;
+        CompositionTarget.Rendering += Rendering;
+        automaticTempPaused = false;
+        autoElapsed = 0;
+        autoResumeTimer.Stop();
+        SetControlsVisible(false);
+        AutoReadPanel.Visibility = openPanel ? Visibility.Visible : Visibility.Collapsed;
+        AutoReadFloatPill.Visibility = openPanel ? Visibility.Collapsed : Visibility.Visible;
+        EnsureAutoReadModeSynced(module.Library.Appearance.AutoReadMode);
+    }
+
     private void ToggleAutomatic_Click(object sender, RoutedEventArgs e)
     {
         if (module.Session?.IntroStage != false) return;
         if (automatic)
         {
-            PauseReading();
+            PauseReadingCore();
             SetControlsVisible(true);
             return;
         }
-        automatic = true;
-        automaticTempPaused = false;
-        autoElapsed = 0;
-        autoResumeTimer.Stop();
-        SetControlsVisible(false);
-        AutoReadPanel.Visibility = Visibility.Collapsed;
-        AutoReadFloatPill.Visibility = Visibility.Visible;
-        EnsureAutoReadModeSynced(module.Library.Appearance.AutoReadMode);
+        StartAutomaticReading(openPanel: false);
     }
 
     private void AutoReadFloat_Click(object sender, RoutedEventArgs e)
@@ -654,7 +917,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private void ExitAuto_Click(object sender, RoutedEventArgs e)
     {
-        PauseReading();
+        PauseReadingCore();
         SetControlsVisible(true);
     }
 
@@ -668,10 +931,15 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task AdvanceAutomaticAsync(double dt)
     {
-        if (!DesktopVisual.IsVisible(this) || !DesktopPresentation.GetIsVisible(this) || !DesktopPresentation.GetIsHostVisible(this) ||
-            attachedWindow?.WindowState == DesktopWindowState.Minimized || module.Route != NovelCapability.ReaderRoute)
+        bool active = isPopoutHost
+            ? !disposed && IsLoaded && DesktopVisual.IsVisible(this) &&
+              attachedWindow is { IsVisible: true } pw && pw.WindowState != DesktopWindowState.Minimized
+            : !IsReaderPoppedOut && DesktopVisual.IsVisible(this) && DesktopPresentation.GetIsVisible(this) &&
+              DesktopPresentation.GetIsHostVisible(this) && attachedWindow?.WindowState != DesktopWindowState.Minimized &&
+              module.Route == NovelCapability.ReaderRoute;
+        if (!active)
         {
-            PauseReading();
+            PauseReadingCore();
             return;
         }
         if (module.Session?.Loading == true) return;
@@ -681,7 +949,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             if (settings.Mode == "scroll")
             {
                 if (!surface.AdvanceScroll((12 + (settings.AutoSpeed - 1) * 123 / 9) * dt) && !await surface.TurnAsync(1))
-                    PauseReading();
+                    PauseReadingCore();
             }
             else
             {
@@ -689,89 +957,230 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 if (autoElapsed >= 25 - settings.AutoSpeed * 2)
                 {
                     autoElapsed = 0;
-                    if (!await surface.TurnAsync(1)) PauseReading();
+                    if (!await surface.TurnAsync(1)) PauseReadingCore();
                 }
             }
         }
-        catch (OperationCanceledException) { PauseReading(); }
-        catch (Exception) { PauseReading(); module.Notify("自动阅读已暂停"); }
+        catch (OperationCanceledException) { PauseReadingCore(); }
+        catch (Exception) { PauseReadingCore(); module.Notify("自动阅读已暂停"); }
     }
 
     internal void PauseReading()
     {
+        PauseReadingCore();
+        if (!isPopoutHost && readerWindow is { IsClosed: false } rw)
+            rw.ReaderView.PauseReadingCore();
+    }
+
+    private void PauseReadingCore(bool save = true)
+    {
         bool wasAutomatic = automatic;
         automatic = false;
+        AutoToolLabel.Text = "自动阅读";
+        CompositionTarget.Rendering -= Rendering;
         automaticTempPaused = false;
         autoElapsed = 0;
         autoResumeTimer.Stop();
         surface.MaterializeScrollPosition();
         AutoReadFloatPill.Visibility = Visibility.Collapsed;
         AutoReadPanel.Visibility = Visibility.Collapsed;
-        if (wasAutomatic)
-            module.RunUi(_ => SavePositionAsync());
+        if (save && wasAutomatic && !disposed)
+            module.RunUi(_ => SavePositionCoreAsync());
     }
 
-    private Task SavePositionAsync()
+    private Task SavePositionCoreAsync(NovelAnchor? explicitAnchor = null)
     {
         saveTimer.Stop();
-        if (renderedSession is not { HasContent: true, IntroStage: false } session || renderedRoute != NovelCapability.ReaderRoute)
+        bool canSave = isPopoutHost
+            ? !disposed
+            : renderedRoute == NovelCapability.ReaderRoute && !IsReaderPoppedOut;
+        if (!canSave || (renderedSession ?? module.Session) is not { HasContent: true, IntroStage: false } session)
             return Task.CompletedTask;
-        var anchor = surface.MaterializeScrollPosition();
+        var anchor = explicitAnchor ?? surface.MaterializeScrollPosition();
         return saves.Run(async token => { await session.SaveProgressAsync(anchor, token); return true; });
     }
 
-    internal async Task SaveAndPauseAsync() { PauseReading(); await SavePositionAsync(); }
+    internal Task SaveAndPauseAsync() => ActiveReader.SaveAndPauseCoreAsync();
 
-    internal async Task<int?> SelectChapterAsync(IReadOnlyList<NovelChapter> chapters, CancellationToken token)
+    private async Task SaveAndPauseCoreAsync()
     {
-        await SaveAndPauseAsync();
+        PauseReadingCore(save: false);
+        await SavePositionCoreAsync();
+    }
+
+    private async Task ShowReaderSheetAsync(
+        FrameworkElement sheet,
+        bool dismissOnOutside,
+        Action? onOpened,
+        CancellationToken token,
+        Func<bool>? canDismiss = null,
+        HorizontalAlignment horizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment verticalAlignment = VerticalAlignment.Bottom)
+    {
+        CloseLocalReaderModal();
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        activeReaderSheet = sheet;
+        activeReaderSheetTcs = tcs;
+        activeReaderSheetDismissOnOutside = dismissOnOutside;
+        activeReaderSheetCanDismiss = canDismiss;
+        ReaderSheetPresenter.HorizontalAlignment = horizontalAlignment;
+        ReaderSheetPresenter.VerticalAlignment = verticalAlignment;
+        ReaderSheetPresenter.Content = sheet;
+        ReaderSheetLayer.Visibility = Visibility.Visible;
+        UpdatePaperGeometry(module.Library.ReadingAppearance);
+        _ = DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!disposed && ReferenceEquals(activeReaderSheet, sheet))
+                onOpened?.Invoke();
+        });
+        using var reg = token.Register(() => _ = DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!disposed) CloseReaderSheet(sheet, force: true);
+        }));
+        try
+        {
+            await tcs.Task;
+        }
+        finally
+        {
+            if (ReferenceEquals(activeReaderSheet, sheet))
+            {
+                ReaderSheetPresenter.Content = null;
+                ReaderSheetLayer.Visibility = Visibility.Collapsed;
+                activeReaderSheet = null;
+                activeReaderSheetTcs = null;
+                activeReaderSheetCanDismiss = null;
+            }
+        }
+    }
+
+    private void CloseReaderSheet(FrameworkElement? expected = null, bool force = false)
+    {
+        if (activeReaderSheet is null) return;
+        if (expected is not null && !ReferenceEquals(activeReaderSheet, expected)) return;
+        if (!force && activeReaderSheetCanDismiss is not null && !activeReaderSheetCanDismiss()) return;
+        var tcs = activeReaderSheetTcs;
+        ReaderSheetPresenter.Content = null;
+        ReaderSheetLayer.Visibility = Visibility.Collapsed;
+        activeReaderSheet = null;
+        activeReaderSheetTcs = null;
+        activeReaderSheetCanDismiss = null;
+        tcs?.TrySetResult();
+    }
+
+    private void ReaderSheetDismiss_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (activeReaderSheetDismissOnOutside)
+            CloseReaderSheet();
+    }
+
+    private void ReaderSheetLayer_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Escape || activeReaderSheet is null) return;
+        if (activeReaderSheet is IDesktopEscapeInterceptor interceptor && interceptor.TryHandleEscape())
+        {
+            e.Handled = true;
+            return;
+        }
+        e.Handled = true;
+        CloseReaderSheet();
+    }
+
+    internal Task<int?> SelectChapterAsync(IReadOnlyList<NovelChapter> chapters, CancellationToken token) =>
+        ActiveReader.SelectChapterCoreAsync(chapters, token);
+
+    private async Task<int?> SelectChapterCoreAsync(IReadOnlyList<NovelChapter> chapters, CancellationToken token)
+    {
+        await SaveAndPauseCoreAsync();
+        SetControlsVisible(false);
         var labels = await module.FormatChaptersForDisplayAsync(chapters, token);
-        return await NovelCatalogDialogView.ShowAsync(this, module, labels, module.Session?.Chapter?.Index ?? 0, token);
+        NovelCatalogDialogView? sheet = null;
+        sheet = NovelCatalogDialogView.CreateSheet(
+            module,
+            labels,
+            module.Session?.Chapter?.Index ?? 0,
+            token,
+            () => CloseReaderSheet(sheet),
+            refresh: null);
+        await ShowReaderSheetAsync(
+            sheet,
+            dismissOnOutside: true,
+            onOpened: () => sheet.OnSheetOpened(),
+            token: token);
+        return sheet.AcceptedIndex;
     }
 
     private async Task CatalogAsync(CancellationToken token, Action? onOpened = null)
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
+        SetControlsVisible(false);
         if (module.Session is not { } session) return;
         if (session.Chapters.Count == 0) await session.LoadMetadataAsync(token);
-        int? index = await NovelCatalogDialogView.ShowAsync(
-            this,
+        var labels = await module.FormatChaptersForDisplayAsync(session.Chapters, token);
+        NovelCatalogDialogView? sheet = null;
+        sheet = NovelCatalogDialogView.CreateSheet(
             module,
-            await module.FormatChaptersForDisplayAsync(session.Chapters, token),
+            labels,
             session.Chapter?.Index ?? 0,
             token,
+            () => CloseReaderSheet(sheet),
             async ct =>
             {
                 await session.LoadMetadataAsync(ct);
                 return await module.FormatChaptersForDisplayAsync(session.Chapters, ct);
+            });
+        await ShowReaderSheetAsync(
+            sheet,
+            dismissOnOutside: true,
+            onOpened: () =>
+            {
+                sheet.OnSheetOpened();
+                onOpened?.Invoke();
             },
-            onOpened);
-        if (index is not null) await ChangeChapterAsync(index.Value, token: token);
+            token: token);
+        if (sheet.AcceptedIndex is int index) await ChangeChapterAsync(index, token: token);
     }
 
     private async Task SwitchSourceAsync(CancellationToken token, Action? onOpened = null)
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
+        SetControlsVisible(false);
         if (module.Session is { } session)
-            await NovelSwitchSourceDialogView.ShowAsync(this, module, session, token, onOpened);
+            await NovelSwitchSourceDialogView.ShowInSheetAsync(
+                ReaderModalOwner,
+                module,
+                session,
+                token,
+                (sheet, opened, canDismiss) =>
+                {
+                    if (sheet is NovelSwitchSourceDialogView dialog)
+                        dialog.RequestClose = () => CloseReaderSheet(dialog, force: true);
+                    return ShowReaderSheetAsync(sheet, dismissOnOutside: true, onOpened: opened, token: token, canDismiss: canDismiss);
+                },
+                onOpened);
     }
 
     private async Task AppearanceAsync(string? subPanel = null, Action? onOpened = null, CancellationToken token = default)
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
+        SetControlsVisible(false);
         var actualToken = token == default ? module.PresentationToken : token;
-        var sheet = new NovelReaderSettingsSheet(
+        NovelReaderSettingsSheet? sheet = null;
+        sheet = new NovelReaderSettingsSheet(
             module,
             actualToken,
-            openClickAreaEditor: () => module.RunUi(ct => ClickZonesAsync(null, ct)));
+            openClickAreaEditor: () => module.RunUi(ct => ClickZonesAsync(null, ct)))
+        {
+            Width = ComputeSheetWidth(ComputePaperWidth(module.Library.ReadingAppearance)),
+            RequestClose = () => CloseReaderSheet(sheet)
+        };
         if (subPanel is not null) sheet.SelectSubPanel(subPanel);
-        await DesktopModalHost.ShowSurfaceAsync(
-            this,
+        await ShowReaderSheetAsync(
             sheet,
             dismissOnOutside: true,
             onOpened: onOpened,
-            cancellationToken: actualToken,
-            showScrim: false,
+            token: actualToken,
             horizontalAlignment: HorizontalAlignment.Center,
             verticalAlignment: VerticalAlignment.Bottom);
         surface.MaterializeScrollPosition();
@@ -779,56 +1188,88 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task ClickZonesAsync(Action? onOpened = null, CancellationToken token = default)
     {
-        await SaveAndPauseAsync();
+        await SaveAndPauseCoreAsync();
         SetControlsVisible(false);
         var actualToken = token == default ? module.PresentationToken : token;
-        await DesktopModalHost.ShowSurfaceAsync(
-            this,
-            new NovelClickAreaEditorView(module),
+        NovelClickAreaEditorView? editor = null;
+        editor = new NovelClickAreaEditorView(module)
+        {
+            RequestClose = () => CloseReaderSheet(editor)
+        };
+        await ShowReaderSheetAsync(
+            editor,
             dismissOnOutside: false,
             onOpened: onOpened,
-            cancellationToken: actualToken,
-            showScrim: false,
+            token: actualToken,
             horizontalAlignment: HorizontalAlignment.Stretch,
-            verticalAlignment: VerticalAlignment.Stretch,
-            constrainViewport: false);
+            verticalAlignment: VerticalAlignment.Stretch);
+    }
+
+    private void CloseLocalReaderModal()
+    {
+        CloseReaderSheet(force: true);
+        var current = DesktopModalHost.Find(ReaderModalOwner)?.ActiveContent;
+        if (current is NovelCatalogDialogView or NovelSwitchSourceDialogView or NovelReaderSettingsSheet or NovelClickAreaEditorView ||
+            ReferenceEquals(current, activeIntroModal))
+            DesktopModalHost.CloseFor(ReaderModalOwner, current);
     }
 
     internal void CloseActiveReaderModal()
     {
-        var current = DesktopModalHost.Find(this)?.ActiveContent;
-        if (current is NovelCatalogDialogView or NovelSwitchSourceDialogView or NovelReaderSettingsSheet or NovelClickAreaEditorView ||
-            ReferenceEquals(current, activeIntroModal))
-            DesktopModalHost.CloseFor(this, current);
+        CloseLocalReaderModal();
+        if (!isPopoutHost && readerWindow is { IsClosed: false } rw)
+            rw.ReaderView.CloseLocalReaderModal();
     }
 
-    internal async Task<object> DebugSetReaderPanelAsync(string panel, CancellationToken token)
+    internal Task<object> DebugSetReaderPanelAsync(string panel, CancellationToken token) =>
+        ActiveReader.SetReaderPanelCoreAsync(panel, token);
+
+    private async Task<object> SetReaderPanelCoreAsync(string panel, CancellationToken token)
     {
-        CloseActiveReaderModal();
-        switch (panel)
+        string normalized = (panel ?? "none").Trim().ToLowerInvariant() switch
+        {
+            "" or "close" => "none",
+            "toc" => "catalog",
+            "source" or "sources" => "switch_source",
+            "intro" => "intro_modal",
+            "font" => "settings:font",
+            "background" or "bg" or "theme" => "settings:background",
+            "spacing" or "layout" => "settings:spacing",
+            "more" => "settings:more",
+            "zones" or "click_area" => "click_zones",
+            var raw => raw
+        };
+        CloseLocalReaderModal();
+        switch (normalized)
         {
             case "none":
-                if (automatic) PauseReading();
+                if (automatic) PauseReadingCore();
                 SetControlsVisible(false);
                 break;
             case "controls":
-                if (automatic) PauseReading();
+                if (automatic) PauseReadingCore();
                 SetControlsVisible(true);
                 break;
             case "auto_read":
-                if (!automatic) ToggleAutomatic_Click(this, new RoutedEventArgs());
-                automaticTempPaused = false;
-                AutoReadPanel.Visibility = Visibility.Collapsed;
-                AutoReadFloatPill.Visibility = Visibility.Visible;
+                if (!automatic) StartAutomaticReading(openPanel: false);
+                else
+                {
+                    automaticTempPaused = false;
+                    AutoReadPanel.Visibility = Visibility.Collapsed;
+                    AutoReadFloatPill.Visibility = Visibility.Visible;
+                }
                 break;
             case "auto_panel":
-                if (!automatic) ToggleAutomatic_Click(this, new RoutedEventArgs());
-                automaticTempPaused = false;
-                AutoReadFloatPill.Visibility = Visibility.Collapsed;
-                AutoReadPanel.Visibility = Visibility.Visible;
+                if (!automatic) StartAutomaticReading(openPanel: true);
+                else
+                {
+                    automaticTempPaused = false;
+                    AutoReadFloatPill.Visibility = Visibility.Collapsed;
+                    AutoReadPanel.Visibility = Visibility.Visible;
+                }
                 break;
             case "auto_pause":
-                if (!automatic) ToggleAutomatic_Click(this, new RoutedEventArgs());
+                if (!automatic) StartAutomaticReading(openPanel: false);
                 TemporarilyPauseAutomatic();
                 break;
             case "catalog":
@@ -841,21 +1282,20 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             case "settings:more":
             case "click_zones":
             {
-                if (panel is "catalog" or "switch_source" || panel.StartsWith("settings", StringComparison.Ordinal))
-                    SetControlsVisible(true);
+                SetControlsVisible(false);
                 var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 Action callback = () => opened.TrySetResult();
                 module.RunUi(async ct =>
                 {
                     try
                     {
-                        switch (panel)
+                        switch (normalized)
                         {
                             case "catalog": await CatalogAsync(ct, callback); break;
                             case "switch_source": await SwitchSourceAsync(ct, callback); break;
                             case "intro_modal": await IntroModalAsync(ct, callback); break;
                             case "click_zones": await ClickZonesAsync(callback, ct); break;
-                            default: await AppearanceAsync(panel.Contains(':') ? panel[(panel.IndexOf(':') + 1)..] : null, callback, ct); break;
+                            default: await AppearanceAsync(normalized.Contains(':') ? normalized[(normalized.IndexOf(':') + 1)..] : null, callback, ct); break;
                         }
                         opened.TrySetResult();
                     }
@@ -871,15 +1311,18 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             default:
                 throw DebugApiException.InvalidArgument("Unknown novel reader panel.");
         }
-        return new { panel, activePanel = DebugActiveReaderPanel, autoReading = automatic };
+        return new { panel = normalized, activePanel = LocalActiveReaderPanel, autoReading = automatic };
     }
 
-    internal async Task<object> DebugSeekReaderRatioAsync(double ratio)
+    internal Task<object> DebugSeekReaderRatioAsync(double ratio) =>
+        ActiveReader.SeekReaderRatioCoreAsync(ratio);
+
+    private async Task<object> SeekReaderRatioCoreAsync(double ratio)
     {
-        if (module.Route != NovelCapability.ReaderRoute || module.Session is not { IntroStage: false })
+        if ((!isPopoutHost && module.Route != NovelCapability.ReaderRoute) || module.Session is not { IntroStage: false })
             throw DebugApiException.InvalidState("Novel reader is not showing chapter content.");
         surface.Seek(Math.Clamp(ratio, 0, 1));
-        await SavePositionAsync();
+        await SavePositionCoreAsync();
         var anchor = surface.CaptureAnchor();
         return new
         {
@@ -904,16 +1347,99 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         }
     }
 
-    private void WindowDeactivated(object? sender, EventArgs e) { PauseReading(); module.RunUi(_ => SavePositionAsync()); }
+    internal Task<object> DebugReaderWheelAsync(int delta) =>
+        ActiveReader.ReaderWheelCoreAsync(delta);
+
+    private async Task<object> ReaderWheelCoreAsync(int delta)
+    {
+        if (module.Session?.IntroStage == true)
+        {
+            if (delta < 0) intro.StartReading();
+        }
+        else
+        {
+            surface.HandleWheel(delta);
+            await SavePositionCoreAsync();
+        }
+        return new
+        {
+            delta,
+            introStage = module.Session?.IntroStage,
+            pageStatus = surface.PageStatus,
+            ratio = surface.CaptureAnchor().Ratio
+        };
+    }
+
+    internal Task<object> DebugReaderTapAsync(double xRatio, double yRatio) =>
+        ActiveReader.ReaderTapCoreAsync(xRatio, yRatio);
+
+    private Task<object> ReaderTapCoreAsync(double xRatio, double yRatio)
+    {
+        double w = Math.Max(1, Stage.ActualWidth);
+        double h = Math.Max(1, Stage.ActualHeight);
+        double rx = Math.Clamp(xRatio, 0, 1);
+        double ry = Math.Clamp(yRatio, 0, 1);
+        var pt = new Point(rx * w, ry * h);
+        if (!InterceptAutoReadPanelTap())
+        {
+            if (module.Session?.IntroStage == true) ToggleReaderControls();
+            else surface.HandleViewportClick(pt, new Windows.Foundation.Size(w, h));
+        }
+        return Task.FromResult<object>(new
+        {
+            xRatio = rx,
+            yRatio = ry,
+            activePanel = LocalActiveReaderPanel,
+            pageStatus = surface.PageStatus
+        });
+    }
+
+    internal Task<object> DebugReaderDragAsync(double startXRatio, double startYRatio, double endXRatio, double endYRatio, int steps) =>
+        ActiveReader.ReaderDragCoreAsync(startXRatio, startYRatio, endXRatio, endYRatio, steps);
+
+    private async Task<object> ReaderDragCoreAsync(double startXRatio, double startYRatio, double endXRatio, double endYRatio, int steps)
+    {
+        double w = Math.Max(1, surface.ActualWidth);
+        double h = Math.Max(1, surface.ActualHeight);
+        var startPt = new Point(Math.Clamp(startXRatio, 0, 1) * w, Math.Clamp(startYRatio, 0, 1) * h);
+        var endPt = new Point(Math.Clamp(endXRatio, 0, 1) * w, Math.Clamp(endYRatio, 0, 1) * h);
+        surface.DebugSimulatePointerDrag(startPt, endPt, Math.Clamp(steps, 2, 24));
+        await SavePositionCoreAsync();
+        return new
+        {
+            pageStatus = surface.PageStatus,
+            ratio = surface.CaptureAnchor().Ratio,
+            activePanel = LocalActiveReaderPanel
+        };
+    }
+
+    private void WindowDeactivated(object? sender, EventArgs e)
+    {
+        if (isPopoutHost)
+        {
+            module.RunUi(_ => SavePositionCoreAsync());
+            return;
+        }
+        if (IsReaderPoppedOut) return;
+        PauseReadingCore();
+        module.RunUi(_ => SavePositionCoreAsync());
+    }
+
     private void WindowStateChanged(object? sender, EventArgs e)
     {
+        if (!isPopoutHost && IsReaderPoppedOut) return;
         if (attachedWindow?.WindowState == DesktopWindowState.Minimized)
         {
-            PauseReading();
-            module.RunUi(_ => SavePositionAsync());
+            PauseReadingCore();
+            module.RunUi(_ => SavePositionCoreAsync());
         }
     }
-    private void WindowClosed(object sender, WindowEventArgs e) { PauseReading(); DetachWindow(); }
+
+    private void WindowClosed(object sender, WindowEventArgs e)
+    {
+        PauseReadingCore(save: !disposed);
+        DetachWindow();
+    }
 
     private void DetachWindow()
     {
@@ -924,22 +1450,51 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         attachedWindow = null;
     }
 
-    internal async Task DrainSavesAsync() { await automaticOperation; await saves.PauseAsync(); }
-    internal Task DrainImagesAsync() => surface.DrainImagesAsync();
-    internal string DebugReaderPageStatus => surface.PageStatus;
-    internal Task<bool> DebugTurnReaderPageAsync(int delta) => surface.TurnAsync(delta);
+    private async Task DrainSavesCoreAsync() { await automaticOperation; await saves.PauseAsync(); }
+
+    internal async Task DrainSavesAsync()
+    {
+        if (!isPopoutHost && readerWindow is { IsClosed: false } rw)
+            await rw.ReaderView.DrainSavesCoreAsync();
+        await DrainSavesCoreAsync();
+    }
+
+    internal async Task DrainImagesAsync()
+    {
+        if (!isPopoutHost && readerWindow is { IsClosed: false } rw)
+            await rw.ReaderView.surface.DrainImagesAsync();
+        await surface.DrainImagesAsync();
+    }
 
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
-        PauseReading();
+        if (!isPopoutHost && readerWindow is { } window)
+        {
+            readerWindow = null;
+            window.PrepareClose();
+            window.ReaderView.Dispose();
+            if (!window.IsClosed)
+            {
+                dockingReaderWindow = true;
+                try { window.Close(); }
+                finally { dockingReaderWindow = false; }
+            }
+        }
+        dockReadyTcs?.TrySetResult();
+        dockReadyTcs = null;
+        PauseReadingCore(save: false);
         DetachWindow();
         CompositionTarget.Rendering -= Rendering;
         saveTimer.Stop();
         autoResumeTimer.Stop();
+        intro.Detach();
         surface.Dispose();
-        UnregisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, visibleToken);
-        UnregisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, hostVisibleToken);
+        if (!isPopoutHost)
+        {
+            UnregisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, visibleToken);
+            UnregisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, hostVisibleToken);
+        }
     }
 }

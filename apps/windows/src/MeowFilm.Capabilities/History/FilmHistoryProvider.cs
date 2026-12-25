@@ -8,7 +8,9 @@ using Microsoft.UI.Xaml;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed class HistoryDomainController : ICatalogBrowseController
+// Film and novel history providers share the catalog contract while keeping domain ownership explicit.
+
+internal abstract class HistoryProviderBase : IHistoryDomainProvider
 {
     internal const string FavoritesKey = "favorites";
     internal const string HistoryKey = "history";
@@ -25,7 +27,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
     private bool isData;
     private bool loading;
 
-    internal HistoryDomainController(
+    protected HistoryProviderBase(
         string domain,
         FilmCapability film,
         NovelCapability novel,
@@ -56,15 +58,15 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         ActiveData = FavoritesDataSection;
     }
 
-    internal string Domain => domain;
-    internal IReadOnlyList<HistoryHomeSection> Sections { get; }
+    public string Domain => domain;
+    public IReadOnlyList<HistoryHomeSection> Sections { get; }
     internal IReadOnlyList<HistoryDataSection> DataSections { get; }
     internal HistoryHomeSection FavoritesSection { get; }
-    internal HistoryHomeSection HistorySection { get; }
+    public HistoryHomeSection HistorySection { get; }
     internal HistoryDataSection FavoritesDataSection { get; }
     internal HistoryDataSection HistoryDataSection { get; }
-    internal HistoryDataSection ActiveData { get; private set; }
-    internal bool IsLoading => loading;
+    public HistoryDataSection ActiveData { get; private set; }
+    public bool IsLoading => loading;
 
     public bool IsHome => !isData;
     public bool IsData => isData;
@@ -74,9 +76,9 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
     public bool ShowHomeStatus => false;
     public string HomeStatusText => "";
     public bool CanRetryHome => false;
-    public bool CanImportHome => false;
+
     public CatalogDataSection BrowseActiveData => ActiveData;
-    public CatalogCardMetrics CardMetrics => domain == "film" ? CatalogCardMetrics.Film : CatalogCardMetrics.Default;
+    public CatalogCardMetrics CardMetrics => domain == "film" ? CatalogCardMetrics.Portrait : CatalogCardMetrics.Default;
     public string DataRefreshAutomationName => "刷新";
     public string DataActionAutomationName => ActiveData.ActionText;
     public string DataListAutomationName => ActiveData.Title;
@@ -85,7 +87,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal bool TryExitData()
+    public bool TryExitData()
     {
         if (!isData) return false;
         isData = false;
@@ -95,7 +97,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         return true;
     }
 
-    internal void OpenDataSection(string key)
+    public void OpenDataSection(string key)
     {
         var target = DataSections.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(s.Title, key, StringComparison.OrdinalIgnoreCase)) ?? FavoritesDataSection;
@@ -113,7 +115,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         Changed(nameof(DataListAutomationName));
     }
 
-    internal async Task ReloadAsync(CancellationToken cancellationToken)
+    public async Task ReloadAsync(CancellationToken cancellationToken)
     {
         loading = true;
         try
@@ -129,7 +131,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         }
     }
 
-    internal async Task RefreshFavoritesOnlyAsync(CancellationToken cancellationToken)
+    public async Task RefreshFavoritesOnlyAsync(CancellationToken cancellationToken)
     {
         if (domain != "film")
         {
@@ -142,7 +144,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         FavoritesDataSection.PresentItems(favorites, more: false);
     }
 
-    internal async Task RefreshHistoryOnlyAsync(CancellationToken cancellationToken)
+    public async Task RefreshHistoryOnlyAsync(CancellationToken cancellationToken)
     {
         if (domain != "film")
         {
@@ -214,10 +216,15 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         try
         {
         await novel.Library.InitializeAsync(cancellationToken);
-        await novel.Sources.EnsureReadyAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var sourceNames = novel.Sources.Sources.ToDictionary(s => s.InstallationId, s => s.Name, StringComparer.Ordinal);
+        var sourceNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var source in novel.Sources.Sources)
+                sourceNames[source.InstallationId] = source.Name;
+        }
+        catch (InvalidOperationException) { }
 
         var shelfCards = novel.Library.OrderedShelfEntries()
             .Select(entry =>
@@ -277,7 +284,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
 
     public Task RetrySectionAsync(CatalogHomeSection section) => ReloadAsync(CancellationToken.None);
     public Task RetryHomeAsync() => ReloadAsync(CancellationToken.None);
-    public Task ImportHomeAsync(FrameworkElement owner) => Task.CompletedTask;
+
 
     public Task ActivateCardAsync(ICatalogCardDisplay card) => card switch
     {
@@ -327,7 +334,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
 
     public void ReportBrowseError(string message) => reportError(message);
 
-    internal async Task ClearHistoryDirectAsync(CancellationToken cancellationToken)
+    public async Task ClearHistoryDirectAsync(CancellationToken cancellationToken)
     {
         if (domain == "film")
         {
@@ -360,4 +367,15 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
 
     private void Changed([CallerMemberName] string? property = null) =>
         PropertyChanged?.Invoke(this, new(property));
+}
+internal sealed class FilmHistoryProvider : HistoryProviderBase
+{
+    internal FilmHistoryProvider(
+        FilmCapability film,
+        NovelCapability novel,
+        Func<FilmCardItem, Task> openFilmAsync,
+        Func<NovelEntry, Task> openNovelAsync,
+        Action<string> reportError,
+        Action onModeChanged)
+        : base("film", film, novel, openFilmAsync, openNovelAsync, reportError, onModeChanged) { }
 }

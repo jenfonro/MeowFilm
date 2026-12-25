@@ -34,7 +34,7 @@ public sealed unsafe class ArtworkPixels
     public double AspectRatio => PixelHeight > 0 ? (double)PixelWidth / PixelHeight : 1d;
     /// <summary>Vertical focus center (0 top..1 bottom) of the salient content, clamped to a portrait-friendly range.</summary>
     public float FocalY { get; }
-    internal long Cost => byteCount;
+    internal long Cost => stagingLevels.Sum(level => (long)level.Width * level.Height * 4);
     public Color PaletteColor => Palettes.Palette;
     internal (Color Raw, Color Palette, Color Top, bool HasTopPalette) Palettes { get; }
 
@@ -43,6 +43,8 @@ public sealed unsafe class ArtworkPixels
         PixelWidth = width;
         PixelHeight = height;
         this.byteCount = byteCount;
+        try
+        {
         var source = new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount);
         Palettes = Sample(source);
         FocalY = ComputeFocalY(source, width, height);
@@ -72,8 +74,13 @@ public sealed unsafe class ArtworkPixels
             }
         }
         catch { NativeMemory.Free((void*)complete); throw; }
-        NativeMemory.Free((void*)ownedNativePixels);
         stagingPtr = complete;
+        complete = IntPtr.Zero;
+        }
+        finally
+        {
+            if (ownedNativePixels != IntPtr.Zero) NativeMemory.Free((void*)ownedNativePixels);
+        }
     }
 
     private static float ComputeFocalY(ReadOnlySpan<byte> data, int width, int height)
@@ -223,24 +230,38 @@ public sealed unsafe class ArtworkPixels
             byte* staged = (byte*)NativeMemory.Alloc((nuint)byteCount);
             try
             {
-                if (codec.GetPixels(targetInfo, (IntPtr)staged) != SKCodecResult.Success)
-                    throw new InvalidDataException("IMAGE_DECODE_FAILED");
-                IntPtr taken = (IntPtr)staged;
-                staged = null;
-                return taken;
+                if (codec.GetPixels(targetInfo, (IntPtr)staged) == SKCodecResult.Success)
+                {
+                    IntPtr taken = (IntPtr)staged;
+                    staged = null;
+                    return taken;
+                }
             }
             finally { if (staged is not null) NativeMemory.Free(staged); }
+            if (decodeSize.Width == codec.Info.Width && decodeSize.Height == codec.Info.Height)
+                throw new InvalidDataException("IMAGE_DECODE_FAILED");
+            decodedInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
         }
-        int decodedBytes = checked(decodeSize.Width * decodeSize.Height * 4);
+        int decodedBytes = checked(decodedInfo.Width * decodedInfo.Height * 4);
         byte* decoded = (byte*)NativeMemory.Alloc((nuint)decodedBytes);
         try
         {
             if (codec.GetPixels(decodedInfo, (IntPtr)decoded) != SKCodecResult.Success)
-                throw new InvalidDataException("IMAGE_DECODE_FAILED");
+            {
+                if (decodedInfo.Width == codec.Info.Width && decodedInfo.Height == codec.Info.Height)
+                    throw new InvalidDataException("IMAGE_DECODE_FAILED");
+                NativeMemory.Free(decoded);
+                decoded = null;
+                decodedInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+                decodedBytes = checked(decodedInfo.Width * decodedInfo.Height * 4);
+                decoded = (byte*)NativeMemory.Alloc((nuint)decodedBytes);
+                if (codec.GetPixels(decodedInfo, (IntPtr)decoded) != SKCodecResult.Success)
+                    throw new InvalidDataException("IMAGE_DECODE_FAILED");
+            }
             byte* scaled = (byte*)NativeMemory.Alloc((nuint)byteCount);
             try
             {
-                using var srcPixmap = new SKPixmap(decodedInfo, (IntPtr)decoded, decodeSize.Width * 4);
+                using var srcPixmap = new SKPixmap(decodedInfo, (IntPtr)decoded, decodedInfo.Width * 4);
                 using var dstPixmap = new SKPixmap(targetInfo, (IntPtr)scaled, width * 4);
                 if (!srcPixmap.ScalePixels(dstPixmap, LinearMipmapSampling))
                     throw new InvalidDataException("IMAGE_DECODE_FAILED");
@@ -310,9 +331,17 @@ internal sealed unsafe class CompositionGraphicsHost
 
     private CompositionGraphicsHost(Compositor compositor)
     {
-        CreateNativeDevices(out d3dDevice, out d3dContext);
-        graphicsDevice = CreateCompositionGraphicsDevice(compositor, d3dDevice);
-        graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
+        try
+        {
+            CreateNativeDevices(out d3dDevice, out d3dContext);
+            graphicsDevice = CreateCompositionGraphicsDevice(compositor, d3dDevice);
+            graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
+        }
+        catch
+        {
+            ReleaseNativeDevices();
+            throw;
+        }
     }
 
     internal static CompositionGraphicsHost ForCompositor(Compositor compositor) =>
@@ -453,6 +482,14 @@ internal sealed unsafe class CompositionGraphicsHost
         }
         foreach (var img in activeImages)
             img.Restart(force: true);
+    }
+
+    ~CompositionGraphicsHost() => Dispose();
+
+    internal void Dispose()
+    {
+        graphicsDevice.RenderingDeviceReplaced -= OnRenderingDeviceReplaced;
+        ReleaseNativeDevices();
     }
 
     private void ReleaseNativeDevices()

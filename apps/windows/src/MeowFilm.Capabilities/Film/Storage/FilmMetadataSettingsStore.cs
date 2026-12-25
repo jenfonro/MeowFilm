@@ -47,10 +47,10 @@ internal static class FilmMetadataSettingsStore
     internal static Task<(FilmMetadataSettings Settings, bool Changed)> UpdateTmdbAsync(
         IStorageDatabase database,
         Func<FilmMetadataSettings, FilmMetadataSettings> update,
-        CancellationToken token) =>
+        CancellationToken token, long? expectedRevision = null) =>
         database.WriteAsync(db =>
         {
-            var expected = db.Revision(TmdbOwner);
+            var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(TmdbOwner);
             var current = ReadTmdb(db) ?? TmdbDefaults;
             var next = update(current);
             if (current == next) return (current, false);
@@ -101,10 +101,10 @@ internal static class FilmMetadataSettingsStore
     internal static Task<(FilmDoubanSettings Settings, bool Changed)> UpdateDoubanAsync(
         IStorageDatabase database,
         Func<FilmDoubanSettings, FilmDoubanSettings> update,
-        CancellationToken token) =>
+        CancellationToken token, long? expectedRevision = null) =>
         database.WriteAsync(db =>
         {
-            var expected = db.Revision(DoubanOwner);
+            var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(DoubanOwner);
             var current = ReadDouban(db) ?? DoubanDefaults;
             var next = update(current);
             if (current == next) return (current, false);

@@ -1,7 +1,7 @@
 import { BridgeError } from './errors.js';
 
 /** Self-contained so the same codec can be injected into a native JSON program. */
-export function createJSONCodec(invalid) {
+export function createJSONCodec(invalid, { maxDepth = 64, unlimitedDepth = false } = {}) {
   const tokens = new WeakMap();
   const isRawJSON = value => tokens.has(value);
 
@@ -29,14 +29,22 @@ export function createJSONCodec(invalid) {
     return !Number.isFinite(value) || decimal(token) !== decimal(String(value)) ? rawJSON(token) : value;
   }
 
-  function parseJSONText(text, depth = 0) {
+  function parseJSONText(text, depthOrOptions = 0, maybeOptions = undefined) {
     if (typeof text !== 'string') invalid();
+    const depth = typeof depthOrOptions === 'number' ? depthOrOptions : 0;
+    const options = typeof depthOrOptions === 'object' && depthOrOptions !== null ? depthOrOptions : maybeOptions;
+    const limit = options?.maxDepth ?? maxDepth;
+    const unlimited = unlimitedDepth || options?.unlimitedDepth === true || depth === -Infinity;
+    const startDepth = depth === -Infinity ? 0 : depth;
+    const checkDepth = level => { if (!unlimited && level > limit) invalid(); };
     if (!/\d(?:\.?\d){15}|-0(?![0-9.])|\d[eE][+-]?\d/.test(text)) {
-      let level = depth;
-      for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|[[{]|[\]}]/g)) {
-        if (token[0] === '[' || token[0] === '{') {
-          if (level++ >= 66) invalid();
-        } else if (token[0] === ']' || token[0] === '}') level--;
+      let level = startDepth, inString = false, escaped = false;
+      for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (inString) { if (escaped) escaped = false; else if (char === '\\') escaped = true; else if (char === '"') inString = false; continue; }
+        if (char === '"') { inString = true; continue; }
+        if (char === '[' || char === '{') { level++; checkDepth(level); }
+        else if (char === ']' || char === '}') level--;
       }
       try { return JSON.parse(text); } catch { invalid(); }
     }
@@ -61,7 +69,7 @@ export function createJSONCodec(invalid) {
       whitespace();
       const char = text[index];
       if (char === '{' || char === '[') {
-        if (depth >= 66) invalid();
+        if (!unlimited && depth + 1 > limit) invalid();
         const array = char === '[', value = array ? [] : {}, end = array ? ']' : '}';
         index++;
         whitespace();
@@ -95,7 +103,7 @@ export function createJSONCodec(invalid) {
       index = number.lastIndex;
       return numberValue(match[0]);
     }
-    const value = read(depth);
+    const value = read(startDepth);
     whitespace();
     if (index !== text.length) invalid();
     return value;

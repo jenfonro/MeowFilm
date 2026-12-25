@@ -4,7 +4,7 @@
 internal sealed class AppPlaybackCoordinator(
     Func<Task> stopMusic,
     Func<Task> stopFilm,
-    Func<string, bool> hasOutput)
+    Func<string, bool> hasOutput) : IDisposable
 {
     private readonly SemaphoreSlim acquisitions = new(1, 1);
     private string? activeOwner;
@@ -31,7 +31,7 @@ internal sealed class AppPlaybackCoordinator(
             token.ThrowIfCancellationRequested();
             var previous = Interlocked.Exchange(ref activeOwner, owner);
             if (!string.Equals(previous, owner, StringComparison.Ordinal))
-                ActiveOwnerChanged?.Invoke(this, EventArgs.Empty);
+                _ = Task.Run(() => ActiveOwnerChanged?.Invoke(this, EventArgs.Empty));
             return new Permit(this, owner);
         }
         catch
@@ -62,4 +62,6 @@ internal sealed class AppPlaybackCoordinator(
             }
         }
     }
+
+    public void Dispose() => acquisitions.Dispose();
 }

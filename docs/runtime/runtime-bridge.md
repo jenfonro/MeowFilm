@@ -6,7 +6,7 @@
 
 `apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),rebind(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。关闭时先排空 HTTP 请求，再按三段逆序关闭模块：Stage 1 为 `film`／`music-platform`，Stage 2 为 `music`／`cat`／`source`，Stage 3 为 `pan`／`tmdb`／`douban`／`netease`。
 
-监听系统分配的回环端口，返回的 `baseUrl` 使用本机 `http://127.0.0.1:<port>`。普通请求无需启动密钥、session 或认证头，服务端不按域名、Host 或 Origin 拒绝请求。
+监听系统分配的回环端口，返回的 `baseUrl` 使用本机 `http://127.0.0.1:<port>`。普通调用不携带启动密钥或 session 凭据。服务端严格校验 `Host` 与实际 loopback 监听端口；不以 Host/Origin 作为跨域授权机制。Windows 控制面可选要求 `X-Meow-Session-Token`，仅保护运行器控制请求，不改变业务模块认证。共享传输登记本实例监听端口并以 `registerProtectedPort`／`unregisterProtectedPort` 生命周期维护；`isProtectedSelfUrl` 阻止上游请求回连自身控制端口，其他 LAN、私网与自托管来源仍可访问。
 
 调用方可传 `X-Meow-Request-Id: <UUID>`，缺失时由服务端生成，响应通过同名头回传。内部单调序号用于请求归属，HTTP ID 不是授权凭据。
 
@@ -15,7 +15,6 @@
 | HTTP 路由 | 输入 | 结果 |
 | --- | --- | --- |
 | `GET /v1/describe` | 无 body | `{protocol:"runtime.http.v1",product:"aggregate",modules:[{id,version,contract,methods}]}` |
-| `PUT /v1/{music\|cat\|source}/sources/{installationId}/{sourceRevision}?basename=...` | `application/octet-stream` 原始源码；Cat 无 basename | `{installationId,sourceRevision,sourceBytes,contentHash}` |
 | `POST /v1/{module}/{operation}` | `application/json`，body 即业务参数 | 业务值；`sources.list`、`library.invoke` 等是字面 operation 段 |
 | `POST /v1/settings/changed` | `{block, ...details}`（字段见下文），仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
 | `POST /v1/close` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
@@ -97,7 +96,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 每个安装只保留当前执行记录和一个未采用完整候选；已取入操作及退休执行版本由实际所有者持有至结束。新完整上传原子替换未采用候选，不建立全版本缓存。尚持有的同键同内容幂等，不同内容报模块完整性错误；同一份源码身份 hash 只计算一次并复用。source 的规范化执行源码与原始上传内容身份分别保留。
 
-音乐文件 `sources.add/update`、Cat 文件 `install/update` 及 source `load` 必须指定 sourceRevision；不存在的版本明确失败，不采用最新候选。音乐首次文件导入由调用方预分配 UUID，网络导入由运行器分配。sourceRevision 是正安全整数，可跳号，不是安装目录 revision 或执行 generation。字段、身份及各模块前置拒绝不消费候选；真正取入操作后失败释放候选，重试须显式重新上传。未采用候选在下一次完整上传、删除或会话关闭释放，无超时或数量额度。实际源码由业务安装目录持久保存，不把上传候选当作第二份安装事实。
+音乐文件 `sources.add/update` 与 Cat 文件 `install/update` 必须指定 sourceRevision；source 已不再提供源码 upload/load 路由；不存在的版本明确失败，不采用最新候选。音乐首次文件导入由调用方预分配 UUID，网络导入由运行器分配。sourceRevision 是正安全整数，可跳号，不是安装目录 revision 或执行 generation。字段、身份及各模块前置拒绝不消费候选；真正取入操作后失败释放候选，重试须显式重新上传。未采用候选在下一次完整上传、删除或会话关闭释放，无超时或数量额度。实际源码由业务安装目录持久保存，不把上传候选当作第二份安装事实。
 
 ## 共享上游传输
 
@@ -136,3 +135,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 通用 handler 抛出的未知值（包括 `null`／`undefined`）返回 `INVALID_RESPONSE`；错误响应本身写入失败则关闭该交换，不等待未发送的响应。正常响应背压仍由原请求持有至完成或连接关闭。
 
 客户端严格检查响应 contract、请求 ID、信封和允许的 code；显式 close 或服务端返回 CLOSED 映射为 `.closed`；传输层断连／连接失败映射为 `.connectionFailed(code)`；启动器失败映射为 `RuntimeLaunchError`，坏响应为 INVALID_RESPONSE，无重试或降级。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)。
+
+## 请求边界
+
+JSON 业务值深度上限为 64；HTTP request body 上限为 4 MiB，上游 manifest 与解压后响应分别受 8 MiB 与 16 MiB 预算约束，普通聚合上游响应上限为 64 MiB。Cookie header 解析只保留合法 cookie-pair，过滤非法名称、控制字符和分号值；Set-Cookie 同样拒绝不合法值，CookieJar 仍按既有域、路径与安全属性选取。
