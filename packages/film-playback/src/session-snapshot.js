@@ -3,7 +3,7 @@ import { providerFamily, qualityKey } from './rules.js';
 import { clone, text } from './identity.js';
 import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
 
-const SERVER_QUALITY_ORDER = ['4k_hdr', '4k_fps', '4k', '1080p', '720p'];
+import { SERVER_QUALITY_ORDER } from '@meowfilm/film-rules/quality';
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
 const CIRCLED_DIGITS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩',
   '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
@@ -245,6 +245,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       preferences: clone(runtime.preferences()),
       current: active ? {
         id: active.occurrenceId,
+        ...(active.cleanerLastError?.() ? { mediaError: active.cleanerLastError() } : {}),
         occurrenceId: active.occurrenceId,
         candidateId: active.candidate.id,
         prewarm: Boolean(active.prewarm),

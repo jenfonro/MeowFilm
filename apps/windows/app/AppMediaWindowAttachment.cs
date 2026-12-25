@@ -13,6 +13,10 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
     private Action<bool>? setSystemEnabled;
     private bool stopped;
     private Task? disposing;
+    private readonly HashSet<DesktopWindow> trustedWindows = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<DesktopWindow, EventHandler> trustedWindowClosedHandlers = new(ReferenceEqualityComparer.Instance);
+    private readonly object updateGate = new();
+    private readonly HashSet<Task> pendingUpdates = [];
 
     internal AppMediaWindowAttachment(DesktopWindow window, IDesktopMediaControlSettings settings)
     {
@@ -29,7 +33,32 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
         UpdateSystemMedia();
     }
 
-    internal void OwnShortcuts(IAsyncDisposable attachment) => shortcuts = attachment;
+    internal void OwnShortcuts(IAsyncDisposable attachment)
+    {
+        shortcuts = attachment;
+        if (attachment is MediaShortcutWindowAttachment shortcutAttachment)
+            foreach (var secondary in trustedWindows) shortcutAttachment.RegisterTrustedWindow(secondary);
+    }
+
+    internal void RegisterTrustedWindow(DesktopWindow secondary)
+    {
+        window.Dispatcher.VerifyAccess();
+        if (stopped || !trustedWindows.Add(secondary)) return;
+        EventHandler closed = (_, _) => UnregisterTrustedWindow(secondary);
+        trustedWindowClosedHandlers.Add(secondary, closed);
+        secondary.Closed += closed;
+        if (shortcuts is MediaShortcutWindowAttachment shortcutAttachment)
+            shortcutAttachment.RegisterTrustedWindow(secondary);
+    }
+
+    internal void UnregisterTrustedWindow(DesktopWindow secondary)
+    {
+        window.Dispatcher.VerifyAccess();
+        if (!trustedWindows.Remove(secondary)) return;
+        if (trustedWindowClosedHandlers.Remove(secondary, out var closed)) secondary.Closed -= closed;
+        if (shortcuts is MediaShortcutWindowAttachment shortcutAttachment)
+            shortcutAttachment.UnregisterTrustedWindow(secondary);
+    }
 
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
@@ -37,7 +66,14 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
             nameof(IDesktopMediaControlSettings.Preferences) or nameof(IDesktopMediaControlSettings.IsAvailable))) return;
         if (window.Dispatcher.HasThreadAccess) UpdateSystemMedia();
         else if (!window.Dispatcher.IsClosing)
-            _ = UpdateSystemMediaOnOwnerAsync();
+            Track(UpdateSystemMediaOnOwnerAsync());
+    }
+
+    private void Track(Task task)
+    {
+        lock (updateGate) pendingUpdates.Add(task);
+        _ = task.ContinueWith(completed => { lock (updateGate) pendingUpdates.Remove(completed); },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     private async Task UpdateSystemMediaOnOwnerAsync()
@@ -73,6 +109,11 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
     private async Task DisposeCore()
     {
         Stop();
+        if (shortcuts is MediaShortcutWindowAttachment shortcutAttachment)
+            foreach (var secondary in trustedWindows) shortcutAttachment.UnregisterTrustedWindow(secondary);
+        foreach (var pair in trustedWindowClosedHandlers) pair.Key.Closed -= pair.Value;
+        trustedWindowClosedHandlers.Clear();
+        trustedWindows.Clear();
         // The shortcut callback still uses the product's playback owners until
         // its actual Task settles. Keep those attachments alive across that wait.
         if (shortcuts is not null)
@@ -82,6 +123,9 @@ internal sealed class AppMediaWindowAttachment : IAsyncDisposable
         }
         if (systemMedia is not null)
         {
+            Task[] updates;
+            lock (updateGate) updates = pendingUpdates.ToArray();
+            await Task.WhenAll(updates);
             await systemMedia.DisposeAsync();
             systemMedia = null;
             setSystemEnabled = null;

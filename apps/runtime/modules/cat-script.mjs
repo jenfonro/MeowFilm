@@ -39,7 +39,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
   let closing, closed = false;
   const ready = runtime.ensureReady();
   ready.catch(() => {});
-  const nativeWrites = new Set(['install', 'import', 'edit', 'enable', 'uninstall']);
+  const nativeWrites = new Set(['install', 'uninstall']);
   const methods = {};
   function method(name, parameters, body) {
     methods['cat.script.' + name] = (input = {}, context = {}) => {

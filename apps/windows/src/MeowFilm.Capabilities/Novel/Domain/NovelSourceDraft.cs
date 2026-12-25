@@ -26,7 +26,7 @@ internal sealed partial class NovelSourceDraft
         JsonObject obj => (JsonObject)obj.DeepClone(),
         JsonValue text when text.TryGetValue<string>(out var json) => ParseObject(json), _ => new()
     };
-    private static JsonObject ParseObject(string text) { try { return JsonNode.Parse(text) as JsonObject ?? new(); } catch (JsonException) { return new(); } }
+    private static JsonObject ParseObject(string text) { try { return JsonNode.Parse(text) as JsonObject ?? throw new InvalidDataException("JSON格式无效"); } catch (JsonException error) { throw new InvalidDataException("JSON格式无效", error); } }
     private JsonNode? Original(NovelSourceField field)
     {
         string[] parts = field.Parts;
@@ -45,7 +45,7 @@ internal sealed partial class NovelSourceDraft
     }
     internal void MarkSaved(string definition)
     {
-        original = JsonNode.Parse(definition)!.AsObject();
+        original = JsonNode.Parse(definition)?.AsObject() ?? throw new InvalidDataException("JSON格式无效");
         edits.Clear(); HasInput = false;
     }
     internal bool Bool(string key, bool fallback = true) { string text = Text(new NovelSourceField(key, key)).Trim().ToLowerInvariant(); return text.Length == 0 ? fallback : text is not ("false" or "0"); }

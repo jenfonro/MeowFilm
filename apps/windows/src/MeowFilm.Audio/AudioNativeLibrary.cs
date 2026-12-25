@@ -22,7 +22,7 @@ internal static unsafe class AudioNativeLibrary
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr IdentityFunction();
 
-    [DllImport("msvcrt", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("ucrtbase", CallingConvention = CallingConvention.Cdecl)]
     private static extern int vsnprintf(byte* buffer, nuint size, byte* format, byte* args);
 
     static AudioNativeLibrary()
@@ -108,8 +108,9 @@ internal static unsafe class AudioNativeLibrary
         fixed (byte* pFmt = fmtBytes)
         {
             int len = vsnprintf(buf, 512, pFmt, vl);
+            buf[511] = 0;
             if (len <= 0) return;
-            string raw = Marshal.PtrToStringUTF8((IntPtr)buf)?.Trim() ?? "";
+            string raw = Marshal.PtrToStringUTF8((IntPtr)buf, Math.Min(len, 511))?.Trim() ?? "";
             if (raw.Length == 0) return;
             string sanitized = Regex.Replace(raw, @"https?://\S+", "[url]");
             if (level <= ffmpeg.AV_LOG_ERROR)

@@ -104,12 +104,6 @@ function normalizeInput(name, input) {
         iv: input.iv ?? new Uint8Array(),
         data: input.data,
       };
-      return {
-        version: hostApiVersion,
-        profile: input.profile,
-        route: input.route,
-        metadata: input.metadata ?? {},
-      };
     default:
       return { ...input, version: hostApiVersion };
   }

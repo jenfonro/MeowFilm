@@ -1,7 +1,34 @@
 import { createTransport } from '@meowfilm/runtime-bridge/transport';
+import { isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { metadataFailure } from './settings.mjs';
 import { Readable } from 'node:stream';
 import { isUtf8 } from 'node:buffer';
+
+export { metadataFailure };
+export const metadataControlChars = /[\u0000-\u001f\u007f]/;
+export const metadataStrictControlChars = /[\u0000-\u0020\u007f\\]/;
+export const requireMetadataValue = (condition, code = 'INVALID_REQUEST') => {
+  if (!condition) throw metadataFailure(code);
+};
+export const isPlainMetadataObject = value =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && !isRawJSON(value);
+export function parseHttpBaseURL(value) {
+  requireMetadataValue(typeof value === 'string' && !/[\u0000-\u0020\u007f\\?#]/.test(value));
+  let url;
+  try { url = new URL(value); } catch { throw metadataFailure('INVALID_REQUEST'); }
+  requireMetadataValue(['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname));
+  return url.href.replace(/\/+$/, '');
+}
+export function mapMetadataNetworkError(error, signal) {
+  if (signal?.aborted || error?.name === 'AbortError' ||
+      ['CANCELLED', 'ABORT_ERR'].includes(error?.code)) {
+    return metadataFailure('CANCELLED', { cause: error });
+  }
+  if (['TIMEOUT', 'CLOSED', 'UPSTREAM_HTTP', 'UPSTREAM_FORMAT', 'NOT_CONFIGURED'].includes(error?.code)) {
+    return metadataFailure(error.code, { cause: error });
+  }
+  return metadataFailure('NETWORK_ERROR', { cause: error });
+}
 
 function address(value) {
   let url;

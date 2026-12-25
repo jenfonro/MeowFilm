@@ -58,18 +58,31 @@ internal sealed record NovelWebRequest(string Mode, string Url, string Html, str
         }
         if (url.Length == 0 && html.Length > 0) throw new InvalidDataException("WEB_BASE_URL_REQUIRED");
         if (url.Length > 0 && !Allowed(url)) throw new InvalidDataException("WEB_URL_UNSUPPORTED");
+        string method = Field("method");
+        method = method.Length == 0 ? "GET" : method;
+        if (!IsHttpToken(method)) throw new InvalidDataException("WEB_METHOD_INVALID");
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (input.TryGetProperty("headers", out var h) && h.ValueKind == JsonValueKind.Object)
             foreach (var header in h.EnumerateObject())
-                if (!header.Name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) headers[header.Name] = header.Value.ToString();
+                if (!header.Name.Equals("Cookie", StringComparison.OrdinalIgnoreCase))
+                {
+                    string value = header.Value.ToString();
+                    if (HasControl(header.Name) || HasControl(value)) throw new InvalidDataException("WEB_HEADER_INVALID");
+                    headers[header.Name] = value;
+                }
         var cookies = input.TryGetProperty("cookies", out var c) ? NovelJson.Decode<NovelWebCookie[]>(c) : [];
-        string method = Field("method");
         string body = input.TryGetProperty("body", out var b) && b.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
             ? b.ValueKind == JsonValueKind.String ? b.GetString()! : b.GetRawText()
             : "";
-        return new(mode, url, html, script, source, over, delay, method.Length == 0 ? "GET" : method, body, headers, cookies);
+        return new(mode, url, html, script, source, over, delay, method, body, headers, cookies);
     }
-    internal static bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var target) && target.Scheme is "http" or "https";
+    private static bool HasControl(string value) => value.Any(c => c is '\r' or '\n' or '\0' || char.IsControl(c));
+    private static bool IsHttpToken(string value) => value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c));
+    internal static bool Allowed(string url) => Uri.TryCreate(url, UriKind.Absolute, out var target) &&
+        target.Scheme is "http" or "https" && !target.IsLoopback && !target.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    internal static bool SameOrigin(string left, string right) =>
+        Uri.TryCreate(left, UriKind.Absolute, out var a) && Uri.TryCreate(right, UriKind.Absolute, out var b) &&
+        a.Scheme.Equals(b.Scheme, StringComparison.OrdinalIgnoreCase) && a.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port;
     internal static bool SameUri(string left, string right)
     {
         if (string.Equals(left, right, StringComparison.Ordinal)) return true;
@@ -195,7 +208,9 @@ internal static class NovelWebInteraction
                     ? selectedUrl.Task.Result
                     : web.Source?.AbsoluteUri ?? input.Url;
                 var baselineNone = baseline.Where(c => c.SameSite == "None").Select(c => c.Identity).ToHashSet();
+                string cookieHost = (selectedUrl.Task.IsCompletedSuccessfully ? selectedUrl.Task.Result : web.Source?.AbsoluteUri ?? input.Url) is string cookieUrl && Uri.TryCreate(cookieUrl, UriKind.Absolute, out var cookieUri) ? cookieUri.Host : new Uri(input.Url).Host;
                 var final = (await web.CoreWebView2.CookieManager.GetCookiesAsync(null).AsTask(ct))
+                    .Where(c => CookieDomainMatches(c.Domain, cookieHost))
                     .Select(c => BrowserCookie.From(c, baselineNone)).ToArray();
                 ct.ThrowIfCancellationRequested();
                 output = NovelWebRequest.Result(value, finalUrl, CookieChanges(baseline, final));
@@ -246,8 +261,10 @@ internal static class NovelWebInteraction
                 {
                     if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true);
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    DebugLog.Warn(DebugCategories.Novel, "web.ui", "profile.delete_failed", new { profile }, error: error);
+                }
             }
         }
         void BrowserExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e) => browserExited.TrySetResult();
@@ -260,6 +277,10 @@ internal static class NovelWebInteraction
             retired.Token.ThrowIfCancellationRequested();
             core.Settings.AreDevToolsEnabled = false; core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
             core.NewWindowRequested += (_, e) => { e.Handled = true; if (NovelWebRequest.Allowed(e.Uri)) core.Navigate(e.Uri); };
             core.NavigationStarting += (sender, e) =>
             {
@@ -313,7 +334,11 @@ internal static class NovelWebInteraction
                 {
                     try
                     {
-                        if (!NovelWebRequest.Allowed(e.Request.Uri)) return;
+                        if (!NovelWebRequest.Allowed(e.Request.Uri))
+                        {
+                            e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream().AsRandomAccessStream(), 403, "Forbidden", "Content-Length: 0");
+                            return;
+                        }
                         if (!supplied && input.Html.Length > 0 && NovelWebRequest.SameUri(e.Request.Uri, input.Url))
                         {
                             supplied = true;
@@ -397,7 +422,7 @@ internal static class NovelWebInteraction
             using var owned = message;
             var value = message.RootElement;
             if (value.ValueKind != JsonValueKind.Object) return;
-            if (NovelJson.Text(value, "id") != id) return;
+            if (NovelJson.Text(value, "id") != id || !NovelWebRequest.SameOrigin(args.Source, core.Source)) return;
             if (value.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True && value.TryGetProperty("value", out var result))
                 completion.TrySetResult(result.Clone());
             else completion.TrySetException(new InvalidDataException("WEB_SCRIPT_FAILED"));
@@ -422,6 +447,7 @@ internal static class NovelWebInteraction
         }
         internal NovelWebCookieChange Change(bool deleted = false)
         {
+            if (HasControl(Name) || HasControl(Value) || HasControl(Domain) || HasControl(Path)) throw new InvalidDataException("WEB_COOKIE_INVALID");
             bool domainCookie = Domain.StartsWith('.') && !Name.StartsWith("__Host-", StringComparison.Ordinal);
             string host = Domain.TrimStart('.');
             string url = new UriBuilder(Secure ? "https" : "http", host) { Path = Path }.Uri.AbsoluteUri;
@@ -431,6 +457,11 @@ internal static class NovelWebInteraction
                 (deleted ? "; Max-Age=0" : Expires is { } expiry ? "; Expires=" + expiry.ToString("R", CultureInfo.InvariantCulture) : "");
             return new(url, value);
         }
+    }
+    private static bool CookieDomainMatches(string cookieDomain, string host)
+    {
+        string domain = cookieDomain.TrimStart('.');
+        return host.Equals(domain, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
     }
     private static NovelWebCookieChange[] CookieChanges(BrowserCookie[] baseline, BrowserCookie[] final)
     {

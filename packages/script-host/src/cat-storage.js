@@ -20,6 +20,15 @@ const inputKeys = ['installationId', 'name', 'sourceType', 'sourceUrl', 'localPa
 const sameInput = (a, b) => inputKeys.filter(key => a.sourceType === 'network'
   ? !['localPath', 'localHash'].includes(key) : key !== 'sourceUrl')
   .every(key => stringifyJSONValue(a[key]) === stringifyJSONValue(b[key]));
+const SCRIPT_ID_CHUNK_SIZE = 200;
+const chunkIds = ids => {
+  const unique = [...new Set(ids)];
+  const chunks = [];
+  for (let i = 0; i < unique.length; i += SCRIPT_ID_CHUNK_SIZE) {
+    chunks.push(unique.slice(i, i + SCRIPT_ID_CHUNK_SIZE));
+  }
+  return chunks;
+};
 const nativeScriptQueries = ids => {
   const installationTarget = ids?.length ? ` WHERE installation_id IN (${ids.map(() => '?').join(',')})` : '';
   const params = ids ?? [];
@@ -180,16 +189,14 @@ export class CatStorage {
       return this.read();
     }
     const value = empty();
-    if (this.mode === 'standalone' || this.mode === 'native') {
-      const offset = this.mode === 'native' ? 7 : 6;
-      const [settings, providers, mappings, aliases] = results.slice(offset, offset + 4);
-      value.port = settings[0]?.port ?? 0;
-      value.providers = { ...(this.mode === 'native' ? DEFAULT_PAN_PROVIDERS : {}), ...Object.fromEntries(providers.map(row => [row.provider, Boolean(row.enabled)])) };
-      value.mappings = mappings.map(row => ({
-        provider: row.provider,
-        aliases: aliases.filter(alias => alias.mapping_position === row.position).map(alias => alias.alias),
-      }));
-    }
+    const offset = this.mode === 'native' ? 7 : 6;
+    const [settings, providers, mappings, aliases] = results.slice(offset, offset + 4);
+    value.port = settings[0]?.port ?? 0;
+    value.providers = { ...(this.mode === 'native' ? DEFAULT_PAN_PROVIDERS : {}), ...Object.fromEntries(providers.map(row => [row.provider, Boolean(row.enabled)])) };
+    value.mappings = mappings.map(row => ({
+      provider: row.provider,
+      aliases: aliases.filter(alias => alias.mapping_position === row.position).map(alias => alias.alias),
+    }));
     value.scripts = mergeScripts([results[this.mode === 'native' ? 11 : 10], ...results.slice(1, 6)]);
     this.disk = value;
     if (!this.initialized) this.value = clone(value);
@@ -218,12 +225,14 @@ export class CatStorage {
         queries.push({ sql: 'SELECT position,provider FROM cat_mappings ORDER BY position', rows: true },
           { sql: 'SELECT mapping_position,alias FROM cat_mapping_aliases ORDER BY mapping_position,position', rows: true });
       }
+      let scriptChunks = null;
       if (sections.has('scripts') && this.mode === 'native') {
         indices.scripts = queries.length;
         const targeted = Array.isArray(change.scripts) && change.scripts.length > 0;
         if (targeted) {
-          queries.push(readOwnerRevision(this.owner), { sql: 'SELECT installation_id FROM cat_scripts ORDER BY position,installation_id', rows: true },
-            ...nativeScriptQueries(change.scripts));
+          scriptChunks = chunkIds(change.scripts);
+          queries.push(readOwnerRevision(this.owner), { sql: 'SELECT installation_id FROM cat_scripts ORDER BY position,installation_id', rows: true });
+          for (const chunk of scriptChunks) queries.push(...nativeScriptQueries(chunk));
         } else queries.push(readOwnerRevision(this.owner), ...nativeScriptQueries());
       }
       const results = await this.db.snapshot(queries);
@@ -240,9 +249,14 @@ export class CatStorage {
       if (indices.scripts !== undefined) {
         const i = indices.scripts;
         this.revision = results[i][0]?.revision ?? 0;
-        if (Array.isArray(change.scripts) && change.scripts.length > 0) {
+        if (scriptChunks) {
           const ids = results[i + 1].map(row => row.installation_id);
-          const updated = mergeScripts(results.slice(i + 2, i + 8));
+          const merged = [[], [], [], [], [], []];
+          for (let c = 0; c < scriptChunks.length; c++) {
+            const base = i + 2 + c * 6;
+            for (let t = 0; t < 6; t++) merged[t].push(...results[base + t]);
+          }
+          const updated = mergeScripts(merged);
           const byId = new Map(this.disk.scripts.map(script => [script.installationId, script]));
           for (const id of change.scripts) byId.delete(id);
           for (const script of updated) byId.set(script.installationId, script);
@@ -276,23 +290,6 @@ export class CatStorage {
     this.tail = work.catch(() => {});
     return work;
   }
-  saveStandaloneConfig({ port, providers, mappings }) {
-    requireValue(this.mode === 'standalone', 'INVALID_ARGUMENT');
-    return this.write(() => {
-      const statements = [upsert('cat_settings', ['singleton', 'port'], [1, port], ['singleton']),
-        { sql: 'DELETE FROM cat_providers' }];
-      for (const [position, [provider, enabled]] of Object.entries(providers).entries())
-        statements.push(upsert('cat_providers', ['provider', 'position', 'enabled'], [provider, position, Number(enabled)], ['provider']));
-      statements.push({ sql: 'DELETE FROM cat_mapping_aliases' }, { sql: 'DELETE FROM cat_mappings' });
-      for (const [position, mapping] of mappings.entries()) {
-        statements.push(upsert('cat_mappings', ['position', 'provider'], [position, mapping.provider], ['position']));
-        for (const [aliasPosition, alias] of mapping.aliases.entries()) statements.push({
-          sql: 'INSERT INTO cat_mapping_aliases(mapping_position,position,alias) VALUES(?,?,?)', params: [position, aliasPosition, alias],
-        });
-      }
-      return { statements, config: { port, providers, mappings } };
-    }, (current, operation) => ({ ...current, ...operation.config }));
-  }
   saveInstallations({ upserts = [], removedIds = [], orderedIds }) {
     if (this.mode === 'native') return this.saveNativeInstallations({ upserts, removedIds, orderedIds });
     return this.write(() => {
@@ -322,7 +319,20 @@ export class CatStorage {
       const facts = upserts.map(script => ({ ...Object.fromEntries(factsKeys.filter(key => script[key] !== undefined).map(key => [key, script[key]])), configNodes: catConfigNodes(script) }));
       const factIds = [...new Set([...this.disk.scripts.map(script => script.installationId).filter(id => !removedIds.includes(id)), ...facts.map(script => script.installationId)])];
       const statements = installationStatements(facts, removedIds, factIds);
-      statements.unshift(commitOwnerRevision(this.owner, this.revision));
+      const inputGuards = upserts.map(script => ({
+        sql: `UPDATE cat_scripts SET input_revision=input_revision WHERE installation_id=? AND name=? AND source_type=? AND ${
+          script.sourceType === 'network' ? 'source_url IS ?' : 'local_path IS ? AND local_hash IS ?'
+        } AND enabled=? AND input_revision=?`,
+        params: script.sourceType === 'network'
+          ? [script.installationId, script.name, script.sourceType, script.sourceUrl ?? null, Number(script.enabled), script.inputRevision]
+          : [script.installationId, script.name, script.sourceType, script.localPath ?? null, script.localHash ?? null, Number(script.enabled), script.inputRevision],
+        expectChanges: 1,
+      }));
+      statements.unshift(commitOwnerRevision(this.owner, this.revision), ...inputGuards);
+      statements.push({
+        sql: 'DELETE FROM cat_installations WHERE installation_id NOT IN (SELECT installation_id FROM cat_scripts)',
+        params: [],
+      });
       try { await this.db.transaction(statements); } catch (error) { if (error.code === 'STORAGE_CONFLICT') { await this._reload(); throw fault('STORAGE_CONFLICT'); } throw fault('STORAGE_ERROR'); }
       ++this.revision;
       const byId = new Map(this.disk.scripts.map(script => [script.installationId, script]));

@@ -337,7 +337,12 @@ export function installBuiltins() {
         getUnpackedSettings: http2.getUnpackedSettings },
       dns: dnsFacade(),
       os: { ...os, homedir: () => '/', tmpdir: () => '/tmp',
-        userInfo: options => ({ ...os.userInfo(options), homedir: '/', shell: null }) },
+        userInfo: options => {
+          const info = { uid: 0, gid: 0, username: 'sandbox', homedir: '/', shell: null };
+          return options?.encoding === 'buffer'
+            ? { ...info, username: buffer.Buffer.from(info.username), homedir: buffer.Buffer.from(info.homedir) }
+            : info;
+        } },
       perf_hooks: { performance }, tty: { isatty: () => false },
       worker_threads: { isMainThread: worker.isMainThread, threadId: worker.threadId,
         workerData: null, parentPort: null },

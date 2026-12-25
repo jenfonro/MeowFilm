@@ -11,12 +11,15 @@ export function unknownRights(now, errorCode = null, platform) {
 }
 function expiry(value) {
   const numeric = optionalNumber(value);
-  if (numeric !== null && numeric > 0) return numeric < 1e12 ? numeric * 1000 : numeric;
+  if (numeric !== null && numeric > 0) {
+    const result = numeric < 1e12 ? Math.trunc(numeric * 1000) : Math.trunc(numeric);
+    return Number.isSafeInteger(result) ? result : null;
+  }
   const raw = scalar(value);
   if (!raw) return null;
   const local = /^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?$/.test(raw);
   const time = Date.parse(local ? raw.replace(' ', 'T') + (raw.length === 10 ? 'T00:00:00' : '') + '+08:00' : raw);
-  return Number.isFinite(time) && time > 0 ? time : null;
+  return Number.isSafeInteger(time) && time > 0 ? time : null;
 }
 function products(items, now, platform) {
   let known = false, uncertain = false, expired = null, membership = null;
@@ -42,8 +45,10 @@ function products(items, now, platform) {
     errorCode: null, retryAt: platform === 'kg' && membership.vip === null ? now + 60000 : 0 };
 }
 export function wyRights(data, now) {
-  const upstream = optionalNumber(data.now) > 0 ? optionalNumber(data.now) : now;
-  const values = [data.associator?.expireTime, data.musicPackage?.expireTime, data.redplus?.expireTime].map(optionalNumber);
+  const upstreamValue = optionalNumber(data.now);
+  const upstream = Number.isSafeInteger(upstreamValue) && upstreamValue > 0 ? upstreamValue : now;
+  const values = [data.associator?.expireTime, data.musicPackage?.expireTime, data.redplus?.expireTime]
+    .map(optionalNumber).map(value => Number.isSafeInteger(value) ? value : null);
   const remaining = values.map(value => Math.max(0, (value ?? 0) - upstream));
   const svip = remaining[2] > 0, known = values.some(value => value !== null);
   const vip = Math.max(...remaining) > 0 ? true : known ? false : null, end = vip ?

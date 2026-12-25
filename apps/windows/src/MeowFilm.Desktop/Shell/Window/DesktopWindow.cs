@@ -146,6 +146,8 @@ public class DesktopWindow : Window
         try { base.Close(); }
         finally { closingProgrammatically = false; }
     }
+    internal NativeCaption AttachCustomCaption(FrameworkElement titleBar, Func<bool>? isHeaderCovered = null, Func<bool>? isModalOpen = null, FrameworkElement[]? headerControls = null, FrameworkElement[]? overlayControls = null, Func<IReadOnlyList<FrameworkElement>>? dynamicControls = null)
+        => new(this, titleBar, isHeaderCovered ?? (() => false), isModalOpen ?? (() => false), headerControls ?? [], overlayControls ?? [], dynamicControls);
     public void Show() => AppWindow.Show();
     public void Hide() => AppWindow.Hide();
     /// <summary>

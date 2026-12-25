@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 namespace MeowFilm.AppHost;
 
 internal enum AppSettingsState { Unloaded, Loading, Ready, Saving, Closed }
+internal interface IAppSettingsRetirable { void BeginRetire(); }
 
 /// <summary>Owner-thread settings operations, drained before their database is released.</summary>
 internal sealed class AppSettingsQueue
@@ -32,10 +33,11 @@ internal sealed class AppSettingsQueue
         tail = null;
         return closing;
     }
+
 }
 
 /// <summary>Lifecycle shared by owner-thread persisted settings.</summary>
-public abstract class AppSettingsOwner<TSnapshot> : INotifyPropertyChanged, IAsyncDisposable
+public abstract class AppSettingsOwner<TSnapshot> : INotifyPropertyChanged, IAsyncDisposable, IAppSettingsRetirable
 {
     private AppSettingsState state;
     private protected readonly AppSettingsQueue queue = new();
@@ -55,18 +57,24 @@ public abstract class AppSettingsOwner<TSnapshot> : INotifyPropertyChanged, IAsy
     protected abstract Task<TSnapshot> ReadAsync();
     protected abstract void Apply(TSnapshot snapshot);
     protected virtual void OnUnavailable() { }
-    public Task LoadAsync() => queue.Enqueue(async () =>
+    public Task LoadAsync(CancellationToken cancellationToken = default) => queue.Enqueue(async () =>
     {
+        cancellationToken.ThrowIfCancellationRequested();
         SetState(AppSettingsState.Loading);
         try { Apply(await ReadAsync()); HasLoadError = false; SetState(AppSettingsState.Ready); }
         catch { SetState(AppSettingsState.Unloaded); HasLoadError = true; OnUnavailable(); throw; }
         finally { Notify(nameof(HasLoadError)); }
     });
-    public async Task RetireAsync()
+    public void BeginRetire()
     {
-        await queue.CloseAsync();
+        if (state == AppSettingsState.Closed) return;
         SetState(AppSettingsState.Closed);
         OnUnavailable();
+    }
+    public async Task RetireAsync()
+    {
+        BeginRetire();
+        await queue.CloseAsync();
     }
     public ValueTask DisposeAsync() => new(RetireAsync());
 }

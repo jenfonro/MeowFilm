@@ -15,14 +15,14 @@
      <TextBox x:Name="NameBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="规则名称" AutomationProperties.AutomationId="novel.rule.field.name"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="分组" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
      <TextBox x:Name="GroupBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="分组" AutomationProperties.AutomationId="novel.rule.field.group"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <StackPanel Orientation="Horizontal" Spacing="4"><TextBlock Text="*" Foreground="{ThemeResource MeowFilm.Brush.Error}"/><TextBlock Text="替换规则" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/></StackPanel>
@@ -32,12 +32,12 @@
               KeyDown="Multiline_KeyDown"
               AutomationProperties.Name="替换规则" AutomationProperties.AutomationId="novel.rule.field.pattern"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <CheckBox x:Name="RegexCheck" Content="使用正则表达式" Style="{StaticResource MeowFilm.ManagementCheck}"
               Margin="0,0,0,14" MinHeight="32" VerticalContentAlignment="Center"
               AutomationProperties.Name="使用正则表达式"/>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="替换为" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
@@ -47,7 +47,7 @@
               KeyDown="Multiline_KeyDown"
               AutomationProperties.Name="替换为" AutomationProperties.AutomationId="novel.rule.field.replacement"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
      <CheckBox x:Name="TitleCheck" Content="作用于标题" Style="{StaticResource MeowFilm.ManagementCheck}"
@@ -57,21 +57,21 @@
                MinHeight="32" VerticalContentAlignment="Center"
                AutomationProperties.Name="作用于正文"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="替换范围" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
      <TextBox x:Name="ScopeBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="替换范围" AutomationProperties.AutomationId="novel.rule.field.scope"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,14">
      <TextBlock Text="排除范围" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>
      <TextBox x:Name="ExcludeBox" Style="{StaticResource MeowFilm.ManagementInput}" Height="34"
               AutomationProperties.Name="排除范围" AutomationProperties.AutomationId="novel.rule.field.excludeScope"/>
     </StackPanel>
-    <Border Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,0,0,14"/>
+    <Border Style="{StaticResource Settings.RowDivider}" Margin="0,0,0,14"/>
 
     <StackPanel Margin="0,0,0,12">
      <TextBlock Text="超时时间（毫秒）" Style="{StaticResource MeowFilm.MutedText}" FontSize="{StaticResource MeowFilm.Font.Size.Compact}" Margin="0,0,0,8"/>

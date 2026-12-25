@@ -6,7 +6,7 @@
  Foreground="{ThemeResource MeowFilm.Brush.Text}"
  TabFocusNavigation="Cycle"
  AutomationProperties.Name="关闭主窗口">
- <Border x:Name="DialogSurface" Style="{StaticResource MeowFilm.FloatingSurface}" MinWidth="340" MaxWidth="440"
+ <Border x:Name="DialogSurface" Style="{StaticResource MeowFilm.FloatingSurface}" Width="420" MinWidth="340" MaxWidth="440"
          Padding="20" Translation="0,0,16">
   <Border.Shadow><ThemeShadow/></Border.Shadow>
   <StackPanel>

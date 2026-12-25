@@ -43,7 +43,6 @@ public sealed class RawResourceDirectory
         catch (DirectoryNotFoundException) { return null; }
         catch (IOException)
         {
-            TryDeletePath(path);
             return null;
         }
     }

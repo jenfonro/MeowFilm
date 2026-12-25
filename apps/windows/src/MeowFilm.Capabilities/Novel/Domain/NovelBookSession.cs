@@ -9,7 +9,7 @@ namespace MeowFilm.Capabilities;
 internal sealed class NovelSourceCallException(Exception cause) : Exception(cause.Message, cause) { }
 
 /// <summary>One retained native book identity. Source switching commits only after matching and content succeed.</summary>
-public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary library, NovelRuleProgram rules, NovelEntry entry)
+public sealed partial class NovelBookSession(NovelSourceService sources, NovelLibrary library, NovelRuleProgram rules, NovelEntry entry)
 {
     private sealed record PaidContext(NovelBook Book, NovelChapter Chapter, string OriginalChapterUrl, string InstallationId, long Revision)
     {
@@ -79,6 +79,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             {
                 var info = await sources.InvokeAsync(source, "bookInfo", book.Payload(), token);
                 detail = NovelBook.From(info.GetProperty("book"), source);
+                if (HasVariable(book.Variable) && !HasVariable(detail.Variable)) detail = detail.WithVariable(book.Variable);
             }
             catch (Exception error) when (IsSwitchableSourceFailure(error))
             {
@@ -96,7 +97,11 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         try
         {
             var toc = await sources.InvokeAsync(source, "toc", detail.Payload(), token);
-            if (toc.TryGetProperty("book", out var updated) && updated.ValueKind == JsonValueKind.Object) detail = NovelBook.From(updated, source);
+            if (toc.TryGetProperty("book", out var updated) && updated.ValueKind == JsonValueKind.Object)
+            {
+                var next = NovelBook.From(updated, source);
+                detail = HasVariable(detail.Variable) && !HasVariable(next.Variable) ? next.WithVariable(detail.Variable) : next;
+            }
             chapters = NovelJson.Decode<NovelChapter[]>(toc.GetProperty("chapters"));
         }
         catch (Exception error) when (IsSwitchableSourceFailure(error)) { throw new NovelSourceCallException(error); }
@@ -449,7 +454,8 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         OperationCanceledException or MeowFilm.Platform.Storage.StorageException or ObjectDisposedException => false,
         InvalidOperationException { Message: "SHUTTING_DOWN" } => false,
         BridgeException { Code: "CANCELLED" or "CLOSED" or "STORAGE_ERROR" or "CORRUPT_STORAGE" or "STALE_SOURCE" or "SOURCE_DISABLED" or "SOURCE_NOT_FOUND" } => false,
-        _ => true
+        BridgeException { Code: "TIMEOUT" or "NETWORK_ERROR" or "HTTP_ERROR" or "SCRIPT_ERROR" or "RULE_ERROR" or "NOT_FOUND" or "UNAUTHORIZED" } => true,
+        _ => false
     };
 
     private static string FormatRuleError(Exception error) => error switch
@@ -611,7 +617,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         rawContent = new RawContentState(raw.Title, raw.Blocks, raw.ImageStyle, clean.RulesRevision, clean.Conversion);
     }
 
-    public Task SwitchSourceAsync(NovelBook candidate, CancellationToken token = default, bool confirmedUnknown = false) => Start(async (owner, ct) =>
+    public Task SwitchSourceAsync(NovelBook candidate, CancellationToken token = default, bool confirmedUnknown = false, Func<NovelBook, NovelBook, CancellationToken, Task<bool>>? confirmUnknown = null) => Start(async (owner, ct) =>
     {
         var next = await MetadataAsync(candidate, ct);
         if (next.Chapters.Length == 0) throw new InvalidDataException("EMPTY_TOC");
@@ -632,8 +638,9 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         if (match is null) throw new InvalidDataException("所选书源与当前书籍不匹配");
         if (!confirmedUnknown && match.NeedsConfirmation)
         {
-            if (ConfirmUnknownSourceAsync is null) throw new InvalidDataException("所选书源作者未知，请确认后切换");
-            if (!await ConfirmUnknownSourceAsync(Book, next.Book, ct)) throw new OperationCanceledException(ct);
+            var confirm = confirmUnknown ?? ConfirmUnknownSourceAsync;
+            if (confirm is null) throw new InvalidDataException("所选书源作者未知，请确认后切换");
+            if (!await confirm(Book, next.Book, ct)) throw new OperationCanceledException(ct);
             ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         }
 
@@ -817,7 +824,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                     var loaded = await library.ReadEntryAsync(Entry, ct);
                     ct.ThrowIfCancellationRequested();
                     if (!ReferenceEquals(owner, request)) return false;
-                    Entry = loaded with { Book = Entry.Book, Anchor = Entry.Anchor ?? loaded.Anchor, ReadAt = Entry.ReadAt ?? loaded.ReadAt };
+                    Entry = loaded with { Book = Entry.Book };
                     await action(owner, ct);
                     return true;
                 }

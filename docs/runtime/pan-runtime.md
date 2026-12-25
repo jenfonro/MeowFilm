@@ -136,3 +136,8 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 ## 错误边界
 
 业务错误：`INVALID_REQUEST/UNSUPPORTED_OPERATION/NOT_CONFIGURED/AUTH_REQUIRED/AUTH_FAILED/CHALLENGE_REQUIRED/NOT_FOUND/UPSTREAM_HTTP/UPSTREAM_FORMAT/UPSTREAM_ERROR/NETWORK_ERROR/TIMEOUT/CANCELLED/CLOSED/STALE_ACCOUNT/STORAGE_ERROR/CORRUPT_STORAGE/LOGIN_EXPIRED/PAN_FAILURE`。调用方应按 code 处理，不解析供应方文案。不支持的模式、provider 操作及失效引用在网络副作用前拒绝。
+
+
+## 验证与分页边界
+
+分享与播放流程不隐式探测账号；在线验证仅由显式 `refresh` 发起。计时器延迟受有符号 32-bit 毫秒上限约束，长于上限的到期工作按该上限分段等待。分页按 provider 返回的 continuation/游标推进并消费实际页，不以固定页数截断；上游错误按封闭错误码透传分类，认证、限流、格式与网络失败不伪装为空结果。

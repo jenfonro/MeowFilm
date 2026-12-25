@@ -33,6 +33,7 @@ public sealed partial class PanAccounts
     public bool CanRetryQr => active && login is { Qr: true, QrLoading: false };
     public WriteableBitmap? QrImage => login?.Image;
     public string LoginStatus => login?.Status ?? "";
+    public bool IsQrRefreshRequired => login is { Qr: true, Image: null };
     public string QrAccessibleName => LoginTitle + "登录二维码";
 
     private bool Current(PanLoginSession session) => active && !stopping && ReferenceEquals(login, session) &&
@@ -41,7 +42,7 @@ public sealed partial class PanAccounts
     {
         foreach (string name in new[] { nameof(LoginOpen), nameof(LoginRow), nameof(LoginTitle), nameof(QrMode),
             nameof(QrLoading), nameof(ManualSaving), nameof(CanSave), nameof(CanChangeMethod), nameof(CanRetryQr),
-            nameof(QrImage), nameof(LoginStatus), nameof(QrAccessibleName) }) Changed(name);
+            nameof(QrImage), nameof(LoginStatus), nameof(QrAccessibleName), nameof(IsQrRefreshRequired) }) Changed(name);
     }
     private static bool ValidQr(PanLoginSession session) =>
         session.SessionId is not null && session.Image is not null &&
@@ -192,7 +193,7 @@ public sealed partial class PanAccounts
     {
         if (session.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
         {
-            session.Image = null; session.SessionId = null; session.Status = "二维码已过期"; LoginChanged();
+            session.SessionId = null; session.Status = "二维码已过期"; LoginChanged();
             return;
         }
         if (session.SessionId is not { } sessionId) return;
@@ -221,8 +222,8 @@ public sealed partial class PanAccounts
                     Notify("网盘登录成功");
                     _ = CloseLoginAsync();
                     return;
-                case "expired": session.Image = null; session.SessionId = null; session.Status = "二维码已过期"; break;
-                case "cancelled": session.Image = null; session.SessionId = null; session.Status = "登录已取消"; break;
+                case "expired": session.SessionId = null; session.Status = "二维码已过期"; break;
+                case "cancelled": session.SessionId = null; session.Status = "登录已取消"; break;
                 default: throw new BridgeException("INVALID_RESPONSE");
             }
             LoginChanged();
@@ -233,7 +234,7 @@ public sealed partial class PanAccounts
             if (!Current(session) || !ReferenceEquals(session.Poll, cancellation)) return;
             PausePolling(session);
             if (error is PanAccountException { Code: "LOGIN_EXPIRED" })
-            { session.Image = null; session.SessionId = null; session.Status = "二维码已过期"; }
+            { session.SessionId = null; session.Status = "二维码已过期"; }
             Notify(Error(error)); LoginChanged();
         }
     }
@@ -267,7 +268,6 @@ public sealed partial class PanAccounts
                 credentials.Clear();
                 if (!current() || !ReferenceEquals(login, session)) return;
                 session.Row.Publish(account);
-                await ValidateSavedCredentialsAsync(session, request, current);
             }
             finally
             {

@@ -335,7 +335,7 @@ public sealed class FilmRuleService : IAsyncDisposable
         var current = GetSavedSnapshot();
         var next = new FilmRuleSet
         {
-            EpisodeCleanRegexRules = TryGetStringArray(rulesEl, "episodeCleanRegexRules", out var ec) ? ec : current.EpisodeCleanRegexRules,
+            EpisodeCleanRegexRules = current.EpisodeCleanRegexRules,
             EpisodeRules = TryParseMatchRules(rulesEl, "episodeRules", out var er) ? er : current.EpisodeRules,
             MovieRules = TryParseMatchRules(rulesEl, "movieRules", out var mr) ? mr : current.MovieRules,
             AggregateRegexRules = TryGetStringArray(rulesEl, "aggregateRegexRules", out var ar) ? ar : current.AggregateRegexRules,

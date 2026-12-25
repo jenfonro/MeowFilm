@@ -20,7 +20,7 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         try { source.Attach(); }
         catch { source.Dispose(); backend.Dispose(); throw; }
         try { session = new(window, source, backend, owners, dispatcher, enabled); }
-        catch { source.Dispose(); throw; }
+        catch { source.Dispose(); backend.Dispose(); throw; }
     }
 
     public void SetEnabled(bool enabled) => session.SetEnabled(enabled);

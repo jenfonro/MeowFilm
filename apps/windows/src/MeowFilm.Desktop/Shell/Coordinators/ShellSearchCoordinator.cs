@@ -175,7 +175,7 @@ internal sealed class ShellSearchCoordinator : IDisposable
             string? target = contribution.SearchTargetId;
             string context = currentPage is not null
                 ? "page/" + currentPage.Page.Id + "/" + contribution.SearchContextId + "/" + target
-                : "module/" + current.Module.Id + "/" + current.Module.CaptureNavigationLocation() + "/" + contribution.SearchContextId + "/" + target;
+                : "module/" + current.Module.Id + "/" + contribution.SearchContextId + "/" + target;
             bool contextChanged = context != _searchContext;
             _searchContext = context;
             if (contextChanged && target is not null && searchPage.Targets.Any(item => item.Id == target))
@@ -202,7 +202,7 @@ internal sealed class ShellSearchCoordinator : IDisposable
         PositionHistory();
         SyncSurfaceBrush();
         historySurface.Visibility = Visibility.Visible;
-        presentationSurface.UpdateLayout();
+        historySurface.UpdateLayout();
         DropdownPlacement.NotifySearchHistoryOpened(searchBox, historySurface, () => HistoryRows.Select(row => row.Query).ToArray());
         shell.RefreshCaptionImmediate();
     }

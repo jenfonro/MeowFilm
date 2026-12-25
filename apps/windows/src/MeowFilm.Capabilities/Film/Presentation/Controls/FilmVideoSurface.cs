@@ -78,8 +78,12 @@ public sealed class FilmVideoSurface : Grid, IFilmVideoTarget, IDisposable
 
     public async Task WaitForTargetAsync(CancellationToken token)
     {
-        while (!closed && !Describe().Visible)
-            await Volatile.Read(ref mounted).Task.WaitAsync(token);
+        while (true)
+        {
+            var signal = Volatile.Read(ref mounted).Task;
+            if (closed || Describe().Visible) break;
+            await signal.WaitAsync(token);
+        }
         if (closed) throw new PlaybackException(PlaybackError.Disposed);
     }
 

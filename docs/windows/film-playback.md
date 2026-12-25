@@ -32,11 +32,11 @@
 
 简介默认展示 3 行截断文本，「更多／收起」切换完整正文；推荐和剧照使用各自内容列表。标题、主简介、总量及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。相关推荐使用 `Shelf`（最小 190 / 最大 236 DIP、间距 20、封面比例 0.6667），翻页按钮沿用统一圆形样式。
 
-分集区外边距为 `0,20,0,10`；横向选集卡片最小卡片宽 204 DIP，封面 16:9（`ImageAspectRatio="1.7778"`）使用输入底色占位，缩略图启用 `SmartCrop` 与 `DisplayIdentity`；无简介折叠不占位。当前集数常驻绿底与白色播放／暂停图标（`FilmPlayMark` 绑定 `IsActive`/`IsPlaying`），点击已选中的当前集数切换暂停/继续。列表视图缩略图为 148×83 DIP，`EpisodeList` 关闭容器过渡并用负外边距为悬停放大留出空间。选集触底（横向 `Shelf.NearEndReached` 与纵向滚动剩余不足）自动触发 `episodes.more`，不再提供独立「加载更多」按钮；当前集数身份变更时自动滚动定位到对应页与列表项，切源时按槽位原地 `Rebind` 复用条目避免容器重建。电影候选为紧凑 `{画质} - {站源}` 胶囊列表，当前项高亮，无片源时显示「暂无片源」。
+分集区外边距为 `0,20,0,10`；横向选集卡片最小卡片宽 204 DIP，封面 16:9（`ImageAspectRatio="1.7778"`）使用输入底色占位，缩略图启用 `SmartCrop` 与 `DisplayIdentity`；无简介折叠不占位。当前集数常驻绿底与白色播放／暂停图标（`CardPlayMark` 绑定 `IsActive`/`IsPlaying`），点击已选中的当前集数切换暂停/继续。列表视图缩略图为 148×83 DIP，`EpisodeList` 关闭容器过渡并用负外边距为悬停放大留出空间。选集触底（横向 `Shelf.NearEndReached` 与纵向滚动剩余不足）自动触发 `episodes.more`，不再提供独立「加载更多」按钮；当前集数身份变更时自动滚动定位到对应页与列表项，切源时按槽位原地 `Rebind` 复用条目避免容器重建。电影候选为紧凑 `{画质} - {站源}` 胶囊列表，当前项高亮，无片源时显示「暂无片源」。
 
 ## 播放器交互
 
-`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；影视进度与音量使用专属 `FilmBufferedSlider`。进度条以圆角轨显示已播放段与缓冲范围，已播放轨宽按滑块圆心计算并随 `Value`/`Minimum`/`Maximum`/`TrackHeight`/`ThumbSize` 更新，短剧模式使用较细轨和较小滑块；音量条使用细轨和小滑块。拖动时按预览位置更新时间标签，拖动完成或轨道左键释放时提交当前 occurrence 的 seek，拖动取消、失焦、窗口失活或卸载时取消预览。海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令；`FilmPlaybackSession` 只发布具名媒体属性通知，`SelectPage()` 单独通知 `Playback`/`HasPlayback`。
+`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；影视进度与音量使用专属 `SeekBar`。进度条以圆角轨显示已播放段与缓冲范围，已播放轨宽按滑块圆心计算并随 `Value`/`Minimum`/`Maximum`/`TrackHeight`/`ThumbSize` 更新，短剧模式使用较细轨和较小滑块；音量条使用细轨和小滑块。拖动时按预览位置更新时间标签，拖动完成或轨道左键释放时提交当前 occurrence 的 seek，拖动取消、失焦、窗口失活或卸载时取消预览。海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令；`FilmPlaybackSession` 只发布具名媒体属性通知，`SelectPage()` 单独通知 `Playback`/`HasPlayback`。
 
 画内控制层采用双胶囊底栏；内嵌画面圆角 12 DIP，全屏／浮窗为零。播放空闲 2200ms 后隐藏，暂停、缓冲、菜单、拖动或控件持有键盘焦点期间保持；鼠标离开、窗口失活或点击画面后重置悬停状态。画面单击立即显示控制栏并在短暂双击判定期后播放／暂停，双击全屏；空格控制播放，左右键跳转 5 秒，控件自己的键盘输入优先。主窗和独立全屏／PiP 窗均接入键盘快捷键，独立窗按 Escape 退出；输入框获焦时不接管播放快捷键，模态打开时 Escape 先交给模态处理，空格及左右键不穿透到播放器。没有实际媒体输出时画面单击或空格只唤醒控制栏，不发送暂停命令。
 
@@ -69,3 +69,7 @@ Debug CLI 支持 `playback shortvideo [true|false]`、`playback panel rate`，�
 ### 历史分页与损坏记录
 
 Windows 历史页的分页唯一调用是 `history.get`；当页任一历史卡片无法消费时整页显示 `CORRUPT_STORAGE`／“历史记录损坏”，不提交部分卡片或新游标，页面保留上次成功集合。`library.remove` 的历史清除使用 `{removed:true}` 回执，不为确认事务再次读取历史。
+
+## 短视频播放管线
+
+播放处于 preparing 状态时，暂停意图立即更新 `DesiredPlaying=false` 并在首帧提交后保持暂停；继续播放设置 `DesiredPlaying=true`，不被准备阶段的旧快照覆盖。短视频纵向手势切集使用 `prev`／`cur`／`next` 三槽预缓冲环，切换只重绑槽位并复用跨集管线。Season 选择器的 `CommonStates` 为单选状态，切集不复制播放器 owner。

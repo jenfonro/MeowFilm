@@ -12,6 +12,9 @@ export function raceSignal(signal, promise, fallbackCode = 'CANCELLED') {
 }
 
 export async function waitWithTimeout(promise, timeoutMs) {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw fault('INVALID_ARGUMENT');
+  }
   let timer;
   try {
     await Promise.race([
@@ -24,6 +27,9 @@ export async function waitWithTimeout(promise, timeoutMs) {
 /** A cooperative resource scope, not a thread or a security boundary. */
 export class ResourceScope {
   constructor(parentSignal, timeoutMs = 0) {
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw fault('INVALID_ARGUMENT');
+    }
     this.controller = new AbortController();
     this.signal = this.controller.signal;
     // Only this scope's signal is configured, never the process-wide default.

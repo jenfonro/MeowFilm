@@ -47,6 +47,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
     internal void Detach() { Accounts.PropertyChanged -= OwnerChanged; ClearInputs(); }
     private bool ManualMode(bool qr) => !qr;
     private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, this);
+    private void DialogChrome_CloseRequested(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, this);
     private async void Qr_Click(object sender, RoutedEventArgs e) => await Accounts.SwitchMethodAsync(true);
     private async void Manual_Click(object sender, RoutedEventArgs e) => await Accounts.SwitchMethodAsync(false);
     private async void Retry_Click(object sender, RoutedEventArgs e) => await Accounts.RetryQrAsync();

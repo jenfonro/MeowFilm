@@ -29,6 +29,15 @@ public sealed class FilmSearchSession
     internal FilmSearchDisplay? Display { get; private set; }
     internal ObservableCollection<FilmSearchCardItem> CardItems { get; } = [];
     internal ObservableCollection<FilmSearchCardItem> RawCardItems { get; } = [];
+    public bool RawListActive { get; private set; }
+    public void SetRawListActive(bool active)
+    {
+        if (RawListActive == active) return;
+        RawListActive = active;
+        if (active && Display is { } display && !ReferenceEquals(display.RawCards.Items, RawItems))
+            display.RawCards.Apply(RawCardItems);
+        Notify();
+    }
     internal RuntimeConnection? Connection { get; set; }
     internal FilmPlaybackSession.Transport? Client { get; set; }
     internal CancellationTokenSource? Observation { get; set; }

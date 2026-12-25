@@ -64,3 +64,9 @@
 音乐 Play／Next／Previous 通过 `MusicPlaybackCoordinator` 的强类型播放意图与 `MusicQueueService` 协作，真实位置由后台采样发布到 `MusicPlaybackClock`；`MusicQueueProjection` 只投影状态。底栏与全屏共用单一 `MusicPlayerView`，系统媒体不依赖视图实例或 Catalog。切歌只停止后续取链、歌词等短请求，已在途请求自然完成且旧回执不能覆盖新曲；未完成 `.part` 音频媒体流在切歌或换源时立即关闭释放。
 
 音乐 SMTC Stop 与影视输出抢占均经 `MusicPlaybackCoordinator.StopAsync()` 完成业务层停止及资源收尾；系统媒体附件不直接绕过协调器停止原生音乐内核。
+
+## 次窗口快捷键接线
+
+App 装配在创建每个受信 secondary `DesktopWindow` 后，显式调用注入的 `RegisterTrustedWindow`，将该窗口的媒体快捷键附件接入同一 `MediaShortcutWindowAttachment`；系统媒体会话仍保持单一实例，窗口关闭时移除对应句柄。该 DI 接线是唯一的次窗口媒体快捷键来源，不通过全局扫描或隐式注册。
+
+旧的“媒体快捷键由系统媒体会话自动发现窗口”描述不适用；快捷键与 SMTC 开关分别由各自 owner 管理。

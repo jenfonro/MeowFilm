@@ -88,14 +88,14 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         get
         {
             if (!ConnectionFailed && !IsAlreadySearchedSiteCard && !HasOfficialBackdropReady &&
-                (snapshot is null || snapshot.EntryResolution == "loading")) return "";
+                (snapshot is null || snapshot.EntryResolution == "loading")) return Entry.Poster;
             return snapshot?.Work.Backdrop is { Length: > 0 } backdrop ? backdrop :
                 snapshot?.Work.Poster is { Length: > 0 } poster ? poster : Entry.Poster;
         }
     }
     private bool IsAlreadySearchedSiteCard => SearchContext is not null && Entry.Tmdb is null && Entry.Douban is null;
     private bool HasOfficialBackdropReady => !string.IsNullOrEmpty(snapshot?.Work.Backdrop);
-    public bool CanTogglePlayback => Session.HasOutput || (CanPlay && !PlayerBusy);
+    public bool CanTogglePlayback => CanPlay || Session.IsTransitioning || PlayerBusy;
 
     public string? SourceId => snapshot?.SourceMenu.SelectedId;
     public string? LineId => snapshot?.LineMenu.SelectedId;

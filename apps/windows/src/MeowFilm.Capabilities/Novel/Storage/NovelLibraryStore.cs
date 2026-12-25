@@ -39,6 +39,10 @@ internal static class NovelLibraryStore
             LEFT JOIN novel_progress p ON p.book_id=b.book_id
             ORDER BY e.position, b.book_id
             """, row => ReadEntry(row, null)).ToArray();
+        // Variables are loaded in one pass per retained book so extras survive a full reload.
+        entries = entries.Select(entry => entry with { Book = entry.Book with {
+            Extras = TypedValueNodes.ReadObject(db, "novel_book_variables", [("book_id", entry.BookId)])
+        }}).ToArray();
 
         var appearance = ReadAppearance(db) ?? new NovelAppearance();
         var rules = ReadRules(db);
@@ -82,55 +86,7 @@ internal static class NovelLibraryStore
 
     internal static (NovelEntryRecord Saved, string[] RemovedIds) UpsertEntry(DatabaseSession db, NovelEntryRecord entry)
     {
-        var conflicts = FindConflictingEntries(db, entry);
         var removedIds = Array.Empty<string>();
-        if (conflicts.Length > 0)
-        {
-            removedIds = conflicts.Select(c => c.BookId).ToArray();
-            var merged = entry;
-            foreach (var conflict in conflicts)
-            {
-                bool onShelf = merged.OnShelf || conflict.OnShelf;
-                long? addedAt = merged.AddedAtMs;
-                if (onShelf)
-                {
-                    if (conflict.OnShelf && conflict.AddedAtMs is { } conflictAdded)
-                        addedAt = addedAt is { } currentAdded ? Math.Min(currentAdded, conflictAdded) : conflictAdded;
-                }
-                else
-                {
-                    addedAt = null;
-                }
-                long? pinnedAt = onShelf
-                    ? (merged.PinnedAtMs is { } currentPinned && conflict.PinnedAtMs is { } conflictPinned
-                        ? Math.Max(currentPinned, conflictPinned)
-                        : merged.PinnedAtMs ?? conflict.PinnedAtMs)
-                    : null;
-                long? readAt = merged.ReadAtMs;
-                NovelAnchor? anchor = merged.Anchor;
-                int chapterCount = merged.ChapterCount;
-                string contentSignature = merged.ContentSignature;
-                if (readAt is null && anchor is null && conflict.ReadAtMs is not null && conflict.Anchor is not null)
-                {
-                    readAt = conflict.ReadAtMs;
-                    anchor = conflict.Anchor;
-                    if (chapterCount == 0 && conflict.ChapterCount > 0) chapterCount = conflict.ChapterCount;
-                    if (contentSignature.Length == 0 && conflict.ContentSignature.Length > 0) contentSignature = conflict.ContentSignature;
-                }
-                merged = merged with
-                {
-                    OnShelf = onShelf,
-                    AddedAtMs = addedAt,
-                    PinnedAtMs = pinnedAt,
-                    ReadAtMs = readAt,
-                    Anchor = anchor,
-                    ChapterCount = chapterCount,
-                    ContentSignature = contentSignature
-                };
-                db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", conflict.BookId));
-            }
-            entry = merged;
-        }
 
         long position = db.TryQuerySingle(
             "SELECT position FROM windows_novel_book_extras WHERE book_id=$id",
@@ -245,7 +201,7 @@ internal static class NovelLibraryStore
                 {
                     Mode = row.GetString(0),
                     FontSize = row.GetDouble(1),
-                    FontWeight = (int)row.GetInt64(2),
+                    FontWeight = ReadInt32(row, 2),
                     FontFamily = row.GetString(3),
                     LineHeight = row.GetDouble(4),
                     ParagraphSpacing = row.GetDouble(5),
@@ -262,8 +218,8 @@ internal static class NovelLibraryStore
                 return baseValue with
                 {
                     AutoSwitchSource = row.GetBool(14),
-                    AnimateMs = row.GetDouble(15),
-                    Brightness = row.GetDouble(16) / 100.0,
+                    AnimateMs = ReadFinite(row.GetDouble(15)),
+                    Brightness = ReadFinite(row.GetDouble(16)) / 100.0,
                     TopMargin = row.GetDouble(17),
                     BottomMargin = row.GetDouble(18),
                     StageColor = row.GetString(19),
@@ -501,6 +457,16 @@ internal static class NovelLibraryStore
 
     internal static bool RulesEqual(IReadOnlyList<NovelRule> first, IReadOnlyList<NovelRule> second) => first.SequenceEqual(second);
 
+    private static int ReadInt32(Microsoft.Data.Sqlite.SqliteDataReader row, int ordinal)
+    {
+        long value = row.GetInt64(ordinal);
+        if (value < int.MinValue || value > int.MaxValue) throw new StorageException(StorageError.Corrupt);
+        return (int)value;
+    }
+
+    private static int? ReadInt32Nullable(Microsoft.Data.Sqlite.SqliteDataReader row, int ordinal) => row.IsDBNull(ordinal) ? null : ReadInt32(row, ordinal);
+    private static double ReadFinite(double value) => double.IsFinite(value) ? value : throw new StorageException(StorageError.Corrupt);
+
     private static NovelEntryRecord ReadEntry(Microsoft.Data.Sqlite.SqliteDataReader row, StorageValue? extras)
     {
         var book = new NovelBookRecord(
@@ -543,7 +509,7 @@ internal static class NovelLibraryStore
             pinnedAtMs,
             readAtMs,
             anchor,
-            row.GetNullableInt32(5) ?? 0,
+            ReadInt32Nullable(row, 5) ?? 0,
             row.GetNullableString(6) ?? "");
     }
 }

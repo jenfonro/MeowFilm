@@ -44,8 +44,25 @@ public static class BridgeCodec
         {
             if (body.Span.StartsWith("\uFEFF"u8)) body = body[3..];
             using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 67 });
-            return document.RootElement.Clone();
+            var root = document.RootElement;
+            EnsureUniqueProperties(root);
+            return root.Clone();
         }
         catch { throw new BridgeException("INVALID_MESSAGE"); }
+    }
+
+    internal static void EnsureUniqueProperties(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in value.EnumerateObject())
+            {
+                if (!names.Add(property.Name)) throw new BridgeException("INVALID_MESSAGE");
+                EnsureUniqueProperties(property.Value);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+            foreach (var item in value.EnumerateArray()) EnsureUniqueProperties(item);
     }
 }

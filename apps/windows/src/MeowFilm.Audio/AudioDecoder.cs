@@ -108,7 +108,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
                 input = new AudioDecoderInput(uri, validatedHeaders, token);
             }
             return OpenOwned(input, token, prime);
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }, CancellationToken.None, uri.IsFile ? TaskCreationOptions.None : TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     internal static Task<AudioDecoder> OpenReadAsync(INativeMediaReadLease lease, CancellationToken token)
@@ -117,7 +117,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
             return Task.FromException<AudioDecoder>(new PlaybackException(PlaybackError.InvalidReadLease));
         var input = new AudioDecoderInput(lease, token);
         return Task.Factory.StartNew(() => OpenOwned(input, token, prime: true),
-            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
     }
 
     private static AudioDecoder OpenOwned(AudioDecoderInput input, CancellationToken token, bool prime)
@@ -600,8 +600,10 @@ internal unsafe sealed class AudioDecoder : IDisposable
             if (!double.IsFinite(target) || target < 0 || target >= long.MaxValue / (double)SampleRate)
                 throw new PlaybackException(PlaybackError.InvalidSeek);
             if (!_input.CanSeek) throw new PlaybackException(PlaybackError.NotSeekable);
+            double previousRate = Rate;
             Rate = rate;
-            return Seek(target, token);
+            try { return Seek(target, token); }
+            catch { Rate = previousRate; throw; }
         }
         if (rate != Rate)
         {

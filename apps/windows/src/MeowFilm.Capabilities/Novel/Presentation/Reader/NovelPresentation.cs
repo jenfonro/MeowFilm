@@ -61,3 +61,15 @@ internal static class NovelPresentation
         CapabilityFilePicker.SaveAsync(owner, "保存", name, ".json");
 
 }
+
+namespace MeowFilm.Capabilities;
+
+internal static class NovelReaderPalette
+{
+    internal static Windows.UI.Color Resolve(string key, Windows.UI.Color fallback)
+    {
+        if (Microsoft.UI.Xaml.Application.Current?.Resources.TryGetValue(key, out var value) == true && value is Microsoft.UI.Xaml.Media.SolidColorBrush brush)
+            return brush.Color;
+        return fallback;
+    }
+}

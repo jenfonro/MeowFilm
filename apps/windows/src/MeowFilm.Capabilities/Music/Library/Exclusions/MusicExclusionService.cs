@@ -32,6 +32,11 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         var rows = MusicSettingsStore.ReadSourceExclusions(doc, scope);
         var existing = rows.FirstOrDefault(row => row.SongId == songId && row.Platform == platform &&
             (sourceKey is null ? row.SourceKey is null && row.Provider == provider : row.SourceKey == sourceKey));
+        // The write transaction performs the authoritative existence check, including NULL semantics.
+        bool exists = sourceKey is null
+            ? doc.Scalar<long?>("SELECT 1 FROM windows_music_source_exclusions WHERE scope=$scope AND song_id=$song AND platform=$platform AND provider=$provider AND source_key IS NULL LIMIT 1", ("$scope", scope), ("$song", songId), ("$platform", platform), ("$provider", provider)) is not null
+            : doc.Scalar<long?>("SELECT 1 FROM windows_music_source_exclusions WHERE scope=$scope AND song_id=$song AND platform=$platform AND source_key=$source LIMIT 1", ("$scope", scope), ("$song", songId), ("$source", sourceKey)) is not null;
+        if (exists != (existing is not null)) existing = exists ? existing : throw new MusicLibraryException("CORRUPT_EXCLUSIONS");
 
         if (add == (existing is not null))
             return (new MusicSourceExclusionChangeResult(savedRev, false), false);

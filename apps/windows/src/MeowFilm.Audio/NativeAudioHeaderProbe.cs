@@ -25,7 +25,7 @@ public static class NativeAudioHeaderProbe
     private static readonly int[] Mpeg25SampleRates = [11025, 12000, 8000];
     private static readonly int[] AdtsSampleRates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
-    private readonly record struct Parsed(AudioStreamInfo Stream, long? TotalBytes, double? DurationSeconds, bool DurationEstimated, long? NextOffset = null);
+    private readonly record struct Parsed(AudioStreamInfo Stream, long? TotalBytes, double? DurationSeconds, bool DurationEstimated, long? NextOffset = null, bool ExpectMp4Moov = false);
     private readonly record struct Mp3Frame(int Version, int Layer, int Bitrate, int SampleRate, int Channels, int FrameLength, int SamplesPerFrame, int SideInfoSize);
     private readonly record struct Mp4Audio(string Codec, bool Lossless, int SampleRate, int BitDepth, int Channels, long Bitrate);
 
@@ -41,7 +41,9 @@ public static class NativeAudioHeaderProbe
         {
             deadline.Token.ThrowIfCancellationRequested();
             var second = await NativeHttpMediaTransfer.ReadRangeSliceAsync(uri, headers, nextOffset, SliceBytes, ProbeTimeout, deadline.Token).ConfigureAwait(false);
-            parsed = Parse(second.Bytes, second.TotalLength ?? first.TotalLength, nextOffset);
+            parsed = parsed.ExpectMp4Moov
+                ? ParseMp4(second.Bytes, second.TotalLength ?? first.TotalLength, nextOffset)
+                : Parse(second.Bytes, second.TotalLength ?? first.TotalLength, nextOffset);
         }
         return new(parsed.Stream, parsed.TotalBytes, parsed.DurationSeconds, parsed.DurationEstimated);
     }
@@ -71,6 +73,12 @@ public static class NativeAudioHeaderProbe
         if (LooksLikeAdts(payload) && ParseAdts(payload, totalLength) is { } adts) return adts;
         if (ParseMp3(payload, totalLength) is { } mp3) return mp3;
         return Empty(totalLength);
+    }
+
+    private static long EstimateBitrate(long bytes, double seconds)
+    {
+        double value = Math.Round(bytes * 8.0 / seconds);
+        return double.IsFinite(value) && value > 0 && value < long.MaxValue ? (long)value : 0;
     }
 
     private static Parsed Empty(long? totalLength) => new(AudioStreamInfo.Empty, totalLength, null, false);
@@ -106,7 +114,7 @@ public static class NativeAudioHeaderProbe
                 int bitDepth = (((p[12] & 1) << 4) | (p[13] >> 4)) + 1;
                 long totalSamples = ((long)(p[13] & 0x0F) << 32) | ((long)p[14] << 24) | ((long)p[15] << 16) | ((long)p[16] << 8) | p[17];
                 double? duration = sampleRate > 0 && totalSamples > 0 ? (double)totalSamples / sampleRate : null;
-                long bitrate = totalLength is > 0 && duration is > 0 ? (long)Math.Round(totalLength.Value * 8.0 / duration.Value) : 0;
+                long bitrate = totalLength is > 0 && duration is > 0 ? EstimateBitrate(totalLength.Value, duration.Value) : 0;
                 var stream = new AudioStreamInfo("flac", true, sampleRate, bitDepth, channels, bitrate);
                 return new(stream, totalLength, duration, false);
             }
@@ -124,8 +132,7 @@ public static class NativeAudioHeaderProbe
         while (pos + 8 <= data.Length)
         {
             var id = data.Slice(pos, 4);
-            int size = BinaryPrimitives.ReadInt32LittleEndian(data.Slice(pos + 4, 4));
-            if (size < 0) break;
+            uint size = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 4, 4));
             int body = pos + 8;
             if (id.SequenceEqual("fmt "u8) && size >= 16 && body + 16 <= data.Length)
             {
@@ -151,7 +158,7 @@ public static class NativeAudioHeaderProbe
         }
         if (sampleRate <= 0 || channels <= 0) return Empty(totalLength);
         double? duration = dataBytes > 0 && byteRate > 0 ? (double)dataBytes / byteRate : null;
-        long bitrate = byteRate > 0 ? byteRate * 8L : totalLength is > 0 && duration is > 0 ? (long)Math.Round(totalLength.Value * 8.0 / duration.Value) : 0;
+        long bitrate = byteRate > 0 ? byteRate * 8L : totalLength is > 0 && duration is > 0 ? EstimateBitrate(totalLength.Value, duration.Value) : 0;
         string codec = format == 3 ? "pcm_float" : "pcm";
         var stream = new AudioStreamInfo(codec, true, sampleRate, bitDepth > 0 ? bitDepth : 16, channels, bitrate);
         return new(stream, totalLength, duration, false);
@@ -169,7 +176,9 @@ public static class NativeAudioHeaderProbe
             if (size == 1)
             {
                 if (index + 16 > data.Length) break;
-                size = (long)BinaryPrimitives.ReadUInt64BigEndian(data.Slice(index + 8, 8));
+                ulong extendedSize = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(index + 8, 8));
+                if (extendedSize > long.MaxValue) return Empty(totalLength);
+                size = (long)extendedSize;
                 header = 16;
             }
             else if (size == 0) size = data.Length - index;
@@ -181,7 +190,7 @@ public static class NativeAudioHeaderProbe
                 return Empty(totalLength);
             }
             if (type == "mdat" && position + size > data.Length)
-                return new(AudioStreamInfo.Empty, totalLength, null, false, absoluteOffset + position + size);
+                return new(AudioStreamInfo.Empty, totalLength, null, false, checked(absoluteOffset + position + size), ExpectMp4Moov: true);
             if (position + size > data.Length) break;
             index += (int)size; position += size;
         }
@@ -197,7 +206,7 @@ public static class NativeAudioHeaderProbe
             if (type != "trak") continue;
             if (!TryParseTrak(moov.Slice(start, length), out var audio, out double? seconds)) continue;
             long bitrate = audio.Bitrate > 0 ? audio.Bitrate
-                : totalLength is > 0 && seconds is > 0 ? (long)Math.Round(totalLength.Value * 8.0 / seconds.Value) : 0;
+                : totalLength is > 0 && seconds is > 0 ? EstimateBitrate(totalLength.Value, seconds.Value) : 0;
             var stream = new AudioStreamInfo(audio.Codec, audio.Lossless, audio.SampleRate, audio.BitDepth, audio.Channels, bitrate);
             result = new(stream, totalLength, seconds, false);
             return true;
@@ -211,7 +220,7 @@ public static class NativeAudioHeaderProbe
         if (!TryGetChild(trak, "mdia", out var mdia)) return false;
         if (!TryGetChild(mdia, "hdlr", out var hdlr) || hdlr.Length < 12 || !hdlr.Slice(8, 4).SequenceEqual("soun"u8)) return false;
         if (!TryGetChild(mdia, "mdhd", out var mdhd)) return false;
-        TryReadMdhd(mdhd, out int timescale, out long duration);
+        TryReadMdhd(mdhd, out uint timescale, out ulong duration);
         if (timescale <= 0 || duration <= 0) return false;
         if (!TryGetChild(mdia, "minf", out var minf) || !TryGetChild(minf, "stbl", out var stbl) ||
             !TryGetChild(stbl, "stsd", out var stsd)) return false;
@@ -221,7 +230,7 @@ public static class NativeAudioHeaderProbe
         return true;
     }
 
-    private static void TryReadMdhd(ReadOnlySpan<byte> mdhd, out int timescale, out long duration)
+    private static void TryReadMdhd(ReadOnlySpan<byte> mdhd, out uint timescale, out ulong duration)
     {
         timescale = 0; duration = 0;
         if (mdhd.Length < 20) return;
@@ -229,12 +238,12 @@ public static class NativeAudioHeaderProbe
         if (version == 1)
         {
             if (mdhd.Length < 32) return;
-            timescale = (int)BinaryPrimitives.ReadUInt32BigEndian(mdhd.Slice(20, 4));
-            duration = (long)BinaryPrimitives.ReadUInt64BigEndian(mdhd.Slice(24, 8));
+            timescale = BinaryPrimitives.ReadUInt32BigEndian(mdhd.Slice(20, 4));
+            duration = BinaryPrimitives.ReadUInt64BigEndian(mdhd.Slice(24, 8));
         }
         else
         {
-            timescale = (int)BinaryPrimitives.ReadUInt32BigEndian(mdhd.Slice(12, 4));
+            timescale = BinaryPrimitives.ReadUInt32BigEndian(mdhd.Slice(12, 4));
             duration = BinaryPrimitives.ReadUInt32BigEndian(mdhd.Slice(16, 4));
         }
     }
@@ -267,12 +276,13 @@ public static class NativeAudioHeaderProbe
                 channels = childBody[13];
                 long alacBitrate = BinaryPrimitives.ReadUInt32BigEndian(childBody.Slice(20, 4));
                 if (alacBitrate > 0) bitrate = alacBitrate;
-                int alacRate = (int)BinaryPrimitives.ReadUInt32BigEndian(childBody.Slice(24, 4));
-                if (alacRate > 0) sampleRate = alacRate;
+                uint alacRate = BinaryPrimitives.ReadUInt32BigEndian(childBody.Slice(24, 4));
+                if (alacRate > int.MaxValue) return false;
+                if (alacRate > 0) sampleRate = (int)alacRate;
             }
             else if (type == "esds")
             {
-                if (TryReadEsds(childBody, out int esdsBitrate, out int esdsChannels))
+                if (TryReadEsds(childBody, out long esdsBitrate, out int esdsChannels))
                 {
                     if (esdsBitrate > 0) bitrate = esdsBitrate;
                     if (esdsChannels > 0 && channels == 0) channels = esdsChannels;
@@ -284,7 +294,7 @@ public static class NativeAudioHeaderProbe
                 while (TryNextBox(childBody, ref nested, out var ntype, out int nstart, out int nlength))
                 {
                     if (ntype != "esds") continue;
-                    if (TryReadEsds(childBody.Slice(nstart, nlength), out int esdsBitrate, out int esdsChannels))
+                    if (TryReadEsds(childBody.Slice(nstart, nlength), out long esdsBitrate, out int esdsChannels))
                     {
                         if (esdsBitrate > 0) bitrate = esdsBitrate;
                         if (esdsChannels > 0 && channels == 0) channels = esdsChannels;
@@ -298,7 +308,7 @@ public static class NativeAudioHeaderProbe
         return sampleRate > 0;
     }
 
-    private static bool TryReadEsds(ReadOnlySpan<byte> esds, out int bitrate, out int channels)
+    private static bool TryReadEsds(ReadOnlySpan<byte> esds, out long bitrate, out int channels)
     {
         bitrate = 0; channels = 0;
         if (esds.Length < 5) return false;
@@ -322,7 +332,7 @@ public static class NativeAudioHeaderProbe
             if (tag == 0x04)
             {
                 if (length >= 13)
-                    bitrate = (int)BinaryPrimitives.ReadUInt32BigEndian(esds.Slice(p + 9, 4));
+                    bitrate = BinaryPrimitives.ReadUInt32BigEndian(esds.Slice(p + 9, 4));
                 p += length;
                 continue;
             }
@@ -520,7 +530,9 @@ public static class NativeAudioHeaderProbe
         if (size == 1)
         {
             if (index + 16 > data.Length) { index = data.Length; return false; }
-            size = (long)BinaryPrimitives.ReadUInt64BigEndian(data.Slice(index + 8, 8));
+            ulong extendedSize = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(index + 8, 8));
+                if (extendedSize > long.MaxValue) return Empty(totalLength);
+                size = (long)extendedSize;
             header = 16;
         }
         else if (size == 0) size = data.Length - index;

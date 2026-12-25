@@ -1,5 +1,6 @@
 using MeowFilm.Capabilities.Platforms;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities.Feedback;
 
@@ -132,7 +133,7 @@ internal static class NeteasePlaybackOutboxStore
         }, token);
 
     internal static Task DeleteAsync(IStorageDatabase database, Guid id, CancellationToken token = default) =>
-        database.WriteAsync(db => { db.Execute("DELETE FROM windows_music_feedback_outbox WHERE playback_id=$id", ("$id", id.ToString("D"))); return true; }, token);
+        database.WriteAsync(db => { int changed = db.Execute("DELETE FROM windows_music_feedback_outbox WHERE playback_id=$id", ("$id", id.ToString("D"))); if (changed == 0) DebugLog.Warn(DebugCategories.MusicPlayback, "feedback.outbox", "delete_row_missing", new { playbackId = id }); return true; }, token);
 
     private static NeteasePlaybackEvent? ReadEvent(Microsoft.Data.Sqlite.SqliteDataReader row, int offset) =>
         row.GetNullableString(offset) is { } rawId && Guid.TryParse(rawId, out var id) &&

@@ -14,6 +14,12 @@ public sealed partial class MusicSettingsView : UserControl
     public MusicAccountsController Accounts { get; }
     private readonly RadioButton[] anchors;
     private bool active;
+    private bool preloadFailed;
+    public bool PreloadFailed => preloadFailed;
+    private bool isSourcesMaterialized;
+    private bool isModalMaterialized;
+    public bool IsSourcesMaterialized => isSourcesMaterialized;
+    public bool IsModalMaterialized => isModalMaterialized;
     private string advancedKind = "songs";
     private static readonly (string Id, string Label)[] SectionKeys = [("accounts", "账号与平台"), ("search", "搜索"), ("quality", "播放音质"), ("metadata", "歌词与封面"), ("sources", "音源")];
     internal string CurrentSectionKey { get; private set; } = "accounts";
@@ -24,9 +30,7 @@ public sealed partial class MusicSettingsView : UserControl
         Settings = settings; Accounts = accounts;
         InitializeComponent();
         anchors = SettingsNavigation.Children.OfType<RadioButton>().ToArray();
-        ModalStash.Children.Clear();
         AccountsPanel.Bind(accounts);
-        SourcesPage.Bind(settings.Sources);
         Unloaded += (_, _) => { if (!IsLoaded) CloseTransientModals(); };
     }
 
@@ -80,9 +84,11 @@ public sealed partial class MusicSettingsView : UserControl
         HighlightSection(key);
         bool sources = key == "sources";
         SettingsScroller.Visibility = sources ? Visibility.Collapsed : Visibility.Visible;
-        SourcesPage.Visibility = sources ? Visibility.Visible : Visibility.Collapsed;
+        if (sources && !isSourcesMaterialized) { isSourcesMaterialized = true; Bindings.Update(); }
+        if (SourcesPage is not null) SourcesPage.Visibility = sources ? Visibility.Visible : Visibility.Collapsed;
         if (sources)
         {
+            (FindName("SourcesPage") as MusicSourcesSettingsView)?.Bind(Settings.Sources);
             DesktopModalHost.CloseFor(this);
             _ = SaveSourcesAsync();
             return;
@@ -112,12 +118,12 @@ public sealed partial class MusicSettingsView : UserControl
         if (active == value) return;
         active = value;
         if (!value) { CloseTransientModals(); await Accounts.DeactivateAsync(); await Settings.DeactivateSettingsAsync(); return; }
-        try { await Settings.ActivateSettingsAsync(); if (active) await Accounts.ActivatePlatformSettingsAsync(); }
-        catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), "music.settings"); }
+        try { await Settings.ActivateSettingsAsync(); preloadFailed = false; Bindings.Update(); if (active) await Accounts.ActivatePlatformSettingsAsync(); }
+        catch (Exception error) { preloadFailed = true; Bindings.Update(); NoticeOutlet.Post(this, MusicErrors.ErrorText(error), "music.settings"); }
     }
     private void CloseTransientModals()
     {
-        DesktopModalHost.CloseFor(this); DesktopModalHost.CloseFor(AccountsPanel); SourcesPage.CloseTransientModals();
+        DesktopModalHost.CloseFor(this); DesktopModalHost.CloseFor(AccountsPanel); SourcesPage?.CloseTransientModals();
     }
     private async Task<bool> SaveAsync(string key, Func<Task> work)
     {
@@ -126,6 +132,11 @@ public sealed partial class MusicSettingsView : UserControl
         catch (OperationCanceledException) { return false; }
         catch (Exception error) { if (!IsLoaded || !DesktopVisual.IsVisible(this) || MusicErrors.ErrorCode(error) == "COMMIT_UNKNOWN") NoticeOutlet.PostPersistent(windowRoot, MusicErrors.ErrorText(error), key); else NoticeOutlet.Post(this, MusicErrors.ErrorText(error), key, level: "error"); }
         return false;
+    }
+    private async void RetryPreload_Click(object sender, RoutedEventArgs e)
+    {
+        try { await Settings.PreloadLocalAsync(); preloadFailed = false; Bindings.Update(); NoticeOutlet.Clear(XamlRoot?.Content as UIElement, "music.settings"); }
+        catch (Exception error) { preloadFailed = true; Bindings.Update(); NoticeOutlet.Post(this, MusicErrors.ErrorText(error), "music.settings"); }
     }
     private async void Import_Click(object sender, RoutedEventArgs e) => await SaveAsync("accounts.import", Accounts.ImportAccountsFileAsync);
     private async void Export_Click(object sender, RoutedEventArgs e) => await SaveAsync("accounts.export", Accounts.ExportAccountsFileAsync);
@@ -152,6 +163,7 @@ public sealed partial class MusicSettingsView : UserControl
     {
         if (sender is not Button { Tag: string kind }) return;
         advancedKind = kind;
+        EnsureModalMaterialized(); DetachModalChrome(SearchAdvancedSurface);
         var current = kind == "songs" ? Settings.SongSearch : Settings.PlaylistSearch;
         SearchPages.Text = current.Pages.ToString(CultureInfo.InvariantCulture); SearchConcurrency.Text = current.Concurrency.ToString(CultureInfo.InvariantCulture); SearchCache.Text = current.CacheMinutes.ToString(CultureInfo.InvariantCulture);
         _ = DesktopModalHost.ShowSurfaceAsync(this, SearchAdvancedSurface, onOpened: () =>
@@ -190,10 +202,13 @@ public sealed partial class MusicSettingsView : UserControl
         DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
         await SaveAsync("music.search." + advancedKind, () => Settings.SaveSearchAdvancedAsync(advancedKind, pages, concurrency, cache));
     }
-    private void SearchAdvancedCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
-    private void ExclusionCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
+    private void EnsureModalMaterialized() { if (!isModalMaterialized) { isModalMaterialized = true; Bindings.Update(); } }
+    private void DetachModalChrome(FrameworkElement surface) => ModalStash.Children.Remove(surface);
+    private void SearchAdvancedCancel_Click(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
+    private void ExclusionCancel_Click(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
     private async void AddExclusion_Click(object sender, RoutedEventArgs e)
     {
+        EnsureModalMaterialized(); DetachModalChrome(ExclusionPopupSurface);
         ExclusionSong.SelectedItem = ExclusionProvider.SelectedItem = ExclusionPlatform.SelectedItem = null;
         await SaveAsync("music.exclusions.form", async () =>
         {

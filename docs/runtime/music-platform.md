@@ -48,3 +48,8 @@ API 缓存复制使用公共 `@meowfilm/runtime-bridge/json`；HTTP 请求中的
 公共打包器从实际静态导入和根 workspace lock 解析 `@meowfilm/music-platform`，复制 `src` 和薄模块；两端 wrapper 仅加入自己的启动文件。中央音乐许可和原始 notices 随公共载荷保存，实际文件及哈希进入 manifest。来源路径见 `LICENSES/NOTICE.md` 和[许可说明](../licenses.md)。
 
 普通 HTTP 响应、歌词解压、歌单同步和播放反馈上传不设人为字节配额；API 缓存采用 LRU（128 项 / 4 MiB 上限），键由平台、当前账号 scope（缺失时取 Cookie，再缺失时为 `anonymous`）与操作参数组成；`session.update` 按 scope、userId、Cookie 判断会话是否变化，变化时失效对应平台缓存。网易 NCBL 播放日志按 Zstandard 128 KiB raw block 和 NCBL 32 KiB frame 分块，保留 UInt16/UInt32 字段的真实可表达范围，不按单条或总日志字节门槛截断业务内容。
+
+
+## 同步与诊断边界
+
+Debug 日志对 credential、Cookie、token 与认证头进行脱敏，不记录可恢复秘密。`sync.read` 受明确请求期限约束并按账号／平台限定并发，超时以 `TIMEOUT` 结束，不重放读取。`songs[hash]` 与同步成员按同一 hash occurrence 顺序对齐，重复 hash 保持重复位置，不按对象键顺序重排。限流响应的 `retryAfterSeconds` 仅表示上游给出的等待秒数；调用方决定后续动作，运行器不自动重试。

@@ -20,6 +20,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     private long? exclusionsRevision;
     private readonly OwnerDispatcher dispatcher;
     private bool disposed;
+    private Task? sourceLoad;
     public MusicSourcesSettingsController Sources { get; }
     public MusicSettingsPageController(MusicPreferencesService preferences, MusicExclusionService exclusions,
         MusicQueueService queue, MusicSongService songs, MusicScriptOwner scripts,
@@ -75,7 +76,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public async Task ActivateSettingsAsync()
     {
         await PreloadLocalAsync();
-        _ = LoadSourcesInBackgroundAsync();
+        sourceLoad ??= LoadSourcesInBackgroundAsync();
     }
     private async Task LoadSourcesInBackgroundAsync()
     {
@@ -100,7 +101,8 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         ReconcilePriorityRows(MetadataPlatforms, value.MetadataPolicy.Platforms.Concat(MusicPreferencesService.MetadataPlatforms.Except(value.MetadataPolicy.Platforms)).ToArray(), r => r.Platform, key => new(key, value.MetadataPolicy.Enabled.Contains(key)), (r, key) => r.Apply(value.MetadataPolicy.Enabled.Contains(key)));
         QualityRows(QualityCategories, value.QualityPolicy.QualityOrder.Concat(MusicQualityPolicy.Categories.Except(value.QualityPolicy.QualityOrder)).ToArray(), value.QualityPolicy.QualityEnabled);
         QualityRows(SpatialQualities, value.QualityPolicy.SpatialOrder.Concat(MusicQualityPolicy.Spatial.Except(value.QualityPolicy.SpatialOrder)).ToArray(), value.QualityPolicy.SpatialEnabled);
-        PropertyChanged?.Invoke(this, new(""));
+        foreach (var name in new[] { nameof(CanEdit), nameof(CatalogSourcePlatform), nameof(PlaybackQualityRequest), nameof(AppearanceColorMode), nameof(AppearanceColorPalette), nameof(AppearancePlaylistView), nameof(PlaylistListView), nameof(DesktopLyricLayout), nameof(DesktopLyricNormalColor), nameof(DesktopLyricHighlightColor), nameof(OnlineLyricsEnabled), nameof(CanEditFixedAppearance) })
+            PropertyChanged?.Invoke(this, new(name));
     }
     private static void QualityRows(ObservableCollection<MusicQualityRow> rows, string[] order, string[] enabled) =>
         ReconcilePriorityRows(rows, order, r => r.Key, key => new(key, enabled.Contains(key)), (r, key) => r.Apply(enabled.Contains(key)));
@@ -120,24 +122,37 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         }
         while (rows.Count > next.Count) rows.RemoveAt(rows.Count - 1);
     }
-    public async Task SetCatalogSourceAsync(string value) { var saved = await preferences.SaveCatalogSourceAsync(snapshot!.CatalogSource.Revision, value, CancellationToken.None); snapshot = snapshot! with { CatalogSource = saved }; Apply(); }
-    public async Task SetAppearanceAsync(string setting, string value)
+    private static bool IsRevisionConflict(Exception error) =>
+        error is MusicLibraryException { Code: "REVISION_CONFLICT" } || error is StorageException { Error: StorageError.Conflict };
+    private async Task MutateAsync(Func<Task> operation)
+    {
+        try { await operation(); }
+        catch (Exception error) when (IsRevisionConflict(error)) { snapshot = await preferences.ExportAsync(); Apply(); throw; }
+    }
+    private async Task<T> MutateResultAsync<T>(Func<Task<T>> operation)
+    {
+        try { return await operation(); }
+        catch (Exception error) when (IsRevisionConflict(error)) { snapshot = await preferences.ExportAsync(); Apply(); throw; }
+    }
+
+    public async Task SetCatalogSourceAsync(string value) => await MutateAsync(async () => { var saved = await preferences.SaveCatalogSourceAsync(snapshot!.CatalogSource.Revision, value, CancellationToken.None); snapshot = snapshot! with { CatalogSource = saved }; Apply(); });
+    public async Task SetAppearanceAsync(string setting, string value) => await MutateAsync(async () =>
     {
         var old = snapshot!.Appearance;
         var saved = await preferences.SaveAppearanceAsync(old.Revision, setting == "playlistView" ? value : old.PlaylistView, old.PlayerTheme, setting == "colorMode" ? value : old.ColorMode, setting == "colorPalette" ? value : old.ColorPalette, CancellationToken.None);
         snapshot = snapshot! with { Appearance = saved }; Apply();
-    }
-    public async Task SetDesktopLyricsAsync(string setting, string value)
+    });
+    public async Task SetDesktopLyricsAsync(string setting, string value) => await MutateAsync(async () =>
     {
         var old = snapshot!.DesktopLyrics;
         var saved = await preferences.SaveDesktopLyricsAsync(old.Revision, setting == "layout" ? value : old.Layout, setting == "normalColor" ? value : old.NormalColor, setting == "highlightColor" ? value : old.HighlightColor, cancellationToken: CancellationToken.None);
         snapshot = snapshot! with { DesktopLyrics = saved }; Apply();
-    }
-    public async Task SetOnlineLyricsAsync(bool enabled) { var saved = await preferences.SaveOnlineSettingsAsync(snapshot!.OnlineSettings.Revision, enabled, CancellationToken.None); snapshot = snapshot! with { OnlineSettings = saved }; Apply(); }
+    });
+    public async Task SetOnlineLyricsAsync(bool enabled) => await MutateAsync(async () => { var saved = await preferences.SaveOnlineSettingsAsync(snapshot!.OnlineSettings.Revision, enabled, CancellationToken.None); snapshot = snapshot! with { OnlineSettings = saved }; Apply(); });
     public async Task SetPlaybackQualityRequestAsync(string request) => await SaveQualityAsync(snapshot!.QualityPolicy with { Request = request });
     private async Task SaveQualityAsync(MusicQualityPolicyRecord value)
     {
-        var result = await preferences.SaveQualityPolicyAsync(value.Revision, value.Request, value.QualityOrder, value.QualityEnabled, value.SpatialOrder, value.SpatialEnabled, CancellationToken.None);
+        var result = await MutateResultAsync(() => preferences.SaveQualityPolicyAsync(value.Revision, value.Request, value.QualityOrder, value.QualityEnabled, value.SpatialOrder, value.SpatialEnabled, CancellationToken.None));
         snapshot = snapshot! with { QualityPolicy = result.Settings }; Apply();
     }
     public async Task ChangePriorityAsync(string section, string key, string? target = null, bool? enabled = null)
@@ -152,7 +167,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         else if (section == "metadata")
         {
             var old = snapshot!.MetadataPolicy;
-            var saved = await preferences.SaveMetadataPolicyAsync(old.Revision, Move(old.Platforms, key, target), Toggle(old.Enabled, key, enabled), CancellationToken.None);
+            var saved = await MutateResultAsync(() => preferences.SaveMetadataPolicyAsync(old.Revision, Move(old.Platforms, key, target), Toggle(old.Enabled, key, enabled), CancellationToken.None));
             snapshot = snapshot! with { MetadataPolicy = saved }; Apply();
         }
         else
@@ -166,7 +181,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     private async Task SaveSearchAsync(string kind, MusicSearchKindRecord value)
     {
         var old = snapshot!.SearchPolicy;
-        var saved = await preferences.SaveSearchPolicyAsync(old.Revision, kind == "songs" ? value : old.Songs, kind == "playlists" ? value : old.Playlists, CancellationToken.None);
+        var saved = await MutateResultAsync(() => preferences.SaveSearchPolicyAsync(old.Revision, kind == "songs" ? value : old.Songs, kind == "playlists" ? value : old.Playlists, CancellationToken.None));
         snapshot = snapshot! with { SearchPolicy = saved }; Apply();
     }
     public Task SaveSearchAdvancedAsync(string kind, int pages, int concurrency, int cacheMinutes)
@@ -227,6 +242,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         preferences.MetadataPolicyChanged -= OnMetadataPolicyChanged; preferences.SearchPolicyChanged -= OnSearchPolicyChanged;
         preferences.OnlineSettingsChanged -= OnOnlineSettingsChanged;
         exclusions.SourceExclusionsChanged -= OnSourceExclusionsChanged;
+        sourceLoad?.GetAwaiter().GetResult();
     }
 
 }

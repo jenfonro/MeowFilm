@@ -174,7 +174,7 @@ internal sealed class HistoryDebugAdapter(HistoryPage page) : IDebugModuleAdapte
         }
     }
 
-    private static HistoryHomeSection ResolveSection(HistoryDomainController controller, JsonElement? parameters) =>
+    private static HistoryHomeSection ResolveSection(IHistoryDomainProvider controller, JsonElement? parameters) =>
         DebugLookup.ResolveSection(controller.Sections.ToArray(), parameters, "History section", (section, id) =>
             string.Equals(section.Key, id, StringComparison.OrdinalIgnoreCase) || string.Equals(section.Title, id, StringComparison.OrdinalIgnoreCase));
     private static ICatalogCardDisplay ResolveCard(IReadOnlyList<ICatalogCardDisplay> items, JsonElement? parameters, string indexKey, string idKey)

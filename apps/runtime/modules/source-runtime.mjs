@@ -48,6 +48,7 @@ function errorCode(error) {
   if (error instanceof Failure) return error.code;
   if (error instanceof BridgeError) return 'INVALID_REQUEST';
   if (['STORAGE_CORRUPT', 'STORAGE_SCHEMA'].includes(error?.code)) return 'CORRUPT_STORAGE';
+  if (error?.code === 'STORAGE_CONFLICT') return 'STORAGE_CONFLICT';
   if (['STORAGE_IO', 'STORAGE_BUSY', 'STORAGE_FULL', 'STORAGE_READONLY', 'STORAGE_RESULT_LIMIT', 'STORAGE_ERROR'].includes(error?.code))
     return 'STORAGE_ERROR';
   const code = error instanceof ScriptHostError || error instanceof SourceRuntimeError

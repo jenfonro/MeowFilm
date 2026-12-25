@@ -31,6 +31,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     internal NovelSettingsView DebugSettings => settings;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal FrameworkElement? SearchWebOwner { get; set; }
+    public Action<DesktopWindow>? RegisterTrustedWindow { get; set; }
     internal CancellationToken PresentationToken => presentation.Token;
     private bool stopping, disposed, publishedImmersive, publishedImmersiveDark;
     private Task? preparation, disposal;
@@ -49,10 +50,13 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         Library.Changed += LibraryChanged; Sources.Changed += SourcesChanged; Sources.ApplyFailed += SourceApplyFailed;
         Sources.InteractAsync = (request, token) =>
         {
-            view.PauseReading();
+            if (route == ReaderRoute) view.PauseReading();
             FrameworkElement owner = DesktopVisual.IsVisible(settings) ? settings : DesktopVisual.IsVisible(view) ? view :
                 SearchWebOwner is { } searchOwner && DesktopVisual.IsVisible(searchOwner) ? searchOwner : throw new OperationCanceledException(token);
-            return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
+            if (view.DispatcherQueue.HasThreadAccess) return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
+            var completion = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            view.DispatcherQueue.TryEnqueue(async () => { try { completion.SetResult(await NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot)); } catch (Exception error) { completion.SetException(error); } });
+            return completion.Task;
         };
     }
     public string Id => "novel";
@@ -63,7 +67,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public FrameworkElement SidebarView => view.SidebarView;
     public FrameworkElement SettingsView => settings;
     public FrameworkElement? PlayerView => null;
-    public bool IsImmersive => route == ReaderRoute;
+    public bool IsImmersive => false;
     public bool IsImmersiveDark => IsImmersive && NovelTextStyle.IsDark(Library.ReadingAppearance);
     public IReadOnlyList<FrameworkElement> ImmersiveCaptionRegions => view.CaptionInteractiveRegions;
     public string Route => route;
@@ -383,8 +387,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         await Library.InitializeAsync(token);
         var canonical = await Library.ReadEntryAsync(entry, token);
         var cached = await Library.ReadCandidateCacheAsync(canonical.IdentityKey, Sources.Sources, token);
-        var frozen = await CacheCandidateEvidenceAsync(canonical.Book, cached.Append(canonical.Book), token);
-        ReceiveEntry(canonical, new(canonical.Book, frozen, canonical.Book.Name));
+        ReceiveEntry(canonical, new(canonical.Book, cached, canonical.Book.Name));
     }
     private void ReceiveEntry(NovelEntry entry, NovelOpenRequest request)
     {

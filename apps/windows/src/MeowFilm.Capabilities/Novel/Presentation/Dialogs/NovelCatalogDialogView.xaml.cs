@@ -60,7 +60,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
     private NovelCatalogChapterItem[] descending;
     private NovelCatalogChapterItem? selectedItem;
     private NovelCatalogChapterItem? currentItem;
-    private ItemsWrapGrid? wrapGrid;
     private CancellationToken lifetimeToken;
     private bool accepted;
     private bool refreshing;
@@ -83,7 +82,8 @@ public sealed partial class NovelCatalogDialogView : UserControl
         ascending = chapters.Select(c => new NovelCatalogChapterItem(c, c.Index == currentIndex, appearance)).ToArray();
         descending = ascending.Reverse().ToArray();
         currentItem = ascending.FirstOrDefault(c => c.Index == currentIndex);
-        CountText.Text = $"({ascending.Length})";
+        CountText.Text = ascending.Length == 0 ? "" : $"({ascending.Length})";
+            UpdateEmptyActions();
         RefreshButton.Visibility = refresh is null ? Visibility.Collapsed : Visibility.Visible;
         ChapterList.ItemsSource = ascending;
         ApplyTheme();
@@ -109,7 +109,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
             dismissOnOutside: true,
             onOpened: () =>
             {
-                dialog.UpdateItemWidth();
                 if (dialog.currentItem is not null)
                     dialog.ChapterList.ScrollIntoView(dialog.currentItem, ScrollIntoViewAlignment.Leading);
                 dialog.ChapterList.Focus(FocusState.Programmatic);
@@ -130,9 +129,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
             module.Library.Changed += Library_Changed;
         }
         ApplyTheme();
-        UpdateItemWidth();
-        if (currentItem is not null)
-            ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
     }
 
     private void Dialog_Unloaded(object sender, RoutedEventArgs e)
@@ -171,22 +167,6 @@ public sealed partial class NovelCatalogDialogView : UserControl
             item.ApplyTheme(a, item.Index == currentIndex);
     }
 
-    private void WrapGrid_Loaded(object sender, RoutedEventArgs e)
-    {
-        wrapGrid = sender as ItemsWrapGrid;
-        UpdateItemWidth();
-    }
-
-    private void ChapterList_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateItemWidth();
-
-    private void UpdateItemWidth()
-    {
-        if (wrapGrid is null) return;
-        double width = ChapterList.ActualWidth;
-        if (width <= 0) return;
-        wrapGrid.ItemWidth = Math.Max(140, Math.Floor((width - 8) / 2));
-    }
-
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
         if (refresh is null || refreshing) return;
@@ -200,15 +180,16 @@ public sealed partial class NovelCatalogDialogView : UserControl
             ascending = updated.Select(c => new NovelCatalogChapterItem(c, c.Index == currentIndex, a)).ToArray();
             descending = ascending.Reverse().ToArray();
             currentItem = ascending.FirstOrDefault(c => c.Index == currentIndex);
-            CountText.Text = $"({ascending.Length})";
+            CountText.Text = ascending.Length == 0 ? "" : $"({ascending.Length})";
+            UpdateEmptyActions();
             ChapterList.ItemsSource = isDescending ? descending : ascending;
             if (currentItem is not null)
                 ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
         }
         catch (OperationCanceledException) { }
-        catch (Exception error)
+        catch (Exception)
         {
-            NoticeOutlet.Post(this, $"刷新目录失败：{error.Message}");
+            NoticeOutlet.Post(this, "刷新目录失败，请重试");
         }
         finally
         {
@@ -223,8 +204,12 @@ public sealed partial class NovelCatalogDialogView : UserControl
         isDescending = !isDescending;
         SortToggleButton.Content = isDescending ? "顺序" : "倒序";
         ChapterList.ItemsSource = isDescending ? descending : ascending;
-        if (currentItem is not null)
-            ChapterList.ScrollIntoView(currentItem, ScrollIntoViewAlignment.Leading);
+    }
+
+    private void UpdateEmptyActions()
+    {
+        var visibility = ascending.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SortToggleButton.Visibility = visibility; TopButton.Visibility = visibility; BottomButton.Visibility = visibility;
     }
 
     private void ScrollTop_Click(object sender, RoutedEventArgs e)

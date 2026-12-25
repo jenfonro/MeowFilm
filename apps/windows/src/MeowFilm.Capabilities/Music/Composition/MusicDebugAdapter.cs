@@ -5,7 +5,7 @@ using MeowFilm.Desktop;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Standalone debug control adapter for the music capability.</summary>
-internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModuleAdapter
+internal sealed partial class MusicDebugAdapter(MusicCapability capability) : IDebugModuleAdapter
 {
     private static readonly IReadOnlyList<string> MusicTargets =
     [
@@ -507,9 +507,10 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             }
             case "volume":
             {
-                int vol = DebugParams.GetInt(parameters, "volume") ?? DebugParams.GetInt(parameters, "value")
-                    ?? throw DebugApiException.InvalidArgument("playback.volume requires integer 'volume'.");
-                capability.Playback.Volume = vol;
+                double vol = DebugParams.GetDouble(parameters, "volume") ?? DebugParams.GetDouble(parameters, "value")
+                    ?? throw DebugApiException.InvalidArgument("playback.volume requires numeric 'volume'.");
+                if (vol < 0 || vol > 1) throw DebugApiException.InvalidArgument("playback.volume must be between 0 and 1.");
+                capability.Playback.Volume = (int)Math.Round(vol * 100);
                 await capability.Playback.SaveVolumeAsync();
                 return BuildMusicPlayerSnapshot();
             }
@@ -800,6 +801,19 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 return BuildMusicPlayerSnapshot();
             case "toggle":
                 await capability.Playback.TogglePlaybackAsync();
+                return BuildMusicPlayerSnapshot();
+            case "mute":
+                capability.Playback.Volume = capability.Playback.Volume == 0 ? 100 : 0;
+                await capability.Playback.SaveVolumeAsync();
+                return BuildMusicPlayerSnapshot();
+            case "rate":
+                var rate = DebugParams.GetDouble(parameters, "rate") ?? DebugParams.GetDouble(parameters, "value") ?? throw DebugApiException.InvalidArgument("rate requires numeric value.");
+                await capability.Playback.ChangePlaybackRateAsync(Math.Round(rate, 1));
+                return BuildMusicPlayerSnapshot();
+            case "volume":
+                var volume = DebugParams.GetDouble(parameters, "volume") ?? DebugParams.GetDouble(parameters, "value") ?? throw DebugApiException.InvalidArgument("volume requires numeric value.");
+                if (volume < 0 || volume > 1) throw DebugApiException.InvalidArgument("volume must be between 0 and 1.");
+                capability.Playback.Volume = (int)Math.Round(volume * 100); await capability.Playback.SaveVolumeAsync();
                 return BuildMusicPlayerSnapshot();
             case "stop":
                 await capability.Playback.StopAsync();

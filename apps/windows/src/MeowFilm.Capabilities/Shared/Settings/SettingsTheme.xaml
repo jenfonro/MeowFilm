@@ -2,11 +2,11 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop">
  <ResourceDictionary.ThemeDictionaries>
-  <ResourceDictionary x:Key="Default">
-   <SolidColorBrush x:Key="Settings.Brush.Active" Color="#F3F4F6"/>
-   <SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/>
-   <SolidColorBrush x:Key="Settings.Brush.Selected" Color="#E8F8EE"/>
-   <SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="#A7E4BC"/>
+  <ResourceDictionary x:Key="Light">
+   <SolidColorBrush x:Key="Settings.Brush.Active" Color="#F3F4F6"/><SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/><SolidColorBrush x:Key="Settings.Brush.Selected" Color="#EAF1FF"/><SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="#2563EB"/>
+  </ResourceDictionary>
+  <ResourceDictionary x:Key="Dark">
+   <SolidColorBrush x:Key="Settings.Brush.Active" Color="#303640"/><SolidColorBrush x:Key="Settings.Brush.Rule" Color="#4B5563"/><SolidColorBrush x:Key="Settings.Brush.Selected" Color="#263653"/><SolidColorBrush x:Key="Settings.Brush.SelectedBorder" Color="#87A9F4"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
    <SolidColorBrush x:Key="Settings.Brush.Active" Color="{ThemeResource SystemColorWindowColor}"/>

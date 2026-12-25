@@ -215,7 +215,9 @@ Value NativeAlgorithm(const std::string& op, const Value& args, const std::funct
     UpdateBlocks(data, cancel, [&](const void* p, size_t n) { return EVP_DigestUpdate(ctx.get(), p, n); });
     Bytes out(EVP_MAX_MD_SIZE); unsigned n;
     CryptoCheck(EVP_DigestFinal_ex(ctx.get(), out.data(), &n) == 1); out.resize(n);
-    return Decode(out, "hex", 0, out.size(), cancel);
+    const auto& encArg = args.At(op == "md5" ? 1 : 2);
+    if (encArg.kind == Value::String && encArg.Text() == "raw") return Value::Bin(std::move(out));
+    return Decode(out, Encoding(encArg, "hex"), 0, out.size(), cancel);
   }
   if (op == "hmac") {
     auto name = DigestName(args.At(0));
@@ -231,7 +233,9 @@ Value NativeAlgorithm(const std::string& op, const Value& args, const std::funct
     UpdateBlocks(data, cancel, [&](const uint8_t* p, size_t n) { return EVP_MAC_update(ctx.get(), p, n); });
     Bytes out(EVP_MAX_MD_SIZE); size_t n;
     CryptoCheck(EVP_MAC_final(ctx.get(), out.data(), &n, out.size()) == 1); out.resize(n);
-    return Decode(out, Encoding(args.At(3), "hex"), 0, out.size(), cancel);
+    const auto& encArg = args.At(3);
+    if (encArg.kind == Value::String && encArg.Text() == "raw") return Value::Bin(std::move(out));
+    return Decode(out, Encoding(encArg, "hex"), 0, out.size(), cancel);
   }
   if (op == "aes" || op == "aesDecrypt" || op == "des" || op == "desDecrypt") {
     auto data = bytes(args.At(0)); auto mode = args.At(1).Text();

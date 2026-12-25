@@ -34,7 +34,7 @@ public sealed unsafe class ArtworkPixels
     public double AspectRatio => PixelHeight > 0 ? (double)PixelWidth / PixelHeight : 1d;
     /// <summary>Vertical focus center (0 top..1 bottom) of the salient content, clamped to a portrait-friendly range.</summary>
     public float FocalY { get; }
-    internal long Cost => byteCount;
+    internal long Cost => stagingLevels.Sum(level => (long)level.Width * level.Height * 4);
     public Color PaletteColor => Palettes.Palette;
     internal (Color Raw, Color Palette, Color Top, bool HasTopPalette) Palettes { get; }
 
@@ -43,6 +43,8 @@ public sealed unsafe class ArtworkPixels
         PixelWidth = width;
         PixelHeight = height;
         this.byteCount = byteCount;
+        try
+        {
         var source = new ReadOnlySpan<byte>((void*)ownedNativePixels, byteCount);
         Palettes = Sample(source);
         FocalY = ComputeFocalY(source, width, height);
@@ -72,8 +74,13 @@ public sealed unsafe class ArtworkPixels
             }
         }
         catch { NativeMemory.Free((void*)complete); throw; }
-        NativeMemory.Free((void*)ownedNativePixels);
         stagingPtr = complete;
+        complete = IntPtr.Zero;
+        }
+        finally
+        {
+            if (ownedNativePixels != IntPtr.Zero) NativeMemory.Free((void*)ownedNativePixels);
+        }
     }
 
     private static float ComputeFocalY(ReadOnlySpan<byte> data, int width, int height)
@@ -310,9 +317,17 @@ internal sealed unsafe class CompositionGraphicsHost
 
     private CompositionGraphicsHost(Compositor compositor)
     {
-        CreateNativeDevices(out d3dDevice, out d3dContext);
-        graphicsDevice = CreateCompositionGraphicsDevice(compositor, d3dDevice);
-        graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
+        try
+        {
+            CreateNativeDevices(out d3dDevice, out d3dContext);
+            graphicsDevice = CreateCompositionGraphicsDevice(compositor, d3dDevice);
+            graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
+        }
+        catch
+        {
+            ReleaseNativeDevices();
+            throw;
+        }
     }
 
     internal static CompositionGraphicsHost ForCompositor(Compositor compositor) =>
@@ -453,6 +468,14 @@ internal sealed unsafe class CompositionGraphicsHost
         }
         foreach (var img in activeImages)
             img.Restart(force: true);
+    }
+
+    ~CompositionGraphicsHost() => Dispose();
+
+    internal void Dispose()
+    {
+        graphicsDevice.RenderingDeviceReplaced -= OnRenderingDeviceReplaced;
+        ReleaseNativeDevices();
     }
 
     private void ReleaseNativeDevices()

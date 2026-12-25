@@ -7,7 +7,7 @@ public static class NativeHttpMediaPolicy
     private static readonly HashSet<string> TransportManagedHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Host", "Connection", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Expect",
-        "Range", "Accept-Encoding", "If-Range", "Content-Length", "Proxy-Authorization", "Proxy-Connection"
+        "Range", "Accept-Encoding", "Content-Length", "Proxy-Authorization", "Proxy-Connection"
     };
 
     private static readonly string[] AdaptiveExtensions = [".m3u8", ".m3u", ".mpd", ".ism", ".isml"];
@@ -59,6 +59,20 @@ public static class NativeHttpMediaPolicy
             HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded } => PlaybackError.HttpTruncated,
             _ => PlaybackError.HttpNetworkFailed
         };
+    }
+
+    internal static void SanitizeRedirectHeaders(HttpRequestMessage request, Uri previous, Uri next)
+    {
+        bool changed = !string.Equals(previous.Scheme, next.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(previous.Host, next.Host, StringComparison.OrdinalIgnoreCase) || previous.Port != next.Port;
+        bool downgrade = previous.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && next.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase);
+        if (changed || downgrade)
+        {
+            request.Headers.Remove("Authorization"); request.Headers.Remove("Cookie");
+            request.Headers.Remove("Proxy-Authorization");
+        }
+        request.Headers.Referrer = null;
+        request.Headers.Remove("Origin");
     }
 
     private static bool IsValidHeaderName(string? name)

@@ -1,7 +1,9 @@
 using MeowFilm.Capabilities;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Hosting;
+using System.Numerics;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
@@ -24,17 +26,10 @@ public sealed class CardMotion : DependencyObject
         new PropertyMetadata(false, TargetPropertyChanged));
     public static readonly DependencyProperty KeepVisibleProperty = DependencyProperty.RegisterAttached("KeepVisible", typeof(bool), typeof(CardMotion),
         new PropertyMetadata(false, TargetPropertyChanged));
-    public static readonly DependencyProperty AnimationProgressProperty = DependencyProperty.Register(nameof(AnimationProgress), typeof(double), typeof(CardMotion),
-        new PropertyMetadata(0d, (owner, args) => { var motion=(CardMotion)owner; if (!motion.SuppressCallback && motion.target is { } element) SetProgress(element, (double)args.NewValue); }));
 
     private static readonly DependencyProperty MotionStateProperty = DependencyProperty.RegisterAttached("MotionState", typeof(Motion), typeof(CardMotion), new PropertyMetadata(null));
     private static readonly DependencyProperty TargetRegistrationProperty = DependencyProperty.RegisterAttached("TargetRegistration", typeof(TargetRegistration), typeof(CardMotion), new PropertyMetadata(null));
 
-    private readonly FrameworkElement? target;
-    internal bool SuppressCallback;
-    public double AnimationProgress { get => (double)GetValue(AnimationProgressProperty); set => SetValue(AnimationProgressProperty, value); }
-    public CardMotion() { }
-    private CardMotion(FrameworkElement target) => this.target = target;
 
     public static bool GetEnabled(DependencyObject owner) => (bool)owner.GetValue(EnabledProperty);
     public static void SetEnabled(DependencyObject owner, bool value) => owner.SetValue(EnabledProperty, value);
@@ -62,11 +57,12 @@ public sealed class CardMotion : DependencyObject
     {
         internal bool Pointer, Focus;
         internal object? BoundDataContext;
-        internal Storyboard? Storyboard;
         internal IDisposable? Visibility;
-        internal readonly CardMotion AnimationTarget;
+        internal Control? EnabledControl;
+        internal long EnabledCallbackToken;
+        internal bool HasEnabledCallback;
         internal readonly List<FrameworkElement> Targets = [];
-        internal Motion(FrameworkElement target) { AnimationTarget = new(target); BoundDataContext = target.DataContext; }
+        internal Motion(FrameworkElement target) { BoundDataContext = target.DataContext; }
     }
 
     private sealed class TargetRegistration
@@ -138,25 +134,52 @@ public sealed class CardMotion : DependencyObject
 
     private static void ApplyTarget(FrameworkElement target, double progress)
     {
-        double scale = GetHoverScale(target);
-        if (scale > 0)
+        var visual = ElementCompositionPreview.GetElementVisual(target);
+        double factor = 1d + progress * GetHoverScale(target);
+        visual.Scale = new Vector3((float)factor, (float)factor, 1f);
+        double effective = GetKeepVisible(target) ? 1d : progress;
+        if (GetHoverOpacity(target)) visual.Opacity = (float)effective;
+        if (GetHoverHitTest(target)) target.IsHitTestVisible = effective > 0;
+        if (GetHoverVisibility(target)) target.Visibility = effective > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static void AnimateTarget(FrameworkElement target, double progress, TimeSpan duration)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(target);
+        visual.CenterPoint = new Vector3((float)(target.ActualWidth / 2), (float)(target.ActualHeight / 2), 0);
+        if (GetHoverScale(target) > 0)
         {
-            if (target.RenderTransform is not ScaleTransform transform)
-            {
-                transform = new ScaleTransform();
-                target.RenderTransform = transform;
-            }
-            double factor = 1d + progress * scale;
-            transform.ScaleX = factor;
-            transform.ScaleY = factor;
+            float factor = (float)(1d + progress * GetHoverScale(target));
+            var animation = visual.Compositor.CreateVector3KeyFrameAnimation();
+            animation.Duration = duration;
+            animation.InsertKeyFrame(1f, new Vector3(factor, factor, 1f));
+            visual.StartAnimation(nameof(visual.Scale), animation);
         }
         double effective = GetKeepVisible(target) ? 1d : progress;
         if (GetHoverOpacity(target))
-            target.Opacity = effective;
-        if (GetHoverHitTest(target))
-            target.IsHitTestVisible = effective > 0;
-        if (GetHoverVisibility(target))
-            target.Visibility = effective > 0 ? Visibility.Visible : Visibility.Collapsed;
+        {
+            var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
+            animation.Duration = duration;
+            animation.InsertKeyFrame(1f, (float)effective);
+            visual.StartAnimation(nameof(visual.Opacity), animation);
+        }
+        if (GetHoverHitTest(target)) target.IsHitTestVisible = effective > 0;
+        if (GetHoverVisibility(target)) target.Visibility = effective > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static void StopCompositionTarget(FrameworkElement target)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(target);
+        visual.StopAnimation(nameof(visual.Scale));
+        visual.StopAnimation(nameof(visual.Opacity));
+    }
+
+    private static void UnwatchEnabled(Motion motion)
+    {
+        if (!motion.HasEnabledCallback || motion.EnabledControl is null) return;
+        motion.EnabledControl.UnregisterPropertyChangedCallback(Control.IsEnabledProperty, motion.EnabledCallbackToken);
+        motion.HasEnabledCallback = false;
+        motion.EnabledControl = null;
     }
 
     private static void EnabledChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
@@ -198,8 +221,14 @@ public sealed class CardMotion : DependencyObject
             state.BoundDataContext = element.DataContext;
             if (!sameCard) Reset(element, state);
         };
-        if (element is Microsoft.UI.Xaml.Controls.Control control)
-            control.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.Control.IsEnabledProperty, (_, _) => Refresh(element, state));
+        void WatchEnabled()
+        {
+            if (element is not Control control || state.HasEnabledCallback) return;
+            state.EnabledControl = control;
+            state.EnabledCallbackToken = control.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) => Refresh(element, state));
+            state.HasEnabledCallback = true;
+        }
+        element.Loaded += (_, _) => WatchEnabled();
         element.Unloaded += (_, _) =>
         {
             if (element.IsLoaded) { Loaded(); return; }
@@ -217,7 +246,7 @@ public sealed class CardMotion : DependencyObject
     private static void Refresh(FrameworkElement element, Motion motion)
     {
         double from = GetProgress(element), to = motion.Pointer || motion.Focus ? 1 : 0;
-        if (!motion.Pointer && !motion.Focus && motion.Storyboard is null && Math.Abs(from) <= .001)
+        if (!motion.Pointer && !motion.Focus && Math.Abs(from) <= .001)
             return;
         if (!GetEnabled(element) || !DesktopVisual.IsVisible(element) ||
             element is Microsoft.UI.Xaml.Controls.Control { IsEnabled: false })
@@ -229,45 +258,21 @@ public sealed class CardMotion : DependencyObject
         {
             if (!visible) Reset(element, motion);
         });
-        if (motion.Storyboard is null && Math.Abs(from - to) <= .001) return;
-        motion.AnimationTarget.SuppressCallback = true; motion.Storyboard?.Stop(); motion.AnimationTarget.SuppressCallback = false; motion.Storyboard = null;
-        if (DesktopVisual.CanAnimate(element) && Math.Abs(from - to) > .001)
+        if (Math.Abs(from - to) <= .001) return;
+        if (DesktopVisual.CanAnimate(element))
         {
-            motion.AnimationTarget.SuppressCallback = true;
-            motion.AnimationTarget.AnimationProgress = from;
-            motion.AnimationTarget.SuppressCallback = false;
-            Storyboard? animation = null;
-            animation = DesktopVisual.AnimateDouble(motion.AnimationTarget, nameof(AnimationProgress), from, to,
-                TimeSpan.FromMilliseconds(to > 0 ? 220 : 160), () =>
-                {
-                    if (!ReferenceEquals(motion.Storyboard, animation)) return;
-                    motion.AnimationTarget.SuppressCallback = true;
-                    motion.AnimationTarget.AnimationProgress = to;
-                    motion.Storyboard?.Stop();
-                    motion.AnimationTarget.SuppressCallback = false;
-                    motion.Storyboard = null;
-                    if (Math.Abs(GetProgress(element) - to) > .001) SetProgress(element, to);
-                });
-            motion.Storyboard = animation;
+            foreach (var target in motion.Targets) AnimateTarget(target, to, TimeSpan.FromMilliseconds(to > 0 ? 220 : 160));
+            element.SetValue(ProgressProperty, to);
         }
-        else
-        {
-            motion.AnimationTarget.SuppressCallback = true;
-            motion.AnimationTarget.AnimationProgress = to;
-            motion.AnimationTarget.SuppressCallback = false;
-            if (Math.Abs(GetProgress(element) - to) > .001) SetProgress(element, to);
-        }
+        else SetProgress(element, to);
     }
 
     private static void Reset(FrameworkElement element, Motion motion)
     {
         motion.Pointer = motion.Focus = false;
         motion.Visibility?.Dispose(); motion.Visibility = null;
-        motion.AnimationTarget.SuppressCallback = true;
-        motion.Storyboard?.Stop();
-        motion.AnimationTarget.AnimationProgress = 0;
-        motion.AnimationTarget.SuppressCallback = false;
-        motion.Storyboard = null;
+        foreach (var target in motion.Targets) StopCompositionTarget(target);
+        UnwatchEnabled(motion);
         if (GetProgress(element) != 0) SetProgress(element, 0);
     }
 }

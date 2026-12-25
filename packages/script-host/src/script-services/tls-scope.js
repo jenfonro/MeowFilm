@@ -18,9 +18,9 @@ export function tlsOptions(services, options = {}, { client = false, local = fal
     if (local) {
       selected.rejectUnauthorized = false;
       delete selected.checkServerIdentity;
-    } else if (selected.rejectUnauthorized === undefined &&
-      services.session?.node?.process?.env?.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
-      selected.rejectUnauthorized = false;
+    } else {
+      selected.rejectUnauthorized = true;
+      delete selected.checkServerIdentity;
     }
   }
   return selected;

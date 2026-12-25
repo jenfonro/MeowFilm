@@ -20,3 +20,6 @@ Watchman 脚本拉取通过 `@meowfilm/runtime-bridge/transport` 使用 10 秒�
 ## 业务消费
 
 共同音乐模块在网易 `sync.prepare` 中借用本 owner，token 留在 Node，原生只取得短期 preparationId。订阅／退订使用真实歌单 ID，token 进入 EAPI 加密 `header["X-antiCheatToken"]` 及对应 Cookie 头。实际写入仍关联原账号、同步授权和取消；派发前失效不发送写请求，已派发写操作由事务 owner 读回目标状态，HTTP 成功不代替订阅确认。
+
+
+Debug 诊断不记录 token、Cookie、授权头或 SDK 凭据，秘密字段输出前脱敏。`retryAfterSeconds` 是限流回执的可选秒数提示，不触发自动等待或重试；歌曲 hash 对齐与并发读取策略归共同音乐平台契约。

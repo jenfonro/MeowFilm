@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
@@ -20,6 +21,7 @@ public partial class MusicSearchResultsView : UserControl
     private readonly MusicLibraryController library;
     private readonly MusicPlaybackCoordinator playback;
     private readonly MusicCatalogSectionDisplayCollection overview = new(), playlists = new();
+    private readonly ObservableCollection<MusicCatalogCard> playlistCards = [];
     private readonly MusicCatalogContext context;
     private bool loadingMore;
     private MenuFlyout? menu;
@@ -45,8 +47,8 @@ public partial class MusicSearchResultsView : UserControl
         overview.SetContext(context); overview.Observe(search.OverviewSections); OverviewItems.ItemsSource = overview.Items;
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);
         PlaylistsList.BeforeMeasureWidth = ApplyPlaylistCardMetrics;
-        ArtworkItemsScope.SetItemKeySelector(PlaylistsList, item => ((MusicCatalogCardView)item).Card!.Key);
-        ArtworkItemsScope.SetItemResourcesSelector(PlaylistsList, item => MusicCatalogCardView.ArtworkResources(((MusicCatalogCardView)item).Card!));
+        ArtworkItemsScope.SetItemKeySelector(PlaylistsList, item => ((MusicCatalogCard)item).Key);
+        ArtworkItemsScope.SetItemResourcesSelector(PlaylistsList, item => MusicCatalogCardView.ArtworkResources((MusicCatalogCard)item));
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
         SongsList.ContainerContentChanging += (_, args) =>
@@ -63,8 +65,10 @@ public partial class MusicSearchResultsView : UserControl
     private void RefreshPlaylists()
     {
         if (playlists.Items.FirstOrDefault() is not { } display) return;
-        foreach (var card in display.Cards) card.Presentation = MusicCatalogCardLayout.Playlist;
-        if (!ReferenceEquals(PlaylistsList.ItemsSource, display.Cards)) PlaylistsList.ItemsSource = display.Cards;
+        playlistCards.Clear();
+        foreach (var cardView in display.Cards)
+            if (cardView.Card is MusicCatalogCard card) playlistCards.Add(card);
+        if (!ReferenceEquals(PlaylistsList.ItemsSource, playlistCards)) PlaylistsList.ItemsSource = playlistCards;
     }
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
@@ -95,7 +99,7 @@ public partial class MusicSearchResultsView : UserControl
             lastTab = Search.ActiveTab;
             lastQuery = Search.ActiveQuery;
         }
-        OverviewScroll.Visibility = Search.IsSearchOverview && !Search.ShowSearchLoading ? Visibility.Visible : Visibility.Collapsed;
+        OverviewScroll.Visibility = Search.IsSearchOverview && !Search.ShowSearchEmpty ? Visibility.Visible : Visibility.Collapsed;
         SongsPage.Visibility = Search.IsSearchSongs ? Visibility.Visible : Visibility.Collapsed;
         PlaylistsList.Visibility = Search.IsSearchPlaylists ? Visibility.Visible : Visibility.Collapsed;
         RefreshPlaylists();
@@ -105,14 +109,7 @@ public partial class MusicSearchResultsView : UserControl
     { if (ScrollFor(tab) is { } scroll) Search.SetScrollOffset(tab, scroll.VerticalOffset); }
     private void RestoreScroll(string tab)
     { if (ScrollFor(tab) is { XamlRoot: not null } scroll) scroll.ChangeView(null, Search.GetScrollOffset(tab), null, true); }
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
-    {
-        if (root is ScrollViewer scroll) return scroll;
-        for (int index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); index++)
-            if (FindScrollViewer(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index)) is { } found) return found;
-        return null;
-    }
-    private ScrollViewer? ScrollFor(string tab) => tab switch { "songs" => FindScrollViewer(SongsList), "playlists" => FindScrollViewer(PlaylistsList), _ => OverviewScroll };
+    private ScrollViewer? ScrollFor(string tab) => tab switch { "songs" => SongsList.ScrollHost, "playlists" => PlaylistsList.ScrollHost, _ => OverviewScroll };
     private async void Run(Func<Task> action)
     { try { await action(); } catch (Exception error) { Search.ReportUiError(error); } }
     private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)

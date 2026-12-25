@@ -27,7 +27,12 @@ public sealed class SettingsTabHost : Grid
     public Panel? TabsHost
     {
         get => tabsHost ?? Children.OfType<Panel>().FirstOrDefault();
-        set { tabsHost = value; RefreshTabs(); }
+        set
+        {
+            if (value is not null && !DesktopVisual.Contains(this, value))
+                throw new ArgumentException("TabsHost must be a descendant panel.", nameof(value));
+            tabsHost = value; RefreshTabs();
+        }
     }
 
     public SettingsTabHost()
@@ -59,7 +64,7 @@ public sealed class SettingsTabHost : Grid
         DetachTabs();
         Children.Remove(indicator);
         visual = null;
-        positioned = wasVisible = false;
+        positioned = wasVisible = selectionQueued = layoutQueued = false;
     }
 
     public void RefreshTabs()
@@ -128,8 +133,8 @@ public sealed class SettingsTabHost : Grid
             if (!layoutQueued && tabs.Any(tab => tab.IsChecked == true && tab.Visibility == Visibility.Visible && tab.ActualWidth <= 0))
                 layoutQueued = DispatcherQueue.TryEnqueue(() =>
                 {
-                    UpdateIndicator(animate: false);
                     layoutQueued = false;
+                    UpdateIndicator(animate: false);
                 });
             return;
         }

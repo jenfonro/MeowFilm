@@ -170,7 +170,7 @@ public sealed partial class ShellWindow : DesktopWindow
         if (_isClosing) return;
         _modules.CancelPageActivation(); _modules.CancelActive();
         if (_modules.CurrentPage is not null) _modules.ResetPageNavigation();
-        _modules.RetryPlan = null;
+
         _search.ApplyPresentation(force: true);
         SetStatus();
         _sidebar.RestoreSelection();
@@ -254,7 +254,7 @@ public sealed partial class ShellWindow : DesktopWindow
     private bool IsWindowContentVisible => _loaded && !_isClosing && Root.IsLoaded && IsVisible &&
         WindowState != DesktopWindowState.Minimized && Root.XamlRoot?.IsHostVisible == true;
 
-    internal void SetStatus(string message = "", bool busy = false, bool error = false, bool retry = false)
+    internal void SetStatus(string message = "", bool busy = false, bool error = false)
     {
         if (DebugLog.IsEnabled && (message.Length > 0 || error))
             DebugLog.Write(error ? "warn" : "debug", DebugCategories.UiNav, "shell.status",
@@ -364,7 +364,7 @@ public sealed partial class ShellWindow : DesktopWindow
         if (_closeCoordinator.IsSessionEnding) DismissSystemModal(_resetDialog, restoreFocus: false);
         _closeCoordinator.DismissCloseChoice(restoreFocus: false);
         _search.CloseHistory();
-        _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false; _modules.RetryPlan = null;
+        _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false;
         RetireHeaderPresentation(); _modules.CancelActive(); _modules.CancelPageActivation();
         _modules.CancelAllRequests();
         if (_closeCoordinator.IsSessionEnding)
@@ -380,6 +380,7 @@ public sealed partial class ShellWindow : DesktopWindow
 
     protected override void OnClosed(EventArgs e)
     {
+        DesktopTheme.SetIsHighContrast(Root, false);
         _isClosed = true; _isClosing = true;
         _search.CloseHistory();
         QueueSurface.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, _queueVisibilityToken);
@@ -466,7 +467,7 @@ public sealed partial class ShellWindow : DesktopWindow
         _userDataResetBusy = _userDataResetStarted = true;
         _isClosing = true;
         _state.IsInteractive = false;
-        _modules.RetryPlan = null;
+
         RetireHeaderPresentation();
         SetStatus();
         _modules.CancelActive();

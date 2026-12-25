@@ -17,7 +17,7 @@ public sealed partial class RuntimeHttpClient
     public async IAsyncEnumerable<JsonElement> EventsAsync(string module, Guid sessionId, long after = 0,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrEmpty(module) || after is < 0 or > BridgeCodec.MaximumSafeInteger)
+        if (string.IsNullOrEmpty(module) || after is < -1 or > BridgeCodec.MaximumSafeInteger)
             throw new BridgeException("INVALID_REQUEST");
         cancellationToken.ThrowIfCancellationRequested();
         var owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,7 +66,9 @@ public sealed partial class RuntimeHttpClient
             {
                 Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact
             };
-            request.Headers.Add("X-Meow-Request-Id", Guid.NewGuid().ToString("D"));
+            var requestId = Guid.NewGuid().ToString("D");
+            request.Headers.Add("X-Meow-Request-Id", requestId);
+            if (!string.IsNullOrEmpty(sessionToken)) request.Headers.Add("X-Meow-Session-Token", sessionToken);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
             request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));
             debugOpId = DebugLog.IsEnabled ? DebugLog.NextOpId() : null;
@@ -83,13 +85,16 @@ public sealed partial class RuntimeHttpClient
             admission.CancelAfter(TimeSpan.FromSeconds(30));
             using var response = await EventIO(() => client.SendAsync(request,
                 HttpCompletionOption.ResponseHeadersRead, admission.Token), caller, subscription, hasDeadline: true).ConfigureAwait(false);
+            if (!response.Headers.TryGetValues("X-Meow-Request-Id", out var responseIds)
+                || responseIds.Count() != 1 || !string.Equals(responseIds.Single(), requestId, StringComparison.Ordinal))
+                throw new BridgeException("INVALID_RESPONSE");
             if (response.StatusCode != HttpStatusCode.OK
                 || !string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
                 throw new BridgeException("INVALID_RESPONSE");
             admission.CancelAfter(Timeout.InfiniteTimeSpan);
             using var body = await EventIO(() => response.Content.ReadAsStreamAsync(subscription),
                 caller, subscription, hasDeadline: false).ConfigureAwait(false);
-            using var reader = new StreamReader(body, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var reader = new StreamReader(body, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
 
             string? eventId = null;
             string? eventType = null;
@@ -112,6 +117,8 @@ public sealed partial class RuntimeHttpClient
                     if (!Guid.TryParseExact(BridgeCodec.RequiredProperty(value, "sessionId").GetString(), "D", out var actualSession)
                         || actualSession != eventSessionId
                         || !BridgeCodec.RequiredProperty(value, "sequence").TryGetInt64(out var sequence)
+                        || sequence is < 0 or > BridgeCodec.MaximumSafeInteger
+                        || expectedSeq is < 0 or > BridgeCodec.MaximumSafeInteger
                         || sequence != expectedSeq)
                         throw new BridgeException("INVALID_RESPONSE");
                     eventId = null;

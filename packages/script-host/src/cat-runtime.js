@@ -2,19 +2,21 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { isDeepStrictEqual } from 'node:util';
-import { readFileSync, existsSync, mkdirSync, statSync, rmSync } from 'node:fs';
+import { readFileSync, mkdirSync, statSync } from 'node:fs';
 import { resolve, join, isAbsolute } from 'node:path';
 import { parse } from 'acorn';
 import { WorkerSession, workerResult } from './worker-session.js';
 import { CatStorage, catConfig, catConfigNodes } from './cat-storage.js';
 import { createSourceDownload } from './source-download.js';
-import { atomicWrite, removePrivateVolume } from './private-volume.js';
+import { removePrivateVolume } from './private-volume.js';
+import { PrivateSources } from './private-sources.js';
 import { clone, fault, identifier, requireValue, safeError } from './errors.js';
 import { ResourceScope } from './scope.js';
 import { panProviders } from './cat-output.js';
 import { isLoopbackHost } from './network-boundary.js';
 import { closeResource } from './resource-close.js';
 import { listenCatServer, resolveCatProxyTarget, sweepCatProxies } from './cat-server.js';
+import { clearProxyManifests } from './cat-media-proxy.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const same = isDeepStrictEqual;
@@ -43,20 +45,6 @@ function normalizeCatConfig(input) {
   requireValue(value && typeof value === 'object' && !Array.isArray(value));
   return value;
 }
-function createStandaloneCatSettings(dataRoot, openDatabase) {
-  const storage = new CatStorage(dataRoot, 'standalone', openDatabase);
-    const store = {
-    value: storage.value,
-    ready: storage.ready.then(value => { store.value = value; }),
-    read: () => cloneJSONValue(storage.value),
-    reload: async () => { await storage.reload(); return cloneJSONValue(storage.value); },
-    publish: value => { store.value = cloneJSONValue(value); },
-    saveStandaloneConfig: value => storage.saveStandaloneConfig(value),
-    saveInstallations: value => storage.saveInstallations(value),
-    close: () => storage.close(),
-  };
-  return store;
-}
 function decodeSource(bytes) {
   try {
     requireValue(isUtf8(bytes));
@@ -75,6 +63,7 @@ export class CatRuntime {
     requireValue(typeof openDatabase === 'function');
     this.openDatabase = openDatabase;
     this.dataRoot = join(this.productRoot, 'cat');
+    this.privateSources = new PrivateSources(this.productRoot, 'cat');
     this.debug = debug ?? null;
     this.downloader = createSourceDownload({ debug: this.debug, debugCategory: 'film-catalog', debugSub: 'cat.download' });
     this.onDiagnostic = this.debug
@@ -123,8 +112,7 @@ export class CatRuntime {
     this.pendingServerClosures = new Set();
     this.serverCloseFailure = null;
     this.proxyTasks = new Set();
-    this.proxyCloseFailures = new WeakMap();
-    this.proxyCloseFailure = null;
+    this.proxyCloseDebts = new Set();
     this.transactions = new Map(); this.pending = new Set(); this.closed = false;
     this.initialStartSignal = new AbortController();
     this.initialization = null;
@@ -648,28 +636,19 @@ export class CatRuntime {
   limit(name) {
     return this.catLimits[name];
   }
-  sourcePath(sourceHash) {
+  sourceName(sourceHash) {
     requireValue(typeof sourceHash === 'string' && /^[a-f0-9]{64}$/.test(sourceHash), 'CORRUPT_STORAGE');
-    return join(this.sourcesRoot, sourceHash + '.js');
+    return `sources/${sourceHash}.js`;
   }
   readSource(sourceHash) {
-    try {
-      const file = this.sourcePath(sourceHash);
-      const state = statSync(file);
-      requireValue(state.isFile(), 'CORRUPT_STORAGE');
-      return readFileSync(file);
-    } catch (error) { throw safeError(error, 'CORRUPT_STORAGE'); }
+    const bytes = this.privateSources.read(this.sourceName(sourceHash));
+    requireValue(bytes !== null, 'CORRUPT_STORAGE');
+    return bytes;
   }
   deleteSource(sourceHash) {
-    try {
-      requireValue(/^[a-f0-9]{64}$/.test(sourceHash), 'CORRUPT_STORAGE');
-      if (this.nativeConfiguration && this.settings.read().scripts.some(script => script.localHash === sourceHash)) return;
-      const file = this.sourcePath(sourceHash);
-      rmSync(file);
-    } catch (error) {
-      if (error.code === 'ENOENT') return;
-      throw safeError(error, 'STORAGE_ERROR');
-    }
+    const name = this.sourceName(sourceHash);
+    if (this.nativeConfiguration && this.settings.read().scripts.some(script => script.localHash === sourceHash)) return;
+    this.privateSources.remove(name);
   }
   async apply(next, { background = false, only = null, signal } = {}) {
     requireValue(!signal?.aborted, 'CANCELLED');
@@ -746,8 +725,10 @@ export class CatRuntime {
   }
   async applyChange({ spec, existing, signal }) {
     requireValue(!signal?.aborted, 'CANCELLED');
+    const cachedBytes = spec.sourceHash !== null
+      ? this.privateSources.read(this.sourceName(spec.sourceHash)) : null;
     if (this.nativeConfiguration && spec.enabled && (spec.sourceHash === null ||
-      spec.loadedIdentity !== spec.inputIdentity || !existsSync(this.sourcePath(spec.sourceHash)))) {
+      spec.loadedIdentity !== spec.inputIdentity || cachedBytes === null)) {
       return this.applyConfiguredSource(spec, signal);
     }
     const id = spec.installationId;
@@ -763,7 +744,7 @@ export class CatRuntime {
         this.failures.delete(id);
         return;
       }
-      const source = decodeSource(this.readSource(spec.sourceHash));
+      const source = decodeSource(cachedBytes ?? this.readSource(spec.sourceHash));
       await this.startWorkerSession(id, spec, source, { contentHash: spec.sourceHash, signal });
       const sites = this.hostSites(id);
       if (!same(sites, spec.sites)) {
@@ -817,13 +798,34 @@ export class CatRuntime {
       this.settings.publish(this.settings.read());
       this.failures.delete(id);
     } catch (error) {
-      await this.settings.reload();
-      const current = this.settings.read().scripts.find(value => value.installationId === id);
-      if (current?.inputIdentity === spec.inputIdentity && current.enabled === spec.enabled) {
-        const code = safeError(error).code;
-        await this.saveSpec(current, { ...current, updateState: 'failed', updateError: code });
-        this.failures.set(id, code);
-        this.applied.set(id, current);
+      const original = safeError(error);
+      const code = original.code;
+      this.debug?.emit({
+        level: 'error',
+        cat: 'runtime-node',
+        sub: 'cat.runtime',
+        event: 'configured.source.error',
+        data: { installationId: id, inputIdentity: spec.inputIdentity, code },
+        error,
+      });
+      try {
+        await this.settings.reload();
+        const current = this.settings.read().scripts.find(value => value.installationId === id);
+        if (current?.inputIdentity === spec.inputIdentity && current.enabled === spec.enabled) {
+          await this.saveSpec(current, { ...current, updateState: 'failed', updateError: code });
+          this.failures.set(id, code);
+          this.applied.set(id, current);
+        }
+      } catch (secondaryError) {
+        this.debug?.emit({
+          level: 'warn',
+          cat: 'runtime-node',
+          sub: 'cat.runtime',
+          event: 'configured.source.persist_error',
+          data: { installationId: id, originalCode: code, code: safeError(secondaryError).code },
+          error: secondaryError,
+        });
+        if (!this.failures.has(id)) this.failures.set(id, code);
       }
     } finally {
       this.managementTasks.delete(task);
@@ -919,8 +921,8 @@ export class CatRuntime {
     const tasks = [...this.proxyTasks].filter(task => !session || task.session === session);
     for (const task of tasks) task.scope.close(reason);
     await Promise.allSettled(tasks.map(task => task.done));
-    const failure = session ? this.proxyCloseFailures.get(session) : this.proxyCloseFailure;
-    if (failure) throw failure;
+    const debt = [...this.proxyCloseDebts].find(item => !session || item.session === session);
+    if (debt) throw debt.failure;
   }
   async stopInstance(installationId) {
     let failure;
@@ -1133,8 +1135,8 @@ export class CatRuntime {
     bytes ??= this.validateSource(source, proposal.contentHash);
     spec.sourceHash = proposal.contentHash ?? hash(bytes);
     task.scope.assertOpen();
-    const previousBytes = previous?.sourceHash && existsSync(this.sourcePath(previous.sourceHash))
-      ? this.readSource(previous.sourceHash) : null;
+    const previousBytes = previous?.sourceHash
+      ? this.privateSources.read(this.sourceName(previous.sourceHash)) : null;
     let previousSource = this.sessions.get(installationId)?.revision.source ?? null;
     if (previousSource === null && previousBytes) {
       try { previousSource = decodeSource(previousBytes); } catch { /* An invalid old file can still be replaced. */ }
@@ -1144,8 +1146,8 @@ export class CatRuntime {
       await this.saveSpec(previous, { ...previous, updateState: 'unchanged', updateError: null });
       return this.instance(installationId);
     }
-    const file = this.sourcePath(spec.sourceHash);
-    const replacedBytes = existsSync(file) ? this.readSource(spec.sourceHash) : null;
+    const targetName = this.sourceName(spec.sourceHash);
+    const replacedBytes = this.privateSources.read(targetName);
     let touchedSource = false, committed = false, failure;
     this.replacements.add(installationId);
     this.candidateSpecs.set(installationId, spec);
@@ -1174,7 +1176,7 @@ export class CatRuntime {
       // The candidate has passed activation (or syntax validation if disabled).
       // Until this point both the old source and its description remain durable.
       touchedSource = true;
-      atomicWrite(file, bytes);
+      this.privateSources.write(targetName, bytes);
       try { await this.saveSpec(previous, spec); }
       catch (error) {
         const disk = this.settings.read();
@@ -1193,9 +1195,12 @@ export class CatRuntime {
         try {
           await this.stopInstance(installationId);
           if (touchedSource) {
-            if (replacedBytes && !this.readSource(spec.sourceHash).equals(replacedBytes)) atomicWrite(file, replacedBytes);
-            else if (!replacedBytes && !this.settings.read().scripts.some(script => script.sourceHash === spec.sourceHash))
+            const currentBytes = this.privateSources.read(targetName);
+            if (replacedBytes && (!currentBytes || !currentBytes.equals(replacedBytes))) {
+              this.privateSources.write(targetName, replacedBytes);
+            } else if (!replacedBytes && !this.settings.read().scripts.some(script => script.sourceHash === spec.sourceHash)) {
               this.deleteSource(spec.sourceHash);
+            }
           }
           if (!this.closed && (!this.nativeConfiguration || task.restore)) {
             if (previous && previousSource !== null) {
@@ -1281,18 +1286,9 @@ export class CatRuntime {
   }
   async uninstall(installationId, { signal } = {}) {
     return this.manage(installationId, signal, async task => {
-      let next, failure;
-      try {
-        const scripts = this.settings.read().scripts.filter(script => script.installationId !== installationId);
-        next = await this.settings.saveInstallations({ removedIds: [installationId], orderedIds: scripts.map(script => script.installationId) });
-      }
-      catch (error) {
-        if (error.code !== 'COMMIT_UNKNOWN') throw error;
-        next = this.settings.read(); failure = error;
-      }
-      const result = await this.apply(next, { only: new Set([installationId]), signal: task.scope.signal });
-      if (failure) throw failure;
-      return result;
+      const scripts = this.settings.read().scripts.filter(script => script.installationId !== installationId);
+      const next = await this.settings.saveInstallations({ removedIds: [installationId], orderedIds: scripts.map(script => script.installationId) });
+      return this.apply(next, { only: new Set([installationId]), signal: task.scope.signal });
     }, 'CANCELLED');
   }
   starting(installationId, state = this.hostState(installationId),
@@ -1438,7 +1434,9 @@ export class CatRuntime {
       this.serverClosures = new WeakMap();
       this.pendingServerClosures.clear();
       this.serverCloseFailure = null;
+      for (const entry of this.proxies.values()) clearProxyManifests(entry);
       this.proxies.clear();
+      this.proxyCloseDebts.clear();
       this.applied.clear(); this.failures.clear();
       this.states.clear(); this.initializingWorkers.clear();
       this.accountSavedListeners.clear(); this.stateChangedListeners.clear(); this.accounts = null;

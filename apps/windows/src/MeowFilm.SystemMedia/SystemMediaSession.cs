@@ -19,10 +19,11 @@ public sealed class SystemMediaSession : IAsyncDisposable
     private readonly SemaphoreSlim commands = new(1, 1);
     private bool enabled;
     private bool stopped;
-    private CancellationTokenSource? activeCommandCts;
-    private string LogCategory => playback.State.Kind == SystemPlaybackKind.Video
-        ? DebugCategories.FilmPlayback : DebugCategories.MusicPlayback;
-    public string? LastErrorCode { get; private set; }
+    private readonly object dispatchGate = new();
+    private readonly HashSet<Task> dispatches = [];
+    private readonly HashSet<CancellationTokenSource> activeCommands = [];
+    private string LogCategory = DebugCategories.MusicPlayback;
+    private Task? disposal;
 
     public SystemMediaSession(ISystemPlayback playback, WindowsSystemMediaBackend backend,
         IEnumerable<SystemPlaybackOwner> owners, OwnerDispatcher dispatcher, bool enabled = true)
@@ -63,7 +64,6 @@ public sealed class SystemMediaSession : IAsyncDisposable
             try { backend.Disable(); }
             catch (Exception error)
             {
-                LastErrorCode = "SYSTEM_MEDIA_DISABLE_FAILED";
                 if (DebugLog.IsEnabled)
                     DebugLog.Warn(LogCategory, "system.media", "disable.failed", error: error);
             }
@@ -93,7 +93,6 @@ public sealed class SystemMediaSession : IAsyncDisposable
         try { Publish(); }
         catch (Exception error)
         {
-            LastErrorCode = "SYSTEM_MEDIA_UPDATE_FAILED";
             if (DebugLog.IsEnabled)
                 DebugLog.Warn(LogCategory, "system.media", "update.failed", error: error);
         }
@@ -102,6 +101,7 @@ public sealed class SystemMediaSession : IAsyncDisposable
     private void Publish()
     {
         var state = playback.State;
+        LogCategory = state.Kind == SystemPlaybackKind.Video ? DebugCategories.FilmPlayback : DebugCategories.MusicPlayback;
         bool available = state.HasMedia && state.OwnerId is not null && owners.ContainsKey(state.OwnerId);
         var registered = available ? owners[state.OwnerId!] : null;
         backend.Update(state with
@@ -114,26 +114,41 @@ public sealed class SystemMediaSession : IAsyncDisposable
 
     private void Requested(object? sender, SystemPlaybackRequest request)
     {
-        _ = DispatchAsync(request);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken token;
+        lock (dispatchGate)
+        {
+            if (stopped) return;
+            token = lifetime.Token;
+            dispatches.Add(completion.Task);
+        }
+        _ = DispatchAsync(request, token, completion);
     }
 
-    private async Task DispatchAsync(SystemPlaybackRequest request)
+    private async Task DispatchAsync(SystemPlaybackRequest request, CancellationToken token, TaskCompletionSource completion)
     {
         try { await dispatcher.EnqueueAsync(() => Execute(request)).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            LastErrorCode = "SYSTEM_MEDIA_COMMAND_FAILED";
             DebugLog.Warn(LogCategory, "system.media", "dispatch.failed", error: error);
+        }
+        finally
+        {
+            lock (dispatchGate)
+            {
+                completion.TrySetResult();
+                dispatches.Remove(completion.Task);
+            }
         }
     }
 
     private async Task Execute(SystemPlaybackRequest request)
     {
         if (stopped || !enabled) return;
-        activeCommandCts?.Cancel();
+        foreach (var active in activeCommands) active.Cancel();
         using var command = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        activeCommandCts = command;
+        activeCommands.Add(command);
         bool entered = false;
         try
         {
@@ -166,14 +181,13 @@ public sealed class SystemMediaSession : IAsyncDisposable
         catch (OperationCanceledException) when (command.IsCancellationRequested) { }
         catch (Exception error)
         {
-            LastErrorCode = "SYSTEM_MEDIA_COMMAND_FAILED";
             if (DebugLog.IsEnabled)
                 DebugLog.Warn(LogCategory, "system.media", "command.failed",
                     new { command = request.Command.ToString(), owner = playback.State.OwnerId }, error: error);
         }
         finally
         {
-            if (ReferenceEquals(activeCommandCts, command)) activeCommandCts = null;
+            activeCommands.Remove(command);
             if (entered) commands.Release();
         }
     }
@@ -183,20 +197,28 @@ public sealed class SystemMediaSession : IAsyncDisposable
     {
         dispatcher.VerifyAccess();
         if (stopped) return;
-        stopped = true;
+        lock (dispatchGate) stopped = true;
         playback.PropertyChanged -= Changed;
         backend.Requested -= Requested;
-        activeCommandCts?.Cancel();
+        foreach (var active in activeCommands) active.Cancel();
         lifetime.Cancel();
-        lifetime.Dispose();
-        backend.Dispose();
-        LastErrorCode = backend.LastErrorCode;
+        backend.Disable();
     }
 
     public ValueTask DisposeAsync()
     {
         dispatcher.VerifyAccess();
+        return new(disposal ??= DrainAsync());
+    }
+
+    private async Task DrainAsync()
+    {
         Suspend();
-        return ValueTask.CompletedTask;
+        Task[] pending;
+        lock (dispatchGate) pending = dispatches.ToArray();
+        await Task.WhenAll(pending);
+        backend.Dispose();
+        commands.Dispose();
+        lifetime.Dispose();
     }
 }

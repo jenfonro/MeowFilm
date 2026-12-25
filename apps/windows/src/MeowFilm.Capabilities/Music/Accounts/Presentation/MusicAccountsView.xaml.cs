@@ -37,7 +37,7 @@ public sealed partial class MusicAccountsView : UserControl
     {
         InitializeComponent();
         Loaded += (_, _) => AttachStatusSubscriptions();
-        Unloaded += async (_, _) => { if (IsLoaded) return; DetachStatusSubscriptions(); if (Accounts is not null) { try { await Accounts.DeactivateAsync(); } catch (Exception) { } } };
+        Unloaded += (_, _) => { if (IsLoaded) return; DetachStatusSubscriptions(); };
     }
     public void Bind(MusicAccountsController accounts)
     {
@@ -127,6 +127,10 @@ public sealed partial class MusicAccountsView : UserControl
     private async void RefreshDetails_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: MusicPlatformSettingsRow row }) await RunAsync("accounts.details", row.RefreshDetailsAsync);
+    }
+    private async void DownloadPlaylists_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: MusicPlatformSettingsRow row }) await RunAsync("accounts.playlists", () => Accounts.DownloadPlatformPlaylistsAsync(row.Platform));
     }
     private async void Feedback_Click(object sender, RoutedEventArgs e)
     {

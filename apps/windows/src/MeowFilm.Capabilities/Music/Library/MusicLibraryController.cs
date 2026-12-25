@@ -77,10 +77,10 @@ public sealed partial class MusicLibraryController : MusicContentController
     public Task CreatePlaylistAsync(string name) => TrackAsync(async () =>
     { var created = await collections.CreatePlaylistAsync(name.Trim()); await RefreshPlaylists(); await actions.NavigateAsync("playlist/" + created.Id); });
     internal async Task<bool> TryCreatePlaylistAsync(string name) { await CreatePlaylistAsync(name); return true; }
-    public Task RenamePlaylistAsync(string name) => TrackAsync(async () =>
-    { if (collection is { } selected) await collections.EditCollectionAsync(selected.Id, selected.Revision, name: name.Trim()); });
-    public Task DeletePlaylistAsync() => TrackAsync(async () =>
-    { if (collection is { Kind: not "favorites" } selected) { await collections.RemoveCollectionAsync(selected.Id, selected.Revision); await actions.NavigateAsync("favorites"); } });
+    public Task RenamePlaylistAsync(string name, PlaylistRow? target = null) => TrackAsync(async () =>
+    { var selected = target ?? collection; if (selected is { } row) await collections.EditCollectionAsync(row.Id, row.Revision, name: name.Trim()); });
+    public Task DeletePlaylistAsync(PlaylistRow? target = null) => TrackAsync(async () =>
+    { var selected = target ?? collection; if (selected is { Kind: not "favorites" }) { await collections.RemoveCollectionAsync(selected.Id, selected.Revision); if (target is null) await actions.NavigateAsync("favorites"); } });
     public Task ImportFilesAsync() => TrackAsync(async () =>
     {
         if (collection is not { } destination) return;

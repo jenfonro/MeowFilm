@@ -77,7 +77,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private CompositionLinearGradientBrush? fadeBrush;
     private Compositor? registeredCompositor;
     private ContainerVisual? transitionHost;
-    private readonly List<(SpriteVisual Visual, CompositionSurfaceBrush? Surface, CompositionMaskBrush? Mask, CompositionLinearGradientBrush? Fade, CompositionScopedBatch Batch)> outgoingVisuals = [];
+    private readonly List<(SpriteVisual Visual, CompositionSurfaceBrush? Surface, CompositionMaskBrush? Mask, CompositionLinearGradientBrush? Fade, CompositionScopedBatch Batch, TypedEventHandler<CompositionScopedBatch, object> Handler)> outgoingVisuals = [];
     private IArtworkLease? lease;
     private ArtworkService? loader;
     private ArtworkItemsScope.Binding? itemsBinding;
@@ -145,7 +145,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private void RegisterDeviceLost()
     {
         var hostVisual = ElementCompositionPreview.GetElementVisual(surfaceHost);
-        hostVisual.Clip = hostVisual.Compositor.CreateInsetClip(0, 0, 0, 0);
+        hostVisual.Clip ??= hostVisual.Compositor.CreateInsetClip(0, 0, 0, 0);
         var compositor = hostVisual.Compositor;
         if (ReferenceEquals(registeredCompositor, compositor)) return;
         UnregisterDeviceLost();
@@ -488,8 +488,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             spriteVisual = incoming;
             transitionHost.Children.InsertAtTop(incoming);
             var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-            outgoingVisuals.Add((outgoing, priorSurface, priorMask, priorFade, batch));
-            batch.Completed += (_, _) =>
+            TypedEventHandler<CompositionScopedBatch, object>? completed = null;
+            completed = (_, _) =>
             {
                 transitionHost?.Children.Remove(outgoing);
                 outgoing.Brush = null;
@@ -497,9 +497,12 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                 priorMask?.Dispose();
                 priorFade?.Dispose();
                 priorSurface?.Dispose();
+                batch.Completed -= completed;
                 outgoingVisuals.RemoveAll(item => ReferenceEquals(item.Visual, outgoing));
                 batch.Dispose();
             };
+            outgoingVisuals.Add((outgoing, priorSurface, priorMask, priorFade, batch, completed));
+            batch.Completed += completed;
             var fadeOut = compositor.CreateScalarKeyFrameAnimation();
             fadeOut.InsertKeyFrame(1f, 0f);
             fadeOut.Duration = TimeSpan.FromMilliseconds(240);
@@ -654,6 +657,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     {
         foreach (var item in outgoingVisuals)
         {
+            item.Batch.Completed -= item.Handler;
             item.Batch.Dispose();
             transitionHost?.Children.Remove(item.Visual);
             item.Visual.Brush = null;

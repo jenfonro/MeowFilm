@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- Width="680"
+ MaxWidth="680" HorizontalAlignment="Stretch"
  Height="440"
  Margin="12,16,12,112"
  AutomationProperties.Name="目录">
@@ -26,25 +26,25 @@
      <ColumnDefinition Width="Auto"/>
     </Grid.ColumnDefinitions>
     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-     <TextBlock x:Name="HeadingText" Text="目录" FontSize="18" FontWeight="Normal" VerticalAlignment="Center"/>
-     <TextBlock x:Name="CountText" Text="(0)" FontSize="14" FontWeight="Normal" VerticalAlignment="Center"/>
+     <TextBlock x:Name="HeadingText" Text="目录" FontSize="18" VerticalAlignment="Center"/>
+     <TextBlock x:Name="CountText" Text="(0)" FontSize="14" VerticalAlignment="Center"/>
     </StackPanel>
     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
      <Button x:Name="SortToggleButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="倒序" Height="30" MinHeight="30" Padding="12,0"
-             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             CornerRadius="15" BorderThickness="0" FontSize="12"
              desktop:DesktopCursor.Shape="Hand" Click="SortToggle_Click"/>
      <Button x:Name="TopButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="顶部" Height="30" MinHeight="30" Padding="12,0"
-             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             CornerRadius="15" BorderThickness="0" FontSize="12"
              desktop:DesktopCursor.Shape="Hand" Click="ScrollTop_Click"/>
      <Button x:Name="BottomButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="底部" Height="30" MinHeight="30" Padding="12,0"
-             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             CornerRadius="15" BorderThickness="0" FontSize="12"
              desktop:DesktopCursor.Shape="Hand" Click="ScrollBottom_Click"/>
      <Button x:Name="RefreshButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="刷新" Height="30" MinHeight="30" Padding="12,0"
-             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             CornerRadius="15" BorderThickness="0" FontSize="12"
              desktop:DesktopCursor.Shape="Hand" Click="Refresh_Click"/>
     </StackPanel>
    </Grid>
@@ -53,11 +53,11 @@
              HorizontalContentAlignment="Stretch"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
-             SizeChanged="ChapterList_SizeChanged"
+
              AutomationProperties.Name="章节列表">
     <ListView.ItemsPanel>
      <ItemsPanelTemplate>
-      <ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="2" Loaded="WrapGrid_Loaded"/>
+      <ItemsStackPanel Orientation="Vertical" HorizontalAlignment="Stretch"/>
      </ItemsPanelTemplate>
     </ListView.ItemsPanel>
     <ListView.ItemContainerStyle>
@@ -77,7 +77,7 @@
               BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}"
               BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}">
        <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}"
-                  FontSize="13" FontWeight="Normal"
+                  FontSize="13"
                   Foreground="{x:Bind TitleForeground, Mode=OneWay}"
                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                   VerticalAlignment="Center"/>

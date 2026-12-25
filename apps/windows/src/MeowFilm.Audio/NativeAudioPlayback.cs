@@ -7,14 +7,14 @@ namespace MeowFilm.Audio;
 /// Off-UI serial audio playback coordinator owning decoder, native WASAPI output,
 /// endpoint rebuilds and seamless handoff.
 /// </summary>
-public sealed class NativeAudioPlayback : IAsyncDisposable
+public sealed partial class NativeAudioPlayback : IAsyncDisposable
 {
     private readonly Func<CancellationToken, Task<IDisposable>>? _acquireOutput;
     private readonly AudioEndpointMonitor _endpointMonitor;
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly object _reconfigureGate = new();
     private readonly object _authorityGate = new();
-    private Task _retiredDrain = Task.CompletedTask;
+    private readonly ConcurrentDictionary<Task, byte> _retiredTasks = new();
     private readonly IDisposable? _leaseRegistration;
 
     private Session? _session;
@@ -373,7 +373,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
         await DiscardPreparedCoreAsync().ConfigureAwait(false);
         await RetireSessionAsync().ConfigureAwait(false);
-        await _retiredDrain.ConfigureAwait(false);
+        await DrainRetiredAsync().ConfigureAwait(false);
 
         try
         {
@@ -822,7 +822,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
         await DiscardPreparedCoreAsync().ConfigureAwait(false);
         await RetireSessionAsync().ConfigureAwait(false);
-        await _retiredDrain.ConfigureAwait(false);
+        await DrainRetiredAsync().ConfigureAwait(false);
         if (!_disposed)
         {
             _identity = null;
@@ -848,8 +848,18 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         if (old is not null) await ReleaseOwnedAsync(old).ConfigureAwait(false);
     }
 
-    private void RetireToBackground(Session owned) =>
-        _retiredDrain = Task.WhenAll(_retiredDrain, Task.Run(() => ReleaseOwnedAsync(owned)));
+    private void RetireToBackground(Session owned)
+    {
+        Task? task = null;
+        task = Task.Run(async () => { try { await ReleaseOwnedAsync(owned).ConfigureAwait(false); } finally { _retiredTasks.TryRemove(task!, out _); } });
+        _retiredTasks.TryAdd(task, 0);
+    }
+
+    private async Task DrainRetiredAsync()
+    {
+        var tasks = _retiredTasks.Keys.ToArray();
+        if (tasks.Length > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
 
     private static async Task ReleaseOwnedAsync(Session owned)
     {
@@ -888,7 +898,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         {
             await DiscardPreparedCoreAsync().ConfigureAwait(false);
             await RetireSessionAsync().ConfigureAwait(false);
-            await _retiredDrain.ConfigureAwait(false);
+            await DrainRetiredAsync().ConfigureAwait(false);
         }
         finally
         {

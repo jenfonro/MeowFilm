@@ -67,10 +67,22 @@ export function prepareWindowsInstaller({ payload, output }) {
     'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
     'runtime/node.exe', 'runtime/node-LICENSE.txt', 'runtime/runtime-manifest.json',
     'licenses/licenses-manifest.json', 'build-result.json',
+    'audio-kernel/win-x64/build-receipt.json', 'mpv-kernel/build-receipt.json',
   ];
   for (const path of required) {
     need(files.includes(path) && lstatSync(join(payload, path)).size > 0, `publish closure is missing ${path}`);
   }
+  const audioReceipt = json(join(payload, 'audio-kernel/win-x64/build-receipt.json'));
+  const mpvReceipt = json(join(payload, 'mpv-kernel/build-receipt.json'));
+  for (const [prefix, receipt] of [['audio-kernel/win-x64', audioReceipt], ['mpv-kernel', mpvReceipt]]) {
+    need(receipt.schema === 1 && receipt.files && typeof receipt.files === 'object', `${prefix} build receipt is invalid`);
+    for (const [name, record] of Object.entries(receipt.files)) {
+      const path = `${prefix}/${name}`;
+      need(files.includes(path), `${prefix} receipt lists missing ${name}`);
+      need(record?.sha256 && digest(readFileSync(join(payload, path))) === record.sha256, `${prefix} file hash differs: ${name}`);
+    }
+  }
+  need(files.includes('mpv-kernel/libmpv-2.dll'), 'publish closure is missing mpv-kernel/libmpv-2.dll');
   const result = json(join(payload, 'build-result.json'));
   need(result.application === 'meowfilm' && result.configuration === 'Release' &&
     result.selfContained === true && result.runtimeIdentifier === 'win-x64',

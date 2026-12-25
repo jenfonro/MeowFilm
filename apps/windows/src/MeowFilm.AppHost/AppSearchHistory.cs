@@ -5,9 +5,7 @@ namespace MeowFilm.AppHost;
 
 public sealed class AppSearchHistory(IStorageDatabase database) : IDesktopSearchHistory, IAsyncDisposable
 {
-    private readonly object gate = new();
-    private Task tail = Task.CompletedTask;
-    private bool disposed;
+    private readonly AppSettingsQueue queue = new();
     private volatile IReadOnlyList<DesktopSearchHistoryItem> items = [];
 
     public IReadOnlyList<DesktopSearchHistoryItem> Items => items;
@@ -24,7 +22,7 @@ public sealed class AppSearchHistory(IStorageDatabase database) : IDesktopSearch
     public Task RecordAsync(string query, CancellationToken cancellationToken = default)
     {
         string trimmed = query.Trim();
-        if (trimmed.Length == 0 || trimmed.Any(char.IsControl)) return Task.CompletedTask;
+        if (trimmed.Length == 0 || trimmed.Any(char.IsControl)) throw new ArgumentException("Search query contains control characters.", nameof(query));
         return EnqueueAsync(async () =>
         {
             long usedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -65,27 +63,10 @@ public sealed class AppSearchHistory(IStorageDatabase database) : IDesktopSearch
         Changed?.Invoke(this, EventArgs.Empty);
     });
 
-    private Task EnqueueAsync(Func<Task> operation)
-    {
-        lock (gate)
-        {
-            if (disposed) return Task.CompletedTask;
-            var previous = tail;
-            var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            tail = settled.Task;
-            return RunAsync();
-            async Task RunAsync()
-            {
-                try { await previous; await operation(); }
-                finally { settled.SetResult(); }
-            }
-        }
-    }
+    private Task EnqueueAsync(Func<Task> operation) => queue.Enqueue(operation);
 
     public async ValueTask DisposeAsync()
     {
-        Task pending;
-        lock (gate) { disposed = true; pending = tail; }
-        await pending;
+        await queue.CloseAsync();
     }
 }

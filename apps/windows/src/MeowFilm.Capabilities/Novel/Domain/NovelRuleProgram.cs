@@ -34,7 +34,7 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
             var snapshot = NovelJson.Value(request);
             return work.Run(async ct =>
             {
-                var envelope = await runtime.CallAsync("source.runtime.rules.process", new { request = snapshot }, Timeout.InfiniteTimeSpan, CancellationToken.None);
+                var envelope = await runtime.CallAsync("source.runtime.rules.process", new { request = snapshot }, TimeSpan.FromSeconds(30), ct);
                 ct.ThrowIfCancellationRequested();
                 if (!envelope.GetProperty("ok").GetBoolean())
                     throw new BridgeException(envelope.GetProperty("code").GetString()!);
@@ -102,7 +102,7 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
         {
             operation = "transform", title, blocks, book = book.Json(),
             source = new { installationId = source.InstallationId, sourceUrl = source.SourceUrl,
-                bookSourceUrl = source.SourceUrl, name = source.Name },
+                name = source.Name },
             rules = rules.Select(rule => new
             {
                 pattern = rule.Pattern, replacement = rule.Replacement, isRegex = rule.IsRegex,

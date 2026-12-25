@@ -130,7 +130,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
     public event EventHandler<DesktopGlobalSurfaceRequestEventArgs>? GlobalSurfaceRequested;
     private void Notify(string message) => NoticeOutlet.Post(Presentation.ResolveModalAnchor(MusicModalAnchor.Active), message, this);
-    private void Report(Exception error) => _ = dispatcher.EnqueueAsync(() => { if (error is OperationCanceledException) return; LastPlaybackError = MusicErrors.ErrorCode(error); Notify(MusicErrors.ErrorText(error)); });
+    private void Report(Exception error) => _ = dispatcher.EnqueueAsync(() => { if (error is OperationCanceledException) return; var code = MusicErrors.ErrorCode(error); if (code is "SYNC_BUSY" or "SYNC_SUPERSEDED" or "CANCELLED") return; LastPlaybackError = code; Notify(MusicErrors.ErrorText(error)); });
     private void TrackChange(Func<Task> action)
     {
         if (stopping) return;
@@ -140,6 +140,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     }
     private void AccountChanged(string platform) => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
     {
+        Application.PlatformCatalog.Invalidate(platform);
         recommendations.Invalidate(platform);
         await Playback.InvalidatePlatformAsync(platform);
         await Application.SongMatcher.InvalidateAsync(platform);
@@ -231,7 +232,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         if (SettingsTransferJson.TryGetArray(musicBlock, "sourceExclusions", out var exclusions)) await Exclusions.ImportTransferJsonAsync(exclusions, ct);
         if (SettingsTransferJson.TryGetObject(musicBlock, "playback", out var playback))
         {
-            if (SettingsTransferJson.TryGetInt32(playback, "mode", out int mode) && mode is >= 1 and <= 3) await Playback.ChangeModeAsync(mode);
+            if (SettingsTransferJson.TryGetInt32(playback, "mode", out int mode) && mode is >= 1 and <= 3 && Playback.Mode != mode) await Playback.ChangeModeAsync(mode);
             if (SettingsTransferJson.TryGetBool(playback, "showTranslation", out bool show) && Lyrics.ShowLyricTranslation != show) Lyrics.ToggleLyricTranslation();
         }
         if (SettingsTransferJson.TryGetObject(musicBlock, "sync", out var sync)) await Application.LibrarySync.ImportTransferJsonAsync(sync, ct);

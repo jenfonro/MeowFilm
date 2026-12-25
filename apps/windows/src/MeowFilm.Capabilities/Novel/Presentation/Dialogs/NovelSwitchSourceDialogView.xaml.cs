@@ -20,7 +20,6 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
     private string sourceName;
     private bool isCurrent;
     private double respondTime;
-    private bool isSwitching;
     private NovelAppearance appearance;
 
     public NovelBook Book => book;
@@ -40,7 +39,6 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
         get
         {
             if (isCurrent) return "当前";
-            if (isSwitching) return "切换中…";
             if (respondTime is > 0 and < 180000) return $"{respondTime:0}ms";
             return "";
         }
@@ -73,21 +71,20 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
         BadgeForeground = new SolidColorBrush(isCurrent ? NovelTextStyle.AccentColor(appearance) : NovelTextStyle.PanelMutedForeground(appearance));
     }
 
-    internal void Update(NovelBook nextBook, string nextSourceName, bool nextIsCurrent, double nextRespondTime, bool nextSwitching, NovelAppearance nextAppearance)
+    internal void Update(NovelBook nextBook, string nextSourceName, bool nextIsCurrent, double nextRespondTime, NovelAppearance nextAppearance)
     {
         bool bookChanged = !book.ContentEquals(nextBook);
         bool sourceChanged = sourceName != nextSourceName;
         bool currentChanged = isCurrent != nextIsCurrent;
         bool speedChanged = Math.Abs(respondTime - nextRespondTime) > 0.5;
-        bool switchChanged = isSwitching != nextSwitching;
         bool themeChanged = !Equals(appearance, nextAppearance);
-        if (!bookChanged && !sourceChanged && !currentChanged && !speedChanged && !switchChanged && !themeChanged) return;
+        if (!bookChanged && !sourceChanged && !currentChanged && !speedChanged && !themeChanged) return;
 
         book = nextBook;
         sourceName = nextSourceName;
         isCurrent = nextIsCurrent;
         respondTime = nextRespondTime;
-        isSwitching = nextSwitching;
+
         appearance = nextAppearance;
 
         if (currentChanged || themeChanged)
@@ -109,24 +106,16 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
         }
         if (sourceChanged) Raise(nameof(SourceName));
         if (bookChanged) Raise(nameof(BookSummary));
-        if (currentChanged || speedChanged || switchChanged)
+        if (currentChanged || speedChanged)
         {
             Raise(nameof(BadgeText));
             Raise(nameof(BadgeVisibility));
         }
     }
 
-    internal void SetSwitching(bool nextSwitching)
-    {
-        if (isSwitching == nextSwitching) return;
-        isSwitching = nextSwitching;
-        Raise(nameof(BadgeText));
-        Raise(nameof(BadgeVisibility));
-    }
-
     internal void ApplyTheme(NovelAppearance nextAppearance)
     {
-        Update(book, sourceName, isCurrent, respondTime, isSwitching, nextAppearance);
+        Update(book, sourceName, isCurrent, respondTime, nextAppearance);
     }
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -135,9 +124,11 @@ public sealed class NovelSwitchCandidateItem : INotifyPropertyChanged
 public sealed partial class NovelSwitchSourceDialogView : UserControl
 {
     private readonly NovelCapability module;
+    private readonly FrameworkElement owner;
     private readonly NovelBookSession session;
     private readonly NovelSearchConsumer consumer;
     private readonly CancellationToken dialogToken;
+    private readonly CancellationToken outerToken;
     private readonly ObservableCollection<NovelSwitchCandidateItem> candidates = [];
     private readonly Dictionary<string, NovelSwitchCandidateItem> candidateLookup = new(StringComparer.Ordinal);
     private Task activeSearch = Task.CompletedTask;
@@ -145,20 +136,25 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     private Task? activeSwitch;
     private string selectedGroupKey = "";
     private bool updatingGroups;
-    private bool switching, switched;
+    private bool IsSwitching, switched;
+    private CancellationTokenSource? switchCts;
     private bool closing;
     private bool subscribed;
 
     private NovelSwitchSourceDialogView(
+        FrameworkElement owner,
         NovelCapability module,
         NovelBookSession session,
         NovelSearchConsumer consumer,
-        CancellationToken dialogToken)
+        CancellationToken dialogToken,
+        CancellationToken outerToken)
     {
+        this.owner = owner;
         this.module = module;
         this.session = session;
         this.consumer = consumer;
         this.dialogToken = dialogToken;
+        this.outerToken = outerToken;
         InitializeComponent();
 
         CandidateList.ItemsSource = candidates;
@@ -166,6 +162,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         ApplyTheme();
 
         consumer.Changed += Search_Changed;
+        KeyDown += Dialog_KeyDown;
         Loaded += Dialog_Loaded;
         Unloaded += Dialog_Unloaded;
     }
@@ -180,7 +177,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         token.ThrowIfCancellationRequested();
         var consumer = await module.AcquireSearchAsync(session.Book.Name, token);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var dialog = new NovelSwitchSourceDialogView(module, session, consumer, cancel.Token);
+        var dialog = new NovelSwitchSourceDialogView(owner, module, session, consumer, cancel.Token, token);
         try
         {
             await DesktopModalHost.ShowSurfaceAsync(
@@ -195,7 +192,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
                     onOpened?.Invoke();
                 },
                 cancellationToken: cancel.Token,
-                onCloseRequested: () => { if (!dialog.switching) DesktopModalHost.CloseFor(owner, dialog); },
+                onCloseRequested: () => { if (!dialog.IsSwitching) DesktopModalHost.CloseFor(owner, dialog); },
                 showScrim: false,
                 horizontalAlignment: HorizontalAlignment.Center,
                 verticalAlignment: VerticalAlignment.Top);
@@ -392,7 +389,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         var allMatched = candidateInput
             .Where(book => sourceById.TryGetValue(book.InstallationId, out var source) && source.Enabled && matchedKeys.Contains(book.SourceIdentity))
             .Select(book => (Source: sourceById[book.InstallationId], Book: book))
-            .OrderBy(item => item.Source.Order).ToArray();
+            .OrderByDescending(item => item.Book.InstallationId == session.Book.InstallationId).ThenBy(item => item.Source.Order).ToArray();
 
         if (!ReferenceEquals(snapshot, consumer.Snapshot) || !consumer.IsActive ||
             session.Book.SourceIdentity != targetBook.SourceIdentity || session.Book.Revision != targetBook.Revision)
@@ -413,9 +410,10 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
             entry => entry.Book.SourceIdentity,
             item => item.Book.SourceIdentity,
             entry => new NovelSwitchCandidateItem(entry.Book, entry.Source.Name, entry.Book.InstallationId == currentSourceId, entry.Source.RespondTime, appearance),
-            (item, entry) => item.Update(entry.Book, entry.Source.Name, entry.Book.InstallationId == currentSourceId, entry.Source.RespondTime, item.BadgeText == "切换中…", appearance));
+            (item, entry) => item.Update(entry.Book, entry.Source.Name, entry.Book.InstallationId == currentSourceId, entry.Source.RespondTime, appearance));
 
         TitleText.Text = $"来源({candidates.Count})";
+        CandidateList.ItemsSource = candidates;
         if (candidates.Count == 0)
         {
             StatusText.Visibility = Visibility.Visible;
@@ -436,9 +434,10 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     {
         bool loading = consumer.Snapshot.Loading;
         RefreshButton.Content = loading ? "正在加载" : "刷新";
-        RefreshButton.IsEnabled = !switching && !loading;
-        LoadMoreButton.IsEnabled = !switching && consumer.CanLoadMore;
-        GroupBox.IsEnabled = !switching;
+        LoadMoreButton.Content = loading ? "正在加载" : "加载更多";
+        RefreshButton.IsEnabled = !IsSwitching && !loading;
+        LoadMoreButton.IsEnabled = !IsSwitching && consumer.CanLoadMore;
+        GroupBox.IsEnabled = !IsSwitching;
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) =>
@@ -447,21 +446,26 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     private void LoadMore_Click(object sender, RoutedEventArgs e) =>
         RunSearchOperation(consumer.LoadMoreAsync);
 
+    private void Dialog_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Escape && switchCts is not null) { switchCts.Cancel(); e.Handled = true; }
+    }
+
     private async void CandidateList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (switching || e.ClickedItem is not NovelSwitchCandidateItem item || item.IsCurrent) return;
+        if (IsSwitching || e.ClickedItem is not NovelSwitchCandidateItem item || item.IsCurrent) return;
         var task = SwitchCoreAsync(item);
         activeSwitch = task;
+        DesktopModalHost.CloseFor(owner, this);
         await task;
     }
 
     private async Task SwitchCoreAsync(NovelSwitchCandidateItem item)
     {
-        switching = true;
-        item.SetSwitching(true);
+        IsSwitching = true;
         UpdateActions();
-        var previousConfirm = session.ConfirmUnknownSourceAsync;
-        session.ConfirmUnknownSourceAsync = async (current, candidate, ct) =>
+        switchCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+        async Task<bool> Confirm(NovelBook current, NovelBook candidate, CancellationToken ct)
         {
             var confirm = new DesktopDialogRequest
             {
@@ -471,24 +475,24 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
                 CloseButtonText = "取消",
                 DefaultButton = DesktopDialogDefaultButton.Primary
             };
-            return await DesktopModalHost.ShowDialogAsync(this, confirm, ct, stack: true) == DesktopDialogResult.Primary;
-        };
+            return await DesktopModalHost.ShowDialogAsync(owner, confirm, ct, stack: true) == DesktopDialogResult.Primary;
+        }
         try
         {
-            await session.SwitchSourceAsync(item.Book, dialogToken);
+            await session.SwitchSourceAsync(item.Book, switchCts.Token, confirmUnknown: Confirm);
             switched = true;
-            DesktopModalHost.CloseFor(this, this);
+            DesktopModalHost.CloseFor(owner, this);
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "切换书源失败，请重试");
+            NoticeOutlet.Post(owner, error is InvalidDataException ? error.Message : "切换书源失败，请重试");
         }
         finally
         {
-            session.ConfirmUnknownSourceAsync = previousConfirm;
-            item.SetSwitching(false);
-            switching = false;
+            switchCts.Dispose();
+            switchCts = null;
+            IsSwitching = false;
             UpdateActions();
         }
     }

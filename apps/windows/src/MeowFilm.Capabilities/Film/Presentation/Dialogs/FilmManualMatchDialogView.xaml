@@ -1,7 +1,8 @@
 <UserControl x:Class="MeowFilm.Capabilities.FilmManualMatchDialogView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- xmlns:local="using:MeowFilm.Capabilities">
+ xmlns:local="using:MeowFilm.Capabilities"
+ Width="520">
  <StackPanel Margin="0,4,0,4" Spacing="10">
   <StackPanel Spacing="5">
    <TextBlock Text="目标编号" Style="{StaticResource MeowFilm.FormFieldLabel}" />
@@ -56,4 +57,5 @@
   <CheckBox x:Name="EnabledCheck" Content="启用" Margin="0,6,0,0" />
   <CheckBox x:Name="AutoDisableCheck" Content="连续失败自动停用" Margin="0,0,0,0" />
  </StackPanel>
+
 </UserControl>

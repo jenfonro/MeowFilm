@@ -178,8 +178,6 @@ public sealed partial class NovelReaderIntroView : UserControl
             IntroText.Visibility = Visibility.Visible;
         }
 
-        LoadingRing.IsActive = isLoading;
-        LoadingRow.Visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
 
         bool onShelf = session.Entry.OnShelf;
         ShelfPillButton.Content = onShelf ? "移出书架" : "加入书架";
@@ -192,7 +190,7 @@ public sealed partial class NovelReaderIntroView : UserControl
             StartReadPillButton.Content = canRetry ? "重新加载" : "开始阅读";
             AutomationProperties.SetName(StartReadPillButton, canRetry ? "重新加载" : "开始阅读");
             DesktopButton.SetIsBusy(StartReadPillButton, isLoading);
-            StartReadPillButton.IsEnabled = isLoading || canRetry || session.Chapters.Count > 0;
+            StartReadPillButton.IsEnabled = !isLoading;
         }
 
         ApplyTheme();

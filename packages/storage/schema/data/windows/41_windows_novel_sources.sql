@@ -4,7 +4,7 @@ CREATE TABLE windows_novel_book_extras (
     position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
     chapter_count INTEGER NOT NULL DEFAULT 0 CHECK (chapter_count >= 0),
     content_signature TEXT NOT NULL DEFAULT '',
-    book_revision INTEGER NOT NULL DEFAULT 0,
+    book_revision INTEGER NOT NULL DEFAULT 0 CHECK (book_revision >= 0),
     subline_ratio REAL NOT NULL DEFAULT 0 CHECK (subline_ratio >= 0 AND subline_ratio <= 1),
     in_title_zone INTEGER NOT NULL DEFAULT 0 CHECK (in_title_zone IN (0, 1))
 ) STRICT;
@@ -32,9 +32,9 @@ CREATE TABLE windows_novel_click_area_actions (
 ) STRICT;
 
 CREATE TABLE windows_novel_search_clean_rules (
-    rule_id TEXT PRIMARY KEY NOT NULL CHECK (length(rule_id) > 0),
+    rule_id TEXT PRIMARY KEY NOT NULL CHECK (length(trim(rule_id)) > 0),
     position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
-    pattern TEXT NOT NULL CHECK (length(pattern) > 0),
+    pattern TEXT NOT NULL CHECK (length(trim(pattern)) > 0),
     replacement TEXT NOT NULL DEFAULT '',
     is_regex INTEGER NOT NULL DEFAULT 1 CHECK (is_regex IN (0, 1)),
     is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),

@@ -150,7 +150,11 @@ internal static class MusicHistoryStore
     }
 
     internal static IReadOnlyList<MusicHistoryDaySongRecord> ReadDaySongs(
-        DatabaseSession db, string scope, string dayDate, string? songId = null)
+        DatabaseSession db, string scope, string dayDate, string? songId = null) =>
+        ReadDaySongs(db, scope, dayDate, songId, 0, int.MaxValue);
+
+    internal static IReadOnlyList<MusicHistoryDaySongRecord> ReadDaySongs(
+        DatabaseSession db, string scope, string dayDate, string? songId, int offset, int limit)
     {
         string sql = songId is not null
             ? $"""
@@ -159,6 +163,7 @@ internal static class MusicHistoryStore
                {MusicPlayContextStore.DaySongJoinClause}
                WHERE s.scope=$scope AND s.day_date=$date AND s.song_id=$sid
                ORDER BY s.position
+               LIMIT $limit OFFSET $offset
                """
             : $"""
                SELECT s.song_id,s.played_at_ms,{MusicPlayContextStore.SelectColumns}
@@ -166,10 +171,12 @@ internal static class MusicHistoryStore
                {MusicPlayContextStore.DaySongJoinClause}
                WHERE s.scope=$scope AND s.day_date=$date
                ORDER BY s.position
+               LIMIT $limit OFFSET $offset
                """;
         var parameters = songId is not null
             ? new (string, object?)[] { ("$scope", scope), ("$date", dayDate), ("$sid", songId) }
             : new (string, object?)[] { ("$scope", scope), ("$date", dayDate) };
+        parameters = parameters.Concat(new (string, object?)[] { ("$limit", limit), ("$offset", offset) }).ToArray();
         return db.Query(sql, r => new MusicHistoryDaySongRecord(
             r.GetString(0), r.GetInt64(1), MusicPlayContextRecord.ReadFrom(r, 2)), parameters);
     }

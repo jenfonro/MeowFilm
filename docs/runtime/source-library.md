@@ -1,6 +1,6 @@
 # 永久书源仓库与原生交互
 
-`source@0.3.0` 使用 `source.runtime.v2`，与既有 `load/unload/invoke/status/close` 同时装配。书架、历史、阅读锚点和排版由原生业务拥有；书源定义与管理配置只有一个持久化 owner，执行实例、Cookie 和私有变量仍由运行器拥有。
+`source@0.3.0` 使用 `source.runtime.v2`，不再提供旧 `load/unload/status` 或源码上传入口；安装和更新直接消费完整候选，操作集合见下表。书架、历史、阅读锚点和排版由原生业务拥有；书源定义与管理配置只有一个持久化 owner，执行实例、Cookie 和私有变量仍由运行器拥有。
 
 双端原生书源配置 owner 直接读写共享 SQLite 的 `novel_sources` 与 `novel_source_definition_nodes`；配置关系与 `owner_revisions('novel.sources')` 同事务提交。Node 直读共享关系，独占执行实例、`source_private_*`、Reader 状态和 per-key KV，不持久复制配置。没有 `dataRoot` 的独立模块只保留会话内状态；standalone schema 只承载运行器数据，低层来源加载仍使用源码上传与执行接口。
 
@@ -81,7 +81,7 @@ content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,typ
 
 ## Web 待办与购章
 
-`GET /v1/source/events/{sessionId}` 以 SSE 推送当前 Web 交互快照 `{sessionId,sequence,requests:[{id,installationId,mode,request}]}`，帧事件名为 `snapshot`，`id` 为 sequence；可用 `after` 续接最新快照，不做定时轮询或心跳。快照不公开 generation、profile 或 host scope。原生仅呈现当前仍有效待办，离页、切源或断开立即关闭事件流并释放交互。`web.respond {id,result?,cancelled?}` → `{accepted:true}`，取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥。
+`GET /v1/source/events/{sessionId}` 以 SSE 推送当前 Web 交互快照 `{sessionId,sequence,requests:[{id,installationId,mode,request}]}`，帧事件名为 `snapshot`，`id` 为 sequence；可用 `after` 续接最新快照，不做定时轮询或心跳。快照不公开 generation、profile 或 host scope。原生仅呈现当前仍有效待办，离页、切源或断开立即关闭事件流并释放交互。`web.respond {id,result?,cancelled?}` → `{accepted:true}`，取消与结果是互斥 payload：取消为 `{id,cancelled:true}`，完成为 `{id,result}`。SSE `after:-1` 重放当前快照；后续序号只发最新状态。
 
 mode/request 严格沿用 [capability ABI](source-capability-abi.md)，没有第二个 Web 格式：
 

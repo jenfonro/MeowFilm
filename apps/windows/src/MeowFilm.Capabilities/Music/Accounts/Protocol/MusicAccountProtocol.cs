@@ -67,7 +67,7 @@ internal sealed class MusicAccountProtocol(MusicPlatformClient platform) : IAsyn
         {
             AccountRules.Require(result.GetProperty("challengeId").GetString() == challengeId, "INVALID_RESPONSE");
             return new MusicAccountChallenge(source, challengeId, result.GetProperty("url").GetString()!,
-                result.GetProperty("expiresAt").GetInt64(), result.GetProperty("imageBase64").ValueKind == JsonValueKind.Null ? null : result.GetProperty("imageBase64").GetString());
+                result.GetProperty("expiresAt").GetInt64(), result.TryGetProperty("imageBase64", out var image) && image.ValueKind != JsonValueKind.Null ? image.GetString() : null);
         });
     }
     public async Task<MusicAccountPoll> PollAsync(string source, string challengeId, MusicAccountSessionHandoff acceptSession,

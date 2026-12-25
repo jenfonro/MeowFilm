@@ -92,14 +92,30 @@ public sealed class MusicHomeController : MusicContentController
     public Task RefreshAsync() => SelectSourceAsync(true);
     public Task LoadMoreAsync() => CanLoadMore && active is { } scope
         ? LoadAsync(new(scope, continuation?.GetRawText() ?? ""), continuation, false) : Task.CompletedTask;
-    private Task LoadAsync(HomeKey key, JsonElement? cursor, bool refresh) => TrackAsync(async () =>
+    private Task LoadAsync(HomeKey key, JsonElement? cursor, bool refresh)
+    {
+        bool contextualReported = false;
+        return TrackAsync(async () =>
     {
         if (!IsActive || active != key.Scope) return;
         if (!flights.TryGetValue(key, out var flight)) flights[key] = flight = ReadAsync(key, cursor, refresh);
         NotifyAll();
-        await flight;
-        if (IsActive && active == key.Scope) Publish(key.Scope);
-    }, () => IsActive && active == key.Scope);
+        try
+        {
+            await flight;
+            if (IsActive && active == key.Scope) Publish(key.Scope);
+        }
+        catch (Exception error)
+        {
+            contextualReported = true; ReportUiError(error, "音乐首页加载失败："); throw;
+        }
+        finally
+        {
+            if (flights.TryGetValue(key, out var current) && ReferenceEquals(current, flight)) flights.Remove(key);
+            NotifyAll();
+        }
+    }, () => !contextualReported && IsActive && active == key.Scope);
+    }
     private IReadOnlyList<HomePage> Pages(HomeScope scope)
     {
         var result = new List<HomePage>();
@@ -133,17 +149,21 @@ public sealed class MusicHomeController : MusicContentController
                 MusicCatalogDto.Boolean(reply, "more", false));
             if (key.Cursor.Length == 0)
                 foreach (var cached in cache.Keys.Where(cached => cached.Scope == key.Scope).ToArray()) cache.Remove(cached);
-            cache[key] = page;
-            if ((await preferences.GetCatalogSourceAsync()).Platform == key.Scope.Platform)
+            if (active == key.Scope)
+            {
+                cache[key] = page;
+                if ((await preferences.GetCatalogSourceAsync()).Platform == key.Scope.Platform && active == key.Scope)
                 await MusicHomeSnapshotCodec.SaveAsync(store, new(key.Scope.Platform, Pages(key.Scope).Select(item => item.Sections).ToArray()));
+            }
             return page;
         }
-        finally { flights.Remove(key); NotifyAll(); }
+        finally { NotifyAll(); }
     }
     private void SourceChanged(MusicCatalogSourceRecord source) => _ = Dispatcher.EnqueueAsync(async () =>
     { active = null; Platform = source.Platform; more = false; ReconcileSections(HomeSections, []); NotifyAll(); if (IsActive) await SelectSourceAsync(false); });
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
     {
+        foreach (var key in flights.Keys.Where(key => key.Scope.Platform == platform).ToArray()) flights.Remove(key);
         if (platform != Platform) return;
         active = null; more = false;
         foreach (var key in cache.Keys.Where(key => key.Scope.Platform == platform).ToArray()) cache.Remove(key);

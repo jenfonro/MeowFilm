@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Net.Codecrete.QrCodeGenerator;
-using SkiaSharp;
 
 namespace MeowFilm.Capabilities;
 
@@ -15,18 +14,6 @@ internal static class QrCodeImage
         using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(pixels);
         bitmap.Invalidate();
         return bitmap;
-    }
-
-    internal static byte[] CreatePngBytes(string text)
-    {
-        var (width, pixels) = CreatePixels(text);
-        using var bitmap = new SKBitmap(width, width, SKColorType.Bgra8888, SKAlphaType.Opaque);
-        System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), pixels.Length);
-        using var image = SKImage.FromBitmap(bitmap)
-            ?? throw new InvalidOperationException("Unable to create QR image.");
-        using var png = image.Encode(SKEncodedImageFormat.Png, 100)
-            ?? throw new InvalidOperationException("Unable to encode QR image.");
-        return png.ToArray();
     }
 
     private static (int Width, byte[] Pixels) CreatePixels(string text)

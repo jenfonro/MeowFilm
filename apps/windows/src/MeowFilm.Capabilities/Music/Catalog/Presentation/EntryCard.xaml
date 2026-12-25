@@ -11,7 +11,7 @@
    </Grid>
   </Grid></local:AspectRatioDecorator>
   <Border x:Name="BottomShade" IsHitTestVisible="False"/>
-  <Border x:Name="CoverShade" Background="{StaticResource Card.CoverHover}" IsHitTestVisible="False" Opacity="0"/>
+  <Border x:Name="CoverShade" Background="{ThemeResource Catalog.Brush.CoverHover}" IsHitTestVisible="False" Opacity="0"/>
   <Border x:Name="ExpansionShade" Grid.RowSpan="2" IsHitTestVisible="False" Opacity="0"/>
   <Border x:Name="TitleShade" Height="64" VerticalAlignment="Top" IsHitTestVisible="False"/>
   <Grid x:Name="TitleHeader" Visibility="{x:Bind Card.HasLabel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" Canvas.ZIndex="1" Margin="10,10,10,0" VerticalAlignment="Top" IsHitTestVisible="False"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

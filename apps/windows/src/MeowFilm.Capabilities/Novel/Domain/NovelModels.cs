@@ -294,7 +294,7 @@ public sealed record NovelAppearance
     public double Margin { get; init; } = 20;
     public double TopMargin { get; init; } = 0;
     public double BottomMargin { get; init; } = 0;
-    public double ContentWidth { get; init; } = 800;
+    public double ContentWidth { get; init; } = 680;
     public string Conversion { get; init; } = "none";
     public int Theme { get; init; }
     public string StageColor { get; init; } = "";

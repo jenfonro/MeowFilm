@@ -29,16 +29,14 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
             new HistoryTab("film", "影视", selected: true),
             new HistoryTab("novel", "小说", selected: false)
         });
-        FilmController = new HistoryDomainController(
-            "film",
+        FilmController = new FilmHistoryProvider(
             film,
             novel,
             OpenFilmCardAsync,
             OpenNovelEntryAsync,
             ReportError,
             () => HeaderChanged?.Invoke(this, EventArgs.Empty));
-        NovelController = new HistoryDomainController(
-            "novel",
+        NovelController = new NovelHistoryProvider(
             film,
             novel,
             OpenFilmCardAsync,
@@ -63,9 +61,9 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     public bool IsFilmSelected => selectedTab == "film";
     public bool IsNovelSelected => selectedTab == "novel";
 
-    internal HistoryDomainController FilmController { get; }
-    internal HistoryDomainController NovelController { get; }
-    internal HistoryDomainController ActiveController => selectedTab == "novel" ? NovelController : FilmController;
+    internal FilmHistoryProvider FilmController { get; }
+    internal NovelHistoryProvider NovelController { get; }
+    internal IHistoryDomainProvider ActiveController => selectedTab == "novel" ? NovelController : FilmController;
 
     public Func<FilmCardItem, CancellationToken, Task>? NavigateToPlaybackAsync { get; set; }
     public Func<CancellationToken>? FilmNavigationToken { get; set; }
@@ -85,16 +83,16 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? visibilityCts;
 
     public async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
         active = true;
+        visibilityCts?.Cancel(); visibilityCts?.Dispose(); visibilityCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellationToken);
         Subscribe();
-        await Task.WhenAll(
-            FilmController.ReloadAsync(lifetime.Token),
-            NovelController.ReloadAsync(lifetime.Token));
+        await ActiveController.ReloadAsync(visibilityCts!.Token);
     }
 
     public Task<bool> TryGoBackAsync(CancellationToken cancellationToken = default) =>
@@ -103,6 +101,7 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     public void Deactivate()
     {
         active = false;
+        visibilityCts?.Cancel();
         Unsubscribe();
     }
 
@@ -120,7 +119,7 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         Changed(nameof(IsFilmSelected));
         Changed(nameof(IsNovelSelected));
         HeaderChanged?.Invoke(this, EventArgs.Empty);
-        if (active) await ActiveController.ReloadAsync(lifetime.Token);
+        if (active) await ActiveController.ReloadAsync(visibilityCts!.Token);
     }
 
     private async Task OpenFilmCardAsync(FilmCardItem card)
@@ -163,7 +162,6 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         film.Library.Changed += OnFilmFavoritesChanged;
         film.Library.HistoryInvalidated += OnFilmHistoryInvalidated;
         novel.Library.Changed += OnNovelChanged;
-        novel.Sources.Changed += OnNovelChanged;
         subscribed = true;
     }
 
@@ -173,7 +171,6 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         film.Library.Changed -= OnFilmFavoritesChanged;
         film.Library.HistoryInvalidated -= OnFilmHistoryInvalidated;
         novel.Library.Changed -= OnNovelChanged;
-        novel.Sources.Changed -= OnNovelChanged;
         subscribed = false;
     }
 
@@ -183,7 +180,7 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         _ = view.DispatcherQueue.TryEnqueue(async () =>
         {
             if (disposed || !active) return;
-            try { await FilmController.RefreshFavoritesOnlyAsync(lifetime.Token); }
+            try { await FilmController.RefreshFavoritesOnlyAsync(visibilityCts?.Token ?? lifetime.Token); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error); if (active && !disposed) ReportError("历史加载失败"); }
         });
@@ -195,7 +192,7 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         _ = view.DispatcherQueue.TryEnqueue(async () =>
         {
             if (disposed || !active) return;
-            try { await FilmController.RefreshHistoryOnlyAsync(lifetime.Token); }
+            try { await FilmController.RefreshHistoryOnlyAsync(visibilityCts?.Token ?? lifetime.Token); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (Exception error)
             {
@@ -207,11 +204,12 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
 
     private void OnNovelChanged(object? sender, EventArgs e)
     {
+        if (e is PropertyChangedEventArgs changed && changed.PropertyName is not (null or "Entries")) return;
         if (disposed || !active) return;
         _ = view.DispatcherQueue.TryEnqueue(async () =>
         {
             if (disposed || !active) return;
-            try { await NovelController.ReloadAsync(lifetime.Token); }
+            try { await NovelController.ReloadAsync(visibilityCts?.Token ?? lifetime.Token); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error); if (active && !disposed) ReportError("历史加载失败"); }
         });
@@ -225,6 +223,7 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         Deactivate();
         disposed = true;
         lifetime.Cancel();
+        visibilityCts?.Cancel(); visibilityCts?.Dispose();
         lifetime.Dispose();
         NavigateToPlaybackAsync = null;
         FilmNavigationToken = null;

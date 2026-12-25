@@ -51,6 +51,7 @@ typedef struct meow_audio_output_status {
 typedef void (*meow_audio_endpoint_callback)(
     uint32_t event_kind,
     const wchar_t* device_id,
+    uint32_t state_flags,
     void* user_data);
 
 MEOW_AUDIO_API uint32_t meow_audio_wasapi_abi_version(void);
@@ -71,6 +72,7 @@ MEOW_AUDIO_API int32_t meow_audio_output_create(
     const wchar_t* display_name,
     const wchar_t* icon_path,
     void* state_event_handle,
+    void* space_available_event,
     meow_audio_output** out_output);
 
 MEOW_AUDIO_API const wchar_t* meow_audio_output_device_id(

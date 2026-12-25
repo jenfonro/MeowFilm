@@ -73,12 +73,12 @@
           <StackPanel Orientation="Horizontal" Spacing="4"><TextBlock Text="*" Foreground="{ThemeResource MeowFilm.Brush.Error}" Visibility="{x:Bind RequiredVisibility}"/><TextBlock Text="{x:Bind Label}" Style="{StaticResource MeowFilm.MutedText}"
                      FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0,0,0,5" TextWrapping="Wrap"/></StackPanel>
           <TextBox Style="{StaticResource Novel.InlineField}" Text="{x:Bind TextValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                   AcceptsReturn="{x:Bind IsMultiline}" TextWrapping="Wrap" MinHeight="32" Height="{x:Bind InputHeight}"
+                   AcceptsReturn="{x:Bind IsMultiline}" TextWrapping="{x:Bind Wrapping}" MinHeight="32" Height="{x:Bind InputHeight}"
                    VerticalContentAlignment="{x:Bind ContentAlignment}" ScrollViewer.VerticalScrollBarVisibility="{x:Bind ScrollVisibility}"
                    AutomationProperties.Name="{x:Bind Label}" AutomationProperties.AutomationId="{x:Bind AutomationId}"
                    KeyDown="TextField_KeyDown"/>
          </StackPanel>
-         <Border Visibility="{x:Bind DividerVisibility}" Height="0.5" Opacity="0.5" Background="{ThemeResource MeowFilm.Brush.Border}"/>
+         <Border Visibility="{x:Bind DividerVisibility}" Style="{StaticResource Settings.RowDivider}"/>
         </StackPanel>
        </DataTemplate>
       </ItemsControl.ItemTemplate>

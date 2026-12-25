@@ -4,9 +4,9 @@
 
 ## 私密启动与存活句柄
 
-启动参数恰好为按序 `--meow-pipe meowfilm-<UUID> --meow-session <UUID>`；UUID 使用规范小写格式，不接受远程管道或任意地址。原生 launcher 创建单实例 `CurrentUserOnly` 管道服务器，启动独占子进程并通过 Job 管理，在发送配置前核对管道客户端 PID。session 表示运行代次，不是认证秘密。
+启动参数恰好为 `--meow-pipe meowfilm-<UUID>`；UUID 使用规范小写格式，不接受远程管道或任意地址。原生 launcher 创建单实例 `CurrentUserOnly` Named Pipe 服务器，启动独占子进程并通过 Job 管理，在握手时核对管道客户端 PID。握手交换 `sessionId` 与 `sessionToken`，前者标识运行代次，后者认证会话。
 
-App 通过已验证管道发送单行 UTF-8 JSON `{sessionId,dataRoot,debug?}`，Node 回复 `{protocol:"runtime.http.v1",baseUrl:"http://127.0.0.1:<port>"}`；行尾之后任何额外字节均拒绝。`dataRoot` 由原生 `AppDataPaths.ScriptRuntime` 决定，是本机绝对目录。HTTP 不使用启动访问密钥；子进程清空非必要继承环境。
+App 通过已验证管道发送单行 UTF-8 JSON `{sessionId,sessionToken,dataRoot,debug?}`，Node 回复 `{protocol:"runtime.http.v1",baseUrl:"http://127.0.0.1:<port>"}`；行尾之后任何额外字节均拒绝。`dataRoot` 由原生 `AppDataPaths.ScriptRuntime` 决定，是本机绝对目录。HTTP 不使用启动访问密钥；子进程清空非必要继承环境。
 
 连接及握手有期限，就绪行最多 64 KiB；管道不是设置传输或通用 RPC 通道。坏帧、EOF、error 或 close 都关闭实际公共运行器。普通 HTTP keepalive 连接结束不代表会话退出。
 
@@ -14,7 +14,7 @@ App 通过已验证管道发送单行 UTF-8 JSON `{sessionId,dataRoot,debug?}`�
 
 `RuntimeHttpClient` 接受合法 HTTP(S) 根端点，包括域名、非回环和默认端口；App 默认使用启动握手返回的本机 URL。ready 接收边界验证端点后在内部复用同一 `Uri`；公开 string 入口仍验证外部输入。不走系统代理、不跟随重定向、不自动重放业务。每次请求携带独立 UUID `X-Meow-Request-Id`，核对响应 ID、内容类型、状态及严格信封；公开契约见 [Runtime bridge](../runtime/runtime-bridge.md)。
 
-- `GET /v1/describe` 核对唯一 protocol／product，以及 `AppIdentity.ScriptModules` 所需模块的存在性、唯一性和 id／version／contract；缺少必需身份或契约不匹配使本次运行器连接失败。模块顺序、未用扩展、额外模块及未消费的 methods 元数据不阻断启动，不预检全局业务方法。
+- `GET /v1/describe` 核对唯一 protocol／product，以及 `RuntimeHttpProtocol.Modules` 所需模块的存在性、唯一性和 id／version／contract；缺少必需身份或契约不匹配使本次运行器连接失败。模块顺序、未用扩展、额外模块及未消费的 methods 元数据不阻断启动，不预检全局业务方法。
 - Windows 按契约 prefix 选择 owner 并验证 operation 语法，不维护业务操作批准表。公共注册将同 owner 的合法可调用 handler 登记到真实 methods Map，拒绝重复 owner、冲突、非法名称及不可用资源能力；描述不会凭空生成 handler。合法但未登记的方法发到实际路由后返回 `METHOD_NOT_FOUND`，不会改派其他 owner。
 - 普通调用为 `POST /v1/{module}/{operation}`，参数直接是 JSON，成功信封为 `{ok:true,contract,value}`，失败为 `{ok:false,contract,code}`；结果不再是 JSON 字符串。
 - 源码经 `UploadSourceAsync` 完整 raw PUT，由 installationId 与明确 sourceRevision 绑定。异步上传借用调用方字节直到实际发送任务结束，包括取消；业务层不管理 begin/chunk/read/release。
@@ -39,3 +39,13 @@ factory 在交出 session 前负责排空已取得的资源；普通启动失败
 LX/source 使用逐实例原生线程及 QuickJS Runtime，CatNode 使用逐实例 Node Worker；具体边界由[共用核心](../runtime/script-runtime.md)定义。[影视规则](film-settings.md)与搜索由 Node film owner 持有，小说纯规则由 Node source owner 执行；客户端不保留独立规则引擎或嵌入程序。source 的 CatVod 是独立 Spider 输入，不替代 CatNode；原生[小说页面与阅读器](novel.md)消费同一 source 书源仓库，继续持有书架、历史、偏好及净化配置。关闭小说 owner 只取消并排空本 owner 接纳的调用，不关闭共享运行器。整进程退出不以这些 owner 的内存排空为门禁；同进程重置／重新装配则须等待实际释放。管道 PID/Job 及执行隔离不等于恶意脚本安全沙箱。
 
 恢复见[显式恢复](runtime-recovery.md)，最终载荷见[打包](runtime-packaging.md)，source 能力见[来源 capability ABI](../runtime/source-capability-abi.md)。
+
+## 运行器会话与数据根接缝
+
+`NodeRuntime` 为每次启动生成 256 位 `sessionToken`，并在受信握手中同时传递 `sessionId`、`sessionToken`、`dataRoot`；调试启动另带 `controlPort`。`RuntimeHttpClient` 将该 token 作为会话身份绑定到后续请求，token 不作为用户设置或可导入数据。
+
+运行器启动采用 降级状态机 状态机：数据库基线成功进入 `Ready`；可重建缓存库初始化失败时进入降级状态，永久库与离线能力继续可用并发布非阻塞通知；用户请求重置时先排空所有 owner、关闭双库和 Node，再清除数据根并以全新状态重新装配。永久库初始化或重置排空失败进入 `Failed`，不以默认数据掩盖错误。
+
+设置传输 设置传输由本地 typed 设置 owner 直接读写；导入入口同时接受本地文件和网络 URL，网络内容经 `AppSettingsTransfer` 下载后按同一严格文档契约校验，保存仍由本地 owner 提交，运行器只接收变更通知。
+
+单实例唤醒 单实例唤醒管道名称按每个 data root 使用 `Local\` 命名空间；已运行实例收到唤醒请求时仅激活对应窗口并将请求转交当前 Shell，不跨数据根共享或复用管道。

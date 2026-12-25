@@ -150,7 +150,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
                     !TryGetString(item, "action", out var actionStr) ||
                     !Enum.TryParse<MediaShortcutAction>(actionStr, ignoreCase: true, out var action) ||
                     !Enum.IsDefined(action))
-                    continue;
+                    throw new StorageException(StorageError.Corrupt);
                 MediaShortcutGesture? local = bindingsByAction.GetValueOrDefault(action)?.Local;
                 MediaShortcutGesture? global = bindingsByAction.GetValueOrDefault(action)?.Global;
                 if (item.TryGetProperty("local", out var localEl))
@@ -162,10 +162,8 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
             foreach (var pair in imported) bindingsByAction[pair.Key] = pair.Value;
         }
         var finalCandidate = new MediaControlPreferences(globalEnabled, systemEnabled, bindingsByAction.Values.OrderBy(b => b.Action).ToArray());
-        if (MediaShortcutGestures.ValidationError(finalCandidate) is null)
-        {
-            await SaveAsync(finalCandidate);
-        }
+        if (MediaShortcutGestures.ValidationError(finalCandidate) is { }) throw new StorageException(StorageError.Corrupt);
+        await SaveAsync(finalCandidate);
     }
 
     private static MediaShortcutGesture? TryParseGesture(JsonElement el, MediaShortcutGesture? fallback)

@@ -40,6 +40,8 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 首页展示快照
 
+频道页面整体随内容滚动，不固定页头或频道导航；VIP 三卡 `VipCards` 使用 `MaxWidth="1490"`。搜索「综合」空加载时分别呈现两个居中单行进度区，行高 68 DIP、内边距 180 DIP；加载结束前不显示空结果文字。`PlaylistsList` 左对齐。歌曲行采用 `SelectionMode="None"` 的 `SharedSongRow`。暂停播放按钮与同组播放控制保持相同宽度。歌单详情标题提供铅笔编辑和垃圾桶删除图标，管理入口在侧栏项目右键菜单，不在页头右上角重复放置动作。当前歌词行使用强调色高亮。
+
 `MusicHomeSnapshotStore` 在缓存库维护唯一 `music.home.v1` 展示快照，覆盖最近成功的 `wy` 或 `kg` 首页，不按账号另建仓库。持久关系为 `windows_music_home_state`、`windows_music_home_pages`、`windows_music_home_locators`、`windows_music_home_actions`、`windows_music_home_action_items`、`windows_music_home_sections`、`windows_music_home_tabs`、`windows_music_home_cards` 和 `windows_music_home_card_previews`。
 
 启动准备在窗口显示前读取本地账号、首页来源及最近快照，不等待远端验证、资料或首页 HTTP。快照恢复在后台投影；首次可见先显示来源相符的内容，再以当前账号从第一页更新并沿 continuation 续读。首批成功替换旧轮内容，后续批按当前栏目身份合并；失败保留最近成功展示。

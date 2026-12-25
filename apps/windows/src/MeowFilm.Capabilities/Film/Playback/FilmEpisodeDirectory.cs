@@ -21,9 +21,12 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
     public double HorizontalOffset { get; set; }
     internal double VerticalOffset { get; set; }
     public event PropertyChangedEventHandler? PropertyChanged;
+    public event EventHandler? DataReady;
+    public event EventHandler? ActiveSelectionChanged;
 
     internal bool Apply(string nextMode, JsonElement nextRows, string poster, string overview)
     {
+        string previousActive = selectedEpisode?.Identity ?? selectedCandidate?.Id ?? "";
         bool sameInputs = mode == nextMode && currentPoster == poster &&
             currentOverview == overview && FilmJson.Equal(rows, nextRows);
         if (sameInputs) return false;
@@ -64,6 +67,8 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
                 structureChanged = true;
                 PropertyChanged?.Invoke(this, new(nameof(Episodes)));
             }
+            DataReady?.Invoke(this, EventArgs.Empty);
+            if (previousActive != (selectedCandidate?.Id ?? "")) ActiveSelectionChanged?.Invoke(this, EventArgs.Empty);
             return structureChanged;
         }
 
@@ -117,6 +122,8 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
                 structureChanged = true;
                 PropertyChanged?.Invoke(this, new(nameof(Candidates)));
             }
+            DataReady?.Invoke(this, EventArgs.Empty);
+            if (previousActive != (selectedEpisode?.Identity ?? "")) ActiveSelectionChanged?.Invoke(this, EventArgs.Empty);
             return structureChanged;
         }
 
@@ -136,6 +143,8 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
             structureChanged = true;
             PropertyChanged?.Invoke(this, new(nameof(Candidates)));
         }
+        DataReady?.Invoke(this, EventArgs.Empty);
+        if (previousActive.Length > 0) ActiveSelectionChanged?.Invoke(this, EventArgs.Empty);
         return structureChanged;
     }
 
@@ -215,12 +224,19 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
     }
 }
 
+public sealed record FilmDirectTarget(string Json)
+{
+    internal static FilmDirectTarget Empty { get; } = new("null");
+    internal static FilmDirectTarget Read(JsonElement value) => value.ValueKind is JsonValueKind.Undefined ? Empty : new(value.GetRawText());
+    internal JsonElement ToJson() => JsonDocument.Parse(Json).RootElement.Clone();
+}
+
 public sealed class FilmEpisodeItem : INotifyPropertyChanged
 {
     private sealed record Display(int? Season, int? Number, string NumberLabel, string Title,
         string FileName, string Overview, string Image, string Duration, string Path, string Quality,
-        JsonElement Direct);
-    private Display display = new(null, null, "", "", "", "", "", "", "", "", default);
+        FilmDirectTarget Direct);
+    private Display display = new(null, null, "", "", "", "", "", "", "", "", FilmDirectTarget.Empty);
     private bool selected;
     private bool playing;
 
@@ -259,7 +275,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
         string path = FilmJson.Text(row, "path");
         string quality = FilmJson.Text(row, "quality");
         bool active = FilmJson.Bool(row, "active");
-        var direct = FilmJson.Copy(FilmJson.Member(row, "direct"));
+        var direct = FilmDirectTarget.Read(FilmJson.Member(row, "direct"));
 
         var next = new Display(
             season,
@@ -288,7 +304,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             if (old.Duration != next.Duration) { Changed(nameof(Duration)); Changed(nameof(HasDuration)); }
             if (old.Path != next.Path) Changed(nameof(Path));
             if (old.Quality != next.Quality) Changed(nameof(Quality));
-            if (!FilmJson.Equal(old.Direct, next.Direct)) Changed(nameof(Direct));
+            if (old.Direct != next.Direct) Changed(nameof(Direct));
         }
 
         Select(active);
@@ -309,7 +325,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
     public string EpisodeNumberLabel => display.NumberLabel.Length > 0 ? $"第{display.NumberLabel}集" : display.Title;
     public string Label => display.Title;
     public string Quality => display.Quality;
-    internal JsonElement Direct => FilmJson.Copy(display.Direct);
+    internal JsonElement Direct => display.Direct.ToJson();
     public string Overview => display.Overview;
     public bool HasOverview => display.Overview.Length > 0;
     public string Image => display.Image;

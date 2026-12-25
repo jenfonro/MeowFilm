@@ -302,6 +302,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             bufferedSec = Math.Round(filmPlayback.BufferedUntil, 3),
             canSeek = filmPlayback.CanSeek,
             paused = filmPlayback.HasOutput && !filmPlayback.IsPlaying && !filmPlayback.IsBuffering,
+            desiredPlaying = filmPlayback.DesiredPlaying,
             buffering = filmPlayback.IsBuffering,
             videoSize = filmPlayback.VideoWidth > 0 && filmPlayback.VideoHeight > 0
                 ? new { width = filmPlayback.VideoWidth, height = filmPlayback.VideoHeight } : null,
@@ -362,7 +363,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         var session = capability.PlaybackSession;
         var view = capability.DebugView.PlaybackViewControl;
         if (command is "read_tracks" or "select_subtitle_track" or "select_chapter") _ = RequirePage();
-        if ((command is "pause" or "volume" or "read_tracks" or "select_video_track" or "select_audio_track" or "select_subtitle_track" or "select_chapter")
+        if ((command is "volume" or "read_tracks" or "select_video_track" or "select_audio_track" or "select_subtitle_track" or "select_chapter")
             && !session.HasOutput) throw DebugApiException.InvalidState("No active native film output.");
         string Text(string name, string? alternate = null) => DebugParams.GetString(parameters, name)
             ?? (alternate is null ? null : DebugParams.GetString(parameters, alternate))
@@ -391,10 +392,14 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             case "play":
             case "toggle":
                 if (session.HasOutput) await session.SetPausedAsync(command == "toggle" && session.IsPlaying);
-                else if (session.Playback is { CanPlay: true } playable) await session.PlayAsync(playable);
+                else if (command == "toggle") await session.SetDesiredPlayingAsync(true);
+                else if (session.Playback is { CanPlay: true } playable) { await session.SetDesiredPlayingAsync(true); await session.PlayAsync(playable); }
                 else throw DebugApiException.InvalidState("No active film output or playable film page.");
                 break;
-            case "pause": await session.SetPausedAsync(true); break;
+            case "pause":
+                if (session.HasOutput) await session.SetPausedAsync(true);
+                else await session.SetDesiredPlayingAsync(false);
+                break;
             case "stop":
                 if (session.HasSession || session.HasOutput) await session.StopPlaybackAsync();
                 break;

@@ -26,12 +26,12 @@ internal static class Program
             Environment.ExitCode = 2;
             return;
         }
-        if (!AppInstallationLifetime.TryEnter())
+        var effectivePaths = AppDataPaths.Resolve(debugOptions);
+        if (!AppInstallationLifetime.TryEnter(effectivePaths.Documents))
         {
             MessageBox(0, $"正在安装或卸载 {AppIdentity.Name}，请完成后重试。", AppIdentity.Name, 0x40);
             return;
         }
-        var effectivePaths = AppDataPaths.Resolve(debugOptions);
         NativeAudioPlayback? musicPlayback = null;
         MusicCapability? musicCapability = null;
         FilmPlayback? filmPlayback = null;
@@ -45,7 +45,7 @@ internal static class Program
         SearchResultsPage? searchPage = null;
         HistoryPage? historyPage = null;
         AppMediaWindowAttachment? pendingMediaAttachment = null;
-        AppLauncher.Run(new(AppIdentity.RuntimeId, AppIdentity.ScriptModules),
+        AppLauncher.Run(new(AppIdentity.RuntimeId, RuntimeHttpProtocol.Modules.Select(item => new RuntimeModule(item.Key, item.Value.Version)).ToArray()),
             (runtime, dataStorage, cacheStorage, artworkDiskStore, artwork, capabilities, dispatcher) =>
             {
                 ownerDispatcher = dispatcher;
@@ -166,8 +166,8 @@ internal static class Program
                 };
                 // Platform callbacks are composed before this attachment. Host
                 // restoration is App-owned and independent of the selected page.
-                _ = film.StartSourcesAsync();
-                _ = novel.StartSourcesAsync();
+                _ = ObserveSourcesAsync(film.StartSourcesAsync());
+                _ = ObserveSourcesAsync(novel.StartSourcesAsync());
                 var settings = shell.MediaControls ?? throw new InvalidOperationException("MEDIA_CONTROLS_MISSING");
                 var attachment = pendingMediaAttachment = new AppMediaWindowAttachment(window, settings);
                 music.Lyrics.AttachDesktopLyricsOwner(window, shell.RestoreFromTray);
@@ -187,7 +187,15 @@ internal static class Program
                         MediaShortcutAction.VolumeUp or MediaShortcutAction.VolumeDown
                         ? film.PlaybackSession.ExecuteMediaShortcutAsync(action)
                         : music.ExecuteMediaShortcutAsync(action)));
+                film.RegisterTrustedWindow = attachment.RegisterTrustedWindow;
+                music.Lyrics.RegisterTrustedWindow = attachment.RegisterTrustedWindow;
+                novel.RegisterTrustedWindow = attachment.RegisterTrustedWindow;
                 pendingMediaAttachment = null;
+                AppInstallationLifetime.SetWakeHandler(() =>
+                {
+                    if (window.Dispatcher.HasThreadAccess) { shell.RestoreFromTray(); shell.Activate(); }
+                    else _ = window.Dispatcher.EnqueueAsync(() => { shell.RestoreFromTray(); shell.Activate(); });
+                });
                 return attachment;
             },
             capabilities =>
@@ -220,6 +228,12 @@ internal static class Program
                     panAccounts!,
                     novel);
             });
+    }
+
+    private static async Task ObserveSourcesAsync(Task task)
+    {
+        try { await task; }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Lifecycle, "sources", "startup.failed", error: error); }
     }
     [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(nint window, string text, string caption, uint flags);

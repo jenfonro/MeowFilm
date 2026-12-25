@@ -18,7 +18,7 @@ public partial class GeneralSettingsView : UserControl
     private readonly IDesktopCachePreferences? cachePreferences;
     private readonly Action? resetUserData;
     private ComboBoxItem? customImageCacheLimitItem;
-    private bool restoringImageCacheLimit;
+    private bool restoringImageCacheLimit, restoringCloseBehavior;
     private string currentArea = "appearance";
     internal string CurrentArea => currentArea;
     internal IDesktopDataManagement? DataManagement => dataManagement;
@@ -104,8 +104,13 @@ public partial class GeneralSettingsView : UserControl
         if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.ImageCacheLimitMb))
             RestoreImageCacheLimit();
     }
-    private void RestoreCloseBehavior() => CloseBehaviorSelection.SelectedItem = CloseBehaviorSelection.Items
-        .OfType<ComboBoxItem>().Single(item => Equals(item.Tag, closePreferences!.Behavior.ToString()));
+    private void RestoreCloseBehavior()
+    {
+        if (closePreferences is null || restoringCloseBehavior) return;
+        restoringCloseBehavior = true;
+        try { CloseBehaviorSelection.SelectedItem = CloseBehaviorSelection.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, closePreferences.Behavior.ToString())); }
+        finally { restoringCloseBehavior = false; }
+    }
     private void RestoreImageCacheLimit()
     {
         if (cachePreferences is null) return;
@@ -168,7 +173,7 @@ public partial class GeneralSettingsView : UserControl
     {
         var visible = Areas.Children.OfType<RadioButton>().Where(tab => tab.Visibility == Visibility.Visible).ToArray();
         if (index < 0 || index >= visible.Length) return null;
-        var target = DebugLookup.ResolveItem(visible, JsonSerializer.SerializeToElement(new { index }), "Settings area");
+        var target = visible[index];
         if (target.IsChecked != true) target.IsChecked = true;
         else Area_Checked(target, new RoutedEventArgs());
         return target.Tag as string ?? currentArea;
@@ -329,6 +334,7 @@ public partial class GeneralSettingsView : UserControl
     private void SetDataTransferEnabled(bool enabled)
     {
         ImportSettingsButton.IsEnabled = enabled;
+        ImportUrlSettingsButton.IsEnabled = enabled;
         ExportSettingsButton.IsEnabled = enabled;
         ClearUserDataButton.IsEnabled = enabled;
     }
@@ -349,6 +355,30 @@ public partial class GeneralSettingsView : UserControl
                 }
             },
             "导入失败，请检查 JSON 文件格式后重试");
+    }
+    private async void ImportUrlSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (dataManagement is null || dataManagement.IsBusy) return;
+        var input = new TextBox { PlaceholderText = "设置数据 URL", Width = 360, Style = (Style)Application.Current.Resources["MeowFilm.TextBox"] };
+        var request = new DesktopDialogRequest { Title = "网络导入", Content = input, Width = 360, PrimaryButtonText = "导入", CloseButtonText = "取消", OnPrimaryAsync = async () =>
+        {
+            BeginDataTransfer(ImportUrlSettingsButton);
+            bool imported = false;
+            await RunDataTransferAsync(ImportUrlSettingsButton, async () =>
+            {
+                await dataManagement.ImportFromUrlAsync(input.Text);
+                imported = true;
+                if (IsLoaded)
+                {
+                    ThemeSelection.RestoreSelection();
+                    if (closePreferences is not null) RestoreCloseBehavior();
+                    if (cachePreferences is not null) RestoreImageCacheLimit();
+                    NoticeOutlet.Post(this, "已导入全部设置数据");
+                }
+            }, "导入失败，请检查 URL 后重试");
+            return imported;
+        }};
+        await DesktopModalHost.ShowDialogAsync(this, request);
     }
     private void ExportSettings_Click(object sender, RoutedEventArgs e)
     {
@@ -375,11 +405,11 @@ public partial class GeneralSettingsView : UserControl
         catch (OperationCanceledException) { }
         catch (Exception error) when (errorMessage.StartsWith("导入失败", StringComparison.Ordinal) && error is (JsonException or InvalidDataException))
         {
-            if (IsLoaded) NoticeOutlet.Post(this, errorMessage);
+            if (IsLoaded) NoticeOutlet.Post(this, errorMessage, level: "error");
         }
         catch
         {
-            if (IsLoaded) NoticeOutlet.Post(this, errorMessage.StartsWith("导入失败", StringComparison.Ordinal) ? "导入失败，请重试" : errorMessage);
+            if (IsLoaded) NoticeOutlet.Post(this, errorMessage.StartsWith("导入失败", StringComparison.Ordinal) ? "导入失败，请重试" : errorMessage, level: "error");
         }
         finally
         {

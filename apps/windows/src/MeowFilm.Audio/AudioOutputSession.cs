@@ -41,6 +41,7 @@ internal sealed class AudioOutputSession : IAsyncDisposable
         [MarshalAs(UnmanagedType.LPWStr)] string? displayName,
         [MarshalAs(UnmanagedType.LPWStr)] string? iconPath,
         IntPtr stateEventHandle,
+        IntPtr spaceAvailableEvent,
         out IntPtr output);
 
     [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
@@ -77,6 +78,7 @@ internal sealed class AudioOutputSession : IAsyncDisposable
     private readonly CancellationTokenSource _production = new();
     private readonly TaskCompletionSource _producerDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _prebufferReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly AutoResetEvent _spaceAvailable = new(false);
     private readonly AutoResetEvent _stateEvent = new(false);
     private readonly object _gate = new();
 
@@ -108,10 +110,12 @@ internal sealed class AudioOutputSession : IAsyncDisposable
 
     internal NativeStatus GetStatus()
     {
-        IntPtr handle = Volatile.Read(ref _output);
-        if (handle == IntPtr.Zero) return default;
-        meow_audio_output_get_status(handle, out var status);
-        return status;
+        lock (_gate)
+        {
+            if (_output == IntPtr.Zero) return default;
+            meow_audio_output_get_status(_output, out var status);
+            return status;
+        }
     }
 
     internal async Task PrepareAsync(CancellationToken token)
@@ -128,6 +132,7 @@ internal sealed class AudioOutputSession : IAsyncDisposable
                 "meowfilm",
                 Environment.ProcessPath,
                 _stateEvent.SafeWaitHandle.DangerousGetHandle(),
+                _spaceAvailable.SafeWaitHandle.DangerousGetHandle(),
                 out var handle);
             if (hr < 0 || handle == IntPtr.Zero)
             {
@@ -169,6 +174,7 @@ internal sealed class AudioOutputSession : IAsyncDisposable
     private void ProduceLoop()
     {
         var scratch = new float[4096];
+        WaitHandle[] spaceWaits = [_spaceAvailable, _production.Token.WaitHandle];
         int prebufferFrames = _decoder.SampleRate / 5;
         long totalWrittenFrames = 0;
         bool readySignaled = false;
@@ -219,7 +225,7 @@ internal sealed class AudioOutputSession : IAsyncDisposable
                     }
                     else
                     {
-                        Thread.Sleep(5);
+                        WaitHandle.WaitAny(spaceWaits);
                     }
                 }
             }
@@ -291,9 +297,11 @@ internal sealed class AudioOutputSession : IAsyncDisposable
     {
         set
         {
-            IntPtr h = Volatile.Read(ref _output);
-            if (h == IntPtr.Zero) return;
-            meow_audio_output_set_volume(h, Math.Clamp(value, 0, 100) / 100f);
+            lock (_gate)
+            {
+                if (_output == IntPtr.Zero) return;
+                Marshal.ThrowExceptionForHR(meow_audio_output_set_volume(_output, Math.Clamp(value, 0, 100) / 100f));
+            }
         }
     }
 
@@ -304,7 +312,12 @@ internal sealed class AudioOutputSession : IAsyncDisposable
         var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Volatile.Write(ref _renderWaiter, waiter);
 
-        int hr = meow_audio_output_start(h);
+        int hr;
+        lock (_gate)
+        {
+            if (_disposed || _output != h) throw new PlaybackException(PlaybackError.Disposed);
+            hr = meow_audio_output_start(h);
+        }
         if (hr < 0)
         {
             Interlocked.Exchange(ref _renderWaiter, null)?.TrySetCanceled();
@@ -337,9 +350,12 @@ internal sealed class AudioOutputSession : IAsyncDisposable
 
     internal void Pause()
     {
-        IntPtr h = Volatile.Read(ref _output);
-        if (h == IntPtr.Zero) return;
-        int hr = meow_audio_output_pause(h);
+        int hr;
+        lock (_gate)
+        {
+            if (_output == IntPtr.Zero) return;
+            hr = meow_audio_output_pause(_output);
+        }
         if (hr < 0 && AudioEndpointMonitor.IsDeviceInvalidation(hr))
         {
             if (Interlocked.Exchange(ref _deviceInvalidatedSignaled, 1) == 0)
@@ -349,9 +365,12 @@ internal sealed class AudioOutputSession : IAsyncDisposable
 
     internal void StopImmediate()
     {
-        _production.Cancel();
-        IntPtr h = Volatile.Read(ref _output);
-        if (h != IntPtr.Zero) meow_audio_output_stop_immediate(h);
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _production.Cancel();
+            if (_output != IntPtr.Zero) meow_audio_output_stop_immediate(_output);
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -371,10 +390,12 @@ internal sealed class AudioOutputSession : IAsyncDisposable
         Interlocked.Exchange(ref _renderWaiter, null)?.TrySetCanceled();
         _prebufferReady.TrySetCanceled();
 
-        IntPtr h = Interlocked.Exchange(ref _output, IntPtr.Zero);
-        if (h != IntPtr.Zero)
+        IntPtr h;
+        lock (_gate)
         {
-            meow_audio_output_stop_immediate(h);
+            h = _output;
+            _output = IntPtr.Zero;
+            if (h != IntPtr.Zero) meow_audio_output_stop_immediate(h);
         }
 
         if (hadProducer)
@@ -388,12 +409,18 @@ internal sealed class AudioOutputSession : IAsyncDisposable
             }
         }
 
-        waitHandle?.Unregister(null);
+        if (waitHandle is not null)
+        {
+            using var callbacksDone = new ManualResetEvent(false);
+            if (waitHandle.Unregister(callbacksDone))
+                await Task.Run(() => callbacksDone.WaitOne()).ConfigureAwait(false);
+        }
         if (h != IntPtr.Zero)
         {
             meow_audio_output_destroy(h);
         }
         _stateEvent.Dispose();
+        _spaceAvailable.Dispose();
         _production.Dispose();
     }
 }

@@ -37,6 +37,7 @@ public sealed class MusicFeedbackService : IAsyncDisposable
         internal required MusicFeedbackStart Input;
         internal Guid Occurrence;
         internal bool Finishing;
+        internal bool Disposed;
     }
     internal MusicFeedbackService(MusicPreferencesService preferences, IMusicPlatformSessionSource accounts,
         MusicPlatformClient client, IStorageDatabase database)
@@ -161,11 +162,11 @@ public sealed class MusicFeedbackService : IAsyncDisposable
             if (attempt.Platform is "kg" or "tx" && attempt.Account is { } account && attempt.SessionId is { } session)
                 await client.RequestAsync(attempt.Platform, "feedback.release", new { sessionId = session }, account, CancellationToken.None).ConfigureAwait(false);
         }
-        finally { lock (gate) live.Remove(attempt); attempt.Cancellation.Dispose(); }
+        finally { lock (gate) { live.Remove(attempt); if (!attempt.Disposed) { attempt.Disposed = true; attempt.Cancellation.Dispose(); } } }
     }
     private void RetireLocked(Attempt attempt)
     {
-        attempt.Cancellation.Cancel();
+        if (!attempt.Disposed) attempt.Cancellation.Cancel();
         if (attempt.Finishing) return;
         attempt.Finishing = true;
         _ = TrackAsync(async () => { await attempt.Begin.ConfigureAwait(false); await ReleaseAttemptAsync(attempt).ConfigureAwait(false); });

@@ -9,14 +9,14 @@ function cloneJSONValue(value) {
 
 /** Per-protocol wait/init/cleanup deadlines. No synchronous execution deadline. */
 const protocolLimits = Object.freeze({
-  lx: Object.freeze({ cleanupTimeoutMs: 3_000 }),
+  lx: Object.freeze({ initTimeoutMs: 5_000, requestTimeoutMs: 60_000, cleanupTimeoutMs: 100 }),
   cat: Object.freeze({
     initTimeoutMs: 60_000,
     requestTimeoutMs: 60_000,
     cleanupTimeoutMs: 3_000,
   }),
-  legado: Object.freeze({ cleanupTimeoutMs: 3_000 }),
-  qysg: Object.freeze({ cleanupTimeoutMs: 3_000 }),
+  legado: Object.freeze({ initTimeoutMs: 60_000, requestTimeoutMs: 60_000, cleanupTimeoutMs: 3_000 }),
+  qysg: Object.freeze({ initTimeoutMs: 60_000, requestTimeoutMs: 60_000, cleanupTimeoutMs: 3_000 }),
 });
 
 const defaults = Object.freeze({
@@ -70,6 +70,7 @@ export class ScriptHost {
   #closed = false;
   #pending = new Set();
   #cleanupIssues = new Map();
+  #cleanupWarnings = new Map();
   #closing;
 
   constructor({ adapters, network, storage, onDiagnostic, onScriptError, limits = {}, debug }) {
@@ -291,10 +292,22 @@ export class ScriptHost {
       stats = { cleanupError: 'SCRIPT_EXCEPTION', pendingAdapterTasks: 0 };
     }
     const cleanupError = stats.cleanupError;
+    const issueKey = JSON.stringify([session.installationId, session.generation]);
+    const hasDebt = Boolean(
+      stats.pendingAdapterTasks > 0 ||
+      (failure && (stats.live || (stats.native?.threadCount ?? stats.threadCount ?? 0) > 0)),
+    );
     if (cleanupError) {
-      this.#cleanupIssues.set(JSON.stringify([session.installationId, session.generation]), {
+      this.#cleanupWarnings.set(issueKey, {
         installationId: session.installationId, generation: session.generation, code: cleanupError,
       });
+    }
+    if (cleanupError && hasDebt) {
+      this.#cleanupIssues.set(issueKey, {
+        installationId: session.installationId, generation: session.generation, code: cleanupError,
+      });
+    } else if (!hasDebt) {
+      this.#cleanupIssues.delete(issueKey);
     }
     let retirement;
     if (stats.pendingAdapterTasks) {
@@ -325,7 +338,9 @@ export class ScriptHost {
       const hostRef = new WeakRef(this);
       retirement.idle.finally(() => {
         const host = hostRef.deref();
-        if (host) host.#retired.delete(retirement);
+        if (!host) return;
+        host.#retired.delete(retirement);
+        if (retirement.pendingAdapterTasks() === 0) host.#cleanupIssues.delete(issueKey);
       }).catch(() => {});
     }
     if (failure) throw failure;
@@ -480,7 +495,17 @@ export class ScriptHost {
       const session = record.session;
       record.session = null;
       try { await this.#stop(session); }
-      finally { this.#records.delete(id); }
+      finally {
+        this.#records.delete(id);
+        if (this.cleanupPending(id) === 0) {
+          for (const [key, issue] of this.#cleanupIssues) {
+            if (issue.installationId === id) this.#cleanupIssues.delete(key);
+          }
+          for (const [key, warning] of this.#cleanupWarnings) {
+            if (warning.installationId === id) this.#cleanupWarnings.delete(key);
+          }
+        }
+      }
       // Retain the generation counter to prevent ABA after same-ID reinstall.
     });
   }
@@ -547,6 +572,7 @@ export class ScriptHost {
         .reduce((sum, s) => sum + s.stats().pendingAdapterTasks, 0) +
         [...this.#retired].reduce((sum, record) => sum + record.pendingAdapterTasks(), 0),
       cleanupIssues: [...this.#cleanupIssues.values()].map(clone),
+      cleanupWarnings: [...this.#cleanupWarnings.values()].map(clone),
     };
   }
 
@@ -592,6 +618,7 @@ export class ScriptHost {
       this.#sessions.clear();
       this.#retired.clear();
       this.#cleanupIssues.clear();
+      this.#cleanupWarnings.clear();
       if (failure) throw failure;
       return result;
     })();

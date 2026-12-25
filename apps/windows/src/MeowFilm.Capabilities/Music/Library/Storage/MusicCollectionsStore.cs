@@ -5,6 +5,21 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicCollectionsStore
 {
+    internal static MusicCollectionMembership GetCollectionMembership(DatabaseSession db, string scope, string collectionId, IReadOnlyList<string> sourceKeys)
+    {
+        var revision = db.Scalar<long?>("SELECT revision FROM music_collections WHERE scope=$scope AND collection_id=$cid", ("$scope", scope), ("$cid", collectionId)) ?? 0;
+        var songId = db.Scalar<string>("SELECT song_id FROM music_collection_songs WHERE scope=$scope AND collection_id=$cid LIMIT 1", ("$scope", scope), ("$cid", collectionId));
+        if (songId is null || sourceKeys.Count == 0) return new MusicCollectionMembership(songId is not null, songId, revision);
+        foreach (var key in sourceKeys)
+            if (db.Scalar<string>("SELECT c.song_id FROM music_collection_songs c JOIN music_song_sources s ON s.song_id=c.song_id WHERE c.scope=$scope AND c.collection_id=$cid AND s.source_key=$key LIMIT 1", ("$scope", scope), ("$cid", collectionId), ("$key", key)) is { } match)
+                return new MusicCollectionMembership(true, match, revision);
+        return new MusicCollectionMembership(songId is not null, songId, revision);
+    }
+
+    internal static IReadOnlyList<(string Platform, string? AccountId, bool Favorites, bool Playlists, bool OverwriteFavorites, bool OverwritePlaylists)> ReadSyncPlatforms(DatabaseSession db, string scope) =>
+        db.Query("SELECT platform,account_id,favorites,playlists,overwrite_favorites,overwrite_playlists FROM windows_music_sync_platforms WHERE scope=$scope ORDER BY platform",
+            r => (r.GetString(0), r.GetNullableString(1), r.GetBool(2), r.GetBool(3), r.GetBool(4), r.GetBool(5)), ("$scope", scope));
+
     internal static MusicLibraryAreaRecord? ReadRecord(DatabaseSession db, string scope)
     {
         if (!db.TryQuerySingle("""

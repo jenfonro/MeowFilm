@@ -1,10 +1,11 @@
 using System.Runtime.InteropServices;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
+using Windows.Devices.Display.Core;
 
 namespace MeowFilm.Media;
 
-internal sealed class MpvD3D11Renderer : IDisposable
+internal sealed class MpvD3D11Renderer : IAsyncDisposable
 {
     private const uint D3D11CreateDeviceBgraSupport = 0x20;
     private const uint D3D11SdkVersion = 7;
@@ -42,7 +43,13 @@ internal sealed class MpvD3D11Renderer : IDisposable
     private nint swapChain3;
     private readonly nint[] backBuffers = new nint[2];
     private nint multithread;
-    private readonly TaskCompletionSource firstPresent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource firstPresent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly DisplayManager displayManager;
+    private bool displayDirty;
+    private Task lastBind = Task.CompletedTask;
+    private Task? disposal;
+    private GetCurrentBackBufferIndexDelegate getIndex = null!;
+    private PresentDelegate present = null!;
     private FilmSurfaceDescription pendingTarget;
     private bool hasPendingTarget;
     private bool displayHdr;
@@ -63,7 +70,10 @@ internal sealed class MpvD3D11Renderer : IDisposable
         mpv = handle;
         this.target = target;
         this.onDisplayHdrChanged = onDisplayHdrChanged;
-        updateCallback = _ => { Interlocked.Exchange(ref renderRequested, 1); update.Set(); };
+        updateCallback = _ => NotifyUpdate();
+        displayManager = DisplayManager.Create(DisplayManagerOptions.None);
+        displayManager.Changed += DisplayChanged;
+        displayManager.Start();
         target.TargetChanged += SurfaceChanged;
         renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "meowfilm-mpv-d3d11" };
         renderThread.SetApartmentState(ApartmentState.MTA);
@@ -102,7 +112,7 @@ internal sealed class MpvD3D11Renderer : IDisposable
         }
         catch
         {
-            Dispose();
+            DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
     }
@@ -190,6 +200,7 @@ internal sealed class MpvD3D11Renderer : IDisposable
         {
             swapChain = newSwapChain;
             swapChain3 = newSwapChain3;
+            CacheSwapChainFunctions();
         }
         for (int index = 0; index < backBuffers.Length; index++) backBuffers[index] = newBackBuffers[index];
         width = resizedWidth;
@@ -216,11 +227,12 @@ internal sealed class MpvD3D11Renderer : IDisposable
             oldSwapChain3 = swapChain3;
             swapChain = newSwapChain;
             swapChain3 = newSwapChain3;
+            CacheSwapChainFunctions();
             if (committed && !disposed)
             {
                 retained = swapChain;
                 Marshal.AddRef(retained);
-                bindTask = target.BindSwapChainAsync(retained);
+                bindTask = lastBind = target.BindSwapChainAsync(retained);
             }
         }
         for (int index = 0; index < backBuffers.Length; index++) backBuffers[index] = newBackBuffers[index];
@@ -233,9 +245,13 @@ internal sealed class MpvD3D11Renderer : IDisposable
         lastScaleX = next.ScaleX;
         lastScaleY = next.ScaleY;
         displayHdr = hdr;
-        if (oldSwapChain3 != 0) Marshal.Release(oldSwapChain3);
-        if (oldSwapChain != 0) Marshal.Release(oldSwapChain);
-        if (retained != 0) _ = ReleaseAfterBindAsync(bindTask!, retained);
+        try { bindTask?.GetAwaiter().GetResult(); }
+        finally
+        {
+            if (retained != 0) Marshal.Release(retained);
+            if (oldSwapChain3 != 0) Marshal.Release(oldSwapChain3);
+            if (oldSwapChain != 0) Marshal.Release(oldSwapChain);
+        }
         Interlocked.Exchange(ref renderRequested, 1);
         onDisplayHdrChanged?.Invoke(hdr);
     }
@@ -288,18 +304,29 @@ internal sealed class MpvD3D11Renderer : IDisposable
             committed = true;
             retained = swapChain;
             Marshal.AddRef(retained);
-            bindTask = target.BindSwapChainAsync(retained);
+            bindTask = lastBind = target.BindSwapChainAsync(retained);
         }
-        _ = ReleaseAfterBindAsync(bindTask, retained);
-        await bindTask.WaitAsync(token);
+        try { await bindTask.ConfigureAwait(false); }
+        finally { Marshal.Release(retained); }
+        token.ThrowIfCancellationRequested();
         NotifyUpdate();
     }
 
-    private static async Task ReleaseAfterBindAsync(Task bindTask, nint retainedChain)
+    internal void ResetFirstPresent()
     {
-        try { await bindTask.ConfigureAwait(false); }
-        catch { }
-        finally { Marshal.Release(retainedChain); }
+        Volatile.Write(ref firstPresent, new(TaskCreationOptions.RunContinuationsAsynchronously));
+    }
+
+    private void CacheSwapChainFunctions()
+    {
+        getIndex = Marshal.GetDelegateForFunctionPointer<GetCurrentBackBufferIndexDelegate>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(swapChain3), 36 * IntPtr.Size));
+        present = Marshal.GetDelegateForFunctionPointer<PresentDelegate>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(swapChain), 8 * IntPtr.Size));
+    }
+
+    private void DisplayChanged(DisplayManager sender, DisplayManagerChangedEventArgs args)
+    {
+        lock (targetGate) displayDirty = true;
+        SurfaceChanged(null, EventArgs.Empty);
     }
 
     private void SurfaceChanged(object? sender, EventArgs args)
@@ -311,20 +338,23 @@ internal sealed class MpvD3D11Renderer : IDisposable
             pendingTarget = next;
             hasPendingTarget = true;
         }
-        update.Set();
+        NotifyUpdate();
     }
 
     private void ApplyPendingTarget()
     {
         FilmSurfaceDescription next;
+        bool refreshDisplay;
         lock (targetGate)
         {
             if (!hasPendingTarget) return;
             next = pendingTarget;
             hasPendingTarget = false;
+            refreshDisplay = displayDirty;
+            displayDirty = false;
         }
         if (!next.Visible || next.Width <= 0 || next.Height <= 0) return;
-        bool hdrTargetChanged = next.Window != lastHdrWindow || WindowOrigin(next.Window) != lastHdrOrigin;
+        bool hdrTargetChanged = refreshDisplay || next.Window != lastHdrWindow || WindowOrigin(next.Window) != lastHdrOrigin;
         bool nextHdr = hdrTargetChanged ? QueryDisplayHdr(factory, next.Window) : displayHdr;
         if (hdrTargetChanged) { lastHdrWindow = next.Window; lastHdrOrigin = WindowOrigin(next.Window); }
         if (nextHdr != displayHdr)
@@ -399,6 +429,13 @@ internal sealed class MpvD3D11Renderer : IDisposable
 
     private void RenderLoop()
     {
+        nint frameInfoMemory = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.RenderFrameInfo>());
+        nint fboMemory = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.D3D11Fbo>());
+        MpvNative.RenderParam[] parameters = [
+            new() { Type = MpvNative.RenderParamD3D11Fbo, Data = fboMemory },
+            new() { Type = MpvNative.RenderParamInvalid }];
+        try
+        {
         while (!lifetime.IsCancellationRequested)
         {
             update.WaitOne();
@@ -411,35 +448,18 @@ internal sealed class MpvD3D11Renderer : IDisposable
                 var updateFlags = MpvNative.mpv_render_context_update(renderContext);
                 if ((updateFlags & 1) == 0 && !redraw) continue;
 
-                var frameInfoMemory = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.RenderFrameInfo>());
-                MpvNative.RenderFrameInfo frameInfo;
-                try
-                {
-                    Marshal.StructureToPtr(new MpvNative.RenderFrameInfo(), frameInfoMemory, false);
-                    MpvNative.Check(MpvNative.mpv_render_context_get_info(renderContext,
-                        new MpvNative.RenderParam { Type = MpvNative.RenderParamNextFrameInfo, Data = frameInfoMemory }));
-                    frameInfo = Marshal.PtrToStructure<MpvNative.RenderFrameInfo>(frameInfoMemory);
-                }
-                finally { Marshal.FreeHGlobal(frameInfoMemory); }
+                Marshal.WriteInt64(frameInfoMemory, 0);
+                Marshal.WriteInt64(frameInfoMemory, 8, 0);
+                MpvNative.Check(MpvNative.mpv_render_context_get_info(renderContext,
+                    new MpvNative.RenderParam { Type = MpvNative.RenderParamNextFrameInfo, Data = frameInfoMemory }));
+                ulong frameFlags = unchecked((ulong)Marshal.ReadInt64(frameInfoMemory));
 
-                bool videoFrame = (frameInfo.Flags & MpvNative.RenderFrameInfoPresent) != 0 &&
-                    (frameInfo.Flags & MpvNative.RenderFrameInfoRedraw) == 0;
-                var swapChainTable = Marshal.ReadIntPtr(swapChain3);
-                var getIndex = Marshal.GetDelegateForFunctionPointer<GetCurrentBackBufferIndexDelegate>(Marshal.ReadIntPtr(swapChainTable, 36 * IntPtr.Size));
+                bool videoFrame = (frameFlags & MpvNative.RenderFrameInfoPresent) != 0 &&
+                    (frameFlags & MpvNative.RenderFrameInfoRedraw) == 0;
                 uint backBufferIndex = getIndex(swapChain3);
-                var fbo = new MpvNative.D3D11Fbo { Texture = backBuffers[(int)backBufferIndex] };
-                var fboMemory = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.D3D11Fbo>());
-                try
                 {
-                    Marshal.StructureToPtr(fbo, fboMemory, false);
-                    var parameters = new[]
-                    {
-                        new MpvNative.RenderParam { Type = MpvNative.RenderParamD3D11Fbo, Data = fboMemory },
-                        new MpvNative.RenderParam { Type = MpvNative.RenderParamInvalid }
-                    };
+                    Marshal.WriteIntPtr(fboMemory, backBuffers[(int)backBufferIndex]);
                     MpvNative.Check(MpvNative.mpv_render_context_render(renderContext, parameters));
-                    var table = Marshal.ReadIntPtr(swapChain);
-                    var present = Marshal.GetDelegateForFunctionPointer<PresentDelegate>(Marshal.ReadIntPtr(table, 8 * IntPtr.Size));
                     Marshal.ThrowExceptionForHR(present(swapChain, 1, 0));
                     MpvNative.mpv_render_context_report_swap(renderContext);
                     if (videoFrame)
@@ -448,7 +468,7 @@ internal sealed class MpvD3D11Renderer : IDisposable
                         if (firstPresent.TrySetResult()) MpvNative.mpv_wakeup(mpv);
                     }
                 }
-                finally { Marshal.FreeHGlobal(fboMemory); }
+
             }
             catch (Exception error)
             {
@@ -460,6 +480,8 @@ internal sealed class MpvD3D11Renderer : IDisposable
                 lifetime.Cancel();
             }
         }
+        }
+        finally { Marshal.FreeHGlobal(frameInfoMemory); Marshal.FreeHGlobal(fboMemory); }
     }
 
     private static PlaybackException ClassifyRenderFailure(Exception error) => error switch
@@ -470,7 +492,12 @@ internal sealed class MpvD3D11Renderer : IDisposable
         _ => new PlaybackException(PlaybackError.FilmRenderFailed, error)
     };
 
-    public void Dispose()
+    public ValueTask DisposeAsync()
+    {
+        lock (swapChainGate) return new(disposal ??= Task.Run(ReleaseAsync));
+    }
+
+    private async Task ReleaseAsync()
     {
         lock (swapChainGate)
         {
@@ -478,6 +505,9 @@ internal sealed class MpvD3D11Renderer : IDisposable
             disposed = true;
         }
         target.TargetChanged -= SurfaceChanged;
+        displayManager.Changed -= DisplayChanged;
+        displayManager.Stop();
+        displayManager.Dispose();
         lifetime.Cancel();
         update.Set();
         if (renderThread.IsAlive && Thread.CurrentThread != renderThread) renderThread.Join();
@@ -490,19 +520,27 @@ internal sealed class MpvD3D11Renderer : IDisposable
         nint oldSwapChain3 = 0, oldSwapChain = 0;
         lock (swapChainGate)
         {
-            if (committed) _ = target.BindSwapChainAsync(0);
+
             oldSwapChain3 = swapChain3;
             oldSwapChain = swapChain;
             swapChain3 = 0;
             swapChain = 0;
         }
+        try
+        {
+            try { await lastBind.ConfigureAwait(false); }
+            finally { if (committed) await target.BindSwapChainAsync(0).ConfigureAwait(false); }
+        }
+        finally
+        {
         ReleaseTargets();
         ClearContextState();
         foreach (nint value in new[] { oldSwapChain3, oldSwapChain, factory, immediateContext, multithread, dxgiDevice, device })
             if (value != 0) Marshal.Release(value);
         factory = immediateContext = multithread = dxgiDevice = device = 0;
-        update.Dispose();
+        lock (swapChainGate) update.Dispose();
         lifetime.Dispose();
+        }
     }
 
     private void ReleaseTargets()
@@ -534,7 +572,15 @@ internal sealed class MpvD3D11Renderer : IDisposable
         AlphaMode = DxgiAlphaIgnore, Flags = 0
     };
 
-    internal void NotifyUpdate() { Interlocked.Exchange(ref renderRequested, 1); update.Set(); }
+    internal void NotifyUpdate()
+    {
+        lock (swapChainGate)
+        {
+            if (disposed) return;
+            Interlocked.Exchange(ref renderRequested, 1);
+            update.Set();
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)] private struct SampleDescription { internal uint Count, Quality; }
     [StructLayout(LayoutKind.Sequential)] private struct SwapChainDescription1

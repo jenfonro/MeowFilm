@@ -119,6 +119,12 @@ internal sealed class MusicSongMatchStore(IStorageDatabase database) : IDisposab
         }, token).ConfigureAwait(false);
     }
 
+    internal Task UpsertAsync(SongMatchRecord entry, CancellationToken token = default) =>
+        ApplyChangesAsync([entry], [], token);
+
+    internal Task DeleteAsync(string songId, CancellationToken token = default) =>
+        ApplyChangesAsync([], [songId], token);
+
     internal async Task<(int SongCount, long StoredBytes, long MaximumBytes)> GetStatsAsync(CancellationToken token = default)
     {
         var row = await database.ReadAsync(
@@ -143,9 +149,11 @@ internal sealed class MusicSongMatchStore(IStorageDatabase database) : IDisposab
         var validIds = validRows.Select(r => r.SongId).ToHashSet(StringComparer.Ordinal);
         var platformsBySong = new Dictionary<string, Dictionary<string, SongMatchPlatformState>>(StringComparer.Ordinal);
         foreach (var p in db.Query("""
-            SELECT song_id,platform,state,checked_at_ms,context,query_text,code,matched_at_ms
-            FROM windows_music_source_match_platforms
-            ORDER BY song_id, platform
+            SELECT p.song_id,p.platform,p.state,p.checked_at_ms,p.context,p.query_text,p.code,p.matched_at_ms
+            FROM windows_music_source_match_platforms p
+            JOIN windows_music_source_matches m ON m.song_id=p.song_id
+            WHERE m.updated_at_ms>$cutoff
+            ORDER BY p.song_id, p.platform
             """, r => (
                 SongId: r.GetString(0),
                 Platform: r.GetString(1),

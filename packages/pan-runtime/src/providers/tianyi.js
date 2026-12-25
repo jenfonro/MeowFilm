@@ -369,7 +369,8 @@ export const tianyi = {
           if (declared > 0n && (total === undefined || declared > total)) total = declared;
         }
         const more = total === undefined ? items.length >= pageSize : total > BigInt(seen.size);
-        if (!more || !items.length || !added) break;
+        if (more && total !== undefined && !added) break;
+        if (!more) break;
       }
       if (index === 0) rootEmpty = seen.size === 0;
     }

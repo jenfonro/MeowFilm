@@ -45,7 +45,7 @@
   <ContentControl x:Name="BrowseHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
   <Grid x:Name="ReaderSurface" Visibility="Collapsed">
    <Grid x:Name="Stage" Background="Transparent" SizeChanged="Stage_SizeChanged"
-         PointerWheelChanged="ReaderWheel" PointerPressed="Stage_PointerPressed" PointerReleased="Stage_PointerReleased">
+         PointerWheelChanged="ReaderWheel" PointerPressed="Stage_PointerPressed" PointerMoved="Stage_PointerMoved" PointerReleased="Stage_PointerReleased">
     <Grid x:Name="ReadingContentLayer" Background="Transparent">
      <Border x:Name="Paper" Width="800" HorizontalAlignment="Center" VerticalAlignment="Stretch"
              Background="Transparent" BorderThickness="1,0,1,0">
@@ -70,9 +70,11 @@
                Click="ToggleShelf_Click" AutomationProperties.Name="加入书架"/>
        <Button x:Name="SourcePill" Style="{StaticResource ReaderPill}" Content="换源"
                Click="SwitchSource_Click" AutomationProperties.Name="切换书源"/>
+       <Button x:Name="PopoutButton" Style="{StaticResource ReaderPill}" Content="小窗弹出"
+               Click="Popout_Click" AutomationProperties.Name="小窗弹出"/>
        <Button x:Name="MoreButton" Style="{StaticResource ReaderCircle}"
                Click="MoreButton_Click" Visibility="Collapsed" AutomationProperties.Name="更多操作">
-        <TextBlock Text="&#x22EF;" FontSize="18" FontWeight="Normal" VerticalAlignment="Center" Margin="0,-2,0,0"/>
+        <desktop:DesktopIcon Kind="More" Size="18"/>
        </Button>
       </StackPanel>
      </Grid>
@@ -82,7 +84,7 @@
       <Border.Shadow><ThemeShadow/></Border.Shadow>
       <Button x:Name="IntroButton" Style="{StaticResource ReaderSideCircle}"
               Click="Intro_Click" AutomationProperties.Name="书籍简介">
-       <TextBlock Text="&#xE946;" FontFamily="Segoe MDL2 Assets" FontSize="16" FontWeight="Normal"/>
+       <desktop:DesktopIcon Kind="Info" Size="16"/>
       </Button>
      </Border>
 
@@ -92,21 +94,21 @@
        <Border.Shadow><ThemeShadow/></Border.Shadow>
        <Button x:Name="RefreshButton" Style="{StaticResource ReaderSideCircle}"
                Click="Refresh_Click" AutomationProperties.Name="刷新正文">
-        <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="15" FontWeight="Normal"/>
+        <desktop:DesktopIcon Kind="Refresh" Size="15"/>
        </Button>
       </Border>
       <Border CornerRadius="18" Translation="0,0,12">
        <Border.Shadow><ThemeShadow/></Border.Shadow>
        <Button x:Name="NightButton" Style="{StaticResource ReaderSideCircle}"
                Click="Night_Click" AutomationProperties.Name="切换日间或夜间主题">
-        <TextBlock x:Name="NightIcon" Text="&#xE708;" FontFamily="Segoe MDL2 Assets" FontSize="15" FontWeight="Normal"/>
+        <desktop:DesktopIcon x:Name="NightIcon" Kind="Moon" Size="15"/>
        </Button>
       </Border>
      </StackPanel>
 
-     <Border x:Name="BottomBar" BorderThickness="0,1,0,0"
-             HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
-             Padding="24,12,24,14">
+     <Border x:Name="BottomBar" CornerRadius="24" BorderThickness="1" Margin="12,0,12,16" Padding="24,12,24,14"
+             HorizontalAlignment="Center" VerticalAlignment="Bottom"
+             >
       <StackPanel Spacing="8">
        <Grid ColumnSpacing="16">
         <Grid.ColumnDefinitions>
@@ -140,21 +142,21 @@
         <Button x:Name="CatalogToolButton" Style="{StaticResource ReaderBottomTool}"
                 Click="Catalog_Click" AutomationProperties.Name="打开目录">
          <StackPanel Spacing="4" HorizontalAlignment="Center">
-          <TextBlock Text="&#xE8EF;" FontFamily="Segoe MDL2 Assets" FontSize="18" FontWeight="Normal" HorizontalAlignment="Center"/>
+          <desktop:DesktopIcon Kind="Catalog" Size="18" HorizontalAlignment="Center"/>
           <TextBlock Text="目录" FontSize="12" FontWeight="Normal" HorizontalAlignment="Center"/>
          </StackPanel>
         </Button>
         <Button x:Name="AutoToolButton" Grid.Column="1" Style="{StaticResource ReaderBottomTool}"
                 Click="ToggleAutomatic_Click" AutomationProperties.Name="自动阅读">
          <StackPanel Spacing="4" HorizontalAlignment="Center">
-          <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="18" FontWeight="Normal" HorizontalAlignment="Center"/>
-          <TextBlock Text="自动阅读" FontSize="12" FontWeight="Normal" HorizontalAlignment="Center"/>
+          <desktop:DesktopIcon Kind="Play" Size="18" HorizontalAlignment="Center"/>
+          <TextBlock x:Name="AutoToolLabel" Text="自动阅读" FontSize="12" FontWeight="Normal" HorizontalAlignment="Center"/>
          </StackPanel>
         </Button>
         <Button x:Name="SettingsToolButton" Grid.Column="2" Style="{StaticResource ReaderBottomTool}"
                 Click="Appearance_Click" AutomationProperties.Name="阅读设置">
          <StackPanel Spacing="4" HorizontalAlignment="Center">
-          <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" FontWeight="Normal" HorizontalAlignment="Center"/>
+          <desktop:DesktopIcon Kind="Settings" Size="18" HorizontalAlignment="Center"/>
           <TextBlock Text="设置" FontSize="12" FontWeight="Normal" HorizontalAlignment="Center"/>
          </StackPanel>
         </Button>
@@ -174,7 +176,7 @@
              Click="AutoReadFloat_Click" AutomationProperties.Name="设置自动阅读">
       <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
        <TextBlock x:Name="AutoReadFloatText" Text="设置自动阅读" FontSize="13" FontWeight="Normal" VerticalAlignment="Center"/>
-       <TextBlock x:Name="AutoReadFloatChevron" Text="&#xE70E;" FontFamily="Segoe MDL2 Assets" FontSize="10" FontWeight="Normal" VerticalAlignment="Center"/>
+       <desktop:DesktopIcon x:Name="AutoReadFloatChevron" Kind="ChevronDown" Size="10" VerticalAlignment="Center"/>
       </StackPanel>
      </Button>
     </Border>

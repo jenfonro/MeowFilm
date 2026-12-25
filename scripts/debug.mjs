@@ -27,6 +27,7 @@ class CliError extends Error {
 }
 
 let outputOptions = {};
+let activeToken = null;
 
 function parseScalar(raw) {
   if (raw === 'true') return true;
@@ -120,6 +121,7 @@ function parseJsonObject(raw, label) {
 function parseArgs(argv) {
   const global = {
     endpoint: null,
+    token: null,
     target: null,
     debugDir: null,
     udid: null,
@@ -139,7 +141,7 @@ function parseArgs(argv) {
   };
 
   const valueFlags = new Set([
-    'endpoint', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out',
+    'endpoint', 'token', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out',
     'section', 'param', 'timeout', 'max-items', 'max-depth', 'visible-only',
     'domain', 'tab', 'limit', 'since-seq', 'level', 'sub', 'event', 'op',
     'trace', 'q', 'interval', 'session', 'out', 'input', 'db', 'params', 'max-rows',
@@ -192,6 +194,7 @@ function parseArgs(argv) {
         value = argv[++i];
       }
       if (key === 'endpoint') global.endpoint = value;
+      else if (key === 'token') global.token = value;
       else if (key === 'target') global.target = value;
       else if (key === 'debug-dir') global.debugDir = value;
       else if (key === 'udid') global.udid = value;
@@ -304,11 +307,11 @@ function cleanDebugTemp({ global, runEntry, localSessionDir }) {
   rmSync(dirname(resolvedDebugDir), { recursive: true, force: true });
 }
 
-async function requestJson(endpoint, method, path, body) {
+async function requestJson(endpoint, method, path, body, token = activeToken) {
   const url = `${endpoint}${path}`;
   const init = {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(token ? { 'X-Meow-Debug-Token': token } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   };
   let response;
@@ -332,11 +335,11 @@ async function requestJson(endpoint, method, path, body) {
   return parsed;
 }
 
-async function requestBinary(endpoint, path) {
+async function requestBinary(endpoint, path, token = activeToken) {
   const url = `${endpoint}${path}`;
   let response;
   try {
-    response = await fetch(url, { method: 'GET' });
+    response = await fetch(url, { method: 'GET', headers: token ? { 'X-Meow-Debug-Token': token } : {} });
   } catch (error) {
     throw new CliError(`HTTP request failed (GET ${url}): ${error.message}`);
   }
@@ -608,6 +611,14 @@ Commands:
 export async function runCli(argv = process.argv.slice(2)) {
   const parsed = parseArgs(argv);
   const { global, command, args, getOpt, params, payloadJson } = parsed;
+  const sessionPath = global.debugDir ? join(resolve(global.debugDir), getOpt('session') ? 'sessions' : 'active-session.json') : null;
+  if (!global.token) {
+    const candidates = sessionPath ? [sessionPath] : [];
+    if (getOpt('session') && global.debugDir) candidates[0] = join(resolve(global.debugDir), 'sessions', getOpt('session'), 'session.json');
+    for (const path of candidates) { try { const value = JSON.parse(readFileSync(path, 'utf8')).sessionToken; if (typeof value === 'string' && value) { global.token = value; break; } } catch {} }
+  }
+  global.token ||= process.env.MEOWFILM_DEBUG_TOKEN || null;
+  activeToken = global.token;
   outputOptions = { out: getOpt('out'), select: getOpt('select'), redactUrls: Boolean(getOpt('redact-urls')) };
 
   if (global.help || !command || command === 'help') {
@@ -640,16 +651,16 @@ export async function runCli(argv = process.argv.slice(2)) {
     await runBatch(config, { out: getOpt('out'), evidenceDir: getOpt('evidence-dir'), pullOnExit, pullOnFail, quitOnExit, cleanTemp: Boolean(getOpt('clean-temp')), redactUrls: Boolean(getOpt('redact-urls')), launchJson, global }); return 0;
   }
   if (command === 'settings-export' || command === 'settings-import') {
-    const endpoint = discoverEndpoint(global); const result = command === 'settings-export' ? await exportSettings({ endpoint, out: getOpt('out') }) : await importSettings({ endpoint, source: args[0] });
+    const endpoint = discoverEndpoint(global); const result = command === 'settings-export' ? await exportSettings({ endpoint, out: getOpt('out'), token: global.token }) : await importSettings({ endpoint, source: args[0], token: global.token });
     printResult(result, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } }); return 0;
   }
   if (['cat-import', 'cat-wait', 'film-sites', 'wait-search', 'wait-playback'].includes(command)) {
     const endpoint = discoverEndpoint(global); let result;
-    if (command === 'cat-wait') result = await catWait({ endpoint, id: getOpt('id'), accountSyncRev: getOpt('account-sync-rev') === undefined ? undefined : Number(getOpt('account-sync-rev')), timeout: Number(getOpt('timeout') ?? 45000) });
-    else if (command === 'cat-import') result = await catImport({ endpoint, sourceUrl: getOpt('url'), file: getOpt('file'), name: getOpt('name'), id: getOpt('id'), replace: Boolean(getOpt('replace')), onlySites: getOpt('only-sites')?.split(',').filter(Boolean), timeout: Number(getOpt('timeout') ?? 45000), noWait: Boolean(getOpt('no-wait')) });
-    else if (command === 'film-sites') { const mode = getOpt('list') ? 'list' : getOpt('only') ? 'only' : getOpt('enable') ? 'enable' : getOpt('disable') ? 'disable' : null; if (!mode) throw new CliError('film-sites requires one of --list, --only, --enable, or --disable'); const optionKey = mode === 'only' ? 'only' : mode; result = await filmSites({ endpoint, mode, keys: String(getOpt(optionKey) ?? '').split(',').filter(Boolean), installationId: getOpt('installation-id') }); }
-    else if (command === 'wait-search') result = await waitSearch({ endpoint, sessionId: getOpt('session-id'), minCards: Number(getOpt('min-cards') ?? 0), settled: getOpt('settled') !== false, timeout: Number(getOpt('timeout') ?? 90000), release: Boolean(getOpt('release')) });
-    else result = await waitPlayback({ endpoint, options: { domain: getOpt('domain'), state: getOpt('state'), stage: getOpt('stage'), minPictures: Number(getOpt('min-pictures') ?? 0), minPosition: Number(getOpt('min-position') ?? 0), requireVideoSize: Boolean(getOpt('require-video-size')), requireCanSeek: Boolean(getOpt('require-can-seek')), minAudioTracks: Number(getOpt('min-audio-tracks') ?? 0), minSubtitleTracks: Number(getOpt('min-subtitle-tracks') ?? 0), timeout: Number(getOpt('timeout') ?? 45000), failFast: !getOpt('no-fail-fast') } });
+    if (command === 'cat-wait') result = await catWait({ endpoint, token: global.token, id: getOpt('id'), accountSyncRev: getOpt('account-sync-rev') === undefined ? undefined : Number(getOpt('account-sync-rev')), timeout: Number(getOpt('timeout') ?? 45000) });
+    else if (command === 'cat-import') result = await catImport({ endpoint, token: global.token, sourceUrl: getOpt('url'), file: getOpt('file'), name: getOpt('name'), id: getOpt('id'), replace: Boolean(getOpt('replace')), onlySites: getOpt('only-sites')?.split(',').filter(Boolean), timeout: Number(getOpt('timeout') ?? 45000), noWait: Boolean(getOpt('no-wait')) });
+    else if (command === 'film-sites') { const mode = getOpt('list') ? 'list' : getOpt('only') ? 'only' : getOpt('enable') ? 'enable' : getOpt('disable') ? 'disable' : null; if (!mode) throw new CliError('film-sites requires one of --list, --only, --enable, or --disable'); const optionKey = mode === 'only' ? 'only' : mode; result = await filmSites({ endpoint, token: global.token, mode, keys: String(getOpt(optionKey) ?? '').split(',').filter(Boolean), installationId: getOpt('installation-id') }); }
+    else if (command === 'wait-search') result = await waitSearch({ endpoint, token: global.token, sessionId: getOpt('session-id'), minCards: Number(getOpt('min-cards') ?? 0), settled: getOpt('settled') !== false, timeout: Number(getOpt('timeout') ?? 90000), release: Boolean(getOpt('release')) });
+    else result = await waitPlayback({ endpoint, token: global.token, options: { domain: getOpt('domain'), state: getOpt('state'), stage: getOpt('stage'), minPictures: Number(getOpt('min-pictures') ?? 0), minPosition: Number(getOpt('min-position') ?? 0), requireVideoSize: Boolean(getOpt('require-video-size')), requireCanSeek: Boolean(getOpt('require-can-seek')), minAudioTracks: Number(getOpt('min-audio-tracks') ?? 0), minSubtitleTracks: Number(getOpt('min-subtitle-tracks') ?? 0), timeout: Number(getOpt('timeout') ?? 45000), failFast: !getOpt('no-fail-fast') } });
     printResult({ ok: true, data: result }, { jsonOutput: global.jsonOutput }); return 0;
   }
   if (command === 'pull' && global.target === 'ios-device' && !global.endpoint) {
@@ -1012,7 +1023,11 @@ export async function runCli(argv = process.argv.slice(2)) {
           const active = JSON.parse(readFileSync(join(resolve(global.debugDir), 'active-session.json'), 'utf8'));
           const sessionId = getOpt('session') ?? active.sessionId; const dir = join(resolve(global.debugDir), 'sessions', sessionId, 'logs');
           const { readdirSync } = await import('node:fs');
-          const entries = readdirSync(dir).filter(name => name.endsWith('.jsonl')).flatMap(name => readFileSync(join(dir,name),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)));
+          let entries = readdirSync(dir).filter(name => !cat || name === `${cat}.jsonl`).flatMap(name => readFileSync(join(dir,name),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)));
+          if (sinceSeq !== undefined) entries = entries.filter(x => x.seq > sinceSeq);
+          for (const [key, prop] of [['level','level'],['sub','sub'],['event','event'],['op','opId'],['trace','traceId']]) if (getOpt(key) !== undefined) entries = entries.filter(x => x[prop] === getOpt(key));
+          if (getOpt('q') !== undefined) entries = entries.filter(x => JSON.stringify(x).includes(String(getOpt('q'))));
+          if (getOpt('limit') !== undefined) entries = entries.slice(-parseIntFlag(getOpt('limit'), '--limit', { min: 1, max: 2000 }));
           res = { data: entries };
         }
         const entries = Array.isArray(res.data) ? res.data : (res.data?.events ?? res.data?.entries ?? res.data?.items ?? []);

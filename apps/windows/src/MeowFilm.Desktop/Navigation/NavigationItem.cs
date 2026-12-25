@@ -11,6 +11,7 @@ public record NavigationItem(
     DesktopNavigationGroupAction? GroupAction = null)
 {
     public string? IconData { get; init; }
+    public IReadOnlyList<DesktopNavigationGroupAction> ContextActions { get; init; } = [];
 }
 
 public sealed class DesktopNavigationGroupAction : ICommand

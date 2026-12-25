@@ -74,7 +74,11 @@ internal sealed class ShellCloseCoordinator(
     private async Task CompleteShutdownAsync()
     {
         try { await _shutdownTask!; ShutdownSucceeded = CleanupCompleted = true; }
-        catch { }
+        catch (Exception error)
+        {
+            ShutdownSucceeded = false; CleanupCompleted = false;
+            DebugLog.Warn(DebugCategories.Lifecycle, "shell", "shutdown.failed", error: error);
+        }
         finally { _shutdownCompletion.TrySetResult(); }
     }
 
@@ -146,8 +150,9 @@ internal sealed class ShellCloseCoordinator(
             if (behavior == WindowCloseBehavior.MinimizeToTray) HideToTray();
             else shell.BeginShutdown();
         }
-        catch
+        catch (Exception error)
         {
+            DebugLog.Warn(DebugCategories.Lifecycle, "shell", "close_preferences.save.failed", error: error);
             if (shell.CloseDialog.IsOpen && !shell.IsClosing && !shell.IsClosed)
                 shell.Notices.Show(shell.CloseDialog, "窗口行为未保存，请重试");
         }

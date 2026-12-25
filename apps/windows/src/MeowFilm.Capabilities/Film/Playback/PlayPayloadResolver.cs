@@ -25,7 +25,7 @@ internal static class PlayPayloadResolver
                     rows[index * 2].ValueKind == JsonValueKind.String &&
                     FilmJson.String(rows[index * 2]).Length > 0 &&
                     rows[index * 2 + 1].ValueKind == JsonValueKind.String &&
-                    !Uri.TryCreate(FilmJson.String(rows[index * 2]), UriKind.Absolute, out var labelUri) &&
+                    !(Uri.TryCreate(FilmJson.String(rows[index * 2]), UriKind.Absolute, out var labelUri) && labelUri.Scheme is ("http" or "https")) &&
                     Uri.TryCreate(FilmJson.String(rows[index * 2 + 1]), UriKind.Absolute, out var mediaUri) &&
                     mediaUri.Scheme is "http" or "https");
             if (alternating)

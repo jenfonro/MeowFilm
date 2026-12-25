@@ -140,7 +140,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
                     ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
                 {
-                    Failures[candidate.Key] = code;
+                    Failures[$"{candidate.Key}\0{candidate.Cached}"] = code;
                     if (code == "RATE_LIMITED" && candidate.Provider == "official")
                         markPlatformRateLimited?.Invoke(candidate.Platform);
                 }
@@ -165,7 +165,10 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         }
         var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
         probes.TryAdd(completed, 0);
-        var canceled = Task.Delay(Timeout.Infinite, cancellationToken);
+        _ = completed.ContinueWith(t => { probes.TryRemove(completed, out _); _ = t.Exception; }, TaskScheduler.Default);
+        var canceledSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellationRegistration = cancellationToken.Register(() => canceledSource.TrySetResult());
+        var canceled = canceledSource.Task;
         var winner = await Task.WhenAny(first.Task, completed, canceled);
         if (winner == canceled) cancellationToken.ThrowIfCancellationRequested();
         if (!collect && winner == first.Task)
@@ -245,17 +248,17 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal void RemoveBySourceKey(string sourceKey)
     {
         lock (admissionGate) excludedSourceKeys.TryAdd(sourceKey, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.SourceKey == sourceKey).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.SourceKey == sourceKey).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
     }
     internal void RemoveByProvider(string provider)
     {
         lock (admissionGate) excludedProviders.TryAdd(provider, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.Provider == provider).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.Provider == provider).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
     }
     internal void RemoveByPlatform(string platform)
     {
         lock (admissionGate) excludedPlatforms.TryAdd(platform, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.Platform == platform).Select(item => item.Key).ToArray()) Resolved.TryRemove(item, out _);
+        foreach (var item in Resolved.Where(item => item.Value.Candidate.Platform == platform).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
     }
     internal async Task DrainProviderAsync(string provider) => await DrainMutationWorkAsync(item => item.Provider == provider);
     internal async Task DrainPlatformAsync(string platform) => await DrainMutationWorkAsync(item => item.Platform == platform);

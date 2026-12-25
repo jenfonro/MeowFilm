@@ -1,940 +1,116 @@
+using System.Globalization;
 using System.IO;
 using MeowFilm.Desktop;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
+using Windows.System;
+using SkiaSharp;
 
 namespace MeowFilm.Capabilities;
 
-public sealed partial class NovelReaderSettingsSheet : UserControl
+public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEscapeInterceptor
 {
-    private static readonly (string Label, string Family)[] FontPresets =
-    [
-        ("系统字体", "Microsoft YaHei UI"),
-        ("黑体", "SimHei"),
-        ("楷体", "KaiTi"),
-        ("宋体", "SimSun"),
-        ("仿宋", "FangSong")
-    ];
-
-    private static readonly string[] TextColorSwatches =
-    [
-        "#F6F5EF", "#DED8BF", "#DFF0D8", "#DCE9F0", "#111111", "#333333", "#555555"
-    ];
-
-    private static readonly string[] QuickStageColors =
-    [
-        "#E9E3D6", "#DFCEA0", "#CEE0CE", "#CEDCE0", "#EBCECE", "#D1D1D1", "#101113", "#EFEFEF"
-    ];
-
-    private static readonly string[] QuickPaperColors =
-    [
-        "#F7F2E8", "#F3E9C7", "#E3EFE3", "#E1EEF2", "#F5E4E4", "#DCDCDC", "#17191A", "#FFFFFF"
-    ];
-
-    private static readonly string[] QuickPopupColors =
-    [
-        "#F2ECE0", "#F8F1D9", "#EEF6EE", "#ECF5F8", "#FAECEB", "#E6E6E6", "#202225", "#F7F7F7"
-    ];
-
     private readonly NovelCapability module;
     private readonly CancellationToken token;
     private readonly Action? openClickAreaEditor;
     private string panel = "main";
-    private bool subscribed;
-    private bool rebuilding;
-
+    private bool subscribed, updating;
     private NovelAppearance Value => module.Library.ReadingAppearance;
+    internal string ActiveSubPanelName => panel == "main" ? "settings" : $"settings:{panel}";
 
     internal NovelReaderSettingsSheet(NovelCapability module, CancellationToken token, Action? openClickAreaEditor = null)
     {
-        this.module = module;
-        this.token = token;
-        this.openClickAreaEditor = openClickAreaEditor;
-        InitializeComponent();
-        Loaded += Sheet_Loaded;
-        Unloaded += Sheet_Unloaded;
-        PresentPanel();
+        this.module = module; this.token = token; this.openClickAreaEditor = openClickAreaEditor;
+        InitializeComponent(); Loaded += Loaded_; Unloaded += Unloaded_; Present();
     }
-
-    internal string ActiveSubPanelName => panel == "main" ? "settings" : $"settings:{panel}";
-
-    internal void SelectSubPanel(string subPanel)
+    internal void SelectSubPanel(string value)
     {
-        if (subPanel is not ("main" or "font" or "background" or "spacing" or "more"))
-            throw new ArgumentException("Unknown reader settings panel.", nameof(subPanel));
-        panel = subPanel;
-        HidePicker();
-        PresentPanel();
+        if (value is not ("main" or "font" or "background" or "spacing" or "more")) throw new ArgumentException("Unknown reader settings panel.", nameof(value));
+        panel = value; HidePicker(); Present();
     }
-
-    private void Sheet_Loaded(object sender, RoutedEventArgs e)
+    private void Loaded_(object s, RoutedEventArgs e) { if (subscribed) return; subscribed = true; module.Library.Changed += Changed_; Present(); }
+    private void Unloaded_(object s, RoutedEventArgs e) { if (!subscribed) return; subscribed = false; module.Library.Changed -= Changed_; }
+    private void Changed_(object? s, EventArgs e) { if (e is NovelLibraryChangeEventArgs { Appearance: false }) return; if (DispatcherQueue.HasThreadAccess) Present(); else _ = DispatcherQueue.TryEnqueue(Present); }
+    private void Save(Func<NovelAppearance, NovelAppearance> update, bool debounce = false)
     {
-        if (subscribed) return;
-        subscribed = true;
-        module.Library.Changed += Library_Changed;
-        PresentPanel();
+        if (debounce) module.RunUi(ct => module.Library.UpdateAppearanceDebouncedAsync(update, ct));
+        else module.RunUi(ct => module.Library.UpdateAppearanceAsync(update, ct));
     }
-
-    private void Sheet_Unloaded(object sender, RoutedEventArgs e)
+    private static SolidColorBrush B(Color c) => new(c);
+    private void Present()
     {
-        if (!subscribed) return;
-        subscribed = false;
-        module.Library.Changed -= Library_Changed;
-    }
-
-    private void Library_Changed(object? sender, EventArgs e)
-    {
-        if (e is NovelLibraryChangeEventArgs { Appearance: false }) return;
-        if (DispatcherQueue.HasThreadAccess) PresentPanel();
-        else _ = DispatcherQueue.TryEnqueue(PresentPanel);
-    }
-
-    private void Save(Func<NovelAppearance, NovelAppearance> update) =>
-        module.RunUi(ct => module.Library.UpdateAppearanceAsync(update, ct));
-
-    private static SolidColorBrush Brush(Color color) => new(color);
-
-    private void ApplyCardPalette()
-    {
-        var appearance = Value;
-        RequestedTheme = NovelTextStyle.IsDark(appearance) ? ElementTheme.Dark : ElementTheme.Light;
-        RootCard.Background = Brush(NovelTextStyle.PanelColor(appearance));
-        RootCard.BorderBrush = Brush(NovelTextStyle.PanelBorderColor(appearance));
-        BackButton.Background = Brush(NovelTextStyle.PanelCellColor(appearance));
-        BackButton.Foreground = Brush(NovelTextStyle.PanelForeground(appearance));
-        TitleText.Foreground = Brush(NovelTextStyle.PanelForeground(appearance));
-        PickerCard.Background = Brush(NovelTextStyle.PanelColor(appearance));
-        PickerCard.BorderBrush = Brush(NovelTextStyle.PanelBorderColor(appearance));
-        PickerTitle.Foreground = Brush(NovelTextStyle.PanelMutedForeground(appearance));
-    }
-
-    private void PresentPanel()
-    {
-        if (rebuilding) return;
-        rebuilding = true;
+        if (updating) return; updating = true;
         try
         {
-            ApplyCardPalette();
-            Fields.Children.Clear();
-            bool isMain = panel == "main";
-            SubHeader.Visibility = isMain ? Visibility.Collapsed : Visibility.Visible;
-            TitleText.Text = panel switch
-            {
-                "font" => "字体设置",
-                "background" => "背景设置",
-                "spacing" => "间距设置",
-                "more" => "更多设置",
-                _ => "阅读设置"
-            };
-            switch (panel)
-            {
-                case "font":
-                    BuildFontPanel();
-                    break;
-                case "background":
-                    BuildBackgroundPanel();
-                    break;
-                case "spacing":
-                    BuildSpacingPanel();
-                    break;
-                case "more":
-                    BuildMorePanel();
-                    break;
-                default:
-                    BuildMainPanel();
-                    break;
-            }
-        }
-        finally
-        {
-            rebuilding = false;
-        }
+            var a = Value; RequestedTheme = NovelTextStyle.IsDark(a) ? ElementTheme.Dark : ElementTheme.Light;
+            bool highContrast = DesktopTheme.GetIsHighContrast(this);
+            var panelColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.PanelColor(a);
+            var panelBorder = highContrast ? SystemAppearance.GetElementColor(UIElementType.WindowText) : NovelTextStyle.PanelBorderColor(a);
+            var fgColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.WindowText) : NovelTextStyle.PanelForeground(a);
+            var mutedColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.GrayText) : NovelTextStyle.PanelMutedForeground(a);
+            var cellColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.ButtonFace) : NovelTextStyle.PanelCellColor(a);
+            var selectedColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Highlight) : NovelTextStyle.PanelSelectedCellColor(a);
+            var selectedForeground = highContrast ? SystemAppearance.GetElementColor(UIElementType.HighlightText) : NovelTextStyle.PanelForeground(a);
+            RootCard.Background = B(panelColor); RootCard.BorderBrush = B(panelBorder);
+            var fg = B(fgColor); var muted = B(mutedColor); var cell = B(cellColor); var border = B(panelBorder);
+            ((SolidColorBrush)Resources["ReaderForeground"]).Color = fgColor;
+            ((SolidColorBrush)Resources["ReaderMuted"]).Color = mutedColor;
+            ((SolidColorBrush)Resources["ReaderCell"]).Color = cellColor;
+            ((SolidColorBrush)Resources["ReaderBorder"]).Color = panelBorder;
+            ((SolidColorBrush)Resources["ReaderSelected"]).Color = selectedColor;
+            ((SolidColorBrush)Resources["ReaderSelectedForeground"]).Color = selectedForeground;
+            PickerCard.Background = B(panelColor); PickerCard.BorderBrush = B(panelBorder);
+            foreach (var e in new FrameworkElement[] { MainPanel, FontPanel, BackgroundPanel, SpacingPanel, MorePanel }) e.Visibility = Visibility.Collapsed;
+            var active = panel switch { "font" => FontPanel, "background" => BackgroundPanel, "spacing" => SpacingPanel, "more" => MorePanel, _ => MainPanel }; active.Visibility = Visibility.Visible;
+            SubHeader.Visibility = panel == "main" ? Visibility.Collapsed : Visibility.Visible;
+            TitleText.Text = panel switch { "font" => "字体设置", "background" => "背景设置", "spacing" => "间距设置", "more" => "更多设置", _ => "阅读设置" };
+            MainFontSize.Text = a.FontSize.ToString("0.#", CultureInfo.InvariantCulture); Brightness.Value = a.Brightness * 100;
+            FontSizeValue.Text = a.FontSize.ToString("0.#", CultureInfo.InvariantCulture); FontWeightValue.Text = a.FontWeight.ToString(CultureInfo.InvariantCulture);
+            LineHeightValue.Text = a.LineHeight.ToString("0.#", CultureInfo.InvariantCulture); ParagraphSpacingValue.Text = a.ParagraphSpacing.ToString("0.#", CultureInfo.InvariantCulture);
+            MarginValue.Text = a.Margin.ToString("0.#", CultureInfo.InvariantCulture); TopMarginValue.Text = a.TopMargin.ToString("0.#", CultureInfo.InvariantCulture); BottomMarginValue.Text = a.BottomMargin.ToString("0.#", CultureInfo.InvariantCulture); ContentWidthValue.Text = a.ContentWidth.ToString("0.#", CultureInfo.InvariantCulture); AnimateMsValue.Text = a.AnimateMs.ToString("0.#", CultureInfo.InvariantCulture);
+            ConversionLabel.Text = a.Conversion switch { "simplified" => "简体 ›", "traditional" => "繁体 ›", _ => "原文 ›" }; ClickModeLabel.Text = a.ClickAreaMode == "nine-grid" ? "九宫格 ›" : "三段式 ›"; ClickEditorLabel.Text = ClickModeLabel.Text;
+            BlankBackground.Background = B(NovelTextStyle.BodyColor(a)); BlankBackground.BorderBrush = B(a.BackgroundImage is null ? NovelTextStyle.PanelForeground(a) : NovelTextStyle.PanelBorderColor(a));
+            for (int i=0;i<NovelAppearance.Themes.Length;i++) { var t=NovelAppearance.Themes[i]; ((Button)FindName($"Theme{i}")!).Background=B(NovelTextStyle.Color(t.Paper)); ThemeCheck(i, a.Theme == i); } var modes=new[]{"cover","slide","scroll","none"}; for(int i=0;i<4;i++) { var b=(Button)FindName($"Mode{i}")!; b.Background=B(modes[i]==a.Mode?NovelTextStyle.PanelSelectedCellColor(a):NovelTextStyle.PanelCellColor(a)); } for(int i=0;i<5;i++){var b=(Button)FindName($"Font{i}")!; b.Background=B(new[]{"Microsoft YaHei UI","SimHei","KaiTi","SimSun","FangSong"}[i]==a.FontFamily?NovelTextStyle.PanelSelectedCellColor(a):NovelTextStyle.PanelCellColor(a));} var textColors=new[]{"#F6F5EF","#DED8BF","#DFF0D8","#DCE9F0","#111111","#333333","#555555"}; for(int i=0;i<7;i++) ((DesktopIcon)FindName($"TextColorCheck{i}")!).Visibility=string.Equals(a.Foreground,textColors[i],StringComparison.OrdinalIgnoreCase)?Visibility.Visible:Visibility.Collapsed; StagePicker.Color=NovelTextStyle.Color(a.ResolvedStageColor); PaperPicker.Color=NovelTextStyle.Color(a.ResolvedPaperColor); PopupPicker.Color=NovelTextStyle.Color(a.ResolvedPopupColor);
+            ApplyColors(a, fg, cell, border);
+        } finally { updating = false; }
     }
-
-    private void BuildMainPanel()
+    private void ApplyColors(NovelAppearance a, Brush fg, Brush cell, Brush border)
     {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var muted = Brush(NovelTextStyle.PanelMutedForeground(a));
-        var cell = Brush(NovelTextStyle.PanelCellColor(a));
-        var selectedBg = Brush(NovelTextStyle.PanelSelectedCellColor(a));
-        var selectedFg = Brush(NovelTextStyle.PanelSelectedForeground(a));
-        var border = Brush(NovelTextStyle.PanelBorderColor(a));
-        bool isDarkTheme = NovelTextStyle.IsDark(a);
-
-        // 1. 亮度
-        var brightnessSlider = new Slider
-        {
-            Minimum = 30,
-            Maximum = 100,
-            StepFrequency = 1,
-            Value = Math.Round(a.Brightness * 100),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        var activeTrackBrush = isDarkTheme ? selectedBg : fg;
-        var thumbBrush = Brush(Windows.UI.Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
-        brightnessSlider.Resources["SliderTrackFill"] = cell;
-        brightnessSlider.Resources["SliderTrackFillPointerOver"] = cell;
-        brightnessSlider.Resources["SliderTrackFillPressed"] = cell;
-        brightnessSlider.Resources["SliderTrackValueFill"] = activeTrackBrush;
-        brightnessSlider.Resources["SliderTrackValueFillPointerOver"] = activeTrackBrush;
-        brightnessSlider.Resources["SliderTrackValueFillPressed"] = activeTrackBrush;
-        brightnessSlider.Resources["SliderThumbBackground"] = thumbBrush;
-        brightnessSlider.Resources["SliderThumbBackgroundPointerOver"] = thumbBrush;
-        brightnessSlider.Resources["SliderThumbBackgroundPressed"] = thumbBrush;
-        brightnessSlider.ValueChanged += (_, e) =>
-        {
-            if (rebuilding) return;
-            double next = Math.Clamp(Math.Round(e.NewValue) / 100.0, 0.3, 1.0);
-            Save(current => current with { Brightness = next });
-        };
-        Fields.Children.Add(MakeMainRow("亮度", brightnessSlider));
-
-        // 2. 字体
-        var fontRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        var minusFont = MakeCircleButton("A⁻", 42, cell, fg, 14);
-        minusFont.Click += (_, _) =>
-        {
-            double next = Math.Clamp(Value.FontSize - 1, 8, 72);
-            Save(current => current with { FontSize = next });
-        };
-        var fontSizePill = new Border
-        {
-            Width = 52,
-            Height = 42,
-            CornerRadius = new(21),
-            Background = cell,
-            Child = new TextBlock
-            {
-                Text = a.FontSize.ToString("0"),
-                FontSize = 14,
-                FontWeight = FontWeights.Normal,
-                Foreground = fg,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        var plusFont = MakeCircleButton("A⁺", 42, cell, fg, 14);
-        plusFont.Click += (_, _) =>
-        {
-            double next = Math.Clamp(Value.FontSize + 1, 8, 72);
-            Save(current => current with { FontSize = next });
-        };
-        var fontSettingsBtn = MakePillButton("字体设置  ›", 42, cell, fg, new(18, 0, 18, 0));
-        fontSettingsBtn.Margin = new(6, 0, 0, 0);
-        fontSettingsBtn.Click += (_, _) =>
-        {
-            panel = "font";
-            PresentPanel();
-        };
-        fontRow.Children.Add(minusFont);
-        fontRow.Children.Add(fontSizePill);
-        fontRow.Children.Add(plusFont);
-        fontRow.Children.Add(fontSettingsBtn);
-        Fields.Children.Add(MakeMainRow("字体", fontRow));
-
-        // 3. 颜色 (8 个圆形色盘)
-        var colorsPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
-        bool isDark = NovelTextStyle.IsDark(a);
-        for (int i = 0; i < NovelAppearance.Themes.Length; i++)
-        {
-            int index = i;
-            var theme = NovelAppearance.Themes[i];
-            bool selected = a.Theme == index && string.IsNullOrEmpty(a.StageColor) && string.IsNullOrEmpty(a.PopupColor);
-            var ringColor = selected
-                ? (isDark ? Windows.UI.Color.FromArgb(255, 0xD8, 0xDC, 0xE2) : Windows.UI.Color.FromArgb(255, 0x26, 0x22, 0x1B))
-                : NovelTextStyle.PanelBorderColor(a);
-            var checkColor = theme.IsNight
-                ? Windows.UI.Color.FromArgb(255, 0xE8, 0xEA, 0xED)
-                : Windows.UI.Color.FromArgb(255, 0x26, 0x22, 0x1B);
-            var swatch = new Button
-            {
-                Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-                Width = 40,
-                Height = 40,
-                MinWidth = 40,
-                MinHeight = 40,
-                Padding = new(0),
-                CornerRadius = new(20),
-                Background = Brush(NovelTextStyle.Color(theme.Preview)),
-                BorderBrush = Brush(ringColor),
-                BorderThickness = new(selected ? 2 : 1),
-                FontWeight = FontWeights.Normal,
-                Content = selected
-                    ? new TextBlock
-                    {
-                        Text = "✓",
-                        FontSize = 16,
-                        FontWeight = FontWeights.Normal,
-                        Foreground = Brush(checkColor),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                    : null
-            };
-            DesktopCursor.SetShape(swatch, DesktopCursorShape.Hand);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(swatch, theme.Name);
-            swatch.Click += (_, _) => Save(current => current with
-            {
-                Theme = index,
-                StageColor = "",
-                Background = theme.Paper,
-                PopupColor = "",
-                Foreground = theme.Foreground
-            });
-            colorsPanel.Children.Add(swatch);
-        }
-        var colorsScroll = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollMode = ScrollMode.Auto,
-            VerticalScrollMode = ScrollMode.Disabled,
-            Content = colorsPanel
-        };
-        Fields.Children.Add(MakeMainRow("颜色", colorsScroll));
-
-        // 4. 背景
-        var bgRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        bool noImage = a.BackgroundImage is null || a.BackgroundImage.Length == 0;
-        var emptyBgCard = new Button
-        {
-            Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-            Width = 88,
-            Height = 38,
-            MinWidth = 88,
-            MinHeight = 38,
-            Padding = new(0),
-            CornerRadius = new(10),
-            Background = Brush(NovelTextStyle.BodyColor(a)),
-            BorderBrush = noImage ? fg : border,
-            BorderThickness = new(noImage ? 1.5 : 1),
-            Foreground = fg,
-            FontSize = 12,
-            FontWeight = FontWeights.Normal,
-            Content = "空背景"
-        };
-        DesktopCursor.SetShape(emptyBgCard, DesktopCursorShape.Hand);
-        emptyBgCard.Click += (_, _) => Save(current => current with { BackgroundImage = null });
-        bgRow.Children.Add(emptyBgCard);
-
-        if (!noImage)
-        {
-            var imageBgCard = new Button
-            {
-                Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-                Width = 88,
-                Height = 38,
-                MinWidth = 88,
-                MinHeight = 38,
-                Padding = new(0),
-                CornerRadius = new(10),
-                Background = Brush(NovelTextStyle.AccentSoftColor(a)),
-                BorderBrush = Brush(NovelTextStyle.AccentColor(a)),
-                BorderThickness = new(1.5),
-                Foreground = Brush(NovelTextStyle.AccentColor(a)),
-                FontSize = 12,
-                FontWeight = FontWeights.Normal,
-                Content = "自定义图"
-            };
-            DesktopCursor.SetShape(imageBgCard, DesktopCursorShape.Hand);
-            imageBgCard.Click += (_, _) => { panel = "background"; PresentPanel(); };
-            bgRow.Children.Add(imageBgCard);
-        }
-
-        var customContent = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        customContent.Children.Add(new TextBlock
-        {
-            Text = "＋",
-            FontSize = 12,
-            FontWeight = FontWeights.Normal,
-            Foreground = muted,
-            HorizontalAlignment = HorizontalAlignment.Center
-        });
-        customContent.Children.Add(new TextBlock
-        {
-            Text = "自定义",
-            FontSize = 11,
-            FontWeight = FontWeights.Normal,
-            Foreground = muted,
-            HorizontalAlignment = HorizontalAlignment.Center
-        });
-        var customCard = new Button
-        {
-            Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-            Width = 88,
-            Height = 38,
-            MinWidth = 88,
-            MinHeight = 38,
-            Padding = new(0),
-            CornerRadius = new(10),
-            Background = cell,
-            BorderBrush = border,
-            BorderThickness = new(1),
-            FontWeight = FontWeights.Normal,
-            Content = customContent
-        };
-        DesktopCursor.SetShape(customCard, DesktopCursorShape.Hand);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(customCard, "自定义背景");
-        customCard.Click += (_, _) => { panel = "background"; PresentPanel(); };
-        bgRow.Children.Add(customCard);
-        Fields.Children.Add(MakeMainRow("背景", bgRow));
-
-        // 5. 翻页 (4 段式胶囊)
-        var modeTrack = new Border
-        {
-            Height = 42,
-            CornerRadius = new(21),
-            Padding = new(4),
-            Background = cell
-        };
-        var modeGrid = new Grid();
-        (string Key, string Label)[] modes =
-        [
-            ("cover", "覆盖"),
-            ("slide", "平移"),
-            ("scroll", "上下"),
-            ("none", "无动画")
-        ];
-        for (int i = 0; i < modes.Length; i++)
-        {
-            modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var (key, label) = modes[i];
-            bool selected = a.Mode == key;
-            var btn = new Button
-            {
-                Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-                MinHeight = 0,
-                Content = label,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch,
-                Padding = new(0),
-                CornerRadius = new(17),
-                BorderThickness = new(0),
-                Background = selected ? selectedBg : Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
-                Foreground = selected ? selectedFg : fg,
-                FontSize = 13,
-                FontWeight = FontWeights.Normal
-            };
-            DesktopCursor.SetShape(btn, DesktopCursorShape.Hand);
-            btn.Click += (_, _) => Save(current => current with { Mode = key });
-            Grid.SetColumn(btn, i);
-            modeGrid.Children.Add(btn);
-        }
-        modeTrack.Child = modeGrid;
-        Fields.Children.Add(MakeMainRow("翻页", modeTrack));
-
-        // 6. 其他 (双等宽胶囊)
-        var otherGrid = new Grid { ColumnSpacing = 12 };
-        otherGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        otherGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var spacingBtn = MakePillButton("间距设置", 42, cell, fg, new(16, 0, 16, 0));
-        spacingBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        spacingBtn.Click += (_, _) => { panel = "spacing"; PresentPanel(); };
-        var moreBtn = MakePillButton("更多  ›", 42, cell, fg, new(16, 0, 16, 0));
-        moreBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        moreBtn.Click += (_, _) => { panel = "more"; PresentPanel(); };
-        Grid.SetColumn(spacingBtn, 0);
-        Grid.SetColumn(moreBtn, 1);
-        otherGrid.Children.Add(spacingBtn);
-        otherGrid.Children.Add(moreBtn);
-        Fields.Children.Add(MakeMainRow("其他", otherGrid));
+        StageSwatch.Background = B(NovelTextStyle.Color(a.ResolvedStageColor)); PaperSwatch.Background = B(NovelTextStyle.Color(a.ResolvedPaperColor)); PopupSwatch.Background = B(NovelTextStyle.Color(a.ResolvedPopupColor));
+        var colors = new[] { "#F6F5EF", "#DED8BF", "#DFF0D8", "#DCE9F0", "#111111", "#333333", "#555555" };
+        for (int i=0;i<colors.Length;i++) { var b = (Button)FindName($"TextColor{i}")!; b.Background = B(NovelTextStyle.Color(colors[i])); }
     }
-
-    private void BuildFontPanel()
-    {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var cell = Brush(NovelTextStyle.PanelCellColor(a));
-        var selectedBg = Brush(NovelTextStyle.PanelSelectedCellColor(a));
-        var selectedFg = Brush(NovelTextStyle.PanelSelectedForeground(a));
-        var border = Brush(NovelTextStyle.PanelBorderColor(a));
-        bool isDarkTheme = NovelTextStyle.IsDark(a);
-
-        // 正文字体
-        var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var items = FontPresets.ToList();
-        if (!items.Any(p => string.Equals(p.Family, a.FontFamily, StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrWhiteSpace(a.FontFamily))
-            items.Add((a.FontFamily, a.FontFamily));
-        foreach (var (label, family) in items)
-        {
-            bool selected = string.Equals(a.FontFamily, family, StringComparison.OrdinalIgnoreCase);
-            var chip = MakePillButton(label, 36, selected ? selectedBg : cell, selected ? selectedFg : fg, new(16, 0, 16, 0));
-            chip.FontSize = 13;
-            if (selected)
-            {
-                chip.BorderThickness = new(1);
-                chip.BorderBrush = border;
-            }
-            chip.Click += (_, _) => Save(current => current with { FontFamily = family });
-            chips.Children.Add(chip);
-        }
-        var chipScroll = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollMode = ScrollMode.Auto,
-            VerticalScrollMode = ScrollMode.Disabled,
-            Content = chips
-        };
-        Fields.Children.Add(MakeLabeledRow("正文字体", chipScroll, 72));
-
-        // 字体大小
-        Fields.Children.Add(MakeStepperRow("字体大小", a.FontSize.ToString("0"),
-            () => Save(c => c with { FontSize = Math.Clamp(c.FontSize - 1, 8, 72) }),
-            () => Save(c => c with { FontSize = Math.Clamp(c.FontSize + 1, 8, 72) })));
-
-        // 字体粗细
-        Fields.Children.Add(MakeStepperRow("字体粗细", a.FontWeight.ToString(),
-            () => Save(c => c with { FontWeight = Math.Clamp(c.FontWeight - 100, 100, 900) }),
-            () => Save(c => c with { FontWeight = Math.Clamp(c.FontWeight + 100, 100, 900) })));
-
-        // 字体颜色 (7 个色点)
-        var colorsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
-        foreach (string hex in TextColorSwatches)
-        {
-            bool selected = string.Equals(a.Foreground, hex, StringComparison.OrdinalIgnoreCase);
-            var swatchColor = NovelTextStyle.Color(hex);
-            bool darkSwatch = 0.299 * swatchColor.R + 0.587 * swatchColor.G + 0.114 * swatchColor.B < 128;
-            var checkColor = darkSwatch
-                ? Windows.UI.Color.FromArgb(255, 0xF5, 0xF5, 0xF5)
-                : Windows.UI.Color.FromArgb(255, 0x26, 0x22, 0x1B);
-            var ringColor = selected
-                ? (NovelTextStyle.IsDark(a) ? Windows.UI.Color.FromArgb(255, 0xD8, 0xDC, 0xE2) : Windows.UI.Color.FromArgb(255, 0x26, 0x22, 0x1B))
-                : NovelTextStyle.PanelBorderColor(a);
-            var btn = new Button
-            {
-                Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-                Width = 36,
-                Height = 36,
-                MinWidth = 36,
-                MinHeight = 36,
-                Padding = new(0),
-                CornerRadius = new(18),
-                Background = Brush(swatchColor),
-                BorderBrush = Brush(ringColor),
-                BorderThickness = new(selected ? 2 : 1),
-                FontWeight = FontWeights.Normal,
-                Content = selected
-                    ? new TextBlock
-                    {
-                        Text = "✓",
-                        FontSize = 14,
-                        FontWeight = FontWeights.Normal,
-                        Foreground = Brush(checkColor),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                    : null
-            };
-            DesktopCursor.SetShape(btn, DesktopCursorShape.Hand);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, hex);
-            btn.Click += (_, _) => Save(current => current with { Foreground = hex });
-            colorsRow.Children.Add(btn);
-        }
-        Fields.Children.Add(MakeLabeledRow("字体颜色", colorsRow, 72));
-    }
-
-    private void BuildBackgroundPanel()
-    {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var muted = Brush(NovelTextStyle.PanelMutedForeground(a));
-        var cell = Brush(NovelTextStyle.PanelCellColor(a));
-        var border = Brush(NovelTextStyle.PanelBorderColor(a));
-        bool isDarkTheme = NovelTextStyle.IsDark(a);
-
-        Fields.Children.Add(MakeColorEditorRow("页面背景", a.ResolvedStageColor, QuickStageColors,
-            hex => Save(c => c with { StageColor = hex })));
-        Fields.Children.Add(MakeColorEditorRow("阅读背景", a.ResolvedPaperColor, QuickPaperColors,
-            hex => Save(c => c with { Background = hex })));
-        Fields.Children.Add(MakeColorEditorRow("浮窗背景", a.ResolvedPopupColor, QuickPopupColors,
-            hex => Save(c => c with { PopupColor = hex })));
-
-        var uploadRow = MakeActionRow("上传背景图片", "›", cell, fg, muted);
-        uploadRow.Click += (_, _) => module.RunUi(async ct =>
-        {
-            var path = await NovelPresentation.OpenFileAsync(this, ".png", ".jpg", ".jpeg", ".webp");
-            if (path is null) return;
-            var image = await File.ReadAllBytesAsync(path, ct);
-            await module.Library.UpdateAppearanceAsync(current => current with { BackgroundImage = image }, ct);
-        });
-        Fields.Children.Add(uploadRow);
-
-        if (a.BackgroundImage is { Length: > 0 })
-        {
-            var clearRow = MakeActionRow("清除背景图片", "", Brush(NovelTextStyle.DangerSoftColor(a)), Brush(NovelTextStyle.DangerColor), muted);
-            clearRow.BorderBrush = border;
-            clearRow.Click += (_, _) => Save(current => current with { BackgroundImage = null });
-            Fields.Children.Add(clearRow);
-        }
-    }
-
-    private void BuildSpacingPanel()
-    {
-        var a = Value;
-        // Exact 6-row order matching desktop/07-settings-spacing.png
-        Fields.Children.Add(MakeStepperRow("段落行高", a.LineHeight.ToString("0.#"),
-            () => Save(c => c with { LineHeight = Math.Clamp(Math.Round((c.LineHeight - 0.2) * 10) / 10.0, 1.2, 4.0) }),
-            () => Save(c => c with { LineHeight = Math.Clamp(Math.Round((c.LineHeight + 0.2) * 10) / 10.0, 1.2, 4.0) })));
-        Fields.Children.Add(MakeStepperRow("段落间距", a.ParagraphSpacing.ToString("0"),
-            () => Save(c => c with { ParagraphSpacing = Math.Clamp(c.ParagraphSpacing - 2, 0, 60) }),
-            () => Save(c => c with { ParagraphSpacing = Math.Clamp(c.ParagraphSpacing + 2, 0, 60) })));
-        Fields.Children.Add(MakeStepperRow("左右边距", a.Margin.ToString("0"),
-            () => Save(c => c with { Margin = Math.Clamp(c.Margin - 2, 0, 120) }),
-            () => Save(c => c with { Margin = Math.Clamp(c.Margin + 2, 0, 120) })));
-        Fields.Children.Add(MakeStepperRow("顶部边距", a.TopMargin.ToString("0"),
-            () => Save(c => c with { TopMargin = Math.Clamp(c.TopMargin - 2, 0, 120) }),
-            () => Save(c => c with { TopMargin = Math.Clamp(c.TopMargin + 2, 0, 120) })));
-        Fields.Children.Add(MakeStepperRow("底部边距", a.BottomMargin.ToString("0"),
-            () => Save(c => c with { BottomMargin = Math.Clamp(c.BottomMargin - 2, 0, 120) }),
-            () => Save(c => c with { BottomMargin = Math.Clamp(c.BottomMargin + 2, 0, 120) })));
-        Fields.Children.Add(MakeStepperRow("页面宽度", a.ContentWidth.ToString("0"),
-            () => Save(c => c with { ContentWidth = Math.Clamp(c.ContentWidth - 80, 640, 1440) }),
-            () => Save(c => c with { ContentWidth = Math.Clamp(c.ContentWidth + 80, 640, 1440) })));
-    }
-
-    private void BuildMorePanel()
-    {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var muted = Brush(NovelTextStyle.PanelMutedForeground(a));
-        var cell = Brush(NovelTextStyle.PanelCellColor(a));
-
-        string convLabel = a.ReadingConversion switch
-        {
-            "simplified" => "简体",
-            "traditional" => "繁体",
-            _ => "原文"
-        };
-        var convRow = MakeActionRow("简繁体设置", $"{convLabel}  ›", cell, fg, muted);
-        convRow.Click += (_, _) => ShowChoicePicker(
-            "简繁体设置",
-            [("none", "原文"), ("simplified", "简体"), ("traditional", "繁体")],
-            a.ReadingConversion,
-            selected => Save(c => c with { Conversion = selected }));
-        Fields.Children.Add(convRow);
-
-        string clickModeLabel = a.ClickAreaMode == "nine-grid" ? "九宫格" : "三段式";
-        var clickModeRow = MakeActionRow("点击区域模式", $"{clickModeLabel}  ›", cell, fg, muted);
-        clickModeRow.Click += (_, _) => ShowChoicePicker(
-            "点击区域模式",
-            [("three-zone", "三段式"), ("nine-grid", "九宫格")],
-            a.ClickAreaMode,
-            selected => Save(c => c with { ClickAreaMode = selected }));
-        Fields.Children.Add(clickModeRow);
-
-        var clickEditorRow = MakeActionRow("点击区域设置", $"{clickModeLabel}  ›", cell, fg, muted);
-        clickEditorRow.Click += (_, _) =>
-        {
-            var open = openClickAreaEditor;
-            DesktopModalHost.CloseFor(this, this);
-            open?.Invoke();
-        };
-        Fields.Children.Add(clickEditorRow);
-
-        Fields.Children.Add(MakeStepperRow("动画时长", a.AnimateMs.ToString("0"),
-            () => Save(c => c with { AnimateMs = Math.Clamp(c.AnimateMs - 50, 0, 500) }),
-            () => Save(c => c with { AnimateMs = Math.Clamp(c.AnimateMs + 50, 0, 500) })));
-    }
-
-    private void ShowChoicePicker(string title, (string Key, string Label)[] options, string currentKey, Action<string> onSelect)
-    {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var selectedBg = Brush(NovelTextStyle.PanelSelectedCellColor(a));
-        var selectedFg = Brush(NovelTextStyle.PanelSelectedForeground(a));
-        PickerTitle.Text = title;
-        PickerItems.Children.Clear();
-        foreach (var (key, label) in options)
-        {
-            bool selected = key == currentKey;
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.Children.Add(new TextBlock
-            {
-                Text = label,
-                FontSize = 14,
-                FontWeight = FontWeights.Normal,
-                Foreground = selected ? selectedFg : fg,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            if (selected)
-            {
-                var check = new TextBlock
-                {
-                    Text = "✓",
-                    FontSize = 14,
-                    FontWeight = FontWeights.Normal,
-                    Foreground = selectedFg,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                Grid.SetColumn(check, 1);
-                grid.Children.Add(check);
-            }
-            var btn = new Button
-            {
-                Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Height = 40,
-                MinHeight = 40,
-                Padding = new(12, 0, 12, 0),
-                CornerRadius = new(12),
-                BorderThickness = new(0),
-                Background = selected ? selectedBg : Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
-                FontWeight = FontWeights.Normal,
-                Content = grid
-            };
-            DesktopCursor.SetShape(btn, DesktopCursorShape.Hand);
-            btn.Click += (_, _) =>
-            {
-                HidePicker();
-                onSelect(key);
-            };
-            PickerItems.Children.Add(btn);
-        }
-        PickerOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void HidePicker() => PickerOverlay.Visibility = Visibility.Collapsed;
-
-    private Grid MakeMainRow(string label, FrameworkElement content) => MakeLabeledRow(label, content, 52);
-
-    private Grid MakeLabeledRow(string label, FrameworkElement content, double labelWidth)
-    {
-        var row = new Grid { ColumnSpacing = 12 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(labelWidth) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var text = new TextBlock
-        {
-            Text = label,
-            FontSize = 14,
-            FontWeight = FontWeights.Normal,
-            Foreground = Brush(NovelTextStyle.PanelMutedForeground(Value)),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        row.Children.Add(text);
-        Grid.SetColumn(content, 1);
-        row.Children.Add(content);
-        return row;
-    }
-
-    private Grid MakeStepperRow(string label, string valueText, Action onMinus, Action onPlus)
-    {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var cell = Brush(NovelTextStyle.PanelCellColor(a));
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        var minus = MakeCircleButton("−", 40, cell, fg, 16);
-        minus.Click += (_, _) => onMinus();
-        var valuePill = new Border
-        {
-            Width = 58,
-            Height = 40,
-            CornerRadius = new(20),
-            Background = cell,
-            Child = new TextBlock
-            {
-                Text = valueText,
-                FontSize = 14,
-                FontWeight = FontWeights.Normal,
-                Foreground = fg,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        var plus = MakeCircleButton("+", 40, cell, fg, 16);
-        plus.Click += (_, _) => onPlus();
-        controls.Children.Add(minus);
-        controls.Children.Add(valuePill);
-        controls.Children.Add(plus);
-        return MakeLabeledRow(label, controls, 72);
-    }
-
-    private Grid MakeColorEditorRow(string label, string currentHex, string[] quickHexes, Action<string> onApply)
-    {
-        var a = Value;
-        var fg = Brush(NovelTextStyle.PanelForeground(a));
-        var cell = Brush(NovelTextStyle.PanelCellColor(a));
-        var border = Brush(NovelTextStyle.PanelBorderColor(a));
-        bool isDarkTheme = NovelTextStyle.IsDark(a);
-
-        var stack = new StackPanel { Spacing = 8 };
-        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        var previewBorder = new Border
-        {
-            Width = 76,
-            Height = 34,
-            CornerRadius = new(8),
-            BorderThickness = new(1),
-            BorderBrush = border,
-            Background = Brush(NovelTextStyle.Color(currentHex))
-        };
-        var input = new TextBox
-        {
-            Text = currentHex,
-            Width = 104,
-            Height = 34,
-            MinHeight = 34,
-            FontSize = 13,
-            FontWeight = FontWeights.Normal,
-            CornerRadius = new(10),
-            Background = cell,
-            Foreground = fg,
-            BorderBrush = border,
-            BorderThickness = new(1),
-            PlaceholderText = "#RRGGBB"
-        };
-        void CommitInput()
-        {
-            string trimmed = input.Text.Trim();
-            if (NovelAppearance.TryParseColor(trimmed, out _, out _, out _, out _))
-                onApply(trimmed);
-            else
-                input.Text = currentHex;
-        }
-        input.LostFocus += (_, _) => CommitInput();
-        input.KeyDown += (_, e) =>
-        {
-            if (e.Key == Windows.System.VirtualKey.Enter)
-            {
-                CommitInput();
-                e.Handled = true;
-            }
-        };
-        top.Children.Add(previewBorder);
-        top.Children.Add(input);
-        stack.Children.Add(top);
-
-        var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (string hex in quickHexes)
-        {
-            bool selected = string.Equals(currentHex, hex, StringComparison.OrdinalIgnoreCase);
-            var dot = new Button
-            {
-                Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-                Width = 26,
-                Height = 26,
-                MinWidth = 26,
-                MinHeight = 26,
-                Padding = new(0),
-                CornerRadius = new(13),
-                Background = Brush(NovelTextStyle.Color(hex)),
-                BorderBrush = selected ? fg : border,
-                BorderThickness = new(selected ? 2 : 1),
-                FontWeight = FontWeights.Normal
-            };
-            DesktopCursor.SetShape(dot, DesktopCursorShape.Hand);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dot, hex);
-            dot.Click += (_, _) => onApply(hex);
-            dots.Children.Add(dot);
-        }
-        stack.Children.Add(dots);
-
-        return MakeLabeledRow(label, stack, 72);
-    }
-
-    private static Button MakeCircleButton(string text, double size, Brush bg, Brush fg, double fontSize)
-    {
-        var btn = new Button
-        {
-            Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-            Width = size,
-            Height = size,
-            MinWidth = size,
-            MinHeight = size,
-            Padding = new(0),
-            CornerRadius = new(size / 2),
-            Background = bg,
-            Foreground = fg,
-            BorderThickness = new(0),
-            FontSize = fontSize,
-            FontWeight = FontWeights.Normal,
-            Content = text
-        };
-        DesktopCursor.SetShape(btn, DesktopCursorShape.Hand);
-        return btn;
-    }
-
-    private static Button MakePillButton(string text, double height, Brush bg, Brush fg, Thickness padding)
-    {
-        var btn = new Button
-        {
-            Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-            Height = height,
-            MinHeight = height,
-            Padding = padding,
-            CornerRadius = new(height / 2),
-            Background = bg,
-            Foreground = fg,
-            BorderThickness = new(0),
-            FontSize = 14,
-            FontWeight = FontWeights.Normal,
-            Content = text
-        };
-        DesktopCursor.SetShape(btn, DesktopCursorShape.Hand);
-        return btn;
-    }
-
-    private static Button MakeActionRow(string label, string trailing, Brush bg, Brush fg, Brush muted)
-    {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(new TextBlock
-        {
-            Text = label,
-            FontSize = 14,
-            FontWeight = FontWeights.Normal,
-            Foreground = fg,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        if (!string.IsNullOrEmpty(trailing))
-        {
-            var right = new TextBlock
-            {
-                Text = trailing,
-                FontSize = 13,
-                FontWeight = FontWeights.Normal,
-                Foreground = muted,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(right, 1);
-            grid.Children.Add(right);
-        }
-        var btn = new Button
-        {
-            Style = DesktopVisual.TryAppStyle("MeowFilm.QuietButton"),
-            Height = 44,
-            MinHeight = 44,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new(16, 0, 16, 0),
-            CornerRadius = new(16),
-            BorderThickness = new(0),
-            Background = bg,
-            FontWeight = FontWeights.Normal,
-            Content = grid
-        };
-        DesktopCursor.SetShape(btn, DesktopCursorShape.Hand);
-        return btn;
-    }
-
-    private void Back_Click(object sender, RoutedEventArgs e)
-    {
-        panel = "main";
-        HidePicker();
-        PresentPanel();
-    }
-
-    private void PickerOverlay_Tapped(object sender, TappedRoutedEventArgs e) => HidePicker();
-
-    private void PickerCard_Tapped(object sender, TappedRoutedEventArgs e) => e.Handled = true;
+    private void ThemeCheck(int i, bool selected) => ((DesktopIcon)FindName($"ThemeCheck{i}")!).Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+    private void Mode(int i, string mode) => ((Button)FindName($"Mode{i}")!).Background = B(NovelTextStyle.PanelSelectedCellColor(Value));
+    private void Panel_Click(object s, RoutedEventArgs e) { panel = (string)((FrameworkElement)s).Tag; Present(); }
+    private void Back_Click(object s, RoutedEventArgs e) { panel = "main"; HidePicker(); Present(); }
+    private void Brightness_ValueChanged(object s, RangeBaseValueChangedEventArgs e) { if (!updating) Save(a => a with { Brightness = Math.Clamp(e.NewValue / 100, .3, 1) }, true); }
+    private void Mode_Click(object s, RoutedEventArgs e) => Save(a => a with { Mode = (string)((FrameworkElement)s).Tag });
+    private void Font_Click(object s, RoutedEventArgs e) { var i = int.Parse((string)((FrameworkElement)s).Tag); Save(a => a with { FontFamily = new[]{"Microsoft YaHei UI","SimHei","KaiTi","SimSun","FangSong"}[i] }); }
+    private void Theme_Click(object s, RoutedEventArgs e) { var i = int.Parse((string)((FrameworkElement)s).Tag); var t = NovelAppearance.Themes[i]; Save(a => a with { Theme=i, StageColor="", Background=t.Paper, PopupColor="", Foreground=t.Foreground }); }
+    private void TextColor_Click(object s, RoutedEventArgs e) { var i=int.Parse((string)((FrameworkElement)s).Tag); Save(a => a with { Foreground = new[]{"#F6F5EF","#DED8BF","#DFF0D8","#DCE9F0","#111111","#333333","#555555"}[i] }); }
+    private void BlankBackground_Click(object s, RoutedEventArgs e) => Save(a => a with { BackgroundImage = null });
+    private void Minus_Click(object s, RoutedEventArgs e) => Step((string)((FrameworkElement)s).Tag, -1);
+    private void Plus_Click(object s, RoutedEventArgs e) => Step((string)((FrameworkElement)s).Tag, 1);
+    private void Step(string field, double direction) => Save(a => Set(a, field, direction), true);
+    private static NovelAppearance Set(NovelAppearance a, string field, double d) => field switch { "FontWeight" => a with { FontWeight=Math.Clamp(a.FontWeight+(int)d*50,100,900) }, "FontSize" => a with { FontSize=Math.Clamp(a.FontSize+d,8,72) }, "LineHeight"=>a with{LineHeight=Math.Clamp(a.LineHeight+d*.2,1.2,4)}, "ParagraphSpacing"=>a with{ParagraphSpacing=Math.Clamp(a.ParagraphSpacing+d*2,0,60)}, "Margin"=>a with{Margin=Math.Clamp(a.Margin+d*2,0,120)}, "TopMargin"=>a with{TopMargin=Math.Clamp(a.TopMargin+d*2,0,120)}, "BottomMargin"=>a with{BottomMargin=Math.Clamp(a.BottomMargin+d*2,0,120)}, "ContentWidth"=>a with{ContentWidth=Math.Clamp(a.ContentWidth+d*40,420,1080)}, "AnimateMs"=>a with{AnimateMs=Math.Clamp(a.AnimateMs+d*50,0,500)}, _=>a };
+    private void Numeric_KeyDown(object s, KeyRoutedEventArgs e) { if (e.Key == VirtualKey.Enter) { Commit((TextBox)s); e.Handled=true; } }
+    private void Numeric_LostFocus(object s, RoutedEventArgs e) => Commit((TextBox)s);
+    private void Commit(TextBox box) { if (!double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) { Present(); return; } var field=(string)box.Tag; Save(a => field switch { "FontSize"=>a with{FontSize=Math.Clamp(v,8,72)}, "LineHeight"=>a with{LineHeight=Math.Clamp(v,1.2,4)}, "ParagraphSpacing"=>a with{ParagraphSpacing=Math.Clamp(v,0,60)}, "Margin"=>a with{Margin=Math.Clamp(v,0,120)}, "TopMargin"=>a with{TopMargin=Math.Clamp(v,0,120)}, "BottomMargin"=>a with{BottomMargin=Math.Clamp(v,0,120)}, "ContentWidth"=>a with{ContentWidth=Math.Clamp(v,420,1080)}, _=>a }, true); }
+    private void Conversion_Click(object s, RoutedEventArgs e) => ShowPicker("简繁体设置",new[]{("none","原文"),("simplified","简体"),("traditional","繁体")},Value.Conversion,k=>Save(a=>a with{Conversion=k}));
+    private void ClickMode_Click(object s, RoutedEventArgs e) => ShowPicker("点击区域模式",new[]{("three-zone","三段式"),("nine-grid","九宫格")},Value.ClickAreaMode,k=>Save(a=>a with{ClickAreaMode=k}));
+    private void ClickEditor_Click(object s, RoutedEventArgs e) { DesktopModalHost.CloseFor(this,this); openClickAreaEditor?.Invoke(); }
+    private void ShowPicker(string title, (string Key,string Label)[] choices, string current, Action<string> apply) { PickerTitle.Text=title; for(int i=0;i<3;i++){var b=(Button)FindName($"Choice{i}")!; b.Visibility=i<choices.Length?Visibility.Visible:Visibility.Collapsed; if(i<choices.Length){ChoiceLabel(i).Text=choices[i].Label; ChoiceCheck(i).Visibility=choices[i].Key==current?Visibility.Visible:Visibility.Collapsed; b.Tag=(choices[i].Key,apply);}} PickerOverlay.Visibility=Visibility.Visible; RootCard.IsEnabled=false; PickerItems.Focus(FocusState.Programmatic); }
+    private TextBlock ChoiceLabel(int i)=>(TextBlock)FindName($"ChoiceLabel{i}")!; private DesktopIcon ChoiceCheck(int i)=>(DesktopIcon)FindName($"ChoiceCheck{i}")!;
+    private void Choice_Click(object s,RoutedEventArgs e){var t=((FrameworkElement)s).Tag; if(t is ValueTuple<string,Action<string>> x){HidePicker();x.Item2(x.Item1);}}
+    private void HidePicker(){PickerOverlay.Visibility=Visibility.Collapsed;RootCard.IsEnabled=true;}
+    private void PickerOverlay_Tapped(object s,TappedRoutedEventArgs e)=>HidePicker(); private void PickerCard_Tapped(object s,TappedRoutedEventArgs e)=>e.Handled=true;
+    private void PickerOverlay_KeyDown(object s,KeyRoutedEventArgs e){if(e.Key==VirtualKey.Escape){HidePicker();e.Handled=true;}}
+    private void ColorFlyout_Closed(object s, object e) { }
+    private void BackgroundColor_Changed(ColorPicker s, ColorChangedEventArgs e) { if (updating) return; if(s.Tag is not string key)return; Save(a=>key switch{"Stage"=>a with{StageColor=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"},"Paper"=>a with{Background=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"},"Popup"=>a with{PopupColor=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"},_=>a},true); }
+    private async void Upload_Click(object s,RoutedEventArgs e){try{var path=await NovelPresentation.OpenFileAsync(this,".png",".jpg",".jpeg",".webp");if(path is null)return;const long max=16*1024*1024;if(new FileInfo(path).Length>max)throw new InvalidDataException("IMAGE_TOO_LARGE");await using var stream=File.OpenRead(path);using var ms=new MemoryStream();await stream.CopyToAsync(ms);var pixels=SafeImageDecoder.Decode(ms.ToArray(),2048,2048);using var bitmap=new SKBitmap(pixels.Width,pixels.Height,SKColorType.Bgra8888,SKAlphaType.Premul);System.Runtime.InteropServices.Marshal.Copy(pixels.Pixels,0,bitmap.GetPixels(),pixels.Pixels.Length);using var image=SKImage.FromBitmap(bitmap);using var output=image.Encode(SKEncodedImageFormat.Jpeg,90);Save(a=>a with{BackgroundImage=output.ToArray()});}catch(Exception ex){NoticeOutlet.Post(this,ex is InvalidDataException?ex.Message:"图片上传失败，请重试");}}
+    public bool TryHandleEscape(){if(PickerOverlay.Visibility==Visibility.Visible){HidePicker();return true;}return false;}
 }

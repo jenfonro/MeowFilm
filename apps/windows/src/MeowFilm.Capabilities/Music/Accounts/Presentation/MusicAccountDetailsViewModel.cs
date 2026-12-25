@@ -219,6 +219,8 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             // Cache one receipt before cancellation or bindings can re-enter.
             await Task.Yield();
             await DeactivateAsync();
+            await requests.ConfigureAwait(false);
+            await expirationTask.ConfigureAwait(false);
         }
     }
     private static void Cancel(CancellationTokenSource? source)

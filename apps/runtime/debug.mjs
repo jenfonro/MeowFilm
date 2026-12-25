@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
+import { appendFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { Session } from 'node:inspector';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -75,11 +76,13 @@ export function parseDebugHandshake(raw) {
   const sessionDir = resolve(raw.sessionDir);
   const inlineLimit = validateLimit(raw.inlineLimit, DEFAULT_INLINE_LIMIT);
   const eventBytesLimit = validateLimit(raw.eventBytesLimit, DEFAULT_EVENT_BYTES_LIMIT);
+  if (raw.controlPort !== undefined && (!Number.isInteger(raw.controlPort) || raw.controlPort < 1 || raw.controlPort > 65535)) invalid();
   const modules = validateModules(raw.modules, ['all']);
   return Object.freeze({
     enabled: true,
     sessionId,
     sessionDir,
+    ...(raw.controlPort === undefined ? {} : { controlPort: raw.controlPort }),
     inlineLimit,
     eventBytesLimit,
     modules: Object.freeze(modules),
@@ -250,6 +253,11 @@ export function createNodeDebug(rawOptions) {
   let dumpsDirReady = false;
   let writeErrorReported = false;
   let profileTail = Promise.resolve();
+  let writeTail = Promise.resolve(), writeFailure;
+  const enqueueWrite = operation => {
+    writeTail = writeTail.then(operation).catch(error => { writeFailure ??= error; });
+    return writeTail;
+  };
 
   const config = {
     modulesList: [...parsed.modules],
@@ -298,19 +306,12 @@ export function createNodeDebug(rawOptions) {
       return;
     }
     const tmpPath = join(blobsDir, `.tmp-${process.pid}-${++tmpSeq}-${randomBytes(4).toString('hex')}`);
-    try {
-      writeFileSync(tmpPath, buffer);
-      try {
-        renameSync(tmpPath, absPath);
-      } catch (renameError) {
-        if (!existsSync(absPath)) throw renameError;
-        try { unlinkSync(tmpPath); } catch { /* ignore */ }
-      }
-      rememberBlob(relPath);
-    } catch (error) {
-      try { unlinkSync(tmpPath); } catch { /* ignore */ }
-      throw error;
-    }
+    rememberBlob(relPath);
+    void enqueueWrite(async () => {
+      if (existsSync(absPath)) return;
+      try { await writeFile(tmpPath, buffer); await rename(tmpPath, absPath); }
+      catch (error) { try { await unlink(tmpPath); } catch {} if (!existsSync(absPath)) throw error; }
+    });
   }
 
   function storeBinaryBlob(bytes, { ext = 'bin', contentType = 'application/octet-stream' } = {}) {
@@ -475,7 +476,8 @@ export function createNodeDebug(rawOptions) {
       }
       record.error = error !== undefined && error !== null ? serializeDebugError(error) : null;
       ensureLogsDir();
-      appendFileSync(join(logsDir, `${cat}.jsonl`), `${JSON.stringify(record)}\n`, 'utf8');
+      const line = `${JSON.stringify(record)}\n`;
+      void enqueueWrite(() => appendFile(join(logsDir, `${cat}.jsonl`), line, 'utf8'));
     } catch (writeError) {
       if (!writeErrorReported) {
         writeErrorReported = true;
@@ -606,8 +608,7 @@ export function createNodeDebug(rawOptions) {
         const tmpPath = join(dumpsDir, `.tmp-${process.pid}-${++tmpSeq}-${randomBytes(4).toString('hex')}`);
         const payload = Buffer.from(JSON.stringify(profile), 'utf8');
         try {
-          writeFileSync(tmpPath, payload);
-          renameSync(tmpPath, targetPath);
+          await enqueueWrite(async () => { await writeFile(tmpPath, payload); await rename(tmpPath, targetPath); });
         } catch (error) {
           try { unlinkSync(tmpPath); } catch { /* ignore */ }
           throw error;
@@ -672,5 +673,6 @@ export function createNodeDebug(rawOptions) {
     runGc,
     writeHeapSnapshot,
     captureCpuProfile,
+    flush: async () => { await writeTail; if (writeFailure) throw writeFailure; },
   });
 }

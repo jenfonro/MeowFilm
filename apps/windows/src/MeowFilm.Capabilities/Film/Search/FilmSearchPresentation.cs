@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Text.Json;
+using MeowFilm.Core.Collections;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities;
 
@@ -58,54 +60,22 @@ internal sealed class FilmSearchCardProjection(JsonElement json, IReadOnlyList<J
         if (json.ValueKind != JsonValueKind.Array) throw new FilmPlaybackException("INVALID_RESPONSE");
         var items = json.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object && FilmSearchJson.Text(item, "selectionId").Length > 0).ToArray();
         if (json.GetArrayLength() > 0 && items.Length == 0) throw new FilmPlaybackException("INVALID_RESPONSE");
-        var cards = items.Select(item => new FilmSearchCardItem(session, item)).ToArray();
+        var parsed = new List<FilmSearchCardItem>();
+        foreach (var item in items)
+        {
+            try { parsed.Add(new FilmSearchCardItem(session, item)); }
+            catch (FilmPlaybackException error)
+            { DebugLog.Warn(DebugCategories.Search, "film.search", "card.invalid", error: error); }
+        }
+        var cards = parsed.ToArray();
+        if (items.Length > 0 && cards.Length == 0) throw new FilmPlaybackException("INVALID_RESPONSE");
         if (cards.Select(card => card.Id).Distinct(StringComparer.Ordinal).Count() != cards.Length) throw new FilmPlaybackException("INVALID_RESPONSE");
         return new(json, items, cards);
     }
     internal void Apply(ObservableCollection<FilmSearchCardItem> items)
     {
-        var desired = Cards.Select((card, index) => (card, index))
-            .ToDictionary(item => item.card.Id, item => item, StringComparer.Ordinal);
-        for (int index = items.Count - 1; index >= 0; index--)
-            if (!desired.ContainsKey(items[index].Id)) items.RemoveAt(index);
-
-        var retained = items.ToDictionary(card => card.Id, StringComparer.Ordinal);
-        var tails = new List<int>();
-        var predecessors = new int[items.Count];
-        for (int index = 0; index < items.Count; index++)
-        {
-            int target = desired[items[index].Id].index;
-            int low = 0, high = tails.Count;
-            while (low < high)
-            {
-                int middle = (low + high) / 2;
-                if (desired[items[tails[middle]].Id].index < target) low = middle + 1;
-                else high = middle;
-            }
-            predecessors[index] = low > 0 ? tails[low - 1] : -1;
-            if (low == tails.Count) tails.Add(index);
-            else tails[low] = index;
-        }
-        var fixedIds = new HashSet<string>(StringComparer.Ordinal);
-        for (int index = tails.Count > 0 ? tails[^1] : -1; index >= 0; index = predecessors[index])
-            fixedIds.Add(items[index].Id);
-
-        foreach (var existing in items) existing.Apply(desired[existing.Id].card);
-        FilmSearchCardItem? anchor = null;
-        for (int index = Cards.Count - 1; index >= 0; index--)
-        {
-            if (!retained.TryGetValue(Cards[index].Id, out var existing)) continue;
-            if (!fixedIds.Contains(existing.Id))
-            {
-                int from = items.IndexOf(existing);
-                int to = anchor is null ? items.Count - 1 : items.IndexOf(anchor);
-                if (anchor is not null && from < to) to--;
-                if (from != to) items.Move(from, to);
-            }
-            anchor = existing;
-        }
-        for (int index = 0; index < Cards.Count; index++)
-            if (!retained.ContainsKey(Cards[index].Id)) items.Insert(index, Cards[index]);
+        KeyedCollectionSync.Sync(items, Cards, card => card.Id,
+            (existing, wanted) => existing.Apply(wanted), StringComparer.Ordinal);
     }
 }
 

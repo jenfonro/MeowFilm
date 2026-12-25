@@ -425,10 +425,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         try
         {
             token = NovelNavigationToken?.Invoke() ?? default;
-            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token,
-                novelPresentation?.Token ?? default);
             var frozen = new NovelOpenRequest(card.PrimaryBook, card.Candidates.ToArray(), card.Title);
-            await NavigateToNovelAsync(frozen, lifetime.Token);
+            await NavigateToNovelAsync(frozen, token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -469,6 +467,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         Changed(nameof(SiteProgressText));
         string nextError = session?.Error is { Length: > 0 } failure ? FilmPlaybackError.Message(failure, "搜索不可用") : "";
         if (error != nextError) { error = nextError; Changed(nameof(Error)); }
+        session?.SetRawListActive(raw);
         var cards = (raw ? session?.RawCardItems : session?.CardItems) ?? emptyCards;
         if (!ReferenceEquals(shownCards, cards))
         {

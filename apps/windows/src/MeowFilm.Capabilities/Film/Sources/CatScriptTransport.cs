@@ -16,8 +16,10 @@ internal sealed class CatScriptTransport(IRuntimeClient runtime)
                 : await runtime.CallAsync("cat.script." + operation, parameters, token).ConfigureAwait(false);
             return Value(reply, token);
         }
-        catch (BridgeException error) when (error.Code == "CANCELLED")
+        catch (BridgeException error) when (error.Code == "CANCELLED" && token.IsCancellationRequested)
         { throw new OperationCanceledException(error.Message, error, token); }
+        catch (BridgeException error) when (error.Code == "CANCELLED")
+        { throw new FilmSourceException("CANCELLED", error.Message); }
     }
 
     private static JsonElement Value(JsonElement reply, CancellationToken token)
@@ -26,7 +28,8 @@ internal sealed class CatScriptTransport(IRuntimeClient runtime)
         if (!reply.GetProperty("ok").GetBoolean())
         {
             string code = reply.GetProperty("code").GetString()!;
-            if (code == "CANCELLED") throw new OperationCanceledException(code, token);
+            if (code == "CANCELLED" && token.IsCancellationRequested) throw new OperationCanceledException(code, token);
+            if (code == "CANCELLED") throw new FilmSourceException("CANCELLED");
             throw new FilmSourceException(code);
         }
         token.ThrowIfCancellationRequested();

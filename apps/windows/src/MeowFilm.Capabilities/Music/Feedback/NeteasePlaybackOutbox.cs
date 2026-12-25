@@ -2,6 +2,7 @@ using System.Text.Json;
 using MeowFilm.Capabilities.Platforms;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities.Feedback;
 
@@ -58,13 +59,14 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
             Guard(account, token);
             await database.WriteAsync(db =>
             {
-                db.Execute("""
+                int changed = db.Execute("""
                     UPDATE windows_music_feedback_outbox SET end_event_id=$eid,end_at_ms=$at,end_inflight=0,
                         end_position_sec=$media,end_realtime_sec=$real,end_reason=$reason,end_rate=$rate
                     WHERE playback_id=$id AND account_scope=$scope AND account_user_id=$uid
                     """, ("$eid", Guid.NewGuid().ToString("D")), ("$at", end.EndedAt.ToUnixTimeMilliseconds()),
                     ("$media", end.MediaListened), ("$real", end.Listened), ("$reason", end.Reason), ("$rate", end.Rate),
                     ("$id", id.ToString("D")), ("$scope", account.Scope), ("$uid", account.UserId));
+                if (changed == 0) DebugLog.Warn(DebugCategories.MusicPlayback, "feedback.outbox", "end_row_missing", new { playbackId = id });
                 return true;
             }, CancellationToken.None).ConfigureAwait(false);
             await DrainCoreAsync(token).ConfigureAwait(false);

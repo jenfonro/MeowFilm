@@ -77,6 +77,7 @@ internal sealed class NoticeEntry(
 /// <summary>Per-window, bounded notifications inside the common content composition.</summary>
 public sealed partial class NoticeStack : UserControl
 {
+    private IDisposable? themeObservation;
     private readonly ObservableCollection<NoticeEntry> items = [];
     private readonly DispatcherTimer expiryTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
@@ -90,7 +91,16 @@ public sealed partial class NoticeStack : UserControl
         InitializeComponent();
         NoticeItems.ItemsSource = items;
         expiryTimer.Tick += OnExpiryTick;
-        Unloaded += (_, _) => { if (!IsLoaded) Clear(); };
+        Loaded += (_, _) => themeObservation ??= DesktopTheme.Observe(this, () =>
+        {
+            foreach (var entry in items) entry.RefreshCardLevel();
+        });
+        Unloaded += (_, _) =>
+        {
+            if (IsLoaded) return;
+            themeObservation?.Dispose(); themeObservation = null;
+            Clear();
+        };
     }
 
     public void Show(
@@ -108,6 +118,8 @@ public sealed partial class NoticeStack : UserControl
             existing.Level = resolvedLevel;
             existing.Persistent = persistent;
             existing.ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(8);
+            while (items.Count(item => !item.Persistent) > 3)
+                RemoveCore(items.First(item => !item.Persistent && !ReferenceEquals(item, existing)));
             SyncTimer();
             RaiseLiveRegion(existing.MessageElement);
             NoticesChanged?.Invoke(this, EventArgs.Empty);

@@ -129,7 +129,7 @@ internal sealed partial class MusicLibrarySyncEngine
                 }
                 catch (MusicSyncWriteException error) when (error.Status is "notSent" or "rejected")
                 { await ClearUnappliedWrite(); throw; }
-                catch (Exception error) when (!Fatal(error)) { /* Only an authoritative directory can settle this durable fence. */ }
+                catch (Exception error) when (!Fatal(error)) { Issue(adapter.Platform, id, Error(error)); }
                 await RecoverSubscriptionPending(adapter);
             }
             catch (Exception error) when (!Fatal(error))

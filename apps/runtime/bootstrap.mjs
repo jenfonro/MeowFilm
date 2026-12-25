@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { BridgeError, HTTP_PROTOCOL, createHttpServer, validateSession } from '@meowfilm/runtime-bridge';
+import { BridgeError, HTTP_PROTOCOL, createHttpServer, validateSession, registerProtectedPort } from '@meowfilm/runtime-bridge';
 import { contracts } from './contracts.mjs';
 import { createNodeDebug } from './debug.mjs';
 
@@ -8,6 +8,9 @@ const publicCodes = new Set(['INVALID_REQUEST', 'METHOD_NOT_FOUND', 'PERMISSION_
   'CLOSED', 'CANCELLED', 'TIMEOUT', 'INVALID_RESPONSE']);
 const validCode = code => typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code);
 const success = value => ({ ok: true, contract: HTTP_PROTOCOL, value });
+const uploadStatus = reply => reply.ok ? 200 : ({ INVALID_REQUEST: 400, NOT_FOUND: 404,
+  METHOD_NOT_FOUND: 404, PERMISSION_DENIED: 403, CLOSED: 503, CANCELLED: 499,
+  TIMEOUT: 504, STORAGE_BUSY: 503, SCRIPT_INTEGRITY: 422 })[reply.code] ?? 502;
 const failureCode = id => ({ music: 'SCRIPT_FAILURE', source: 'SOURCE_FAILURE',
   cat: 'SCRIPT_EXCEPTION', pan: 'PAN_FAILURE', tmdb: 'UPSTREAM_FORMAT', douban: 'UPSTREAM_FORMAT',
   film: 'UPSTREAM_ERROR', netease: 'SDK_FAILURE', 'music-platform': 'INVALID_RESPONSE' })[id];
@@ -65,13 +68,15 @@ export async function closeModulesInOrder(modules, { debug } = {}) {
 }
 
 /** Lifecycle session configuration; no platform bootstrap or persistent identity. */
-export function createAppRuntime({ sessionId,
+export function createAppRuntime({ sessionId, sessionToken,
   product = 'aggregate', modules, settingsChanged, debug: rawDebug, storageHost } = {}) {
   validateSession({ sessionId });
   if (typeof product !== 'string' || !/^[a-z][a-z0-9-]{0,63}$(?![\s\S])/.test(product) ||
       settingsChanged !== undefined && typeof settingsChanged !== 'function') invalid();
   const debug = rawDebug !== undefined ? createNodeDebug(rawDebug) : null;
   let disposed = false, disposal, shutdown, closing;
+  const protectedPorts = new Set();
+  let currentPortRelease;
   const dispose = () => disposal ??= closeModulesInOrder(modules, { debug });
   const descriptors = [], methods = new Map(), owners = new Map();
   try {
@@ -319,7 +324,7 @@ export function createAppRuntime({ sessionId,
   }
   let server;
   try {
-    server = createHttpServer({ sessionId, resolve: ({ method, url, headers }) => {
+    server = createHttpServer({ sessionId, sessionToken, resolve: ({ method, url, headers }) => {
     if (debug && url.pathname.startsWith('/v1/debug/')) {
       return resolveDebugRoute(method, url, headers);
     }
@@ -387,7 +392,7 @@ export function createAppRuntime({ sessionId,
       if (!/^[1-9][0-9]*$(?![\s\S])/.test(parts[5]) || !Number.isSafeInteger(Number(parts[5]))) invalid();
       const sourceRevision = Number(parts[5]);
       return wrapRoute({ contract: module.contract, contentType: 'application/octet-stream',
-        status: reply => reply.ok ? 200 : 400,
+        status: uploadStatus,
         handler: (bytes, context) => module.upload({ installationId, sourceRevision,
           ...(basename === undefined ? {} : { basename }) }, bytes, context) },
       {
@@ -445,6 +450,8 @@ export function createAppRuntime({ sessionId,
         await Promise.all(modules.map(module => module.ready));
         if (disposed) throw new BridgeError('CLOSED');
         await server.start();
+        currentPortRelease = registerProtectedPort(Number(new URL(server.baseUrl).port));
+        protectedPorts.add(currentPortRelease);
         if (debug) {
           debug.emit({
             level: 'info',
@@ -454,6 +461,7 @@ export function createAppRuntime({ sessionId,
             durationMs: performance.now() - startedAt,
             data: { product, baseUrl: server.baseUrl },
           });
+          await debug.flush();
         }
         return runtime;
       }
@@ -476,19 +484,14 @@ export function createAppRuntime({ sessionId,
     async rebind() {
       if (disposed) throw new BridgeError('CLOSED');
       const nextBaseUrl = await server.rebind();
+      const nextRelease = registerProtectedPort(Number(new URL(nextBaseUrl).port));
+      protectedPorts.add(nextRelease);
+      const previousRelease = currentPortRelease;
+      currentPortRelease = nextRelease;
+      if (previousRelease) { previousRelease(); protectedPorts.delete(previousRelease); }
       for (const module of modules) {
         if (typeof module.rebind === 'function') {
-          try { await module.rebind(); }
-          catch (error) {
-            debug?.emit({
-              level: 'warn',
-              cat: 'runtime-node',
-              sub: 'runtime.rebind',
-              event: 'module.rebind.error',
-              data: { moduleId: module.id },
-              error,
-            });
-          }
+          await module.rebind();
         }
       }
       debug?.emit({
@@ -509,6 +512,8 @@ export function createAppRuntime({ sessionId,
         let serverError, disposeError;
         disposed = true;
         try { await server.close(); } catch (error) { serverError = error; }
+        for (const release of protectedPorts) release();
+        protectedPorts.clear();
         try { await dispose(); } catch (error) { disposeError = error; }
         const results = [serverError, disposeError].filter(Boolean).map(reason => ({ status: 'rejected', reason }));
         if (debug) {

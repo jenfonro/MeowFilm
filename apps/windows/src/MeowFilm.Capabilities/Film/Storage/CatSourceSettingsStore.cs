@@ -77,10 +77,10 @@ internal static class CatSourceSettingsStore
     internal static Task<CatSettingsState> UpdateAsync(
         IStorageDatabase database,
         Func<CatSettingsState, CatSettingsState> update,
-        CancellationToken token) =>
+        CancellationToken token, long? expectedRevision = null) =>
         database.WriteAsync(db =>
         {
-            var expected = db.Revision(Owner);
+            var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(Owner);
             var existing = Read(db);
             var current = existing ?? new CatSettingsState(0, [], [], []);
             var next = update(current);

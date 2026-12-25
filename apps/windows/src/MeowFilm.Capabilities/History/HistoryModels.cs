@@ -90,3 +90,14 @@ public sealed class HistoryDataSection : CatalogDataSection
     internal void AppendPageItems(IReadOnlyList<ICatalogCardDisplay> items, bool more) =>
         AppendUniqueItems(items, _ => more);
 }
+
+internal interface IHistoryDomainProvider : ICatalogBrowseController
+{
+    string Domain { get; }
+    Task ReloadAsync(CancellationToken cancellationToken);
+    Task RefreshFavoritesOnlyAsync(CancellationToken cancellationToken);
+    Task RefreshHistoryOnlyAsync(CancellationToken cancellationToken);
+    Task ClearHistoryDirectAsync(CancellationToken cancellationToken);
+    bool TryExitData();
+    void OpenDataSection(string key);
+}

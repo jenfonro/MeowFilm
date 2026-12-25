@@ -309,7 +309,7 @@ export function createSessionCandidates({ runtime, metadata }) {
 
     if (!gate || explicit || session.candidates.discoveryComplete) return true;
     if (session.playback.constraint.action === 'pan') {
-      return ['8k', '4k', '4k_hdr', '4k_fps'].includes(qualityKey(candidate.quality) || String(candidate.quality || '').toLowerCase());
+      return ['8k', '4k', '4k_hdr', '4k_fps'].includes(qualityKey(candidate.quality));
     }
     if (session.playback.constraint.action === 'quality') {
       const currentCand = session.playback.current?.candidate;

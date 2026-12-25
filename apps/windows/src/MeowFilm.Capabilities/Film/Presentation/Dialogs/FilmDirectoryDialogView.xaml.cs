@@ -51,8 +51,9 @@ public partial class FilmDirectoryDialogView : UserControl, INotifyPropertyChang
                 Title = "原始目录",
                 Content = this,
                 CloseButtonText = "关闭",
-                MinWidth = 380,
-                MaxWidth = 560,
+                Width = 520,
+                MinWidth = 520,
+                MaxWidth = 520,
                 OnOpened = () => FileList.Focus(FocusState.Programmatic)
             };
             await DesktopModalHost.ShowDialogAsync(owner, request, lifetime.Token);

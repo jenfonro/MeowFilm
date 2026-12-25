@@ -93,9 +93,9 @@ export function encodeValueNodes(rootValue, { maxDepth = MAX_DEPTH, maxNodes = I
   return rows;
 }
 
-export function decodeValueNodes(rows, { numbers = exactNumbers } = {}) {
+export function decodeValueNodes(rows, { numbers = exactNumbers, sorted = false } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return undefined;
-  const ordered = [...rows].sort((a, b) => a.node_id - b.node_id);
+  const ordered = sorted ? rows : [...rows].sort((a, b) => a.node_id - b.node_id);
   const children = new Map();
   let root = null;
   for (const row of ordered) {

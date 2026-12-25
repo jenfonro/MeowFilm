@@ -42,6 +42,7 @@ public sealed class DesktopLyricsController : MusicStateObject, IAsyncDisposable
     public string DesktopLyricHighlightColor => settings?.HighlightColor ?? "#FFB5C5";
     public MusicDesktopLyricsGeometryRecord? Geometry => settings?.Geometry;
     internal MusicDesktopLyricsWindow? Window => window;
+    internal Action<DesktopWindow>? RegisterTrustedWindow { get; set; }
     public void AttachOwner(Window value, Action? activation = null) { owner = value; activate = activation; lyrics.RefreshDesktop(); }
     public void ActivateOwner() { activate?.Invoke(); owner?.Activate(); }
     public async Task EnsureDesktopLyricSettingsAsync() { settings = await preferences.GetDesktopLyricsAsync(); RaisePropertyChanged(""); }
@@ -55,6 +56,7 @@ public sealed class DesktopLyricsController : MusicStateObject, IAsyncDisposable
             await EnsureDesktopLyricSettingsAsync();
             var created = new MusicDesktopLyricsWindow(lyrics, playback, this, owner, Geometry);
             window = created;
+            RegisterTrustedWindow?.Invoke(created);
             created.Closed += (_, _) => { if (ReferenceEquals(window, created)) { window = null; playback.SetDesktopLyricsVisible(false); lyrics.RefreshDesktop(); } };
             created.Show(); playback.SetDesktopLyricsVisible(true); lyrics.RefreshDesktop(); await lyrics.RestoreLyricsAsync();
         }
@@ -90,7 +92,8 @@ public sealed class DesktopLyricsController : MusicStateObject, IAsyncDisposable
             if (settings is not null && active.TryCaptureGeometry(out var geometry)) _ = SaveDesktopLyricGeometryAsync(geometry);
             active.CloseForShutdown();
         }
-        await saves; closed = true; preferences.DesktopLyricsChanged -= PreferencesChanged;
-        owner = null; lyrics.Desktop = null;
+        closed = true;
+        try { await saves; }
+        finally { preferences.DesktopLyricsChanged -= PreferencesChanged; owner = null; lyrics.Desktop = null; }
     }
 }

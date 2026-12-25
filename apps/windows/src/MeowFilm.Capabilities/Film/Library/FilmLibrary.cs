@@ -14,6 +14,7 @@ public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime
     private int active;
     private volatile bool closed;
     public event EventHandler? Changed;
+    internal event EventHandler? FavoritesChanged;
 
     public async Task<IReadOnlyList<FilmCardItem>> ReadAsync(CancellationToken token = default)
     {
@@ -63,7 +64,11 @@ public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime
             finally { gate.Release(); }
         }
         finally { Exit(); }
-        if (changed) Changed?.Invoke(this, EventArgs.Empty);
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+            FavoritesChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private static FilmCardItem FromRecord(FilmFavoriteRecord record)
@@ -145,6 +150,7 @@ public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime
             await drained.Task.ConfigureAwait(false);
             gate.Dispose();
             Changed = null;
+            FavoritesChanged = null;
             HistoryInvalidated = null;
         }
     }

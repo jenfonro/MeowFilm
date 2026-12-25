@@ -95,4 +95,22 @@ public static partial class RuntimeHttpProtocol
         }
         catch { throw new BridgeException("INVALID_RESPONSE"); }
     }
+
+    internal static JsonElement UnwrapModuleResult(JsonElement envelope, string contract)
+    {
+        try
+        {
+            string? actualContract = BridgeCodec.RequiredProperty(envelope, "contract").GetString();
+            if (BridgeCodec.RequiredProperty(envelope, "ok").GetBoolean())
+            {
+                if (actualContract != contract) throw new BridgeException("INVALID_RESPONSE");
+                return BridgeCodec.RequiredProperty(envelope, "value");
+            }
+            var code = BridgeCodec.RequiredProperty(envelope, "code").GetString();
+            if (string.IsNullOrEmpty(code)) throw new BridgeException("INVALID_RESPONSE");
+            throw new BridgeException(code);
+        }
+        catch (BridgeException) { throw; }
+        catch { throw new BridgeException("INVALID_RESPONSE"); }
+    }
 }

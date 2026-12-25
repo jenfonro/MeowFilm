@@ -213,17 +213,21 @@ export class WorkerSession {
   }
 
   stats() {
-    if (this.worker && this.live && !this.stopRequested && !this.statsRequest) {
-      // Reads remain synchronous snapshots. A demand-driven refresh uses one
-      // existing RPC, not a heartbeat or an unbounded queue of stats requests.
+    return { ...this.statsSnapshot, live: this.live, pendingAdapterTasks: 0,
+      ...(this.cleanupError ? { cleanupError: this.cleanupError } : {}) };
+  }
+
+  refreshStats() {
+    if (!this.worker || !this.live || this.stopRequested) return Promise.resolve(this.stats());
+    if (!this.statsRequest) {
       this.statsRequest = this.#call('stats', { installationId: this.installationId,
         generation: this.generation }, undefined, this.limits.cleanupTimeoutMs)
         .then(value => {
           if (this.live) this.statsSnapshot = { ...clone(value), live: true };
-        }).catch(() => {}).finally(() => { this.statsRequest = null; });
+          return this.stats();
+        }).finally(() => { this.statsRequest = null; });
     }
-    return { ...this.statsSnapshot, live: this.live, pendingAdapterTasks: 0,
-      ...(this.cleanupError ? { cleanupError: this.cleanupError } : {}) };
+    return this.statsRequest;
   }
 
   endpoint() {
@@ -304,7 +308,7 @@ export class WorkerSession {
     };
     pending.settle = (error, value) => {
       if (pending.settled) return;
-      pending.detach(error);
+      pending.detach();
       pending.settled = true;
       if (error) entry.reject(error);
       else entry.resolve(value);
@@ -447,7 +451,7 @@ export class WorkerSession {
 
   #scheduleFailureTermination() {
     if (this.live || !this.failure || this.pending.size) return;
-    if (!this.live && this.failure && !this.pending.size) this.#terminate().catch(() => {});
+    this.#terminate().catch(() => {});
   }
 
   #notifyFailure(error, state) {

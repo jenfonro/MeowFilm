@@ -229,7 +229,8 @@ async function directory(config, ctx, { share, token, parent = '0' } = {}) {
     const more = next > page || hasMore === true
       || (hasMore !== false && data.list.length > 0
         && (total !== undefined ? BigInt(seen.size) < total : data.list.length >= size));
-    if (!more || !added) return items;
+    if ((hasMore === true || next > page) && (!data.list.length || !added)) requireValue(false, 'UPSTREAM_FORMAT');
+    if (!more) return items;
     page = next > page ? next : page + 1;
   }
 }

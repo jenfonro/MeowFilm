@@ -4,6 +4,8 @@
 
 ## 官方录音与 LX 脚本
 
+音源缓存按来源签名隔离；签名变化不复用旧源的匹配结果（``）。连接恢复遵循有界重连语义，跨 origin 重定向剥离凭据。
+
 `MusicSourceResolver` 创建当前歌曲意图的 `MusicSourceSession`，自动播放、手动换档、来源列表、加载更多及故障接力共用尝试记录。`MusicOfficialAudioClient` 使用网易／QQ／酷狗官方配方；网易（`wy`）的 `128k`、QQ（`tx`）与酷狗（`kg`）支持官方游客取链，匿名租约按所属平台核对账号状态与授权范围，不代表登录账号。五平台目录录音也可交给声明该平台能力的 LX。官方源关闭只限制对应官方音频，不关闭该平台的搜索、账号、歌词或脚本录音。
 
 `MusicScriptOwner` 借用 App 唯一 runtime，薄适配[公共 music.script.v3](../runtime/music-script-runtime.md)。本地文件由 Windows 选取只读快照，`ImportSourceAsync` 按 installationId／sourceRevision 完整 raw PUT，再执行 add／update；网络下载、源码、current／previous、检测、声明及 guest KV 都归公共模块。启动和列表不执行脚本，首次实际调用才惰性加载。启停／更新／删除成功后才发布 `SourcesChanged`，管理列表选择不保存全局播放来源。
@@ -19,6 +21,8 @@
 实际歌曲及录音归 `MusicSongService`，其临时采用与永久晋升边界见[音乐总览](music.md#曲库歌单与歌曲持久化)。`music.official.candidates` 只投影映射及授权、不搜索；`music.songs.complete` 通过共享 matcher 补映射，脚本不各自重复搜索。补全不替换队列 occurrence，歌词、封面和反馈使用接受的歌曲／录音快照。
 
 ## 音质策略与来源会话
+
+音质选项以统一 `CircularBadge` 圆形徽标呈现，所有档位徽标尺寸均为 26×26 DIP。播放协调器以 `DesiredPlaying` 表达请求播放状态，避免把期望状态与实际输出状态混为一谈。
 
 `MusicPreferencesService` 保存唯一 `MusicQualityPolicyRecord`，默认请求 `flac`。`MusicQualityPolicy` 的七类别为 `master → spatial → enhanced → hires → lossless → high → standard`；请求与类别映射见[共同策略](../common/music/smart-playback.md#自动与手动选择)。`qualityOrder/qualityEnabled` 与空间子类的 `spatialOrder/spatialEnabled` 分别保存，空启用集合不静默恢复默认。
 
@@ -59,6 +63,8 @@
 交接沿用当前歌曲、occurrence、暂停意图、倍速与音量。候选独立准备与 donor 输出分开管理。协调器恢复前会释放会话原有渐进文件，因此原生 donor 保持输出这一机制不等于所有输入类型都已满足健康旧流不中断的共同要求。成功交换不承诺相邻曲目交叉淡入或无缝切歌。
 
 ## 故障恢复与单截止时限
+
+从数据库恢复播放会话时先清理数据库中的会话记录，再检查当前账号身份；账号不匹配时不得恢复旧账号的来源会话。
 
 `MusicPlaybackRecovery.HandoffAsync` 为一次取链、原生准备及提交建立同一个 `CancellationTokenSource` deadline：自动意图总计 55 秒，手动意图总计 20 秒。它以单截止时限终止，没有指数退避，也没有额外固定切源次数上限。新意图退休旧 deadline；在途短解析自然结算，不让旧计时器或媒体错误覆盖新播放。
 

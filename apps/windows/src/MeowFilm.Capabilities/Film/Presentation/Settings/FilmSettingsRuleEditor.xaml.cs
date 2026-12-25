@@ -26,6 +26,12 @@ public sealed class FilmSettingsRuleRow(string title, int number, string pattern
     public string Replace { get => replace; set { if (replace == value) return; replace = value; Changed(); } }
     public string Flags { get => flags; set { if (flags == value) return; flags = value; Changed(); } }
     public bool HasReplacement { get; } = hasReplacement;
+    public bool IsEditing { get; private set; }
+    public Visibility DisplayVisibility => IsEditing ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility EditorVisibility => IsEditing ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ReplaceDisplayVisibility => HasReplacement ? DisplayVisibility : Visibility.Collapsed;
+    public Visibility ReplaceEditorVisibility => HasReplacement ? EditorVisibility : Visibility.Collapsed;
+    internal void SetEditing(bool value) { if (IsEditing == value) return; IsEditing = value; Changed(nameof(IsEditing)); Changed(nameof(DisplayVisibility)); Changed(nameof(EditorVisibility)); Changed(nameof(ReplaceDisplayVisibility)); Changed(nameof(ReplaceEditorVisibility)); }
     public int Number => number;
     public string Preview { get => preview; set { if (preview == value) return; preview = value; Changed(); } }
     public string PatternLabel => $"{title}第 {Number} 条正则";
@@ -109,6 +115,11 @@ public partial class FilmSettingsRuleEditor : UserControl, INotifyPropertyChange
     private void Test_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Test, sender);
     private void Input_Changed(object sender, TextChangedEventArgs e) => DraftChanged?.Invoke(this, EventArgs.Empty);
     private void Add_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Add, sender);
+    private void Edit_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: FilmSettingsRuleRow row })
+        { foreach (var item in Rows) item.SetEditing(ReferenceEquals(item, row)); }
+    }
     private void Save_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Save, sender);
     private void Delete_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Delete, sender);
     private void Raise(FilmSettingsRuleAction action, object sender)

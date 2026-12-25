@@ -29,7 +29,7 @@ export async function readReaderValues(database, id) {
     entries: Array.from(groups, ([key, rows]) => [key, decodeValueNodes(rows, { numbers })]) };
 }
 
-export async function applyReaderValues(database, id, patch, owner, ownerRevision, signal) {
+export async function applyReaderValues(database, id, patch, owner, ownerRevision) {
   const { revision, variable, entries } = patch;
   const changes = [{
     sql: `UPDATE source_reader_state SET revision=revision+1${variable === undefined ? '' : ',variable=?'}
@@ -43,7 +43,6 @@ export async function applyReaderValues(database, id, patch, owner, ownerRevisio
     for (const node of nodes) {
       if (node.propKey !== null) node.propKey = units(node.propKey);
       if (node.kind === 'text') node.textValue = units(node.textValue);
-      if (node.kind === 'real') node.textValue = null;
     }
     changes.push(...nodeInserts('source_reader_value_nodes', ['installation_id', 'entry_key'], scope, nodes));
   }

@@ -132,15 +132,25 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
             string title = RequiredText(row, "vod_name");
             JsonElement detail = row.GetProperty("vod_id");
             string id = ScalarText(detail), poster = OptionalText(row, "vod_pic") ?? "", remark = OptionalText(row, "vod_remarks") ?? "";
-            if (!seen.Add(id)) continue;
+            string detailKind = detail.ValueKind == JsonValueKind.String ? "text" : "number";
+            string cardId = sourceKey + "|" + detailKind + ":" + id;
+            if (!seen.Add(cardId)) continue;
             var site = new FilmSiteEntryRef(sourceKey, video.Key.InstallationId, video.Key.SiteKey, detail.Clone(), title, remark, poster);
-            var entry = new FilmEntry("cat:" + sourceKey + ":" + id, title, title, Poster: poster, TextBadge: remark,
+            string targetId = "work:" + NormalizeWorkKey(id);
+            var entry = new FilmEntry(targetId, title, title, Poster: poster, TextBadge: remark,
                 SiteLabel: video.Name, SiteEntry: site);
-            result.Add(new(id, title, poster, "") { TextBadge = remark, Entry = entry });
+            result.Add(new(cardId, title, poster, "") { TextBadge = remark, Entry = entry });
         }
         return result;
     }
 
+
+    private static string NormalizeWorkKey(string value)
+    {
+        var normalized = value.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+        var chars = normalized.Where(ch => !char.IsWhiteSpace(ch) && !char.IsPunctuation(ch) && !char.IsSymbol(ch)).ToArray();
+        return chars.Length == 0 ? normalized : new string(chars);
+    }
     private static string RequiredText(JsonElement value, string key)
     {
         CatScriptTransport.Require(value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out _));

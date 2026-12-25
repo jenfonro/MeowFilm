@@ -31,6 +31,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private string renderedRoute = "", renderedDataKey = "";
     private NovelBookSession? renderedSession;
     private DesktopWindow? attachedWindow;
+    private NovelReaderWindow? readerWindow;
+    private bool dockingReaderWindow;
     private readonly long visibleToken, hostVisibleToken;
     private readonly Dictionary<string, double> scrollPositions = [];
 
@@ -71,6 +73,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         surface.InterceptCanvasTap = InterceptAutoReadPanelTap;
         surface.MapToViewport = pt => (surface.TransformToVisual(Stage).TransformPoint(pt), new Windows.Foundation.Size(Stage.ActualWidth, Stage.ActualHeight));
         surface.TransientMotionInteracted += (_, _) => TemporarilyPauseAutomatic();
+        surface.DragStarted += (_, _) => SetControlsVisible(false);
+        surface.AttachStageInput();
         intro.ControlsRequested = ToggleReaderControls;
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic, fromPage: true);
         surface.RunInteraction = module.RunUi;
@@ -81,7 +85,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             if (!DesktopPresentation.GetIsVisible(this)) PauseReading();
         });
         hostVisibleToken = RegisterPropertyChangedCallback(DesktopPresentation.IsHostVisibleProperty, (_, _) => SyncHostVisible());
-        Loaded += (_, _) => { AttachWindow(); SyncHostVisible(); clock.Restart(); lastFrame = 0; CompositionTarget.Rendering += Rendering; };
+        Loaded += (_, _) => { AttachWindow(); SyncHostVisible(); clock.Restart(); lastFrame = 0; };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
@@ -199,6 +203,9 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             ? Math.Clamp(value.ContentWidth, 320, Math.Max(320, stageWidth - 140))
             : Math.Max(320, stageWidth);
         Paper.Width = paperWidth;
+        double controlWidth = Math.Min(Math.Clamp(paperWidth, 500, 680), Math.Max(320, stageWidth - 24));
+        Topbar.Width = controlWidth;
+        BottomBar.Width = controlWidth;
 
         double sideGutter = Math.Max(0, (stageWidth - paperWidth) / 2);
         double sideOffset = Math.Max(12, sideGutter - 36 - 16);
@@ -297,7 +304,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 sideBtn.BorderBrush = panelBorderBrush;
                 sideBtn.Foreground = panelFgBrush;
             }
-            NightIcon.Text = dark ? "\uE706" : "\uE708";
+            NightIcon.Kind = dark ? DesktopIconKind.Sun : DesktopIconKind.Moon;
             AutomationProperties.SetName(NightButton, dark ? "切换到日间主题" : "切换到夜间主题");
 
             // Bottom bar
@@ -425,6 +432,42 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         if (module.Session is { } session) module.RunUi(ct => session.ShelfAsync(ct));
     }
     private void Appearance_Click(object sender, RoutedEventArgs e) => module.RunUi(ct => AppearanceAsync(token: ct));
+    private void Popout_Click(object sender, RoutedEventArgs e) => PopoutReader();
+
+    internal bool IsReaderPoppedOut => readerWindow is not null;
+    internal object? ReaderWindowBounds => readerWindow?.BoundsState;
+
+    internal void PopoutReader()
+    {
+        if (readerWindow is not null || module.Route != NovelCapability.ReaderRoute) return;
+        if (Content is not Grid root) return;
+        root.Children.Remove(ReaderSurface);
+        ReaderSurface.Visibility = Visibility.Visible;
+        readerWindow = new NovelReaderWindow(ReaderSurface, DockReader);
+        module.RegisterTrustedWindow?.Invoke(readerWindow);
+        readerWindow.Closing += (_, _) => { if (!dockingReaderWindow) DockReader(); };
+        readerWindow.Show();
+        readerWindow.Activate();
+    }
+
+    internal void DockReader()
+    {
+        var window = readerWindow;
+        if (window is null) return;
+        readerWindow = null;
+        if (Content is Grid root && !root.Children.Contains(ReaderSurface)) root.Children.Add(ReaderSurface);
+        ReaderSurface.Visibility = module.Route == NovelCapability.ReaderRoute ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePaperGeometry(module.Library.ReadingAppearance);
+        if (window.IsVisible)
+        {
+            dockingReaderWindow = true;
+            try { window.Close(); }
+            finally { dockingReaderWindow = false; }
+        }
+    }
+
+    internal Task<byte[]> CaptureReaderWindowPngAsync(CancellationToken token) =>
+        readerWindow?.CaptureReaderWindowPngAsync(token) ?? throw new InvalidOperationException("NOVEL_READER_WINDOW_CLOSED");
 
     private void PreviousChapter_Click(object sender, RoutedEventArgs e)
     {
@@ -488,19 +531,34 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private void Stage_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (module.Session is null) return;
-        if (e.OriginalSource is DependencyObject source && (DesktopVisual.Contains(ReaderControls, source) || DesktopVisual.Contains(AutoReadFloatPill, source) || DesktopVisual.Contains(AutoReadPanel, source) || DesktopVisual.Contains(Paper, source)))
+        if (e.OriginalSource is DependencyObject source && (DesktopVisual.Contains(ReaderControls, source) || DesktopVisual.Contains(AutoReadFloatPill, source) || DesktopVisual.Contains(AutoReadPanel, source)))
             return;
         var point = e.GetCurrentPoint(Stage);
         if (!point.Properties.IsLeftButtonPressed) return;
+        surface.ForwardStagePointerPressed(e);
+        if (!module.Session.IntroStage) return;
         stagePressed = point.Position;
     }
 
+    private void Stage_PointerMoved(object sender, PointerRoutedEventArgs e) => surface.ForwardStagePointerMoved(e);
+
     private void Stage_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (module.Session is { IntroStage: false })
+        {
+            surface.ForwardStagePointerReleased(e);
+            return;
+        }
         if (stagePressed is not { } start) return;
         stagePressed = null;
         if (module.Session is not { } session) return;
         var end = e.GetCurrentPoint(Stage).Position;
+        surface.ForwardStagePointerReleased(e);
+        if (session.IntroStage && (end.Y - start.Y < -10 || Math.Abs(end.X - start.X) >= 10))
+        {
+            intro.StartReading();
+            return;
+        }
         if (Math.Abs(end.X - start.X) < 10 && Math.Abs(end.Y - start.Y) < 10)
         {
             if (InterceptAutoReadPanelTap()) return;
@@ -625,6 +683,9 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             return;
         }
         automatic = true;
+        AutoToolLabel.Text = "退出自动";
+        CompositionTarget.Rendering -= Rendering;
+        CompositionTarget.Rendering += Rendering;
         automaticTempPaused = false;
         autoElapsed = 0;
         autoResumeTimer.Stop();
@@ -701,6 +762,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     {
         bool wasAutomatic = automatic;
         automatic = false;
+        AutoToolLabel.Text = "自动阅读";
+        CompositionTarget.Rendering -= Rendering;
         automaticTempPaused = false;
         autoElapsed = 0;
         autoResumeTimer.Stop();

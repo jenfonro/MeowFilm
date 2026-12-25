@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop"
- Width="680"
+ MaxWidth="680" HorizontalAlignment="Stretch"
  MaxHeight="440"
  Margin="12,66,12,16"
  AutomationProperties.Name="换源">
@@ -26,24 +26,24 @@
      <ColumnDefinition Width="*"/>
      <ColumnDefinition Width="Auto"/>
     </Grid.ColumnDefinitions>
-    <TextBlock x:Name="TitleText" Text="来源(0)" FontSize="18" FontWeight="Normal" VerticalAlignment="Center"/>
+    <TextBlock x:Name="TitleText" Text="来源(0)" FontSize="18" VerticalAlignment="Center"/>
     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
      <ComboBox x:Name="GroupBox" MinWidth="136" Height="30" MinHeight="30" Padding="12,0,28,0"
-               CornerRadius="15" BorderThickness="1" FontSize="12" FontWeight="Normal"
+               CornerRadius="15" BorderThickness="1" FontSize="12"
                desktop:DropdownPlacement.Enabled="True"
                AutomationProperties.Name="书源分组"
                SelectionChanged="GroupBox_SelectionChanged"/>
      <Button x:Name="RefreshButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="刷新" Height="30" MinHeight="30" Padding="12,0"
-             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             CornerRadius="15" BorderThickness="0" FontSize="12"
              AutomationProperties.Name="刷新" desktop:DesktopCursor.Shape="Hand" Click="Refresh_Click"/>
      <Button x:Name="LoadMoreButton" Style="{StaticResource MeowFilm.QuietButton}"
              Content="加载更多" Height="30" MinHeight="30" Padding="12,0"
-             CornerRadius="15" BorderThickness="0" FontSize="12" FontWeight="Normal"
+             CornerRadius="15" BorderThickness="0" FontSize="12"
              AutomationProperties.Name="加载更多" desktop:DesktopCursor.Shape="Hand" Click="LoadMore_Click"/>
     </StackPanel>
    </Grid>
-   <TextBlock x:Name="StatusText" Grid.Row="2" Visibility="Collapsed" FontSize="13" FontWeight="Normal"
+   <TextBlock x:Name="StatusText" Grid.Row="2" Visibility="Collapsed" FontSize="13"
               HorizontalAlignment="Center" Margin="0,12,0,4"/>
    <ListView x:Name="CandidateList" Grid.Row="3"
              SelectionMode="None" IsItemClickEnabled="True" ItemClick="CandidateList_ItemClick"
@@ -71,17 +71,17 @@
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="Auto"/>
          </Grid.ColumnDefinitions>
-         <TextBlock Text="{x:Bind SourceName, Mode=OneWay}" FontSize="14" FontWeight="Normal"
+         <TextBlock Text="{x:Bind SourceName, Mode=OneWay}" FontSize="14"
                     Foreground="{x:Bind NameForeground, Mode=OneWay}"
                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
          <Border Grid.Column="1" Visibility="{x:Bind BadgeVisibility, Mode=OneWay}"
                  CornerRadius="10" Padding="8,2" VerticalAlignment="Center"
                  Background="{x:Bind BadgeBackground, Mode=OneWay}">
-          <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" FontSize="11" FontWeight="Normal"
+          <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" FontSize="11"
                      Foreground="{x:Bind BadgeForeground, Mode=OneWay}"/>
          </Border>
         </Grid>
-        <TextBlock Text="{x:Bind BookSummary, Mode=OneWay}" FontSize="12" FontWeight="Normal"
+        <TextBlock Text="{x:Bind BookSummary, Mode=OneWay}" FontSize="12"
                    Foreground="{x:Bind SummaryForeground, Mode=OneWay}"
                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
        </StackPanel>

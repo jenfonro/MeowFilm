@@ -4,8 +4,8 @@
 
 Windows App 在 `%LOCALAPPDATA%/meowfilm/aggregate/storage-v1/` 下物理分离为两个内部 SQLite 数据库（格式版本均固定为 `user_version = 1`）：
 
-- **永久数据与运行态库 `storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`、`data-initialize.lock` / `data-maintenance.lock`）
-- **可重建缓存库 `storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4D464348`、`synchronous = NORMAL`、`cache-initialize.lock` / `cache-maintenance.lock`）
+- **永久数据与运行态库 `storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4用户显式验证约束64442`、`synchronous = FULL`、`data-initialize.lock` / `data-maintenance.lock`）
+- **可重建缓存库 `storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4用户显式验证约束64348`、`synchronous = NORMAL`、`cache-initialize.lock` / `cache-maintenance.lock`）
 
 原生 App owner 按数据生命周期分别借用对应的 `NativeDatabase`（`DatabaseRole.Data` 或 `DatabaseRole.Cache`）；随 App 启动的 Node Worker 通过受限私密启动管道，以相同数据根和平台 SQLite driver 打开同一对路径（`createStorageHost` + `@meowfilm/storage/native` 桌面驱动；其 `sqlite-worker.js` 与 `NativeDatabase` 各自计算同名 `<role>-initialize.lock` / `<role>-maintenance.lock`）。两端共享 schema identity、事务和持久事实，账号凭据与业务记录均归所属关系表。
 
@@ -61,3 +61,7 @@ JSON 的外部交换及脚本私有卷边界遵循[共享 SQLite 契约](../comm
 ## 清除本机数据
 
 显式重置在所有 owner、Node runtime 和受理操作真实关闭后，清除当前应用拥有的数据根，再建立新的当前格式双库。该流程不是格式迁移或错误自愈；不探测、读取、转换、回退或自动删除旧存储路径，不触碰应用根之外的用户文件、第三方未纳管数据或其它产品数据。
+
+## 数据根与降级启动
+
+数据根、单实例唤醒和运行器会话严格绑定：唤醒管道使用 `Local\` 前缀且每个 data root 独立，`sessionToken` 不落入用户设置。缓存库不可用时仅进入 降级状态机 降级状态，永久库不被删除或重建；只有显式重置在完整排空后清除数据根。

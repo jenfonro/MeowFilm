@@ -62,8 +62,7 @@ export class PrivateSources {
     const path = resolve(this.#root, folder);
     try {
       return fs.readdirSync(path, { withFileTypes: true })
-        .filter(entry => /^[a-f0-9]{64}\.js$/.test(entry.name) && (entry.isFile() ||
-          entry.isSymbolicLink() && fs.statSync(resolve(path, entry.name), { throwIfNoEntry: false })?.isFile()))
+        .filter(entry => /^[a-f0-9]{64}\.js$/.test(entry.name) && entry.isFile())
         .map(entry => `${folder}/${entry.name}`);
     } catch (error) {
       if (error.code === 'ENOENT') return [];

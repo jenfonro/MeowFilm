@@ -184,7 +184,6 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             {
                 if (Interlocked.Exchange(ref disposed, 1) != 0) return;
                 Cancellation.Cancel();
-                if (workFinished) Cancellation.Dispose();
             }
             Played.TrySetResult(null); Pulse();
             CleanupRetiredFile();
@@ -619,7 +618,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 committedFileName = finalName;
                 committedFileSize = length;
                 RegisterTemporary(finalName);
-                File.Move(partPath, finalPath, overwrite: false);
+                lock (prepared.bytesGate)
+                    File.Move(partPath, finalPath, overwrite: false);
                 UnregisterTemporary(partFileName);
                 partFileName = null;
 
@@ -845,16 +845,6 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 budget = reserved;
             }
             else budget = 0;
-            if (!startupSwept && Directory.Exists(root))
-            {
-                foreach (var path in Directory.EnumerateFiles(root))
-                {
-                    token.ThrowIfCancellationRequested();
-                    string name = Path.GetFileName(path);
-                    if (!retained.Contains(name) && !IsProtectedFile(name)) TryDeletePath(path);
-                }
-                startupSwept = true;
-            }
             return (toDelete, budget);
         }, token, commit: commit =>
         {
@@ -864,6 +854,15 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
 
         foreach (var item in deletedRows)
             DeleteOrDefer(item.FileName, item.FileSize);
+        bool sweep;
+        lock (stateGate) { sweep = !startupSwept; if (sweep) startupSwept = true; }
+        if (sweep && Directory.Exists(root))
+            foreach (var path in Directory.EnumerateFiles(root))
+            {
+                token.ThrowIfCancellationRequested();
+                string name = Path.GetFileName(path);
+                if (!IsProtectedFile(name)) TryDeletePath(path);
+            }
 
         return available;
     }

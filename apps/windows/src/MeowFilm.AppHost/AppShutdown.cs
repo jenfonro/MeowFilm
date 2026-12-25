@@ -15,6 +15,7 @@ public sealed class AppShutdown
 
     private readonly Release[] owners;
     private readonly Release[] resources;
+    private readonly IAsyncDisposable[] allParticipants;
     private Task? closing;
     public bool IsReleased { get; private set; }
 
@@ -24,6 +25,7 @@ public sealed class AppShutdown
         var domains = modules?.ToArray() ?? throw new ArgumentNullException(nameof(modules));
         var shared = sharedParticipants?.ToArray() ?? [];
         var all = shared.Concat(domains).ToArray();
+        allParticipants = all;
         if (all.Any(item => item is null) || all.Distinct(ReferenceEqualityComparer.Instance).Count() != all.Length)
             throw new ArgumentException("Invalid shutdown participants", nameof(modules));
         owners = all.Select(item => new Release(item.DisposeAsync)).ToArray();
@@ -51,6 +53,9 @@ public sealed class AppShutdown
         {
             // Drain business modules and shared owners FIRST while Node runtime is still alive,
             // then release platform/runtime/database resources strictly in topological order.
+            foreach (var participant in allParticipants)
+                if (participant is IAppSettingsRetirable retirable) retirable.BeginRetire();
+            // Owners are closed in parallel after their synchronous availability fence.
             var ownerTasks = owners.Select(owner => owner.Run()).ToArray();
             try { await Task.WhenAll(ownerTasks); } catch (Exception error) { firstFailure ??= error; }
 
@@ -60,7 +65,7 @@ public sealed class AppShutdown
                 catch (Exception error) { firstFailure ??= error; }
             }
 
-            IsReleased = true;
+            if (firstFailure is null) IsReleased = true;
             if (firstFailure is not null) completion.TrySetException(firstFailure);
             else completion.TrySetResult();
         }

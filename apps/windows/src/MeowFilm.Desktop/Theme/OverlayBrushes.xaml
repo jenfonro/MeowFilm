@@ -1,0 +1,7 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <ResourceDictionary.ThemeDictionaries>
+  <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Light" Color="#40000000"/><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Medium" Color="#7A000000"/><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Strong" Color="#B8000000"/><SolidColorBrush x:Key="MeowFilm.Overlay.PlayerControl" Color="#66000000"/></ResourceDictionary>
+  <ResourceDictionary x:Key="Dark"><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Light" Color="#40000000"/><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Medium" Color="#7A000000"/><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Strong" Color="#B8000000"/><SolidColorBrush x:Key="MeowFilm.Overlay.PlayerControl" Color="#66000000"/></ResourceDictionary>
+  <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Light" Color="{ThemeResource SystemColorWindowColor}"/><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Medium" Color="{ThemeResource SystemColorWindowColor}"/><SolidColorBrush x:Key="MeowFilm.Overlay.Scrim.Strong" Color="{ThemeResource SystemColorWindowColor}"/><SolidColorBrush x:Key="MeowFilm.Overlay.PlayerControl" Color="{ThemeResource SystemColorWindowColor}"/></ResourceDictionary>
+ </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

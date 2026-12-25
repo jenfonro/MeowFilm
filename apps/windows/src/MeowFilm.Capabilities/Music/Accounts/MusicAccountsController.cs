@@ -88,7 +88,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     public WriteableBitmap? AccountQrImage => accountQrImage;
     public bool IsAccountQrLoading => qrLoading;
     public bool HasAccountQr => accountQrImage is not null;
-    public bool CanSaveAccountQr => HasAccountQr && CanBeginAccountQr;
+    public bool IsAccountQrRefreshRequired => HasAccountQr && (qrChallenge is null || qrChallenge.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() || accountStatus is not ("" or "等待扫码" or "等待确认"));
     public bool CanBeginAccountQr => CanManageAccount && !qrLoading;
     public bool CanCancelAccount => qrCancellation is not null;
     public string AccountQrAccessibleName => (SelectedAccount?.Name ?? "") + "登录二维码";
@@ -207,10 +207,32 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     }
     public async Task SetPlatformSyncAsync(MusicPlatformSettingsRow row, string kind, bool enabled)
     {
-        string label = kind == "favorites" ? "收藏歌曲" : "歌单";
-        bool confirmed = !enabled || await ConfirmAsync($"开启{row.Name}{label}同步？", "平台同步", CancellationToken.None);
-        await LibrarySync.SetAsync(row.Sync, kind, enabled, confirmed);
+        if (!enabled)
+        {
+            await LibrarySync.SetAsync(row.Sync, kind, false, true);
+            return;
+        }
+
+        MusicSyncEnableMode mode = MusicSyncEnableMode.Merge;
+        if (await LibrarySync.RequiresEnableSyncChoiceAsync(kind))
+        {
+            var result = await DesktopModalHost.ShowDialogAsync(modalOwner(), new DesktopDialogRequest
+            {
+                Title = kind == "favorites" ? "开启收藏同步" : "开启歌单同步",
+                Message = "本地已有内容，选择同步方式。",
+                PrimaryButtonText = "与平台合并",
+                SecondaryButtonText = "以本地覆盖平台",
+                CloseButtonText = "取消",
+                DefaultButton = DesktopDialogDefaultButton.Primary
+            });
+            if (result == DesktopDialogResult.None) return;
+            mode = result == DesktopDialogResult.Secondary ? MusicSyncEnableMode.OverwriteRemote : MusicSyncEnableMode.Merge;
+        }
+        await LibrarySync.SetAsync(row.Sync, kind, true, true, mode);
     }
+    public Task<MusicLibrarySyncResult> DownloadPlatformPlaylistsAsync(string platform, CancellationToken cancellationToken = default) =>
+        LibrarySync.DownloadPlatformPlaylistsAsync(platform, cancellationToken);
+
     public async Task ConfirmPlatformSyncAsync()
     {
         if (await ConfirmAsync(LibrarySync.Confirmation, "平台同步", CancellationToken.None)) await LibrarySync.ConfirmAsync(true);
@@ -277,26 +299,6 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         qrWork = RunQrAsync(platform, cancellation);
     }
 
-    public async Task SaveAccountQrAsync()
-    {
-        if (!CanSaveAccountQr || qrChallenge is not { } challenge) return;
-        byte[] bytes;
-        if (challenge.DisplayKind == "png")
-        {
-            using var decoded = SKBitmap.Decode(Convert.FromBase64String(challenge.ImageBase64!))
-                ?? throw new MusicOperationException("INVALID_RESPONSE");
-            using var image = SKImage.FromBitmap(decoded)
-                ?? throw new MusicOperationException("INVALID_RESPONSE");
-            using var data = image.Encode(SKEncodedImageFormat.Png, 100)
-                ?? throw new MusicOperationException("INVALID_RESPONSE");
-            bytes = data.ToArray();
-        }
-        else bytes = QrCodeImage.CreatePngBytes(challenge.Url!);
-        string? path = await CapabilityFilePicker.SaveAsync(modalOwner(), "保存二维码", "meowfilm-account-qr.png", ".png");
-        if (path is null) return;
-        await File.WriteAllBytesAsync(path, bytes);
-    }
-
     private async Task RunQrAsync(string platform, CancellationTokenSource cancellation)
     {
         var token = cancellation.Token;
@@ -331,7 +333,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (token.IsCancellationRequested && MusicErrors.ErrorCode(error) is "CANCELLED" or "STALE_SESSION") { }
         catch (Exception error) { Notice?.Invoke(MusicErrors.ErrorText(error)); }
-        finally { qrLoading = false; AccountBindings(); }
+        finally { qrLoading = false; if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; } cancellation.Dispose(); AccountBindings(); }
     }
     public async Task CancelAccountAsync()
     {
@@ -351,7 +353,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         finally
         {
             if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; qrChallenge = null; accountQrImage = null; }
-            cancellation?.Dispose(); AccountBindings();
+            AccountBindings();
         }
     }
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());

@@ -37,7 +37,7 @@ public sealed partial class MusicAccountsController
             {
                 if (import)
                 {
-                    string? path = await CapabilityFilePicker.OpenAsync(modalOwner(), "导入账号", ".json");
+                    string? path = await DesktopFilePicker.OpenAsync(modalOwner(), "导入账号", ".json");
                     if (path is null) return;
                     token.ThrowIfCancellationRequested();
                     MusicAccountTransferPlan plan;
@@ -71,11 +71,10 @@ public sealed partial class MusicAccountsController
                     using var file = await accounts.ExportAccountTransferAsync(token);
                     token.ThrowIfCancellationRequested();
                     if (file is null) { accountStatus = "没有可导出的账号"; return; }
-                    string? path = await CapabilityFilePicker.SaveAsync(modalOwner(), "导出账号", "meowfilm-music-accounts.json", ".json");
+                    string? path = await DesktopFilePicker.SaveAsync(modalOwner(), "导出账号", "meowfilm-music-accounts.json", ".json");
                     if (path is null) return;
                     token.ThrowIfCancellationRequested();
-                    using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 16384, FileOptions.Asynchronous))
-                        await file.WriteAsync(output, token);
+                    using (var memory = new MemoryStream()) { await file.WriteAsync(memory, token); await DesktopFilePicker.WriteAllBytesAtomicAsync(path, memory.ToArray(), token); }
                     if (!stopping && !token.IsCancellationRequested) accountStatus = "账号已导出";
                 }
             }

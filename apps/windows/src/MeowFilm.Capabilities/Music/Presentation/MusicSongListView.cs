@@ -6,6 +6,7 @@ namespace MeowFilm.Capabilities;
 public sealed class MusicSongListView : ListView
 {
     public ScrollViewer? ScrollHost { get; private set; }
+    public MusicSongListView() => Resources.MergedDictionaries.Add(new SharedSongRowResources());
 
     protected override void OnApplyTemplate()
     {

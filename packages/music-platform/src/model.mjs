@@ -33,7 +33,12 @@ export function number(value, fallback = 0, code = 'INVALID_RESPONSE') {
   let result;
   try { result = Number(isRawJSON(value) ? value.rawJSON : value); }
   catch { fail(code); }
-  if (!Number.isFinite(result)) fail(code);
+  if (!Number.isSafeInteger(result)) fail(code);
+  return result;
+}
+export function roundedInteger(value, code = 'INVALID_RESPONSE') {
+  const result = Math.round(Number(isRawJSON(value) ? value.rawJSON : value));
+  if (!Number.isSafeInteger(result)) fail(code);
   return result;
 }
 export function optionalNumber(value) {

@@ -51,7 +51,10 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         {
             string? code = reply.GetProperty("code").GetString();
             if (string.IsNullOrEmpty(code)) throw new JsonException();
-            throw new MusicPlatformException(code);
+            int? retry = null;
+            if (reply.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Object &&
+                details.TryGetProperty("retryAfterSeconds", out var retryValue) && retryValue.TryGetInt32(out var seconds)) retry = seconds;
+            throw new MusicPlatformException(code, retryAfterSeconds: retry);
         }
         return reply.GetProperty("value").Clone();
     }
@@ -185,7 +188,8 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             if (write) return await CallWrite(envelope).ConfigureAwait(false);
             // The existing token worker owns a 45s budget. Only its preparation
             // request borrows the original 60s transport deadline.
-            TimeSpan? timeout = platform == "wy" && operation == "sync.prepare" ? TimeSpan.FromSeconds(60) : null;
+            TimeSpan? timeout = platform == "wy" && operation == "sync.prepare" ? TimeSpan.FromSeconds(65) :
+                operation == "sync.read" ? TimeSpan.FromSeconds(120) : null;
             var value = await Call("music.platform.request", envelope, linked.Token, timeout).ConfigureAwait(false);
             Current(account); authority?.Invoke();
             return value;

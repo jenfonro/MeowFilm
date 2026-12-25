@@ -45,3 +45,9 @@ Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查影视播放器与桌
 
 
 搜索结果 Debug 与页面共用 `CatalogCard` 呈现和 `NovelSearchConsumer` 实际会话；RawList 动作只调用页面的同一项模式动作一次。
+
+## 调试会话安全与动作边界
+
+`active-session.json` 与 `session.json` 均写入当前运行器的 `sessionToken`；调试控制 HTTP 请求必须携带匹配的 `X-Meow-Debug-Token`，并严格校验 `Host` 为绑定的本地地址与端口，其他 Host 直接拒绝。请求体按 4 KiB 分块读取，单次 invoke 的服务端时限夹取到 180 秒；超限或不匹配不降级处理。
+
+Novel 调试动作包含 `NovelReaderWindow` 的弹出／收回、手势翻页与 FPS 采样开关；动作只作用于当前阅读器窗口并返回实际状态，不通过控件树扫描猜测窗口。

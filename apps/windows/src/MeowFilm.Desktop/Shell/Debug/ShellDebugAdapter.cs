@@ -281,22 +281,24 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     var loader = shell.ArtworkLoader
                         ?? throw DebugApiException.InvalidState("Global artwork loader is not attached.");
                     await cachePrefs.ClearImageCacheAsync(cancellationToken);
-                    NoticeOutlet.Post(shell.Root, "已清空图片缓存");
                     outcome = new { executed = true, command = cmd, stats = loader.GetStats() };
                 }
                 else if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(cmd, "import_settings", StringComparison.OrdinalIgnoreCase))
                 {
                     var path = DebugParams.GetString(parameters, "path");
-                    if (string.IsNullOrWhiteSpace(path))
-                        throw DebugApiException.InvalidArgument($"'{cmd}' requires non-empty 'path'.");
+                    var url = DebugParams.GetString(parameters, "url");
+                    if (string.IsNullOrWhiteSpace(path) && string.IsNullOrWhiteSpace(url))
+                        throw DebugApiException.InvalidArgument($"'{cmd}' requires non-empty 'path' or 'url'.");
                     if (shell.Modules.GeneralSettingsHost.Content is not GeneralSettingsView gv || gv.DataManagement is not { } dm)
                         throw DebugApiException.InvalidState("Data management is not attached.");
                     if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase))
                         await dm.ExportToFileAsync(path, cancellationToken);
+                    else if (!string.IsNullOrWhiteSpace(url))
+                        await dm.ImportFromUrlAsync(url, cancellationToken);
                     else
-                        await dm.ImportFromFileAsync(path, cancellationToken);
-                    outcome = new { executed = true, command = cmd, path };
+                        await dm.ImportFromFileAsync(path!, cancellationToken);
+                    outcome = new { executed = true, command = cmd, path, url };
                 }
                 else throw DebugApiException.InvalidArgument($"Unsupported general settings command '{cmd}'.");
             }

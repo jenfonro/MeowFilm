@@ -101,7 +101,7 @@ public sealed partial class MusicCollectionService
             }
 
             long nextRev = checked(library.LibraryRevision + 1);
-            SaveLibrary(doc, library with
+            SaveLibrary(doc, library, library with
             {
                 StateRevision = nextRev,
                 LibraryRevision = nextRev,

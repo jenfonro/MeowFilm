@@ -46,6 +46,8 @@ public sealed class MusicLyricWordView : Grid
     private double boundStart = double.NaN;
     private double boundDuration = double.NaN;
     private bool animating, activeLine, boundRtl;
+    private string? compensationText;
+    private double compensationFontSize = double.NaN, trailingCompensation;
 
     public MusicLyricWord? Word
     {
@@ -140,18 +142,22 @@ public sealed class MusicLyricWordView : Grid
         string text = normal.Text;
         int end = text.Length;
         while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
-        Run? run = null;
-        if (end < text.Length)
+        if (end == text.Length) return base.MeasureOverride(availableSize);
+        if (compensationText == text && compensationFontSize == normal.FontSize)
+            return new(base.MeasureOverride(availableSize).Width + trailingCompensation, base.MeasureOverride(availableSize).Height);
+        Run? run = normal.Inlines.FirstOrDefault() is Run r ? r : null;
+        if (run is not null)
         {
             _ = normal.ContentStart;
-            run = (Run)normal.Inlines[0];
         }
         var size = base.MeasureOverride(availableSize);
         if (run is null) return size;
         var suffix = run.ContentEnd.GetPositionAtOffset(end - text.Length, LogicalDirection.Forward)
             .GetCharacterRect(LogicalDirection.Forward);
         var last = run.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-        return new(size.Width + Math.Abs(last.X - suffix.X), size.Height);
+        trailingCompensation = Math.Abs(last.X - suffix.X);
+        compensationText = text; compensationFontSize = normal.FontSize;
+        return new(size.Width + trailingCompensation, size.Height);
     }
 
     private void RefreshWord()
@@ -160,6 +166,7 @@ public sealed class MusicLyricWordView : Grid
         string text = word?.Text ?? "";
         if (normal.Text != text)
         {
+            compensationText = null;
             normal.Text = highlighted.Text = text;
             AutomationProperties.SetName(this, text);
             InvalidateMeasure();

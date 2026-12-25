@@ -66,22 +66,42 @@ export function hlsAttributes(line, rewrite, inspect) {
 export const hlsAttributeLine = line => /^#EXT[A-Za-z0-9-]*:\s*[A-Za-z0-9-]+\s*=/.test(line);
 
 export function createHLSVariables(base, inheritedVariables = {}) {
-  const values = new Map();
+  const values = new Map(Object.entries(inheritedVariables));
+  let expandedBytes = [...values.values()].reduce((total, value) => total + Buffer.byteLength(String(value)), 0);
+  if (values.size > 64 || [...values.values()].some(value => Buffer.byteLength(String(value)) > 8192) || expandedBytes > 8 * 1024 * 1024) throw failure();
+  function setValue(name, value) {
+    const size = Buffer.byteLength(String(value));
+    if (size > 8192 || !values.has(name) && values.size >= 64) throw failure();
+    values.set(name, String(value));
+  }
   function substitute(value) {
-    return value.replace(/\{\$([^}]+)\}/g, (_, name) => {
-      if (!values.has(name)) throw failure('MEDIA_MANIFEST_UNSUPPORTED');
-      return values.get(name);
-    });
+    let output = '', position = 0;
+    const pattern = /\{\$([^}]+)\}/g;
+    for (const match of value.matchAll(pattern)) {
+      output += value.slice(position, match.index);
+      if (!values.has(match[1])) throw failure('MEDIA_MANIFEST_UNSUPPORTED');
+      output += values.get(match[1]);
+      position = match.index + match[0].length;
+      if (Buffer.byteLength(output) > 8192) throw failure();
+    }
+    output += value.slice(position);
+    const size = Buffer.byteLength(output);
+    if (size > 8192) throw failure();
+    expandedBytes += size;
+    if (expandedBytes > 8 * 1024 * 1024) throw failure();
+    return output;
   }
   function define(line) {
     const attributes = Object.fromEntries([...line.matchAll(/([A-Z-]+)="([^"]*)"/g)].map(match => [match[1], match[2]]));
-    if (attributes.NAME && attributes.VALUE !== undefined) values.set(attributes.NAME, substitute(attributes.VALUE));
+    if (attributes.NAME && attributes.VALUE !== undefined) {
+      setValue(attributes.NAME, substitute(attributes.VALUE));
+    }
     else if (attributes.QUERYPARAM) {
       const value = new URL(base).searchParams.get(attributes.QUERYPARAM);
       if (value === null) throw failure();
-      values.set(attributes.QUERYPARAM, value);
+      setValue(attributes.QUERYPARAM, value);
     } else if (attributes.IMPORT && Object.hasOwn(inheritedVariables, attributes.IMPORT)) {
-      values.set(attributes.IMPORT, inheritedVariables[attributes.IMPORT]);
+      setValue(attributes.IMPORT, inheritedVariables[attributes.IMPORT]);
     } else throw failure('MEDIA_MANIFEST_UNSUPPORTED');
   }
   return { values, substitute, define };
@@ -148,8 +168,9 @@ const clone = node => structuredClone(node);
 export function parseXML(text) {
   if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text)) throw failure();
   const document = { children: [], namespaces: { xml: 'http://www.w3.org/XML/1998/namespace' } }, stack = [document];
-  let position = 0;
+  let position = 0, nodes = 0, attributes = 0;
   function append(child) {
+    if (++nodes > 100000) throw failure();
     stack.at(-1).children.push(child);
   }
   const closeTagPattern = /<\/\s*([A-Za-z_][\w.:-]*)\s*>/y;
@@ -205,6 +226,7 @@ export function parseXML(text) {
       const attr = attrPattern.exec(text);
       if (!attr || Object.hasOwn(node.attrs, attr[1]) || attr[3].includes('<') ||
           /&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-f]+);)/i.test(attr[3])) throw failure();
+      if (++attributes > 200000) throw failure();
       node.attrs[attr[1]] = unescapeXML(attr[3]);
       position = attrPattern.lastIndex;
     }
@@ -224,6 +246,7 @@ export function parseXML(text) {
     node.namespace = node.namespaces[node.name.includes(':') ? node.name.split(':')[0] : ''] ?? '';
     append(node);
     if (!closed) {
+      if (stack.length >= 65) throw failure();
       stack.push(node);
     }
   }
@@ -314,7 +337,9 @@ export function compileDASHTemplate(url, path) {
   let expression = '^', position = 0;
   const pattern = /\$(Number|Time|SubNumber)(?:%(0?)([1-9][0-9]?)?d)?\$/g;
   for (const match of path.matchAll(pattern)) {
-    expression += escape(path.slice(position, match.index)) + (match[3] && !match[2] ? '((?:%20)*[0-9]+)' : '([0-9]+)');
+    const literal = path.slice(position, match.index);
+    if (!literal && slots.length) throw failure();
+    expression += escape(literal) + (match[3] && !match[2] ? '((?:%20)*[0-9]+)' : '([0-9]+)');
     slots.push({ token: match[0], name: match[1], zero: match[2], width: Number(match[3] ?? 0) });
     position = match.index + match[0].length;
   }
@@ -344,7 +369,7 @@ export function compileDASHTemplate(url, path) {
 export function rewriteDASH(text, base, register, serialize = serializeXML) {
   const document = parseXML(text), mpd = elements(document)[0];
   const segmentNames = new Set(['SegmentTemplate', 'SegmentList', 'SegmentBase']);
-  let representations = 0;
+  let representations = 0, baseExpansions = 0;
 
   function check(node) {
     // External XML fragments and MPD patch documents need their own merge semantics.
@@ -365,6 +390,8 @@ export function rewriteDASH(text, base, register, serialize = serializeXML) {
     }
     const ownBases = named(node, 'BaseURL');
     if (ownBases.length) {
+      baseExpansions += ownBases.length * bases.length;
+      if (baseExpansions > 4096) throw failure();
       const next = [];
       for (const parent of bases) for (const child of ownBases) {
         const childBase = child.attrs['xml:base'] ? address(child.attrs['xml:base'], parent.url) : parent.url;
@@ -376,7 +403,7 @@ export function rewriteDASH(text, base, register, serialize = serializeXML) {
     if (segments.length > 1) throw failure();
     const effective = inheritSegment(inherited, segments[0]);
     if (localName(node) === 'Representation') {
-      representations++;
+      if (++representations > 2048) throw failure();
       const segment = effective ? clone(effective) : null;
       const routes = [];
       function route(value, templated = false, offsets = []) {

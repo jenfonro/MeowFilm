@@ -7,11 +7,12 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed class NovelLibraryChangeEventArgs(bool entries = false, bool appearance = false, bool rules = false) : EventArgs
+internal sealed class NovelLibraryChangeEventArgs(bool entries = false, bool appearance = false, bool rules = false, IReadOnlyList<string>? changedBookIds = null) : EventArgs
 {
     internal bool Entries => entries;
     internal bool Appearance => appearance;
     internal bool Rules => rules;
+    internal IReadOnlyList<string> ChangedBookIds => changedBookIds ?? [];
 }
 
 /// <summary>Native shelf, history, appearance and user rules. Never stores source definitions or cookies.</summary>
@@ -25,6 +26,9 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
     private NovelEntry[]? entries;
     private NovelAppearance? appearance;
     private NovelAppearance? readingAppearance;
+    private readonly object appearanceGate = new();
+    private bool appearancePending;
+    private long appearanceEditedAt;
     private NovelRule[]? rules;
     public IReadOnlyList<NovelSearchCleanRule> SearchCleanRules { get; private set; } = [];
     private long rulesRevision;
@@ -32,8 +36,8 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly NovelOperationLifetime work = new();
     public IReadOnlyList<NovelEntry> Entries => entries ?? [];
-    public NovelAppearance Appearance => appearance ?? new();
-    internal NovelAppearance ReadingAppearance => readingAppearance ??= Appearance.ForReading();
+    public NovelAppearance Appearance { get { lock (appearanceGate) return appearance ?? new(); } }
+    internal NovelAppearance ReadingAppearance { get { lock (appearanceGate) return readingAppearance ??= Appearance.ForReading(); } }
     public IReadOnlyList<NovelRule> Rules => rules ?? [];
     internal long RulesRevision => rulesRevision;
     public event EventHandler? Changed;
@@ -60,7 +64,8 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         var (loadedRecords, loadedAppearance, loadedRules) = await database.ReadSnapshotAsync(NovelLibraryStore.LoadAll, token);
         SearchCleanRules = await database.ReadSnapshotAsync(NovelLibraryStore.ReadSearchRules, token);
         entries = loadedRecords.Select(FromRecord).ToArray();
-        appearance = loadedAppearance; readingAppearance = null; rules = loadedRules; rulesRevision++;
+        lock (appearanceGate) { appearance = loadedAppearance; readingAppearance = null; }
+        rules = loadedRules; rulesRevision++;
         initialized = true;
         Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true, rules: true));
     }
@@ -255,7 +260,8 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                     var remaining = entries.Where(e => e.BookId != id && (removed is null || !removed.Contains(e.BookId)));
                     entries = result.Entry is null ? remaining.ToArray() : remaining.Append(result.Entry).ToArray();
                 }
-                Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true));
+                Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true,
+                    changedBookIds: result.RemovedIds.Concat(result.Entry is null ? [] : [result.Entry.BookId]).ToArray()));
             }
             return true;
         }
@@ -339,31 +345,12 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         {
             var result = await database.WriteAsync(db =>
             {
-                var (previousRecords, _, _) = NovelLibraryStore.LoadAll(db);
-                bool any = false;
-                var updated = new List<NovelEntry>(previousRecords.Length);
-                foreach (var previousRecord in previousRecords)
-                {
-                    var current = FromRecord(NovelLibraryStore.FindEntry(db, previousRecord.BookId)!);
-                    if (current.ReadAt is null)
-                    {
-                        updated.Add(current);
-                        continue;
-                    }
-                    any = true;
-                    var next = current.OnShelf ? current with { ReadAt = null, Anchor = null } : null;
-                    if (next is null)
-                    {
-                        NovelLibraryStore.DeleteEntry(db, current.BookId);
-                    }
-                    else
-                    {
-                        NovelLibraryStore.UpsertEntry(db, ToRecord(next));
-                        updated.Add(next);
-                    }
-                }
+                int deletedProgress = db.Execute("DELETE FROM novel_progress");
+                int deletedBooks = db.Execute("DELETE FROM novel_books WHERE on_shelf = 0");
+                bool any = deletedProgress > 0 || deletedBooks > 0;
                 if (any) db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                return (Changed: any, Entries: updated.ToArray());
+                var (records, _, _) = NovelLibraryStore.LoadAll(db);
+                return (Changed: any, Entries: records.Select(FromRecord).ToArray());
             }, ct);
             if (result.Changed)
             {
@@ -375,29 +362,83 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         finally { serial.Release(); }
     }, token);
 
-    public Task UpdateAppearanceAsync(Func<NovelAppearance, NovelAppearance> update, CancellationToken token = default) => work.Run(async ct =>
+    public Task UpdateAppearanceAsync(Func<NovelAppearance, NovelAppearance> update, CancellationToken token = default) =>
+        UpdateAppearanceCoreAsync(update, debounce: false, token);
+
+    internal Task UpdateAppearanceDebouncedAsync(Func<NovelAppearance, NovelAppearance> update, CancellationToken token = default) =>
+        UpdateAppearanceCoreAsync(update, debounce: true, token);
+
+    private Task UpdateAppearanceCoreAsync(Func<NovelAppearance, NovelAppearance> update, bool debounce, CancellationToken token) => work.Run(async ct =>
     {
-        await serial.WaitAsync(ct);
-        try
+        if (!initialized)
         {
-            if (!initialized) await LoadAsync(ct);
-            var result = await database.WriteAsync(db =>
-            {
-                var current = NovelLibraryStore.ReadAppearance(db) ?? new NovelAppearance();
-                var next = update(current);
-                ValidateAppearance(next);
-                if (Equals(current, next)) return (Changed: false, Value: next);
-                NovelLibraryStore.SaveAppearance(db, next);
-                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                return (Changed: true, Value: next);
-            }, ct);
-            appearance = result.Value; readingAppearance = null;
-            if (result.Changed) Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true));
-            return true;
+            await serial.WaitAsync(ct);
+            try { await LoadAsync(ct); }
+            finally { serial.Release(); }
         }
-        finally { serial.Release(); }
+        bool changed;
+        lock (appearanceGate)
+        {
+            var next = update(Appearance);
+            ValidateAppearance(next);
+            changed = !Equals(appearance, next);
+            if (changed)
+            {
+                appearance = next;
+                readingAppearance = null;
+                appearancePending = true;
+                appearanceEditedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+        }
+        if (changed) Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true));
+        if (debounce)
+        {
+            // Admitted edits survive presentation cancellation; only the idle interval is coalesced.
+            await Task.Delay(TimeSpan.FromMilliseconds(180));
+            lock (appearanceGate)
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(appearanceEditedAt).TotalMilliseconds < 180) return true;
+        }
+        await FlushPendingAppearanceCoreAsync();
+        return true;
     }, token);
 
+    internal Task FlushPendingAppearanceAsync() => work.Run(async _ =>
+    {
+        await FlushPendingAppearanceCoreAsync();
+        return true;
+    });
+
+    private async Task FlushPendingAppearanceCoreAsync()
+    {
+        await serial.WaitAsync();
+        try
+        {
+            while (true)
+            {
+                NovelAppearance snapshot;
+                lock (appearanceGate)
+                {
+                    if (!appearancePending) return;
+                    snapshot = Appearance;
+                }
+                await database.WriteAsync(db =>
+                {
+                    var current = NovelLibraryStore.ReadAppearance(db) ?? new NovelAppearance();
+                    if (Equals(current, snapshot)) return false;
+                    NovelLibraryStore.SaveAppearance(db, snapshot);
+                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                    return true;
+                }, CancellationToken.None);
+                lock (appearanceGate)
+                {
+                    // A completed write never replaces a newer preview.
+                    if (ReferenceEquals(appearance, snapshot)) appearancePending = false;
+                    if (!appearancePending) return;
+                }
+            }
+        }
+        finally { serial.Release(); }
+    }
 
     public Task SaveRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token = default) => work.Run(async ct =>
     {
@@ -421,12 +462,17 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         }
         finally { serial.Release(); }
     }, token);
-    public Task PrepareShutdownAsync() => work.PauseAsync();
+    public async Task PrepareShutdownAsync()
+    {
+        await work.PauseAsync();
+        await FlushPendingAppearanceCoreAsync();
+    }
     public JsonObject ExportReadingTransferJson() => new()
     {
         ["mode"] = Appearance.Mode,
         ["fontSize"] = Appearance.FontSize,
         ["bold"] = Appearance.FontWeight >= 600,
+        ["fontWeight"] = Appearance.FontWeight,
         ["fontFamily"] = Appearance.FontFamily,
         ["lineSpacing"] = Appearance.LineHeight,
         ["paragraphSpacing"] = Appearance.ParagraphSpacing,
@@ -438,7 +484,16 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         ["background"] = Appearance.Background,
         ["backgroundImage"] = Appearance.BackgroundImage is { Length: > 0 } backgroundImage
             ? Convert.ToBase64String(backgroundImage) : null,
-        ["autoSpeed"] = Appearance.AutoSpeed
+        ["autoSpeed"] = Appearance.AutoSpeed,
+        ["autoSwitchSource"] = Appearance.AutoSwitchSource,
+        ["animateMs"] = Appearance.AnimateMs,
+        ["brightness"] = Appearance.Brightness,
+        ["topMargin"] = Appearance.TopMargin,
+        ["bottomMargin"] = Appearance.BottomMargin,
+        ["stageColor"] = Appearance.StageColor,
+        ["popupColor"] = Appearance.PopupColor,
+        ["autoReadMode"] = Appearance.AutoReadMode,
+        ["clickAreaMode"] = Appearance.ClickAreaMode
     };
     public JsonArray ExportRulesTransferJson()
     {
@@ -472,8 +527,8 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         {
             string mode = TryGetString(readEl, "mode", out var m) && m is "cover" or "slide" or "none" or "scroll" ? m : cur.Mode;
             double fontSize = TryGetDouble(readEl, "fontSize", out double fs) && NovelAppearance.ValidSize(fs) ? fs : cur.FontSize;
-            int fontWeight = TryGetBool(readEl, "bold", out bool b) ? b ? 700 : 400 : cur.FontWeight;
-            string family = TryGetString(readEl, "fontFamily", out var ff) && NovelAppearance.ValidFamily(ff) ? ff : cur.FontFamily;
+            int fontWeight = TryGetInt32(readEl, "fontWeight", out int fw) && fw is >= 100 and <= 900 ? fw : (TryGetBool(readEl, "bold", out bool b) ? b ? 700 : 400 : cur.FontWeight);
+            string family = TryGetString(readEl, "fontFamily", out var ff) && NovelAppearance.ValidFamily(ff) && ff != "PingFang SC" ? ff : "Microsoft YaHei UI";
             double lineSpacing = TryGetDouble(readEl, "lineSpacing", out double ls) && NovelAppearance.ValidLineHeight(fontSize, ls)
                 ? ls
                 : NovelAppearance.ValidLineHeight(fontSize, cur.LineHeight) ? cur.LineHeight : Math.Round(fontSize * 0.6, 1);
@@ -496,13 +551,23 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 }
             }
             double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;
+            bool autoSwitch = TryGetBool(readEl, "autoSwitchSource", out var ass) ? ass : cur.AutoSwitchSource;
+            double animate = TryGetDouble(readEl, "animateMs", out var ams) && ams is >= 0 and <= 500 ? ams : cur.AnimateMs;
+            double brightness = TryGetDouble(readEl, "brightness", out var bri) && bri is >= 0.3 and <= 1 ? bri : cur.Brightness;
 
             var next = cur with
             {
                 Mode = mode, FontSize = fontSize, FontWeight = fontWeight,
                 FontFamily = family, LineHeight = lineSpacing, ParagraphSpacing = paraSpacing, Margin = margin,
                 ContentWidth = width, Conversion = conv, Theme = theme, Foreground = fg, Background = bg,
-                BackgroundImage = bgImg, AutoSpeed = autoSpeed
+                BackgroundImage = bgImg, AutoSpeed = autoSpeed, AutoSwitchSource = autoSwitch, AnimateMs = animate,
+                Brightness = brightness,
+                TopMargin = TryGetDouble(readEl, "topMargin", out var top) && top >= 0 ? top : cur.TopMargin,
+                BottomMargin = TryGetDouble(readEl, "bottomMargin", out var bottom) && bottom >= 0 ? bottom : cur.BottomMargin,
+                StageColor = TryGetString(readEl, "stageColor", out var stage) ? stage : cur.StageColor,
+                PopupColor = TryGetString(readEl, "popupColor", out var popup) ? popup : cur.PopupColor,
+                AutoReadMode = TryGetString(readEl, "autoReadMode", out var arm) ? arm : cur.AutoReadMode,
+                ClickAreaMode = TryGetString(readEl, "clickAreaMode", out var cam) ? cam : cur.ClickAreaMode
             };
             return next;
         }, token);

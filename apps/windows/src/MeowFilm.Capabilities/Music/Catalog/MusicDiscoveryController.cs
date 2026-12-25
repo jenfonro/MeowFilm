@@ -108,7 +108,12 @@ public sealed class MusicDiscoveryController : MusicContentController
     }
     private void HistoryChanged(object? sender, EventArgs args) => _ = Dispatcher.EnqueueAsync(ApplyHistory);
     private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
-    { if (platform != "wy") return; snapshot = null; discovery.Invalidate(platform); if (IsActive) await LoadAsync(true); });
+    {
+        if (platform != "wy") return;
+        snapshot = null;
+        discovery.Invalidate(platform);
+        if (IsActive) await LoadAsync(true);
+    });
     public Task RotateDiscoveryAsync()
     { if (CanRotateDiscovery) { snapshot = discovery.Rotate(); Publish(snapshot); } return Task.CompletedTask; }
     public Task SearchKeywordAsync(string word) => actions.SearchAsync(word);

@@ -35,7 +35,9 @@ public sealed class AppCachePreferences(IStorageDatabase database) : AppSettings
             return (value, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        return saved is >= 0 and <= 1048576 ? saved.Value : 0;
+        if (saved is null) return 0;
+        if (saved is < 0 or > 1048576) throw new StorageException(StorageError.Corrupt);
+        return saved.Value;
     }
     protected override void Apply(int value) { if (ImageCacheLimitMb != value) { ImageCacheLimitMb = value; Notify(nameof(ImageCacheLimitMb)); } }
     public Task SaveImageCacheLimitAsync(int limitMb)
@@ -82,7 +84,7 @@ public sealed class AppCachePreferences(IStorageDatabase database) : AppSettings
     }
     public async Task ImportTransferJsonAsync(JsonElement block)
     {
-        if (!SettingsTransferJson.TryGetInt32(block, "imageCacheLimitMb", out var value) || value is < 0 or > 1048576) return;
+        if (!SettingsTransferJson.TryGetInt32(block, "imageCacheLimitMb", out var value) || value is < 0 or > 1048576) throw new StorageException(StorageError.Corrupt);
         if (!CanEdit) await LoadAsync();
         await SaveImageCacheLimitAsync(value);
     }

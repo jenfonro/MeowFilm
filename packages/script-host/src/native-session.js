@@ -12,10 +12,11 @@ export class NativeSession extends LXAdapterOwner {
   async start() {
     this.assertLive();
     this.starting = true;
-    const initialization = new ResourceScope(this.root.signal);
+    const initialization = new ResourceScope(this.root.signal, this.limits.initTimeoutMs);
     try {
       this.engine = NativeEngine.create({
         source: realmSource, signal: initialization.signal,
+        timeoutMs: this.limits.initTimeoutMs,
         cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         onHostCall: (...args) => this.hostCall(...args),
         onEvent: (name, value, scope) => this.event(name, value, scope),
@@ -27,7 +28,7 @@ export class NativeSession extends LXAdapterOwner {
       await initialization.race(this.engine.call('start', [
         this.revision.config, this.scriptInfo(),
         typeof this.onScriptError === 'function',
-      ], { signal: initialization.signal }));
+      ], { signal: initialization.signal, timeoutMs: this.limits.initTimeoutMs }));
       this.assertLive();
       requireValue(this.initialized, 'SCRIPT_PROTOCOL_ERROR');
       return this;
@@ -59,11 +60,14 @@ export class NativeSession extends LXAdapterOwner {
     }
   }
 
-  async invoke(request, { signal, associationId } = {}) {
+  async invoke(request, { signal, associationId, timeoutMs } = {}) {
     this.assertLive();
     requireValue(this.activated, 'STALE_SESSION');
+    const effectiveTimeout = timeoutMs ?? this.limits.requestTimeoutMs;
+    requireValue(Number.isSafeInteger(effectiveTimeout) && effectiveTimeout > 0 &&
+      effectiveTimeout <= this.limits.requestTimeoutMs);
     const payload = lxPayload(this.capabilities, request);
-    const scope = new ResourceScope(this.root.signal);
+    const scope = new ResourceScope(this.root.signal, effectiveTimeout);
     scope.siteId = request.siteId;
     scope.requestId = ++this.nextId;
     scope.associationId = associationId ?? `invocation:${scope.requestId}`;
@@ -73,6 +77,8 @@ export class NativeSession extends LXAdapterOwner {
       scope.assertOpen();
       const call = this.engine.call('dispatch', [scope.requestId, payload], {
         scope: scope.requestId,
+        signal: scope.signal,
+        timeoutMs: effectiveTimeout,
       });
       settled = call.then(() => {}, () => {});
       const result = await raceSignal(signal ? AbortSignal.any([signal, scope.signal]) : scope.signal,

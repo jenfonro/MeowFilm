@@ -29,3 +29,7 @@ SwapChain 绑定经 `swapChainGate` 串行并保持 COM 引用计数：首次提
 ## 控制与诊断
 
 媒体 owner 提供暂停、seek、倍速、画面比例、音量、视频／音频／字幕轨选择、章节读取、缓冲位置、输出观察和 mpv 诊断。`FilmPlaybackSession` 将低频业务 snapshot 与高频原生进度分开；页面按稳定 occurrence 和候选回执增量更新 controls。统一 `--debug` 播放诊断报告 renderer frame/drop 计数、demux cache、HDR 路径及有限错误码，不将上游 URL、headers 或 DRM key 添加到应用日志之外的业务快照。
+
+## 原生控制 原生控制
+
+影视与音乐控制统一使用共享 `SeekBar`，不保留领域专属滑块。准备阶段的暂停以 `DesiredPlaying` 记录并在输出提交后应用；短视频采用 `prev`／`cur`／`next` 三槽预缓冲环，纵向切换复用同一解码与输出管线，避免跨集重建。

@@ -23,7 +23,7 @@ namespace MeowFilm.Capabilities;
 public partial class FilmPlaybackView : UserControl
 {
     private FilmPlaybackPage? boundPage, seekingPage;
-    private FilmBufferedSlider? seekingSlider;
+    private SeekBar? seekingSlider;
     private string? seekingIdentity;
     private FilmEpisodeDirectory? shownDirectory;
     private FilmListView? episodeList;
@@ -31,6 +31,7 @@ public partial class FilmPlaybackView : UserControl
     private FilmDirectoryDialogView? directory;
     private CancellationTokenSource? blockConfirmLifetime;
     private DesktopWindow? playerWindow;
+    private Action<DesktopWindow>? trustedWindowRegistrar;
     private bool pip, selectingControl, projectingSources, controlsSynced;
     private double shortVideoScrollOffset;
     private bool shortVideoLayoutActive;
@@ -44,6 +45,8 @@ public partial class FilmPlaybackView : UserControl
     internal bool IsFullscreenActive => playerWindow is not null && !pip;
     internal UIElement? DebugPlayerWindowRoot => playerWindow is { IsVisible: true } w ? w.Root : null;
     internal void ClosePlayerWindow() => playerWindow?.Close();
+
+    internal void SetTrustedWindowRegistrar(Action<DesktopWindow>? registrar) => trustedWindowRegistrar = registrar;
 
     internal bool TrySetPip(bool enabled)
     {
@@ -181,10 +184,9 @@ public partial class FilmPlaybackView : UserControl
 
     private Task TogglePlaybackAsync(FilmPlaybackPage page)
     {
-        if (page.Session.HasOutput) return ExecuteAsync(page, page.Session.PauseAsync, "播放操作失败");
-        return page.CanPlay && !page.PlayerBusy
-            ? ExecuteAsync(page, () => page.Session.PlayAsync(page), "播放操作失败")
-            : Task.CompletedTask;
+        if (page.Session.HasOutput || page.PlayerBusy || page.Session.IsTransitioning)
+            return ExecuteAsync(page, page.Session.TogglePlaybackAsync, "播放操作失败");
+        return page.CanPlay ? ExecuteAsync(page, page.Session.TogglePlaybackAsync, "播放操作失败") : Task.CompletedTask;
     }
 
     private readonly RichTextBlock overviewMeasure = new()
@@ -363,7 +365,6 @@ public partial class FilmPlaybackView : UserControl
     {
         if (DataContext is not FilmPlaybackPage page) return;
         page.SetListLayout(false);
-        HorizontalLayout.IsChecked = page.IsHorizontalLayout;
     }
 
     private void SessionChanged(object? sender, PropertyChangedEventArgs e)
@@ -378,6 +379,9 @@ public partial class FilmPlaybackView : UserControl
             case nameof(FilmPlaybackSession.SkipIntroVisible):
             case nameof(FilmPlaybackSession.SkipOutroVisible):
                 UpdatePlayerProgress();
+                break;
+            case nameof(FilmPlaybackSession.DesiredPlaying):
+                UpdatePlayerState();
                 break;
             case nameof(FilmPlaybackSession.IsPlaying):
             case nameof(FilmPlaybackSession.HasOutput):
@@ -530,7 +534,7 @@ public partial class FilmPlaybackView : UserControl
         {
             DetachControls();
             VideoHost.Content = null;
-            if (pip || !page.CanPlay) playerWindow?.Close();
+            if (!pip && !page.CanPlay) playerWindow?.Close();
         }
         else if (page.Session.MediaView is FilmVideoSurface surface)
         {
@@ -689,16 +693,14 @@ public partial class FilmPlaybackView : UserControl
     private async void Preview_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not CheckBox box) return;
-        try { await ActAsync("preview", new { enabled = box.IsChecked == true }, "点映设置保存失败"); }
-        finally { if (boundPage is { } page) box.IsChecked = page.PreviewEpisodes; }
+        await ActAsync("preview", new { enabled = box.IsChecked == true }, "点映设置保存失败");
     }
     private async void ShortVideo_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton box || Page?.HasExecution != true) return;
         controlsHovered = false;
         ClosePlayerMenus();
-        try { await ActAsync("shortvideo", new { enabled = box.IsChecked == true }); }
-        finally { if (boundPage is { } page) box.IsChecked = page.ShortVideo; }
+        await ActAsync("shortvideo", new { enabled = box.IsChecked == true });
     }
     private void Volume_Changed(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -734,13 +736,12 @@ public partial class FilmPlaybackView : UserControl
             if (item.Season != page.SelectedSeason?.Season)
                 await ExecuteAsync(page, () => page.BrowseSeasonAsync(item), "季度加载失败");
         }
-        finally { button.IsChecked = item.IsSelected; }
+        finally { }
     }
     private void Range_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton { Tag: FilmEpisodeRange item } button) return;
         boundPage?.DirectoryView?.ScrollToEpisodeIndex(item.TargetIndex);
-        button.IsChecked = item.IsSelected;
     }
     private async void Directory_Click(object sender, RoutedEventArgs e)
     {
@@ -760,8 +761,8 @@ public partial class FilmPlaybackView : UserControl
         }
         finally { if (dialog is not null && ReferenceEquals(directory, dialog)) directory = null; }
     }
-    private void Seek_Begin(object? sender, EventArgs e) => BeginSeek((FilmBufferedSlider)sender!);
-    private void BeginSeek(FilmBufferedSlider slider)
+    private void Seek_Begin(object? sender, EventArgs e) => BeginSeek((SeekBar)sender!);
+    private void BeginSeek(SeekBar slider)
     {
         if (boundPage is not { Session.CanSeek: true } page) return;
         seekingPage = page; seekingIdentity = page.Session.MediaIdentity; seekingSlider = slider;
@@ -778,7 +779,6 @@ public partial class FilmPlaybackView : UserControl
         UpdatePlayerProgress(); ShowPlayerControls();
     }
     private void Seek_Cancelled(object? sender, EventArgs e) { if (ReferenceEquals(sender, seekingSlider)) CancelSeek(); }
-    private void Seek_LostFocus(object sender, RoutedEventArgs e) { if (ReferenceEquals(sender, seekingSlider)) CancelSeek(); }
     private void CancelSeek()
     {
         var slider = seekingSlider;
@@ -789,11 +789,6 @@ public partial class FilmPlaybackView : UserControl
     private void Seek_Preview(object sender, RangeBaseValueChangedEventArgs e)
     { if (seekingPage is { } page && ReferenceEquals(sender, seekingSlider)) PreviewSeek(page, e.NewValue); }
     private void PreviewSeek(FilmPlaybackPage page, double position) => PlayerTime.Text = ShortVideoTime.Text = $"{FilmJson.Time(position)} / {FilmJson.Time(page.Session.Duration)}";
-    private static bool IsSeekKey(VirtualKey key) => key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown or VirtualKey.Home or VirtualKey.End;
-    private void Seek_KeyDown(object sender, KeyRoutedEventArgs e)
-    { if (IsSeekKey(e.Key) && !e.KeyStatus.WasKeyDown) BeginSeek((FilmBufferedSlider)sender!); }
-    private async void Seek_KeyUp(object sender, KeyRoutedEventArgs e)
-    { if (!IsSeekKey(e.Key)) return; e.Handled = true; await CommitSeekAsync(sender); }
     private async void RateOption_Click(object sender, RoutedEventArgs e)
     {
         if (selectingControl || DataContext is not FilmPlaybackPage { Session.HasOutput: true } page ||
@@ -851,6 +846,7 @@ public partial class FilmPlaybackView : UserControl
         {
             if (restored) return;
             restored = true; ClosePlayerMenus(); CancelPlayerInput();
+            if (boundPage is not null) boundPage.NoticeRequested -= PlaybackNotice;
             modalHost?.CloseAll(restoreFocus: false);
             if (host is not null) host.PreviewKeyDown -= PlayerWindow_KeyDown;
             host?.Children.Remove(PlayerFrame);
@@ -897,6 +893,7 @@ public partial class FilmPlaybackView : UserControl
             host = new Grid { Background = new SolidColorBrush(Colors.Black), DataContext = page };
             host.Children.Add(PlayerFrame);
             dialog = new FilmPlayerWindow(host) { Title = page.Title, MinWidth = 380, MinHeight = 214 };
+            trustedWindowRegistrar?.Invoke(dialog);
             modalHost = new DesktopModalHost { Style = DesktopVisual.TryAppStyle("MeowFilm.DialogHost") };
             host.Children.Add(modalHost);
             modalHost.Attach(dialog);
@@ -948,12 +945,12 @@ public partial class FilmPlaybackView : UserControl
         if (wheelDeltaAccumulator <= -120)
         {
             wheelDeltaAccumulator = 0;
-            await ExecuteAsync(page, () => page.Session.StepAsync(page, true));
+            await AnimateShortVideoStepAsync(true);
         }
         else if (wheelDeltaAccumulator >= 120)
         {
             wheelDeltaAccumulator = 0;
-            await ExecuteAsync(page, () => page.Session.StepAsync(page, false));
+            await AnimateShortVideoStepAsync(false);
         }
     }
 
@@ -1021,9 +1018,9 @@ public partial class FilmPlaybackView : UserControl
     private readonly SolidColorBrush playerIconBorder = DesktopVisual.Brush("#20FFFFFF");
     private readonly SolidColorBrush playerMenuBorder = DesktopVisual.Brush("#1AFFFFFF");
     private readonly SolidColorBrush playerForeground = DesktopVisual.Brush("#EBFFFFFF");
-    private readonly SolidColorBrush playerActive = DesktopVisual.Brush("#4D22C55E");
-    private readonly SolidColorBrush playerActiveBorder = DesktopVisual.Brush("#CC22C55E");
-    private readonly SolidColorBrush playerActiveForeground = DesktopVisual.Brush("#FF86EFAC");
+    private readonly SolidColorBrush playerActive = DesktopVisual.Brush("#4D2563EB");
+    private readonly SolidColorBrush playerActiveBorder = DesktopVisual.Brush("#CC2563EB");
+    private readonly SolidColorBrush playerActiveForeground = DesktopVisual.Brush("#FF93C5FD");
 
     private bool playerInputInitialized, wasPlaying, wasBusy, wasBuffering;
     private readonly DispatcherTimer pictureClickTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
@@ -1213,8 +1210,7 @@ public partial class FilmPlaybackView : UserControl
     private void MainInput_Closed(object sender, WindowEventArgs e) => DetachMainInput();
     private void MainPlayer_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (playerWindow is not null || !IsLoaded || !DesktopVisual.IsVisible(this) ||
-            DesktopModalHost.Find(this)?.IsOpen == true || IsTextInputFocused(this)) return;
+        if (playerWindow is not null || !IsLoaded || !DesktopPresentation.GetIsVisible(this) || IsInputBlocked(this)) return;
         Player_KeyDown(sender, e);
     }
     private void PlayerWindow_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -1223,13 +1219,21 @@ public partial class FilmPlaybackView : UserControl
         if (DesktopModalHost.Find(root) is { IsOpen: true } modalHost)
         {
             modalHost.HandleEscape(e);
-            if (e.Key is VirtualKey.Space or VirtualKey.Left or VirtualKey.Right) e.Handled = true;
+            if (e.Key is VirtualKey.Escape) return;
+            if ((e.Key is VirtualKey.Space or VirtualKey.Left or VirtualKey.Right) &&
+                IsTextInputFocused(root)) return;
             return;
         }
-        if (!IsTextInputFocused(root)) Player_KeyDown(sender, e);
+        if (!IsInputBlocked(root)) Player_KeyDown(sender, e);
     }
     private static bool IsTextInputFocused(FrameworkElement root) =>
-        DesktopVisual.Focused(root) is TextBox or RichEditBox or PasswordBox;
+        DesktopVisual.Focused(root) is TextBox or RichEditBox or PasswordBox or AutoSuggestBox or ComboBox or WebView2;
+    private static bool IsInputBlocked(FrameworkElement root)
+    {
+        if (IsTextInputFocused(root)) return true;
+        if (DesktopModalHost.Find(root)?.IsOpen == true) return true;
+        return root.XamlRoot is { } xamlRoot && Popup.GetOpenPopupsForXamlRoot(xamlRoot).Count > 0;
+    }
 
     private void Player_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
@@ -1317,7 +1321,7 @@ public partial class FilmPlaybackView : UserControl
         if (IsPlayerControl(source)) return false;
         if (page.ShortVideo && key is VirtualKey.Down or VirtualKey.PageDown or VirtualKey.Up or VirtualKey.PageUp)
         {
-            if (!repeat) work = ExecuteAsync(page, () => page.Session.StepAsync(page, key is VirtualKey.Down or VirtualKey.PageDown));
+            if (!repeat) work = AnimateShortVideoStepAsync(key is VirtualKey.Down or VirtualKey.PageDown);
             return true;
         }
         switch (key)
@@ -1423,13 +1427,13 @@ public partial class FilmPlaybackView : UserControl
         if (boundPage is not { } page) return;
         SkipIntroButton.Visibility = page.Session.SkipIntroVisible ? Visibility.Visible : Visibility.Collapsed;
         SkipOutroButton.Visibility = page.Session.SkipOutroVisible ? Visibility.Visible : Visibility.Collapsed;
-        SeekSlider.BufferedFraction = ShortVideoSeek.BufferedFraction = page.Session.BufferedFraction;
+        SeekSlider.CacheFraction = ShortVideoSeek.CacheFraction = page.Session.BufferedFraction;
 
         if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo(page);
         if (seekingPage is not null) return;
         int previousLength = PlayerTime.Text.Length;
         PlayerTime.Text = ShortVideoTime.Text = page.Session.ProgressLabel;
-        SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.Duration);
+        SeekSlider.Maximum = ShortVideoSeek.Maximum = double.IsFinite(page.Session.Duration) ? Math.Max(0, page.Session.Duration) : 0;
         SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
         if (PlayerTime.Text.Length != previousLength) UpdateControlLayout();
     }
@@ -1465,16 +1469,17 @@ public partial class FilmPlaybackView : UserControl
         }
         wasBuffering = buffering;
         StatusSpinner.Visibility = page.PlayerBusy && page.PlayerStatusVisible ? Visibility.Visible : Visibility.Collapsed;
-        CenterPlayButton.Visibility = ((!page.Session.IsPlaying && page.Session.HasOutput && !page.PlayerBusy && !page.PlayerBuffering) || (!page.Session.HasOutput && page.CanPlay && !page.PlayerBusy)) ? Visibility.Visible : Visibility.Collapsed;
+        CenterPlayButton.Visibility = page.Session.DesiredPlaying ? Visibility.Collapsed : Visibility.Visible;
         if (page.Session.Volume > 0) audibleVolume = page.Session.Volume;
         string muteLabel = page.Session.Volume == 0 ? "取消静音" : "静音";
         AutomationProperties.SetName(MuteButton, muteLabel);
         VolumeIcon.Kind = page.Session.Volume == 0 ? DesktopIconKind.VolumeMute : DesktopIconKind.Volume;
-        PlayIcon.Kind = page.Session.IsPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
+        PlayIcon.Kind = page.Session.DesiredPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
+        AutomationProperties.SetName(PlayButton, page.Session.DesiredPlaying ? "暂停" : "播放");
         if (seekingPage is null)
         {
             PlayerTime.Text = ShortVideoTime.Text = page.Session.ProgressLabel;
-            SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.Duration); SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
+            SeekSlider.Maximum = ShortVideoSeek.Maximum = double.IsFinite(page.Session.Duration) ? Math.Max(0, page.Session.Duration) : 0; SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
         }
         UpdateMetadataPresentation();
         AutomationProperties.SetName(FavoriteButton, (page.IsFavorite ? "取消收藏 " : "收藏 ") + page.Title);

@@ -12,6 +12,12 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
     ];
 
     public string DebugModuleId => capability.Id;
+    public async Task<byte[]?> CaptureDebugAuxiliaryWindowPngAsync(string window, CancellationToken cancellationToken)
+    {
+        if (!string.Equals(window, "novel_reader", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(window, "reader", StringComparison.OrdinalIgnoreCase)) return null;
+        return await capability.DebugView.CaptureReaderWindowPngAsync(cancellationToken);
+    }
     public IReadOnlyList<string> SupportedDebugTargets => NovelTargets;
 
     public string? DescribeCurrentTarget(bool settingsOpen, out string? settingsSection)
@@ -471,6 +477,12 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 {
                     var text = DebugParams.GetString(parameters, "text");
                     var url = DebugParams.GetString(parameters, "url");
+                    if (parameters is { ValueKind: JsonValueKind.Object } sourceParams && sourceParams.TryGetProperty("urls", out var urls))
+                    {
+                        if (urls.ValueKind != JsonValueKind.Array) throw DebugApiException.InvalidArgument("'urls' must be an array.");
+                        var importedUrls = urls.EnumerateArray().Select(value => value.ValueKind == JsonValueKind.String ? value.GetString()! : throw DebugApiException.InvalidArgument("'urls' values must be strings.")).ToArray();
+                        url = string.Join(Environment.NewLine, new[] { url }.Where(value => !string.IsNullOrWhiteSpace(value)).Concat(importedUrls));
+                    }
                     var fileName = DebugParams.GetString(parameters, "fileName");
                     var imported = await capability.Sources.ImportAsync(text, url, fileName, cancellationToken);
                     return new { executed = true, domain = "novel", command = cmd, imported, sourceCount = capability.Sources.Sources.Count };
@@ -505,6 +517,14 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
         DebugLog.Info(DebugCategories.Novel, "debug.command", "novel." + command, new { @params = parameters });
         switch (command)
         {
+            case "popout_reader":
+                capability.DebugView.PopoutReader();
+                return new { poppedOut = capability.DebugView.IsReaderPoppedOut, bounds = capability.DebugView.ReaderWindowBounds };
+            case "dock_reader":
+                capability.DebugView.DockReader();
+                return new { poppedOut = capability.DebugView.IsReaderPoppedOut };
+            case "reader_window_state":
+                return new { poppedOut = capability.DebugView.IsReaderPoppedOut, bounds = capability.DebugView.ReaderWindowBounds };
             case "panel": return await capability.DebugView.DebugSetReaderPanelAsync(DebugParams.GetString(parameters, "panel") ?? "none", cancellationToken);
             case "seek_ratio": return await capability.DebugView.DebugSeekReaderRatioAsync(DebugParams.GetDouble(parameters, "ratio") ?? 0);
             case "open_book":

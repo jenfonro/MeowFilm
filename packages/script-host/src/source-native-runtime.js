@@ -21,12 +21,8 @@ function localCapability(name, input) {
   switch (name) {
     case 'encoding.encode': return sourceUtility('encode', [input.text, input.encoding]);
     case 'encoding.decode': return sourceUtility('decode', [input.body, input.encoding]);
-    case 'crypto.digest': return sourceUtility('encode', [
-      sourceUtility('digest', [input.algorithm, input.data]), 'hex',
-    ]);
-    case 'crypto.hmac': return sourceUtility('encode', [
-      sourceUtility('hmac', [input.algorithm, input.key, input.data, 'hex']), 'hex',
-    ]);
+    case 'crypto.digest': return sourceUtility('digest', [input.algorithm, input.data, 'raw']);
+    case 'crypto.hmac': return sourceUtility('hmac', [input.algorithm, input.key, input.data, 'raw']);
     case 'crypto.random': return sourceUtility('random', [input.length]);
     case 'crypto.aes': return sourceUtility(
       input.operation === 'encrypt' ? 'aes' : 'aesDecrypt',
@@ -54,7 +50,7 @@ export const runtime = Object.freeze({
           const result = host('source.capability', [
             name, context.scope, keys, ...keys.map(key => input[key]),
           ]);
-          if (name === 'reader.values.read') return result.then(text => parseJSONText(text, -3));
+          if (name === 'reader.values.read') return result.then(text => parseJSONText(text, { maxDepth: 67 }));
           return name === 'storage.get' ? result.then(parseJSONText) : result;
         },
       }),

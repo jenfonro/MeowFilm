@@ -92,6 +92,11 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
         }
         if (shell.ActiveModalHost is { } activeModal)
         {
+            if (e.Key == VirtualKey.Escape && HasOpenPopup())
+            {
+                ProtectModalKeyboard(activeModal, e);
+                return;
+            }
             if (!activeModal.HandleEscape(e)) ProtectModalKeyboard(activeModal, e);
             if (e.Key is VirtualKey.F or VirtualKey.K && DesktopVisual.Modifiers == VirtualKeyModifiers.Control ||
                 e.Key is VirtualKey.Left or VirtualKey.Right && DesktopVisual.Modifiers == VirtualKeyModifiers.Menu)

@@ -16,9 +16,9 @@
    </desktop:SettingsTabHost>
   </ScrollViewer></Border>
   <ScrollViewer x:Name="SettingsScroller" ViewChanged="Settings_ViewChanged" SizeChanged="Settings_ViewportChanged" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-   <StackPanel x:Name="SectionsStack" MaxWidth="1248" HorizontalAlignment="Stretch">
+   <StackPanel x:Name="SectionsStack" MaxWidth="1248" HorizontalAlignment="Left">
     <Border x:Name="AccountsSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="账号" VerticalAlignment="Center" Style="{StaticResource Settings.SectionTitle}"/><Button Grid.Column="1" Content="导入导出" IsEnabled="{x:Bind Accounts.CanTransferAccounts,Mode=OneWay}" Style="{StaticResource Settings.QuietButton}"><Button.Flyout><MenuFlyout Placement="BottomEdgeAlignedLeft"><MenuFlyoutItem Text="导入账号" Click="Import_Click"/><MenuFlyoutItem Text="导出账号" Click="Export_Click"/></MenuFlyout></Button.Flyout></Button></Grid>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="账号" VerticalAlignment="Center" Style="{StaticResource Settings.SectionTitle}"/><Button Grid.Column="1" Content="重试" Click="RetryPreload_Click" Visibility="{x:Bind PreloadFailed,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" Style="{StaticResource Settings.Button}" Margin="0,0,8,0"/><Button Grid.Column="2" Content="导入导出" IsEnabled="{x:Bind Accounts.CanTransferAccounts,Mode=OneWay}" Style="{StaticResource Settings.QuietButton}"><Button.Flyout><MenuFlyout Placement="BottomEdgeAlignedLeft"><MenuFlyoutItem Text="导入账号" Click="Import_Click"/><MenuFlyoutItem Text="导出账号" Click="Export_Click"/></MenuFlyout></Button.Flyout></Button></Grid>
      <local:MusicAccountsView x:Name="AccountsPanel"/>
     </StackPanel></Border>
     <Border x:Name="SearchSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="搜索" Style="{StaticResource Settings.SectionTitle}"/>
@@ -40,49 +40,45 @@
      <Grid local:SettingsLayout.Mode="Pair"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions><local:SettingsPriorityList Title="歌词平台优先顺序" Tag="metadata" ShowLogos="True" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/><local:SettingsPriorityList Grid.Column="2" Title="封面平台优先顺序" Tag="metadata" ShowLogos="True" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></Grid></StackPanel></Border>
    <Border x:Name="EndSpace" Height="0"/></StackPanel>
   </ScrollViewer>
-  <local:MusicSourcesSettingsView x:Name="SourcesPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed"/>
-  <Grid x:Name="ModalStash" Visibility="Collapsed">
-   <Border x:Name="SearchAdvancedSurface" MinWidth="320" Style="{StaticResource Settings.PopupSurface}" CornerRadius="12" TabFocusNavigation="Cycle" Padding="20"
-           KeyDown="SearchAdvanced_KeyDown" AutomationProperties.Name="高级搜索设置">
-    <StackPanel>
-     <Grid Margin="0,0,0,14"><TextBlock Text="高级设置" Style="{StaticResource Settings.PopupTitle}"/><Button HorizontalAlignment="Right" Style="{StaticResource MeowFilm.ModalCloseButton}" Click="SearchAdvancedCancel_Click"/></Grid>
+  <local:MusicSourcesSettingsView x:Name="SourcesPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed" x:Load="{x:Bind IsSourcesMaterialized,Mode=OneWay}"/>
+  <Grid x:Name="ModalStash" Visibility="Collapsed" x:Load="{x:Bind IsModalMaterialized,Mode=OneWay}">
+   <desktop:ModalDialogChrome x:Name="SearchAdvancedSurface" Title="高级设置" CloseRequested="SearchAdvancedCancel_Click" KeyDown="SearchAdvanced_KeyDown" AutomationProperties.Name="高级搜索设置">
+    <desktop:ModalDialogChrome.BodyContent>
      <Grid RowSpacing="10">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="76"/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <TextBlock Text="单次请求页数" VerticalAlignment="Center"/>
-      <TextBox x:Name="SearchPages" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="单次请求页数"/>
-      <TextBlock Grid.Row="1" Text="平台并发数" VerticalAlignment="Center"/>
-      <TextBox x:Name="SearchConcurrency" Grid.Row="1" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="平台并发数"/>
-      <TextBlock Grid.Row="2" Text="缓存时长（分钟）" VerticalAlignment="Center"/>
-      <TextBox x:Name="SearchCache" Grid.Row="2" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="缓存时长（分钟）"/>
+      <TextBlock Text="单次请求页数" VerticalAlignment="Center"/><TextBox x:Name="SearchPages" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="单次请求页数"/>
+      <TextBlock Grid.Row="1" Text="平台并发数" VerticalAlignment="Center"/><TextBox x:Name="SearchConcurrency" Grid.Row="1" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="平台并发数"/>
+      <TextBlock Grid.Row="2" Text="缓存时长（分钟）" VerticalAlignment="Center"/><TextBox x:Name="SearchCache" Grid.Row="2" Grid.Column="1" Style="{StaticResource Settings.TextBox}" Height="32" MinHeight="32" Padding="8,0" TextAlignment="Right" AutomationProperties.Name="缓存时长（分钟）"/>
      </Grid>
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0" Spacing="8">
-      <Button Content="取消" MinWidth="72" Style="{StaticResource Settings.Button}" Click="SearchAdvancedCancel_Click"/>
+    </desktop:ModalDialogChrome.BodyContent>
+    <desktop:ModalDialogChrome.FooterContent>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button Content="取消" MinWidth="72" Style="{StaticResource Settings.Button}" Click="SearchAdvancedCancel_Click" AutomationProperties.Name="关闭高级设置"/>
       <Button Content="保存" MinWidth="72" Style="{StaticResource Settings.PrimaryButton}" Click="SearchAdvancedSave_Click"/>
      </StackPanel>
-    </StackPanel>
-   </Border>
-   <Border x:Name="ExclusionPopupSurface" Width="360" Style="{StaticResource Settings.PopupSurface}" CornerRadius="12" TabFocusNavigation="Cycle" Padding="20">
-    <StackPanel Spacing="10">
-     <Grid><TextBlock Text="添加错源" Style="{StaticResource Settings.PopupTitle}"/><Button HorizontalAlignment="Right" Style="{StaticResource MeowFilm.ModalCloseButton}" Click="ExclusionCancel_Click"/></Grid>
-     <TextBlock Text="歌曲" Style="{StaticResource Settings.Subtitle}"/>
-     <ComboBox x:Name="ExclusionSong" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionSongs}" HorizontalAlignment="Stretch" AutomationProperties.Name="歌曲">
-      <ComboBox.ItemTemplate>
-       <DataTemplate x:DataType="local:MusicExclusionOption">
-        <TextBlock TextTrimming="CharacterEllipsis"><Run Text="{x:Bind Name}"/><Run Text="  "/><Run Text="{x:Bind Detail}"/></TextBlock>
-       </DataTemplate>
-      </ComboBox.ItemTemplate>
-     </ComboBox>
-     <TextBlock Text="音源" Style="{StaticResource Settings.Subtitle}"/>
-     <ComboBox x:Name="ExclusionProvider" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionProviders}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" AutomationProperties.Name="音源"/>
-     <TextBlock Text="平台" Style="{StaticResource Settings.Subtitle}"/>
-     <ComboBox x:Name="ExclusionPlatform" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionPlatforms}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" AutomationProperties.Name="平台"/>
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="8">
-      <Button Content="取消" MinWidth="72" Style="{StaticResource Settings.Button}" Click="ExclusionCancel_Click"/>
+    </desktop:ModalDialogChrome.FooterContent>
+   </desktop:ModalDialogChrome>
+   <desktop:ModalDialogChrome x:Name="ExclusionPopupSurface" Title="添加错源" CloseRequested="ExclusionCancel_Click">
+    <desktop:ModalDialogChrome.BodyContent>
+     <StackPanel Spacing="10">
+      <TextBlock Text="歌曲" Style="{StaticResource Settings.Subtitle}"/>
+      <ComboBox x:Name="ExclusionSong" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionSongs}" HorizontalAlignment="Stretch" AutomationProperties.Name="歌曲">
+       <ComboBox.ItemTemplate><DataTemplate x:DataType="local:MusicExclusionOption"><TextBlock TextTrimming="CharacterEllipsis"><Run Text="{x:Bind Name}"/><Run Text="  "/><Run Text="{x:Bind Detail}"/></TextBlock></DataTemplate></ComboBox.ItemTemplate>
+      </ComboBox>
+      <TextBlock Text="音源" Style="{StaticResource Settings.Subtitle}"/>
+      <ComboBox x:Name="ExclusionProvider" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionProviders}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" AutomationProperties.Name="音源"/>
+      <TextBlock Text="平台" Style="{StaticResource Settings.Subtitle}"/>
+      <ComboBox x:Name="ExclusionPlatform" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionPlatforms}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" AutomationProperties.Name="平台"/>
+     </StackPanel>
+    </desktop:ModalDialogChrome.BodyContent>
+    <desktop:ModalDialogChrome.FooterContent>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button Content="取消" MinWidth="72" Style="{StaticResource Settings.Button}" Click="ExclusionCancel_Click" AutomationProperties.Name="关闭添加错源"/>
       <Button Content="添加" MinWidth="72" Style="{StaticResource Settings.PrimaryButton}" Click="AddExclusionConfirm_Click"/>
      </StackPanel>
-    </StackPanel>
-   </Border>
+    </desktop:ModalDialogChrome.FooterContent>
+   </desktop:ModalDialogChrome>
   </Grid>
  </Grid>
 </UserControl>

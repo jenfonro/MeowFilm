@@ -22,6 +22,18 @@ function Save([string]$Path, [string]$Value) {
         [IO.File]::WriteAllText($Path, $Value, [Text.UTF8Encoding]::new($false))
     }
 }
+function AtomicCopy([string]$Source, [string]$Destination) {
+    $temp = "$Destination.stage-$PID"
+    Copy-Item -LiteralPath $Source -Destination $temp -Force
+    if (Test-Path -LiteralPath $Destination) { [IO.File]::Replace($temp, $Destination, $null) }
+    else { [IO.File]::Move($temp, $Destination) }
+}
+function AtomicSave([string]$Path, [string]$Value) {
+    $temp = "$Path.stage-$PID"
+    [IO.File]::WriteAllText($temp, $Value, [Text.UTF8Encoding]::new($false))
+    if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temp, $Path, $null) }
+    else { [IO.File]::Move($temp, $Path) }
+}
 function Prepare {
     $Saved = $ErrorActionPreference
     try {
@@ -109,6 +121,7 @@ $WasapiIdentity = Hash $WasapiInputPath
 
 $Shared = Join-Path $Prepared.shared $FfmpegIdentity
 [IO.Directory]::CreateDirectory($Prepared.shared) | Out-Null
+Get-ChildItem -LiteralPath $Prepared.shared -Directory -Filter '*.stage-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 $LockPath = $Shared + '.lock'
 $Claim = Enter-WindowsLock $LockPath
 $StageCreated = $false
@@ -138,6 +151,10 @@ try {
     if (($PresentFfmpegDlls -join ',') -cne (($FfmpegDlls | Sort-Object) -join ',')) { throw 'Audio artifact DLL inventory mismatch.' }
 
     $WasapiCacheDir = Join-Path $Cache "wasapi\$WasapiIdentity"
+    $WasapiClaim = Enter-WindowsLock ($WasapiCacheDir + '.lock')
+    $Output = Join-Path $Cache 'output'
+    [IO.Directory]::CreateDirectory($Output) | Out-Null
+    $OutputClaim = Enter-WindowsLock (Join-Path $Output '.lock')
     $WasapiCacheDll = Join-Path $WasapiCacheDir $WasapiDll
     if (-not (Test-Path -LiteralPath $WasapiCacheDll)) {
         $WasapiStageDir = $WasapiCacheDir + ".stage-$PID"
@@ -272,18 +289,16 @@ public static class MeowAudioNativeAudit {
         }
     }
 
-    $Output = Join-Path $Cache 'output'
-    [IO.Directory]::CreateDirectory($Output) | Out-Null
     foreach ($Name in $FfmpegDlls) {
         $SourcePath = Join-Path $Shared $Name; $Destination = Join-Path $Output $Name
         if (-not (Test-Path -LiteralPath $Destination) -or (Hash $SourcePath) -cne (Hash $Destination)) {
-            Copy-Item -LiteralPath $SourcePath -Destination $Destination -Force
+            AtomicCopy $SourcePath $Destination
         }
         if ((Hash $SourcePath) -cne (Hash $Destination)) { throw 'Audio artifact copy verification failed.' }
     }
     $WasapiDestination = Join-Path $Output $WasapiDll
     if (-not (Test-Path -LiteralPath $WasapiDestination) -or (Hash $WasapiCacheDll) -cne (Hash $WasapiDestination)) {
-        Copy-Item -LiteralPath $WasapiCacheDll -Destination $WasapiDestination -Force
+        AtomicCopy $WasapiCacheDll $WasapiDestination
     }
     if ((Hash $WasapiCacheDll) -cne (Hash $WasapiDestination)) { throw 'Audio WASAPI artifact copy verification failed.' }
 
@@ -294,13 +309,13 @@ public static class MeowAudioNativeAudit {
         wasapi = $Lock.wasapi; configuration = $NativeConfiguration
         configurationSha256 = $ConfigurationSha256; files = $Files
     }
-    Save (Join-Path $Output $ReceiptName) (($CombinedReceipt | ConvertTo-Json -Depth 20) + "`n")
+    AtomicSave (Join-Path $Output $ReceiptName) (($CombinedReceipt | ConvertTo-Json -Depth 20) + "`n")
 
     $Rows = @($Lock.libraries | ForEach-Object {
         $Dll = "$($_.name)-$($_.major).dll"
         "        new(`"$($_.name)`", `"$Dll`", $($Files[$Dll].version)u, `"$($Files[$Dll].sha256)`"),"
     }) -join "`n"
-    Save (Join-Path $Output 'AudioKernelBuild.g.cs') ("namespace MeowFilm.Audio;`ninternal static class AudioKernelBuild`n{`n" +
+    AtomicSave (Join-Path $Output 'AudioKernelBuild.g.cs') ("namespace MeowFilm.Audio;`ninternal static class AudioKernelBuild`n{`n" +
         "    internal const string Identity = `"$FfmpegIdentity`";`n" +
         "    internal const string WasapiIdentity = `"$WasapiIdentity`";`n" +
         "    internal const string WasapiFile = `"$WasapiDll`";`n" +
@@ -318,6 +333,8 @@ public static class MeowAudioNativeAudit {
     try {
         if ($StageCreated -and (Test-Path -LiteralPath $Stage)) { Remove-Item -LiteralPath $Stage -Recurse }
     } finally {
+        if ($OutputClaim) { $OutputClaim.Dispose() }
+        if ($WasapiClaim) { $WasapiClaim.Dispose() }
         $Claim.Dispose()
     }
 }

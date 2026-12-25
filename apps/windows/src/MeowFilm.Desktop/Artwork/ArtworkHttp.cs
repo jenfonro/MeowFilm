@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace MeowFilm.Desktop.Artwork;
 
-internal sealed class ArtworkHttp : IDisposable
+internal sealed partial class ArtworkHttp : IDisposable
 {
     private readonly HttpClient client;
     internal ArtworkHttp(HttpMessageHandler? handler) =>
@@ -23,8 +23,8 @@ internal sealed class ArtworkHttp : IDisposable
     }
     private static SocketsHttpHandler CreateHandler() => new()
     {
-        UseCookies = false, AllowAutoRedirect = true, MaxAutomaticRedirections = 10,
-        AutomaticDecompression = DecompressionMethods.All,
+        UseProxy = false, UseCookies = false, AllowAutoRedirect = true, MaxAutomaticRedirections = 10,
+        AutomaticDecompression = DecompressionMethods.None,
         ConnectTimeout = TimeSpan.FromSeconds(10),
         PooledConnectionLifetime = TimeSpan.FromMinutes(2)
     };
@@ -34,10 +34,8 @@ internal sealed class ArtworkHttp : IDisposable
         // Metadata keeps the original public image identity; only the transport
         // requests a bounded rendition from NetEase's static image CDN.
         if (uri.Query.Length == 0 && uri.IsDefaultPort &&
-            Regex.IsMatch(uri.Host, @"^p[1-4]\.music\.(?:126|163)\.net$",
-                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase) &&
-            Regex.IsMatch(uri.AbsolutePath, @"^/[A-Za-z0-9_=-]+/[0-9]+\.(?:jpg|jpeg|png|gif)$",
-                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase))
+            NetEaseHost().IsMatch(uri.Host) &&
+            NetEasePath().IsMatch(uri.AbsolutePath))
             uri = new UriBuilder(uri) { Query = "param=512y512" }.Uri;
         token.ThrowIfCancellationRequested();
         using var message = new HttpRequestMessage(HttpMethod.Get, uri)
@@ -55,9 +53,25 @@ internal sealed class ArtworkHttp : IDisposable
         using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         int status = (int)response.StatusCode;
         if (!response.IsSuccessStatusCode) throw new ArtworkException(status is 401 or 403 ? "ARTWORK_DENIED" : "ARTWORK_NETWORK");
-        byte[] bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+        if (response.Content.Headers.ContentLength > ArtworkService.MaximumCacheEntryBytes)
+            throw new ArtworkException("ARTWORK_LIMIT");
+        using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        using var output = new MemoryStream();
+        byte[] buffer = new byte[16 * 1024];
+        int read;
+        while ((read = await source.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
+        {
+            if (output.Length + read > ArtworkService.MaximumCacheEntryBytes)
+                throw new ArtworkException("ARTWORK_LIMIT");
+            output.Write(buffer, 0, read);
+        }
+        byte[] bytes = output.ToArray();
         if (bytes.Length == 0) throw new ArtworkException("ARTWORK_FORMAT");
         return bytes;
     }
+    [GeneratedRegex(@"^p[1-4]\.music\.(?:126|163)\.net$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex NetEaseHost();
+    [GeneratedRegex(@"^/[A-Za-z0-9_=-]+/[0-9]+\.(?:jpg|jpeg|png|gif)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex NetEasePath();
     public void Dispose() => client.Dispose();
 }

@@ -55,8 +55,11 @@ function maintain() {
   try {
     lease = enter(true, 0);
     const ckpt = query('PRAGMA wal_checkpoint(PASSIVE)');
-    if (ckpt[0]?.busy === 0 && Number(db.prepare('PRAGMA freelist_count').get().freelist_count) >= 256)
-      db.exec('PRAGMA incremental_vacuum(128)');
+    if (ckpt[0]?.busy === 0 && Number(db.prepare('PRAGMA freelist_count').get().freelist_count) >= 256) {
+      db.exec('PRAGMA busy_timeout=0');
+      try { db.exec('PRAGMA incremental_vacuum(128)'); }
+      finally { db.exec('PRAGMA busy_timeout=5000'); }
+    }
   } catch (error) {
     const err = code(error);
     if (err === 'STORAGE_CORRUPT') latchFatal(err);
@@ -88,7 +91,8 @@ function code(error) {
 function parameters(params) {
   if (!Array.isArray(params)) fail('INVALID_REQUEST');
   return params.map(value => {
-    if (value === null || typeof value === 'string' || typeof value === 'bigint' || ArrayBuffer.isView(value))
+    if (value === null || typeof value === 'string' || typeof value === 'bigint' ||
+        value instanceof Uint8Array || value instanceof Int8Array || value instanceof Uint8ClampedArray)
       return value;
     if (typeof value === 'boolean') return Number(value);
     if (typeof value === 'number' && Number.isFinite(value) &&
@@ -112,9 +116,7 @@ function query(sql, params = [], maximum = Number.MAX_SAFE_INTEGER) {
     for (const row of statement.iterate(...parameters(params))) {
       if (rows.length >= maximum) fail('STORAGE_RESULT_LIMIT');
       const result = {};
-      for (const [key, item] of Object.entries(row)) {
-        result[key] = value(item);
-      }
+      for (const key in row) result[key] = value(row[key]);
       rows.push(result);
     }
     return rows;
@@ -183,6 +185,7 @@ if (isReader) {
       createdFresh = true;
     }
     db = new DatabaseSync(path, { enableForeignKeyConstraints: true, allowExtension: false });
+    db.exec('PRAGMA busy_timeout=5000');
     if (process.platform !== 'win32') chmodSync(path, 0o600);
     const application = db.prepare('PRAGMA application_id').get().application_id;
     const version = db.prepare('PRAGMA user_version').get().user_version;
@@ -191,8 +194,9 @@ if (isReader) {
       if (existing || application !== 0 || version !== 0) fail('STORAGE_SCHEMA');
       db.exec('PRAGMA auto_vacuum=INCREMENTAL');
     } else if (application !== identity.applicationId || version !== identity.version) fail('STORAGE_SCHEMA');
-    db.exec('PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; ' +
-      `PRAGMA journal_mode=WAL; PRAGMA synchronous=${synchronousMode}; PRAGMA wal_autocheckpoint=0; ` +
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;');
+    if (db.prepare('PRAGMA journal_mode=WAL').get().journal_mode !== 'wal') fail('STORAGE_CONFIGURATION');
+    db.exec(`PRAGMA synchronous=${synchronousMode}; PRAGMA wal_autocheckpoint=0; ` +
       'PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384;');
     if (empty) {
       db.exec('BEGIN IMMEDIATE');
@@ -204,6 +208,7 @@ if (isReader) {
         committedSchema = true;
       } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
     }
+    if (db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type='table' AND name='storage_identity'").get().count !== 1) fail('STORAGE_SCHEMA');
     const stored = db.prepare('SELECT schema_hash FROM storage_identity WHERE singleton=1').get();
     if (stored?.schema_hash !== identity.hash) fail('STORAGE_SCHEMA');
     parentPort.postMessage({ id: 0, value: true });
@@ -238,14 +243,13 @@ parentPort.on('message', ({ id, input }) => {
       return;
     }
     const isWrite = input.kind === 'execute' || input.kind === 'transaction';
-    const beforeChanges = isWrite ? prepare('SELECT total_changes() AS n').get().n : 0n;
     let result;
     if (input.kind === 'query') result = query(input.sql, input.params, input.maxRows);
     else if (input.kind === 'execute') result = transaction([input])[0];
     else if (input.kind === 'transaction') result = transaction(input.statements);
     else if (input.kind === 'snapshot') result = transaction(input.statements, true);
     else fail('INVALID_REQUEST');
-    const changed = isWrite && prepare('SELECT total_changes() AS n').get().n !== beforeChanges;
+    const changed = isWrite && (input.kind === 'execute' ? result.changes > 0 : result.some(item => item.changes > 0));
     parentPort.postMessage({ id, value: result });
     if (changed) ++commits;
   } catch (error) {

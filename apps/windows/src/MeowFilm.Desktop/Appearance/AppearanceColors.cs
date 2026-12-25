@@ -8,6 +8,7 @@ namespace MeowFilm.Desktop;
 public static class AppearanceColors
 {
     public const string DefaultColor = "#E6F3FB";
+    public const string DefaultAccent = "#2563EB";
     private static readonly string[] Stops = ["#E4F2FC", "#EBF5FC", "#F5F8FB", "#F7F9FC"];
     private static readonly double[] Offsets = [0, .24, .58, 1];
     private static readonly double[] Tint = [.18, .12, .06, .025];
@@ -38,7 +39,7 @@ public static class AppearanceColors
     private static Color ThemeHighlight(string value, double white, double theme, double accent)
     {
         if (!TryParse(value, out var color)) throw new ArgumentException("Invalid color.", nameof(value));
-        TryParse("#22C55E", out var green);
+        TryParse(DefaultAccent, out var green);
         byte Mix(byte themeChannel, byte accentChannel) => (byte)Math.Round(255 * white + themeChannel * theme + accentChannel * accent);
         return Color.FromArgb(255, Mix(color.R, green.R), Mix(color.G, green.G), Mix(color.B, green.B));
     }
@@ -67,6 +68,16 @@ public static class AppearanceColors
     }
 
     public static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+
+    public static IReadOnlyDictionary<string, Color> LightAccentResources(string accent = DefaultAccent) => AccentResources(accent, false);
+    public static IReadOnlyDictionary<string, Color> DarkAccentResources(string accent = DefaultAccent) => AccentResources(accent, true);
+    private static IReadOnlyDictionary<string, Color> AccentResources(string accent, bool dark)
+    {
+        if (!TryParse(accent, out var color)) throw new ArgumentException("Invalid color.", nameof(accent));
+        var foreground = dark ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 255, 255, 255);
+        var surface = dark ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 255, 255, 255);
+        return new Dictionary<string, Color> { ["MeowFilm.Accent"] = color, ["MeowFilm.AccentForeground"] = foreground, ["MeowFilm.AccentSurface"] = surface };
+    }
 
     public static Brush Background(string value)
     {
@@ -103,5 +114,29 @@ public sealed class LightAppearancePaletteResources : ResourceDictionary
         this["MeowFilm.Brush.ItemHover"] = AppearanceColors.ItemHover;
         this["MeowFilm.Brush.ItemSelected"] = AppearanceColors.ItemSelected;
         this["MeowFilm.Brush.InputSurface"] = AppearanceColors.InputSurface;
+    }
+}
+
+
+public sealed class LightAccentResources : ResourceDictionary
+{
+    public LightAccentResources()
+    {
+        var accent = AppearanceColors.DefaultAccent;
+        this["MeowFilm.Brush.Accent"] = new SolidColorBrush(AppearanceColors.TryParse(accent, out var c) ? c : Colors.Blue);
+        this["MeowFilm.Brush.AccentHover"] = new SolidColorBrush(Color.FromArgb(255, 29, 78, 216));
+        this["MeowFilm.Brush.AccentText"] = new SolidColorBrush(Color.FromArgb(255, 27, 71, 169));
+        this["MeowFilm.Brush.AccentSurface"] = new SolidColorBrush(Color.FromArgb(255, 234, 241, 255));
+    }
+}
+
+public sealed class DarkAccentResources : ResourceDictionary
+{
+    public DarkAccentResources()
+    {
+        this["MeowFilm.Brush.Accent"] = new SolidColorBrush(Color.FromArgb(255, 37, 99, 235));
+        this["MeowFilm.Brush.AccentHover"] = new SolidColorBrush(Color.FromArgb(255, 29, 78, 216));
+        this["MeowFilm.Brush.AccentText"] = new SolidColorBrush(Color.FromArgb(255, 135, 169, 244));
+        this["MeowFilm.Brush.AccentSurface"] = new SolidColorBrush(Color.FromArgb(255, 21, 42, 69));
     }
 }
