@@ -725,6 +725,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       session.playback.preserveCurrentOnFailure = false;
       session.playback.error = null;
       await pruneShortVideoNeighbors(session);
+      if (session.playback.shortVideo) prefetchNextShortVideo(session);
       runtime.publish(session);
       return Promise.resolve();
     }
@@ -827,6 +828,10 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     if (!neighbors) return;
     const targets = [-1, 1].map(direction => adjacent(session, direction)?.intent).filter(Boolean);
     for (const [key, entry] of [...neighbors]) {
+      if (entry.occurrenceId === session.playback.current?.occurrenceId) {
+        neighbors.delete(key);
+        continue;
+      }
       if (targets.some(intent => samePlayIntent(entry.intent, intent) ||
           entry.intent?.season === intent?.season && entry.intent?.episode === intent?.episode)) continue;
       neighbors.delete(key);
@@ -850,7 +855,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   async function retainCurrentNeighbor(session, previous) {
     if (!previous) return;
     const neighbors = session.playback.shortVideoNeighbors ??= new Map();
-    const key = neighborKeyFor(previous);
+    const key = previous.neighborKey ?? neighborKeyFor(previous);
+    previous.neighborKey = key;
     const old = neighbors.get(key);
     if (old && old !== previous) await old.release?.();
     neighbors.set(key, previous);
@@ -858,12 +864,16 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
 
   function buildPrefetchReceipt(session, sessionId, direction, entry) {
     const { candidate, intent } = entry;
+    const play = fields(entry.play, ['parse', 'url', 'header', 'headers', 'format', 'drm', 'watchReport']);
     return {
       sessionId, direction, available: true, occurrenceId: entry.occurrenceId,
-      candidateId: candidate.id, mode: intent?.mode ?? 'smart', intent: clone(intent), play: clone(entry.play),
+      candidateId: candidate.id, mode: intent?.mode ?? 'smart',
+      ...(intent ? { intent: fields(intent, ['mode', 'kind', 'season', 'episode', 'globalEpisode', 'candidateId', 'itemId']) } : {}),
+      play,
       sourceInfo: {
         sourceKey: candidate.source.key, detailId: candidate.detailId ?? candidate.source.detailId,
-        lineId: candidate.lineId, sourceLabel: sourceLabel(candidate), episodeLabel: episodeLabel(intent, candidate),
+        ...(candidate.lineId !== undefined ? { lineId: candidate.lineId } : {}),
+        sourceLabel: sourceLabel(candidate), episodeLabel: episodeLabel(intent, candidate),
         title: metadata.buildWorkInfo(session).title, ...(candidate.quality ? { quality: candidate.quality } : {}),
         ...(candidate.panProvider ? { pan: candidate.panProvider } : {}),
       },
@@ -881,8 +891,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const target = neighborCandidate(session, direction);
     if (!target) return unavailable;
     const { candidate, intent } = target;
-    const neighborKey = `${intent?.season ?? 0}:${intent?.episode ?? 0}:${candidate.id}`;
-    const existing = session.playback.shortVideoNeighbors?.get(neighborKey);
+    const neighborKey = neighborKeyFor({ intent, candidate });
+    const existing = session.playback.shortVideoNeighbors?.get(neighborKey) ?? neighborEntryForIntent(session, intent);
     if (existing && !existing.cleanerLastError?.()) {
       return buildPrefetchReceipt(session, input.sessionId, direction, existing);
     }
@@ -1310,7 +1320,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             await retireCurrentForSwitch(session, { preserveLease: shortSwitch });
             if (promotedEntry) {
               const neighbors = session.playback.shortVideoNeighbors;
-              neighbors.delete(promotedEntry.neighborKey);
+              neighbors?.delete(promotedEntry.neighborKey ?? neighborKeyFor(promotedEntry));
             }
           }
           if (action === 'reset_skip') session.candidates.excluded.clear();
