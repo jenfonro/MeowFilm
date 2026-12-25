@@ -856,6 +856,21 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     neighbors.set(key, previous);
   }
 
+  function buildPrefetchReceipt(session, sessionId, direction, entry) {
+    const { candidate, intent } = entry;
+    return {
+      sessionId, direction, available: true, occurrenceId: entry.occurrenceId,
+      candidateId: candidate.id, mode: intent?.mode ?? 'smart', intent: clone(intent), play: clone(entry.play),
+      sourceInfo: {
+        sourceKey: candidate.source.key, detailId: candidate.detailId ?? candidate.source.detailId,
+        lineId: candidate.lineId, sourceLabel: sourceLabel(candidate), episodeLabel: episodeLabel(intent, candidate),
+        title: metadata.buildWorkInfo(session).title, ...(candidate.quality ? { quality: candidate.quality } : {}),
+        ...(candidate.panProvider ? { pan: candidate.panProvider } : {}),
+      },
+      resumePosition: 0,
+    };
+  }
+
   async function prefetchPlay(input, { signal } = {}) {
     requireValue(object(input) && text(input.sessionId), 'INVALID_REQUEST');
     const direction = input.direction === undefined ? 1 : input.direction;
@@ -866,32 +881,65 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const target = neighborCandidate(session, direction);
     if (!target) return unavailable;
     const { candidate, intent } = target;
-    const descriptor = await data.resolve(candidate, { signal, canSchedule: () => !signal?.aborted &&
-      !runtime.isClosed() && !session.playback.released && session.playback.shortVideo });
-    const cleaned = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
-    if (signal?.aborted || session.playback.released || !session.playback.shortVideo ||
-        samePlayIntent(intent, session.playback.playIntent)) {
-      await cleaned.release?.();
-      return unavailable;
-    }
-    const neighbors = session.playback.shortVideoNeighbors ??= new Map();
     const neighborKey = `${intent?.season ?? 0}:${intent?.episode ?? 0}:${candidate.id}`;
-    const previous = neighbors.get(neighborKey);
-    if (previous) await previous.release?.();
-    const occurrenceId = randomUUID();
-    neighbors.set(neighborKey, { id: occurrenceId, occurrenceId, direction, intent: clone(intent), candidate, descriptor, play: cleaned.play,
-      cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey });
-    while (neighbors.size > 2) {
-      const [key, entry] = neighbors.entries().next().value;
-      neighbors.delete(key);
-      await entry.release?.();
+    const existing = session.playback.shortVideoNeighbors?.get(neighborKey);
+    if (existing && !existing.cleanerLastError?.()) {
+      return buildPrefetchReceipt(session, input.sessionId, direction, existing);
     }
-    return { sessionId: input.sessionId, direction, available: true, occurrenceId,
-      candidateId: candidate.id, mode: intent?.mode ?? 'smart', intent: clone(intent), play: clone(cleaned.play),
-      sourceInfo: { sourceKey: candidate.source.key, detailId: candidate.detailId ?? candidate.source.detailId,
-        lineId: candidate.lineId, sourceLabel: sourceLabel(candidate), episodeLabel: episodeLabel(intent, candidate),
-        title: metadata.buildWorkInfo(session).title, ...(candidate.quality ? { quality: candidate.quality } : {}),
-        ...(candidate.panProvider ? { pan: candidate.panProvider } : {}) }, resumePosition: 0 };
+    const inflight = session.playback.shortVideoPrefetchInFlight ??= new Map();
+    let shared = inflight.get(neighborKey);
+    if (!shared) {
+      shared = (async () => {
+        const descriptor = await data.resolve(candidate, {
+          canSchedule: () => !runtime.isClosed() && !session.playback.released && session.playback.shortVideo,
+        });
+        const cleaned = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
+        if (runtime.isClosed() || session.playback.released || !session.playback.shortVideo ||
+            samePlayIntent(intent, session.playback.playIntent)) {
+          await cleaned.release?.();
+          return null;
+        }
+        const neighbors = session.playback.shortVideoNeighbors ??= new Map();
+        const already = neighbors.get(neighborKey);
+        if (already && !already.cleanerLastError?.()) {
+          await cleaned.release?.();
+          return already;
+        }
+        if (already) await already.release?.();
+        const occurrenceId = randomUUID();
+        const entry = {
+          id: occurrenceId, occurrenceId, direction, intent: clone(intent), candidate, descriptor,
+          play: cleaned.play, cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey,
+        };
+        neighbors.set(neighborKey, entry);
+        while (neighbors.size > 2) {
+          const [key, oldest] = neighbors.entries().next().value;
+          neighbors.delete(key);
+          await oldest.release?.();
+        }
+        return entry;
+      })();
+      inflight.set(neighborKey, shared);
+      shared.finally(() => {
+        if (inflight.get(neighborKey) === shared) inflight.delete(neighborKey);
+      }).catch(() => {});
+    }
+    let entry;
+    if (signal) {
+      if (signal.aborted) throw signal.reason ?? new Error('CANCELLED');
+      entry = await new Promise((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new Error('CANCELLED'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        shared.then(
+          value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+          error => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+      });
+    } else {
+      entry = await shared;
+    }
+    if (!entry || session.playback.released || !session.playback.shortVideo) return unavailable;
+    return buildPrefetchReceipt(session, input.sessionId, direction, entry);
   }
 
   function prefetchNextShortVideo(session) {

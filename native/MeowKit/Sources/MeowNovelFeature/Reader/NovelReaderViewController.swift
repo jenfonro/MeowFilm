@@ -1106,6 +1106,25 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 throw DebugAPIError.invalidState("Start reading first")
             }
             selectTab(panel, animated: false)
+        case "set_theme":
+            guard let index = params["theme"]?.intValue ?? params["index"]?.intValue,
+                  NovelReadingSettings.themes.indices.contains(index) else {
+                throw DebugAPIError.invalidArgument("Invalid reader theme index")
+            }
+            var next = settings
+            next.theme = index
+            next.background = ""; next.foreground = ""; next.bodyColor = ""; next.popupColor = ""
+            saveSettings(next)
+            if activePanel != .none {
+                selectTab(activePanel, animated: false)
+            }
+            view.layoutIfNeeded()
+            return .object([
+                "theme": .int(index),
+                "surfaceHex": .string(surface.novelHexString),
+                "paperHex": .string(paper.novelHexString),
+                "content": debugContent(maxItems: 50, includeRaw: false).toJSON()
+            ])
         case "menu", "toggle_menu":
             let visible = params["visible"]?.boolValue ?? !presentation.menuVisible
             let animated = params["animated"]?.boolValue ?? false

@@ -124,6 +124,7 @@ final class NovelReaderSettingsSheet: UIView {
         let colors = horizontal([])
         for (index, preset) in NovelReadingSettings.themes.enumerated() {
             let b = colorDot(preset.paper, name: preset.name) { [weak self] in self?.change { value in value.theme = index; value.foreground = ""; value.bodyColor = ""; value.background = ""; value.popupColor = "" } }
+            b.accessibilityIdentifier = "novel.reader.theme.\(index)"
             refreshers.append { [weak self, weak b] in b?.layer.borderWidth = self?.draft.theme == index ? 3 : 0.5; b?.setTitle(self?.draft.theme == index ? "✓" : "", for: .normal) }
             colors.addArrangedSubview(b)
         }

@@ -161,9 +161,13 @@ export function createHttpServer({ sessionId = randomUUID(), sessionToken, resol
     const send = (status, value) => {
       if (controller.signal.aborted || response.destroyed) return;
       if (response.headersSent) { response.destroy(); return; }
-      response.writeHead(status, { 'content-type': 'application/json',
-        'x-meow-request-id': requestId });
-      response.end(Buffer.from(stringifyJSONValue(value)));
+      const body = Buffer.from(stringifyJSONValue(value));
+      response.writeHead(status, {
+        'content-type': 'application/json',
+        'content-length': String(body.byteLength),
+        'x-meow-request-id': requestId,
+      });
+      response.end(body);
     };
     request.on('aborted', abort);
     response.on('close', abort);

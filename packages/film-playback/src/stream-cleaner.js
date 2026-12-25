@@ -275,8 +275,9 @@ function writeChunk(response, chunk, signal) {
 }
 
 async function writeHlsSegment(record, request, response, resource) {
-  const incoming = await upstream(record, resource.url, request.method, clientForwarded(request));
+  const incoming = await upstream(record, resource.url, request.method === 'HEAD' ? 'GET' : request.method, clientForwarded(request));
   if (request.method === 'HEAD') {
+    incoming.incoming.destroy();
     response.writeHead(incoming.incoming.statusCode, responseValues(incoming.incoming));
     response.end();
     return;
@@ -424,7 +425,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
   async function start() {
     if (closed) throw failure('MEDIA_CLOSED');
     if (!starting) {
-      const instance = http.createServer((request, response) => { void handle(request, response); });
+      const instance = http.createServer({ requestTimeout: 0, keepAliveTimeout: 0, headersTimeout: 0 }, (request, response) => { void handle(request, response); });
       instance.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
       instance.on('clientError', (_error, socket) => socket.destroy());
       server = instance;
@@ -617,12 +618,14 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
       return;
     }
     const format = resource.format ?? formatOf(resource.url);
-    const { incoming, url } = await upstream(work, resource.url, request.method,
+    const upstreamMethod = format === 'hls' && request.method === 'HEAD' ? 'GET' : request.method;
+    const { incoming, url } = await upstream(work, resource.url, upstreamMethod,
       format === 'hls' ? {} : clientForwarded(request));
     const contentType = incoming.headers['content-type'] ?? '';
     const detected = manifestFormat(url, contentType, format ?? '') ||
       (hlsContentType(contentType) ? 'hls' : '');
     if (request.method === 'HEAD') {
+      incoming.destroy();
       response.writeHead(incoming.statusCode, responseValues(incoming, Boolean(detected)));
       response.end();
       return;

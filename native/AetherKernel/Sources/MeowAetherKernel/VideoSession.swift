@@ -292,10 +292,12 @@ public final class AetherVideoSession {
             } else if state == .ended, self.committed {
                 self.stopProgressLoop()
                 self.onEnd?()
-            } else if state == .playing, self.committed {
-                self.startProgressLoop()
+            } else if state == .playing {
+                if self.committed { self.startProgressLoop() }
+                self.wakeFirstFrameWaiters()
             } else if state == .paused {
                 self.stopProgressLoop()
+                self.wakeFirstFrameWaiters()
             }
         }.store(in: &subscriptions)
         engine.$isBuffering.sink { [weak self] _ in
@@ -307,8 +309,17 @@ public final class AetherVideoSession {
             self.notifyLayer()
             self.wakeFirstFrameWaiters()
         }.store(in: &subscriptions)
+        engine.$isSessionReady.sink { [weak self] ready in
+            guard let self, !self.cancelled, ready else { return }
+            self.notifyLayer()
+            self.wakeFirstFrameWaiters()
+        }.store(in: &subscriptions)
+        engine.$isSeeking.sink { [weak self] seeking in
+            guard let self, !self.cancelled, !seeking else { return }
+            self.wakeFirstFrameWaiters()
+        }.store(in: &subscriptions)
         engine.seekEvents.sink { [weak self] event in
-            guard let self, !self.cancelled, event.origin == .programmatic else { return }
+            guard let self, !self.cancelled, event.origin != .nativeScrub else { return }
             switch event.outcome {
             case .landed:
                 self.activeSeekState = .landed
@@ -392,6 +403,38 @@ public final class AetherVideoSession {
         try await waitForPresentedFrame(requireNewSurface: precedingDisplayedSurfaceID != nil)
     }
 
+    private func tryCompletePresentedFrame(requireNewSurface: Bool) -> Bool {
+        if let image = displayedPixelBuffer(),
+           CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0,
+           engine.hasFirstFrameReadyForDisplay {
+            let currentID = Self.surfaceID(of: image)
+            let surfaceChanged: Bool
+            if !requireNewSurface || displayLayer != nil {
+                surfaceChanged = true
+            } else if activeSeekState == .landed {
+                surfaceChanged = true
+            } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
+                surfaceChanged = (prevID != curID)
+            } else {
+                surfaceChanged = (precedingDisplayedSurfaceID == nil)
+            }
+            if surfaceChanged {
+                presented = true
+                engine.videoGravity = desiredGravity
+                notifyLayer()
+                return true
+            }
+        } else if let layer = playerLayer, displayLayer == nil,
+                  layer.isReadyForDisplay, engine.isSessionReady,
+                  (!requireNewSurface || (activeSeekState == .landed && !engine.isSeeking)) {
+            presented = true
+            engine.videoGravity = desiredGravity
+            notifyLayer()
+            return true
+        }
+        return false
+    }
+
     private func waitForPresentedFrame(requireNewSurface: Bool) async throws {
         try check()
         if presented { return }
@@ -406,37 +449,11 @@ public final class AetherVideoSession {
                 if activeSeekState == .failed {
                     throw AetherVideoFailure.seekFailed
                 }
-                if engine.hasFirstFrameReadyForDisplay {
-                    if let image = displayedPixelBuffer(),
-                       CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0 {
-                        let currentID = Self.surfaceID(of: image)
-                        let surfaceChanged: Bool
-                        if !requireNewSurface || displayLayer != nil {
-                            surfaceChanged = true
-                        } else if activeSeekState == .landed {
-                            surfaceChanged = true
-                        } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
-                            surfaceChanged = (prevID != curID)
-                        } else {
-                            surfaceChanged = (precedingDisplayedSurfaceID == nil)
-                        }
-                        if surfaceChanged {
-                            presented = true
-                            engine.videoGravity = desiredGravity
-                            notifyLayer()
-                            return
-                        }
-                    } else if let layer = playerLayer, displayLayer == nil,
-                              layer.isReadyForDisplay, engine.isSessionReady,
-                              (!requireNewSurface || activeSeekState == .landed) {
-                        presented = true
-                        engine.videoGravity = desiredGravity
-                        notifyLayer()
-                        return
-                    }
+                if tryCompletePresentedFrame(requireNewSurface: requireNewSurface) {
+                    return
                 }
                 guard ContinuousClock.now < deadline else { throw AetherVideoFailure.timedOut }
-                await waitForFirstFrameSignal(until: deadline)
+                await waitForFirstFrameSignal(requireNewSurface: requireNewSurface, until: deadline)
             }
         }
         let renderingID = UUID()
@@ -454,7 +471,7 @@ public final class AetherVideoSession {
         try check()
     }
 
-    private func waitForFirstFrameSignal(until deadline: ContinuousClock.Instant) async {
+    private func waitForFirstFrameSignal(requireNewSurface: Bool, until deadline: ContinuousClock.Instant) async {
         let token = UUID()
         let timeoutTask = Task { @MainActor [weak self] in
             let remaining = ContinuousClock.now.duration(to: deadline)
@@ -467,7 +484,8 @@ public final class AetherVideoSession {
         defer { timeoutTask.cancel() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if self.cancelled || self.failure != nil || self.activeSeekState == .failed {
+                if self.cancelled || self.failure != nil || self.activeSeekState == .failed
+                    || self.tryCompletePresentedFrame(requireNewSurface: requireNewSurface) {
                     continuation.resume()
                 } else {
                     self.firstFrameWaiters[token] = continuation
