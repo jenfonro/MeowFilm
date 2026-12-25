@@ -46,6 +46,14 @@ extension MeowfilmDebugHost {
         }
 
         var notices: [DebugJSONValue] = []
+        if let banner = coordinator?.root.activeNoticeItem {
+            notices.append(.object([
+                "id": .string(banner.key),
+                "level": .string(banner.priority >= 50 ? "error" : "notice"),
+                "message": .string(banner.text),
+                "persistent": .bool(banner.persistent)
+            ]))
+        }
         if let music = assembly?.music {
             if let err = music.playback.lastError {
                 notices.append(.object([ "id": .string("music.error"), "level": .string("error"), "message": .string(err)

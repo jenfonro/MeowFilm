@@ -99,6 +99,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     private static let closeButtonSize: CGFloat = 20
 
     public var onPreparePresentationLayout: (() -> Void)?
+    public var currentNotice: PageNoticeItem? { (isHidden || alpha < 0.01) ? nil : current }
 
     private let label = UILabel()
     private let closeButton = UIButton(type: .system)
@@ -126,8 +127,10 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         label.numberOfLines = 0
         label.lineBreakMode = .byTruncatingTail
         label.lineBreakStrategy = []
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
+        label.setContentHuggingPriority(.required, for: .vertical)
 
         closeButton.setImage(PageIcon.image(.close, size: 12), for: .normal)
         closeButton.accessibilityLabel = "关闭"
@@ -243,12 +246,14 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     }
 
     private static func sortRank(of item: PageNoticeItem) -> (Int, Int) {
-        (item.persistent ? 1 : 0, item.priority)
+        (item.priority, item.persistent ? 1 : 0)
     }
 
     private static func shouldPreempt(_ item: PageNoticeItem, over current: PageNoticeItem) -> Bool {
-        (!item.persistent && current.persistent) ||
-            (item.persistent && (!current.persistent || item.priority > current.priority))
+        if item.priority != current.priority {
+            return item.priority > current.priority
+        }
+        return item.persistent != current.persistent
     }
 
     private func insertByPriority(_ item: PageNoticeItem) {
@@ -308,7 +313,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
             onPreparePresentationLayout?()
         }
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22,
-                       delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                       delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
             self.alpha = 1
             self.transform = .identity
         }

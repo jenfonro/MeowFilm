@@ -39,7 +39,7 @@ public actor MusicPlatformClient {
         let task = Task { [self] in
             if let previous { _ = await previous.result }
             try authorize?()
-            if session == nil, connection == nil, connecting == nil { return }
+            if session == nil, (connection == nil || connection?.isClosed == true), connecting == nil { return }
             let runtime = try await runtime()
             let receipt = try await runtime.call(module: .musicPlatform, operation: "session.update", parameters: .object([
                 "platform": .string(platform), "session": session ?? .null
@@ -47,6 +47,7 @@ public actor MusicPlatformClient {
             guard receipt[music: "published"].musicBool else { throw MusicServiceError.upstreamFailed }
         }
         publications[platform] = task
+        defer { if publications[platform] == task { publications.removeValue(forKey: platform) } }
         try await task.value
         scopes[platform] = session?[music: "scope"].musicText
     }
@@ -96,6 +97,8 @@ public actor MusicPlatformClient {
         for entry in pending { _ = await entry.task.result }
     }
     public func clear(platform: String? = nil) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        guard (connection != nil && connection?.isClosed == false) || connecting != nil else { return }
         let runtime = try await runtime()
         var parameters: RuntimeObject = [:]
         if let platform { parameters["platform"] = .string(platform) }
@@ -105,7 +108,7 @@ public actor MusicPlatformClient {
         for platform in ["wy", "tx", "kg", "kw", "mg"] { try await publish(platform: platform, session: nil) }
     }
     func drainPublications() async throws {
-        for publication in Array(publications.values) { try await publication.value }
+        for publication in Array(publications.values) { _ = await publication.result }
     }
     public func drain() async throws {
         try await drainPublications()

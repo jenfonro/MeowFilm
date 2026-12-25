@@ -54,6 +54,8 @@ public final class MusicFeature {
 
     @MainActor public func preloadLocalSettings() async {
         await searchPreferences.reload()
+        _ = try? await services.preferences.homeSourceSelection()
+        try? await accounts.load()
     }
 
     public func load() async throws {

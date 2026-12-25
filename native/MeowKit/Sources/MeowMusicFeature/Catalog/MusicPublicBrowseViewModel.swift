@@ -151,7 +151,9 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         let dependency: MusicAccountPlatform?
         switch request {
         case .accountRecommendation(let value, _, _), .discovery(.daily(let value)): dependency = value
-        case .discovery(.home), .discovery(.channels): dependency = displayedHomeSource.flatMap { MusicAccountPlatform(rawValue: $0.selected.rawValue) }
+        case .discovery(.home), .discovery(.channels):
+            let selectedPlatform = (displayedHomeSource ?? preferences.cachedHomeSourceSelection)?.selected ?? .netease
+            dependency = MusicAccountPlatform(rawValue: selectedPlatform.rawValue)
         case .discovery(.channel(let channel, _)): dependency = MusicAccountPlatform(rawValue: channel.platform.rawValue)
         case .homeAction(.songCollection, _): dependency = nil
         case .homeAction: dependency = .netease
@@ -484,16 +486,30 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         }
         if let homeTask { await homeTask.value; return }
         let own = request
-        let access = accounts.snapshots
         var work: Task<Void, Never>?
         work = Task {
             var cursor = cursor
             var direction = direction
             var refresh = refresh
+            var access = accounts.snapshots
             while !closed, visible, displayVisible, !Task.isCancelled, homeTask == work,
-                  request == own, accounts.snapshots == access {
-                guard await loadPage(cursor: cursor, direction: direction, refresh: refresh),
-                      error == nil, sections.allSatisfy({ $0.error == nil }), let nextCursor else { return }
+                  request == own {
+                if accounts.snapshots != access {
+                    access = accounts.snapshots
+                }
+                let ok = await loadPage(cursor: cursor, direction: direction, refresh: refresh)
+                if !ok {
+                    if accounts.snapshots != access {
+                        access = accounts.snapshots
+                        continue
+                    }
+                    return
+                }
+                if accounts.snapshots != access {
+                    access = accounts.snapshots
+                    continue
+                }
+                guard error == nil, sections.allSatisfy({ $0.error == nil }), let nextCursor else { return }
                 cursor = nextCursor
                 direction = 2
                 refresh = false

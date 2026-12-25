@@ -235,6 +235,7 @@ public final class MusicPreferencesService: Sendable {
     }
 
     func saveDurablePositionSync(occurrenceID: String?, seconds: Double) throws {
+        guard dataDatabase.isAvailable else { return }
         try dataDatabase.transactionSync { db in
             try saveDurablePosition(db, occurrenceID: occurrenceID, seconds: seconds)
         }

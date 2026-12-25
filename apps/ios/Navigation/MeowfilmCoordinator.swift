@@ -727,36 +727,38 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func showPendingError() {
-        guard UIApplication.shared.applicationState == .active, root.isPageActive else { return }
-        if let dataCode = assembly.dataStorageError {
-            root.clearNotice(key: "storage.cache.open.failure")
-            let text: String
-            if let cacheCode = assembly.cacheStorageError {
-                text = "本地数据库不可用（数据：\(dataCode)，缓存：\(cacheCode)），点击前往「数据管理」清除本机数据"
-            } else {
-                text = "本地数据库不可用（\(dataCode)），点击前往「数据管理」清除本机数据"
-            }
-            root.enqueueNotice(PageNoticeItem(
-                key: "storage.open.failure",
-                text: text,
-                persistent: true,
-                priority: 100,
-                onTap: { [weak self] in self?.openDataManagementForRecovery() }
-            ))
-        } else {
-            root.clearNotice(key: "storage.open.failure")
-            if let cacheCode = assembly.cacheStorageError {
+        if root.hasInstalledNoticeBanner {
+            if let dataCode = assembly.dataStorageError {
+                root.clearNotice(key: "storage.cache.open.failure")
+                let text: String
+                if let cacheCode = assembly.cacheStorageError {
+                    text = "本地数据库不可用（数据：\(dataCode)，缓存：\(cacheCode)），点击前往「数据管理」清除本机数据"
+                } else {
+                    text = "本地数据库不可用（\(dataCode)），点击前往「数据管理」清除本机数据"
+                }
                 root.enqueueNotice(PageNoticeItem(
-                    key: "storage.cache.open.failure",
-                    text: "缓存数据库不可用（\(cacheCode)），点击前往「缓存管理」重建缓存，或在「数据管理」清除本机数据",
+                    key: "storage.open.failure",
+                    text: text,
                     persistent: true,
-                    priority: 50,
-                    onTap: { [weak self] in self?.openCacheManagementForRecovery() }
+                    priority: 100,
+                    onTap: { [weak self] in self?.openDataManagementForRecovery() }
                 ))
             } else {
-                root.clearNotice(key: "storage.cache.open.failure")
+                root.clearNotice(key: "storage.open.failure")
+                if let cacheCode = assembly.cacheStorageError {
+                    root.enqueueNotice(PageNoticeItem(
+                        key: "storage.cache.open.failure",
+                        text: "缓存数据库不可用（\(cacheCode)），点击前往「缓存管理」重建缓存，或在「数据管理」清除本机数据",
+                        persistent: true,
+                        priority: 50,
+                        onTap: { [weak self] in self?.openCacheManagementForRecovery() }
+                    ))
+                } else {
+                    root.clearNotice(key: "storage.cache.open.failure")
+                }
             }
         }
+        guard UIApplication.shared.applicationState == .active, root.isPageActive else { return }
         if assembly.startupFailed, !startupErrorAcknowledged {
             root.enqueueError("本地数据不可用", acknowledged: { [weak self] in
                 self?.startupErrorAcknowledged = true
