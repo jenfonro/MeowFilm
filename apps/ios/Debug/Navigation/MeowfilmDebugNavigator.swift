@@ -13,6 +13,7 @@ import MeowNovelFeature
 @MainActor
 extension MeowfilmDebugHost {
     func drainForQuit() async -> (lastError: String?, state: DebugJSONValue) {
+        coordinator?.prepareForShutdown()
         await dismissAllModals()
         let lastError = await appDelegate?.drainForDebugQuit()
         return (lastError, debugUIState())

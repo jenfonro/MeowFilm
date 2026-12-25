@@ -159,6 +159,7 @@ public final class AetherVideoSession {
     private var presented = false
     private var failure: AetherVideoFailure?
     private var lastLayer: ObjectIdentifier?
+    private var layerReadyObservation: NSKeyValueObservation?
     private var lastRate: Float = 0
     private var desiredGravity: AVLayerVideoGravity = .resizeAspect
     private var precedingDisplayedSurfaceID: IOSurfaceID?
@@ -405,21 +406,29 @@ public final class AetherVideoSession {
                 if activeSeekState == .failed {
                     throw AetherVideoFailure.seekFailed
                 }
-                if engine.hasFirstFrameReadyForDisplay,
-                   let image = displayedPixelBuffer(),
-                   CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0 {
-                    let currentID = Self.surfaceID(of: image)
-                    let surfaceChanged: Bool
-                    if !requireNewSurface || displayLayer != nil {
-                        surfaceChanged = true
-                    } else if activeSeekState == .landed {
-                        surfaceChanged = true
-                    } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
-                        surfaceChanged = (prevID != curID)
-                    } else {
-                        surfaceChanged = false
-                    }
-                    if surfaceChanged {
+                if engine.hasFirstFrameReadyForDisplay {
+                    if let image = displayedPixelBuffer(),
+                       CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0 {
+                        let currentID = Self.surfaceID(of: image)
+                        let surfaceChanged: Bool
+                        if !requireNewSurface || displayLayer != nil {
+                            surfaceChanged = true
+                        } else if activeSeekState == .landed {
+                            surfaceChanged = true
+                        } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
+                            surfaceChanged = (prevID != curID)
+                        } else {
+                            surfaceChanged = (precedingDisplayedSurfaceID == nil)
+                        }
+                        if surfaceChanged {
+                            presented = true
+                            engine.videoGravity = desiredGravity
+                            notifyLayer()
+                            return
+                        }
+                    } else if let layer = playerLayer, displayLayer == nil,
+                              layer.isReadyForDisplay, engine.isSessionReady,
+                              (!requireNewSurface || activeSeekState == .landed) {
                         presented = true
                         engine.videoGravity = desiredGravity
                         notifyLayer()
@@ -654,6 +663,11 @@ public final class AetherVideoSession {
         let identity = layer.map(ObjectIdentifier.init)
         if identity != lastLayer {
             lastLayer = identity
+            layerReadyObservation?.invalidate()
+            layerReadyObservation = playerLayer?.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                Task { @MainActor [weak self] in self?.wakeFirstFrameWaiters() }
+            }
             engine.videoGravity = desiredGravity
             onDisplayLayerChanged?()
             wakeFirstFrameWaiters()
@@ -668,6 +682,8 @@ public final class AetherVideoSession {
         preparation?.cancel()
         seekOperation?.cancel()
         stopProgressLoop()
+        layerReadyObservation?.invalidate()
+        layerReadyObservation = nil
         renderings.values.forEach { $0.cancel() }
         wakeFirstFrameWaiters()
         precedingDisplayedSurfaceID = nil
@@ -689,6 +705,8 @@ public final class AetherVideoSession {
             engine.unbind(view: view)
             view.removeFromSuperview()
             subscriptions.removeAll()
+            layerReadyObservation?.invalidate()
+            layerReadyObservation = nil
             onFailure = nil; onProgress = nil; onTransportRate = nil; onEnd = nil
             engine.onExternalPlaybackIntent = nil; onPlaybackIntent = nil
             precedingDisplayedSurfaceID = nil

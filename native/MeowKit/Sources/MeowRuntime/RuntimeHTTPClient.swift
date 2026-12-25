@@ -147,7 +147,9 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         if let debugOp { request.setValue(debugOp, forHTTPHeaderField: "X-Meow-Debug-Op") }
         if let debugTrace { request.setValue(debugTrace, forHTTPHeaderField: "X-Meow-Debug-Trace") }
         let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
-        let read = RuntimeHTTPImageRead(provider: provider, state: state, expectedRequestID: requestID)
+        let read = RuntimeHTTPImageRead(provider: provider, state: state, expectedRequestID: requestID) { [weak self] in
+            self?.invalidate()
+        }
         let outgoing = request
         let data: Data = try await withTaskCancellationHandler(operation: { try await withCheckedThrowingContinuation { continuation in
                 state.start(continuation: continuation) {
@@ -237,7 +239,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             ]))
         }
         let state = state
-        let events = RuntimeHTTPEvents(sessionID: sessionID, after: after, expectedRequestID: requestID) { state.endEvents(id) }
+        let events = RuntimeHTTPEvents(sessionID: sessionID, after: after, expectedRequestID: requestID,
+                                       onConnectionLost: { [weak self] in self?.invalidate() }) { state.endEvents(id) }
         guard state.startEvents(id, events.connection) else { throw RuntimeHTTPError.closed }
         events.connection.start(request: request, configuration: eventConfiguration, admissionTimeout: timeout)
         return events
@@ -551,14 +554,17 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
     private let provider: RuntimeModule
     private let state: RuntimeHTTPState
     private let expectedRequestID: String
+    private let onConnectionFailed: @Sendable () -> Void
     private var task: URLSessionDataTask?
     private var continuation: CheckedContinuation<Data, Error>?
     private var response: HTTPURLResponse?
     private var bytes = Data()
     private var failure: Error?
     private var timer: DispatchWorkItem?
-    init(provider: RuntimeModule, state: RuntimeHTTPState, expectedRequestID: String) {
+    init(provider: RuntimeModule, state: RuntimeHTTPState, expectedRequestID: String,
+         onConnectionFailed: @escaping @Sendable () -> Void) {
         self.provider = provider; self.state = state; self.expectedRequestID = expectedRequestID
+        self.onConnectionFailed = onConnectionFailed
     }
     func install(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data, Error>, timeout: TimeInterval) {
         lock.lock()
@@ -607,6 +613,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         self.continuation = nil; self.task = nil
         timer?.cancel(); timer = nil
         let result: Result<Data, Error>
+        var connectionFailed = false
         if let failure { result = .failure(failure) }
         else if let error {
             let code = (error as NSError).code
@@ -615,6 +622,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
             } else if code == NSURLErrorCancelled {
                 result = .failure(RuntimeHTTPError.cancelled)
             } else {
+                connectionFailed = true
                 result = .failure(RuntimeHTTPError.connectionFailed(code))
             }
         } else if let response {
@@ -632,6 +640,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         bytes.removeAll()
         lock.unlock()
         let finalResult: Result<Data, Error> = state.isClosed ? .failure(RuntimeHTTPError.closed) : result
+        if connectionFailed { onConnectionFailed() }
         continuation.resume(with: finalResult)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask,

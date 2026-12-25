@@ -149,7 +149,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         view.addSubview(autoOverlay); autoOverlay.translatesAutoresizingMaskIntoConstraints = false; autoOverlay.pinEdges(to: view); autoOverlay.isHidden = true
         overlay.onPrevious = { [weak self] in self?.changeChapter(-1) }; overlay.onNext = { [weak self] in self?.changeChapter(1) }; overlay.onProgress = { [weak self] value in self?.seek(value) }
         overlay.onBack = { [weak self] in self?.materialize(); self?.navigationController?.popViewController(animated: true) }
-        overlay.onShelf = { [weak self] in self?.toggleShelf() }; overlay.onSource = { [weak self] in self?.selectTab(.sources) }; overlay.onMore = { [weak self] in self?.confirmPurchase() }
+        overlay.onShelf = { [weak self] in self?.toggleShelf() }; overlay.onSource = { [weak self] in guard let self else { return }; selectTab(activePanel == .sources ? .none : .sources) }; overlay.onMore = { [weak self] in self?.confirmPurchase() }
         overlay.onIntro = { [weak self] in self?.selectTab(.intro) }; overlay.onTop = { [weak self] in self?.seek(0) }; overlay.onBottom = { [weak self] in self?.seek(1) }
         overlay.onRefresh = { [weak self] in guard let self else { return }; materialize(); session.refreshCatalog() }
         overlay.onNight = { [weak self] in self?.toggleNight() }
@@ -231,6 +231,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         next.theme = settings.theme == 6 ? 0 : 6
         next.background = ""; next.foreground = ""; next.bodyColor = ""; next.popupColor = ""
         saveSettings(next)
+        if activePanel == .sources { selectTab(.sources, animated: false) }
     }
     private func saveSettings(_ value: NovelReadingSettings) {
         let captured = currentAnchor()
@@ -734,7 +735,9 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let target = touch.view, !(target is UIControl) else { return false }
-
+        if overlay.isPresented, target.isDescendant(of: overlay.topBar) || target.isDescendant(of: overlay.bottomBar) {
+            return false
+        }
         if let sheet, target.isDescendant(of: sheet) { return false }
         return activePanel == .none || activePanel == .automatic || activePanel == .paused
     }
@@ -1103,6 +1106,23 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 throw DebugAPIError.invalidState("Start reading first")
             }
             selectTab(panel, animated: false)
+        case "menu", "toggle_menu":
+            let visible = params["visible"]?.boolValue ?? !presentation.menuVisible
+            let animated = params["animated"]?.boolValue ?? false
+            if visible && activePanel != .none {
+                selectTab(.none, animated: false)
+            }
+            presentation.menuVisible = visible
+            updateChrome(animated: animated)
+            view.layoutIfNeeded()
+            return .object([
+                "menuVisible": .bool(overlay.isPresented),
+                "topBarHeight": .number(Double(overlay.topBar.frame.height)),
+                "bottomBarHeight": .number(Double(overlay.bottomBar.frame.height)),
+                "surfaceHex": .string(surface.novelHexString),
+                "paperHex": .string(paper.novelHexString),
+                "content": debugContent(maxItems: 50, includeRaw: false).toJSON()
+            ])
         default: throw DebugAPIError.invalidArgument("Unknown reader command")
         }
         await session.waitUntilLoaded(); consumeSessionFeedback(); layoutTasks.needsImageAdmission = true; layoutReady()

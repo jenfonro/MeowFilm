@@ -20,14 +20,15 @@ public struct FilmPlayPayload: Sendable {
         let values = try Self.addresses(fields["url"] ?? fields["playUrl"] ?? fields["play_url"])
         guard !values.isEmpty else { throw FilmPlaybackError.invalidResponse }
         addresses = try values.enumerated().map { index, value in
-            let cleanFormat = Self.cleanCENCFormat(value.url)
+            let cleanFormat = Self.cleanLoopbackFormat(value.url)
+            let effectiveFormat = cleanFormat ?? (format != .automatic ? format : Self.inferredURLFormat(value.url)) ?? .automatic
             let context: PlaybackVideoRequestContext
             do { context = try PlaybackVideoRequestContext(headers: headers) }
             catch { throw FilmPlaybackError(code: "MEDIA_INVALID_HEADERS") }
             let input: PlaybackVideoInput
             do {
                 input = try PlaybackVideoInput(resourceID: "\(occurrenceID):\(index)", url: value.url,
-                    title: title, format: cleanFormat ?? format, startPosition: position,
+                    title: title, format: effectiveFormat, startPosition: position,
                     decryption: cleanFormat == nil ? decryption : nil,
                     requestContext: context)
             } catch { throw FilmPlaybackError(code: "INVALID_RESPONSE") }
@@ -109,13 +110,25 @@ public struct FilmPlayPayload: Sendable {
         .init(runtimeValue: value?.filmText)
     }
 
-    private static func cleanCENCFormat(_ url: URL) -> PlaybackVideoInput.Format? {
+    private static func cleanLoopbackFormat(_ url: URL) -> PlaybackVideoInput.Format? {
         guard url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
               url.query == nil, url.fragment == nil else { return nil }
         let path = url.path
+        if path.range(of: #"^/hls/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}/(?:index\.m3u8|pl)$"#,
+                      options: .regularExpression) != nil {
+            return .hls
+        }
         guard path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/(?:stream\.mp4|manifest\.mpd)$"#,
                          options: .regularExpression) != nil else { return nil }
         return path.hasSuffix("/manifest.mpd") ? .dash : .progressive
+    }
+
+    private static func inferredURLFormat(_ url: URL) -> PlaybackVideoInput.Format? {
+        switch url.pathExtension.lowercased() {
+        case "m3u8": return .hls
+        case "mpd": return .dash
+        default: return nil
+        }
     }
 
     private static func decryption(_ value: RuntimeValue?) throws -> PlaybackVideoDecryption? {

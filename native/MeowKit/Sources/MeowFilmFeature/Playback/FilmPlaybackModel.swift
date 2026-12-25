@@ -634,27 +634,59 @@ public final class FilmPlaybackModel: ObservableObject {
     /// Leaves the player back to the detail page: stops native output, reports the last
     /// progress and releases the active stream route, while the detail SSE, snapshot and
     /// allocated session stay intact for a warm re-entry.
-    func beginPlayerExit() {
-        guard playerExitTask == nil else { return }
+    @discardableResult
+    func beginPlayerExit() -> Task<Void, Never>? {
+        if let playerExitTask { return playerExitTask }
         cancelTemporaryRate()
-        if !hasSystemOwner, let sessionID {
-            _ = media.pause(sessionID: sessionID)
-            media.setVolume(sessionID: sessionID, volume: 0)
+        let keepForSystemOwner = !runtimeClosed && hasSystemOwner
+        let priorPlayback: Task<FilmPlaybackSnapshot, Error>?
+        if keepForSystemOwner {
+            priorPlayback = nil
+        } else {
+            cancelShortVideoPrewarm()
+            priorPlayback = playbackTask
+            priorPlayback?.cancel()
+            if playbackTask != nil {
+                playbackTask = nil
+                switchingStatusTitle = nil
+            }
+            if let sessionID {
+                _ = media.pause(sessionID: sessionID)
+                media.setVolume(sessionID: sessionID, volume: 0)
+            }
         }
-        playerExitTask = Task { [self] in
-            await exitPlayer(allowSystemOwner: true)
+        let task = Task { [self] in
+            await runPlayerExit(allowSystemOwner: true, capturedPlayback: priorPlayback, useCaptured: true)
             playerExitTask = nil
         }
+        playerExitTask = task
+        return task
     }
 
     public func exitPlayer(allowSystemOwner: Bool = true) async {
+        if allowSystemOwner, let playerExitTask {
+            await playerExitTask.value
+            return
+        }
+        await runPlayerExit(allowSystemOwner: allowSystemOwner, capturedPlayback: nil, useCaptured: false)
+    }
+
+    private func runPlayerExit(
+        allowSystemOwner: Bool,
+        capturedPlayback: Task<FilmPlaybackSnapshot, Error>?,
+        useCaptured: Bool
+    ) async {
         cancelTemporaryRate()
         if allowSystemOwner && !runtimeClosed && hasSystemOwner { return }
         cancelShortVideoPrewarm()
-        if let task = playbackTask {
-            task.cancel()
-            playbackTask = nil
-            switchingStatusTitle = nil
+        let targetPlayback = useCaptured ? capturedPlayback : playbackTask
+        if let targetPlayback {
+            targetPlayback.cancel()
+            if playbackTask == targetPlayback {
+                playbackTask = nil
+                switchingStatusTitle = nil
+            }
+            _ = await targetPlayback.result
         }
         queuedCommands.removeAll { $0.mediaIntent }
         if let sessionID {
@@ -666,9 +698,11 @@ public final class FilmPlaybackModel: ObservableObject {
         mediaState = FilmMediaState()
         nativeStatus = nil
         mediaStopped = true
-        actionError = nil
-        userInitiatedPlayback = false
-        if let sessionID, !released, !closed {
+        if playbackTask == nil {
+            actionError = nil
+            userInitiatedPlayback = false
+        }
+        if let sessionID, !released, !closed, closingTask == nil, playbackTask == nil {
             requestedShortVideoMode = false
             if snapshot?.player.shortVideo == true {
                 await command("shortvideo", parameters: ["enabled": .bool(false)])?.value
@@ -703,6 +737,7 @@ public final class FilmPlaybackModel: ObservableObject {
         observationTask?.cancel()
         let keepNative = retained
         closingTask = Task { [self] in
+            await playerExitTask?.value; playerExitTask = nil
             await observationTask?.value; observationTask = nil
             _ = await stoppingMedia?.value; stoppingMedia = nil
             _ = await openingTask?.value

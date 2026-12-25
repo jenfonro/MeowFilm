@@ -322,6 +322,9 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         opts.formatContextOptions["reconnect"] = 1
         opts.formatContextOptions["reconnect_streamed"] = 1
         opts.formatContextOptions["reconnect_delay_max"] = 5
+        opts.formatContextOptions["allowed_extensions"] = "ALL"
+        opts.formatContextOptions["allowed_segment_extensions"] = "ALL"
+        opts.formatContextOptions["extension_picky"] = 0
         if !clearKeys.isEmpty {
             let keys = clearKeys.sorted { $0.key < $1.key }.map {
                 $0.key + "=" + $0.value.map { String(format: "%02x", $0) }.joined()

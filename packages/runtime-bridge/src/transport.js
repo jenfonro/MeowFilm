@@ -45,11 +45,13 @@ export function createDecompressor(encoding, { maxOutputLength = MAX_DECOMPRESSE
 }
 export function redirectShouldResetToGet(statusCode, method) { return statusCode === 303 && method !== 'HEAD' || [301, 302].includes(statusCode) && method === 'POST'; }
 export function stripRedirectHeaders(headers, previousUrl, nextUrl, { resetToGet = false, stripCrossOriginCookie = false } = {}) {
-  const entries = headers instanceof Headers ? [...headers.entries()] : Object.entries(headers);
+  const isHeadersMap = headers !== null && typeof headers === 'object' &&
+    typeof headers.entries === 'function' && typeof headers.delete === 'function';
+  const entries = isHeadersMap ? [...headers.entries()] : Object.entries(headers);
   for (const [rawName] of entries) {
     const name = rawName.toLowerCase();
     if (HOP_ONLY_HEADERS.has(name) || previousUrl.origin !== nextUrl.origin && (name === 'authorization' || stripCrossOriginCookie && name === 'cookie') || resetToGet && (name === 'content-type' || name === 'content-length' || name.startsWith('content-') || name === 'transfer-encoding')) {
-      if (headers instanceof Headers) headers.delete(rawName); else delete headers[rawName];
+      if (isHeadersMap) headers.delete(rawName); else delete headers[rawName];
     }
   }
   return headers;

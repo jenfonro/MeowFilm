@@ -85,13 +85,11 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
             (self.isWindowReady, self.assembly?.resources?.scriptSession)
         }
         var runtimeConnected = false
-        var runtimeBaseUrl: String? = meta.runtimeBaseUrl
+        var runtimeBaseUrl: String? = nil
         if let runtimeStatus {
-            let status = await runtimeStatus.debugStatus()
-            runtimeConnected = status["connected"]?.boolValue ?? false
-            if let liveUrl = status["baseUrl"]?.stringValue {
-                runtimeBaseUrl = liveUrl
-            }
+            let health = await runtimeStatus.probeDebugHealth()
+            runtimeConnected = health.connected
+            runtimeBaseUrl = health.connected ? health.baseUrl : nil
         }
         return .object([ "platform": .string("ios"), "pid": .int(meta.pid), "appVersion": .string(meta.appVersion),
             "sessionId": .string(meta.sessionId), "sessionDir": .string(meta.sessionDir),

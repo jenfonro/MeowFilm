@@ -1151,8 +1151,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             dismissCallback = onDismiss
             onDismiss = nil
         }
+        let task = model.beginPlayerExit()
         Task {
-            await model.exitPlayer(allowSystemOwner: true)
+            await task?.value
             dismissCallback?()
         }
     }

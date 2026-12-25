@@ -9,6 +9,8 @@ final class NovelReaderChromeOverlayView: UIView {
     let previous = UIButton(type: .system), nextChapter = UIButton(type: .system), progress = UISlider()
     let catalog = UIButton(type: .system), automatic = UIButton(type: .system), settings = UIButton(type: .system)
     let bottomBar = UIView()
+    let topBar = UIView()
+    private let topDivider = UIView()
     private let bottomDivider = UIView()
     private let header = UIStackView()
     private let chapterRow = UIStackView()
@@ -18,7 +20,7 @@ final class NovelReaderChromeOverlayView: UIView {
     private var animationRevision = 0
     var isCollapsedForBottomSheet: Bool { !isHidden && chapterRow.isHidden }
     var bottomBarTopAnchor: NSLayoutYAxisAnchor { bottomBar.topAnchor }
-    var headerBarBottomAnchor: NSLayoutYAxisAnchor { header.bottomAnchor }
+    var headerBarBottomAnchor: NSLayoutYAxisAnchor { topBar.bottomAnchor }
     var onBack: (() -> Void)?; var onShelf: (() -> Void)?; var onSource: (() -> Void)?; var onMore: (() -> Void)?
     var onIntro: (() -> Void)?; var onTop: (() -> Void)?; var onBottom: (() -> Void)?; var onRefresh: (() -> Void)?; var onNight: (() -> Void)?
     var onPrevious: (() -> Void)?; var onNext: (() -> Void)?; var onProgress: ((Double) -> Void)?
@@ -27,7 +29,9 @@ final class NovelReaderChromeOverlayView: UIView {
         super.init(frame: frame)
         isHidden = true
         for view in [back, UIView(), shelf, source, more] { header.addArrangedSubview(view) }
-        header.spacing = 8; header.alignment = .center
+        header.spacing = 4; header.alignment = .center
+        topBar.addSubview(header); header.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(topDivider); topDivider.translatesAutoresizingMaskIntoConstraints = false
         let left = UIStackView(arrangedSubviews: [intro, chapterTop, chapterBottom]), right = UIStackView(arrangedSubviews: [refresh, night])
         for column in [left, right] { column.axis = .vertical; column.spacing = 12; sides.addSubview(column); column.translatesAutoresizingMaskIntoConstraints = false }
         for view in [previous, progress, nextChapter] { chapterRow.addArrangedSubview(view) }
@@ -41,10 +45,25 @@ final class NovelReaderChromeOverlayView: UIView {
         footer.axis = .vertical; footer.spacing = 6; footer.addArrangedSubview(chapterRow); footer.addArrangedSubview(tabsRow)
         bottomBar.addSubview(bottomDivider); bottomDivider.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.addSubview(footer); footer.translatesAutoresizingMaskIntoConstraints = false
-        for section in [header, sides, bottomBar] { addSubview(section); section.translatesAutoresizingMaskIntoConstraints = false }
+        for section in [sides, topBar, bottomBar] { addSubview(section); section.translatesAutoresizingMaskIntoConstraints = false }
+        let iconDefinitions: [(UIButton, PageIcon.Kind, String, String, CGFloat, (NovelReaderChromeOverlayView) -> Void)] = [
+            (back, .back, "返回", "back", 44, { $0.onBack?() }),
+            (more, .more, "更多", "more", 40, { $0.onMore?() })
+        ]
+        for (button, iconKind, label, id, width, invoke) in iconDefinitions {
+            button.setImage(PageIcon.image(iconKind, size: 20), for: .normal)
+            button.accessibilityLabel = label
+            button.accessibilityIdentifier = "novel.reader." + id
+            button.backgroundColor = .clear
+            button.layer.cornerRadius = 0
+            button.layer.borderWidth = 0
+            button.widthAnchor.constraint(equalToConstant: width).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            button.addAction(UIAction { [weak self] _ in guard let self else { return }; invoke(self) }, for: .touchUpInside)
+        }
         let definitions: [(UIButton, String, String, (NovelReaderChromeOverlayView) -> Void)] = [
-            (back, "‹", "back", { $0.onBack?() }), (shelf, "加入书架", "shelf", { $0.onShelf?() }),
-            (source, "换源", "sources", { $0.onSource?() }), (more, "⋯", "more", { $0.onMore?() }),
+            (shelf, "加入书架", "shelf", { $0.onShelf?() }),
+            (source, "换源", "sources", { $0.onSource?() }),
             (intro, "i", "intro", { $0.onIntro?() }), (chapterTop, "↑", "top", { $0.onTop?() }),
             (chapterBottom, "↓", "bottom", { $0.onBottom?() }), (refresh, "↻", "refresh", { $0.onRefresh?() }),
             (night, "☾", "theme", { $0.onNight?() }), (previous, "上一章", "previous", { $0.onPrevious?() }),
@@ -54,16 +73,37 @@ final class NovelReaderChromeOverlayView: UIView {
         for (button, title, id, invoke) in definitions {
             button.setTitle(title, for: .normal); button.titleLabel?.font = .systemFont(ofSize: 14); button.accessibilityIdentifier = "novel.reader." + id
             button.addAction(UIAction { [weak self] _ in guard let self else { return }; invoke(self) }, for: .touchUpInside)
-            if ![catalog, automatic, settings].contains(button) { button.heightAnchor.constraint(equalToConstant: 38).isActive = true }
         }
-        for button in [back, more, intro, chapterTop, chapterBottom, refresh, night] { button.widthAnchor.constraint(equalToConstant: 36).isActive = true; button.layer.cornerRadius = 18 }
+        for button in [intro, chapterTop, chapterBottom, refresh, night] {
+            button.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            button.layer.cornerRadius = 18
+            button.layer.borderWidth = 0.5
+            button.layer.shadowColor = UIColor.black.cgColor
+            button.layer.shadowRadius = 6
+            button.layer.shadowOffset = CGSize(width: 0, height: 2)
+        }
         for button in [shelf, source] {
-            var config = UIButton.Configuration.plain(); config.contentInsets = .init(top: 0, leading: 14, bottom: 0, trailing: 14); config.title = button.title(for: .normal)
-            config.titleTextAttributesTransformer = .init { value in var value = value; value.font = .systemFont(ofSize: 14); return value }
-            button.configuration = config; button.layer.cornerRadius = 19; button.clipsToBounds = true
+            var config = UIButton.Configuration.plain()
+            config.background.backgroundColor = .clear
+            config.background.cornerRadius = 0
+            config.contentInsets = .init(top: 0, leading: 10, bottom: 0, trailing: 10)
+            config.title = button.title(for: .normal)
+            config.titleTextAttributesTransformer = .init { value in
+                var value = value
+                value.font = .systemFont(ofSize: 15)
+                return value
+            }
+            button.configuration = config
+            button.backgroundColor = .clear
+            button.layer.cornerRadius = 0
+            button.layer.borderWidth = 0
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         for button in [previous, nextChapter] {
+            button.heightAnchor.constraint(equalToConstant: 38).isActive = true
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
@@ -79,7 +119,18 @@ final class NovelReaderChromeOverlayView: UIView {
         progress.accessibilityIdentifier = "novel.reader.progress"
         progress.addAction(UIAction { [weak self] _ in guard let self else { return }; onProgress?(Double(progress.value)) }, for: .valueChanged)
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), header.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 4),
+            topBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topBar.topAnchor.constraint(equalTo: topAnchor),
+            header.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            header.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            header.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            header.heightAnchor.constraint(equalToConstant: 44),
+            header.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            topDivider.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            topDivider.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            topDivider.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            topDivider.heightAnchor.constraint(equalToConstant: 0.5),
             sides.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), sides.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), sides.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -20), sides.heightAnchor.constraint(equalToConstant: 132),
             left.leadingAnchor.constraint(equalTo: sides.leadingAnchor), left.bottomAnchor.constraint(equalTo: sides.bottomAnchor), right.trailingAnchor.constraint(equalTo: sides.trailingAnchor), right.bottomAnchor.constraint(equalTo: sides.bottomAnchor),
             bottomBar.leadingAnchor.constraint(equalTo: leadingAnchor), bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor), bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -97,6 +148,9 @@ final class NovelReaderChromeOverlayView: UIView {
         guard isPresented else { return nil }
         let target = super.hitTest(point, with: event)
         if target is UIControl || target?.superview is UIControl { return target }
+        if !topBar.isHidden, topBar.bounds.contains(topBar.convert(point, from: self)) {
+            return topBar
+        }
         if !bottomBar.isHidden, bottomBar.bounds.contains(bottomBar.convert(point, from: self)) {
             return bottomBar
         }
@@ -106,15 +160,29 @@ final class NovelReaderChromeOverlayView: UIView {
         bottomBar.isHidden = inIntro
         chapterRow.isHidden = hasBottomSheet
         sides.isHidden = inIntro || hasBottomSheet
+        topBar.backgroundColor = surface
         bottomBar.backgroundColor = surface
-        bottomDivider.backgroundColor = ink.withAlphaComponent(0.10)
+        let dividerColor = ink.withAlphaComponent(0.12)
+        topDivider.backgroundColor = dividerColor
+        bottomDivider.backgroundColor = dividerColor
         tintColor = ink
+        back.tintColor = ink
+        more.tintColor = ink
+        back.backgroundColor = .clear
+        more.backgroundColor = .clear
         shelf.configuration?.title = retained ? "移出书架" : "加入书架"
         shelf.tintColor = retained ? .systemRed : ink
         shelf.configuration?.baseForegroundColor = retained ? .systemRed : ink
-        shelf.backgroundColor = retained ? UIColor.systemRed.withAlphaComponent(nightMode ? 0.24 : 0.14) : surface.withAlphaComponent(0.9)
+        shelf.backgroundColor = .clear
         source.configuration?.baseForegroundColor = ink
-        for button in [back, source, more, intro, chapterTop, chapterBottom, refresh, night] { button.backgroundColor = surface.withAlphaComponent(0.9) }
+        source.backgroundColor = .clear
+        let sideBorder = ink.withAlphaComponent(0.15).cgColor
+        let sideShadow: Float = nightMode ? 0.28 : 0.08
+        for button in [intro, chapterTop, chapterBottom, refresh, night] {
+            button.backgroundColor = surface
+            button.layer.borderColor = sideBorder
+            button.layer.shadowOpacity = sideShadow
+        }
         for button in [catalog, automatic, settings] { button.configuration?.baseForegroundColor = ink }
         night.setTitle(nightMode ? "☀" : "☾", for: .normal)
     }
@@ -125,22 +193,20 @@ final class NovelReaderChromeOverlayView: UIView {
                 isHidden = false
                 if !shouldAnimate {
                     animationRevision += 1
+                    topBar.layer.removeAllAnimations()
                     bottomBar.layer.removeAllAnimations()
-                    header.layer.removeAllAnimations()
                     sides.layer.removeAllAnimations()
+                    topBar.transform = .identity
                     bottomBar.transform = .identity
-                    header.transform = .identity
-                    header.alpha = 1
                     sides.alpha = 1
                 }
             } else if !shouldAnimate {
                 animationRevision += 1
+                topBar.layer.removeAllAnimations()
                 bottomBar.layer.removeAllAnimations()
-                header.layer.removeAllAnimations()
                 sides.layer.removeAllAnimations()
+                topBar.transform = .identity
                 bottomBar.transform = .identity
-                header.transform = .identity
-                header.alpha = 1
                 sides.alpha = 1
                 isHidden = true
             }
@@ -149,18 +215,18 @@ final class NovelReaderChromeOverlayView: UIView {
         animationRevision += 1
         let revision = animationRevision
         isPresented = presented
+        topBar.layer.removeAllAnimations()
         bottomBar.layer.removeAllAnimations()
-        header.layer.removeAllAnimations()
         sides.layer.removeAllAnimations()
         if presented {
             isHidden = false
             if shouldAnimate {
                 UIView.performWithoutAnimation {
                     layoutIfNeeded()
-                    let barOffset = max(bottomBar.bounds.height, 140)
-                    bottomBar.transform = inIntro ? .identity : CGAffineTransform(translationX: 0, y: barOffset)
-                    header.transform = CGAffineTransform(translationX: 0, y: -18)
-                    header.alpha = 0
+                    let topOffset = max(topBar.bounds.height, 110)
+                    let bottomOffset = max(bottomBar.bounds.height, 140)
+                    topBar.transform = CGAffineTransform(translationX: 0, y: -topOffset)
+                    bottomBar.transform = inIntro ? .identity : CGAffineTransform(translationX: 0, y: bottomOffset)
                     sides.alpha = 0
                 }
                 UIView.animate(
@@ -168,44 +234,40 @@ final class NovelReaderChromeOverlayView: UIView {
                     delay: 0,
                     options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
                 ) {
+                    self.topBar.transform = .identity
                     self.bottomBar.transform = .identity
-                    self.header.transform = .identity
-                    self.header.alpha = 1
                     self.sides.alpha = 1
                 }
             } else {
+                topBar.transform = .identity
                 bottomBar.transform = .identity
-                header.transform = .identity
-                header.alpha = 1
                 sides.alpha = 1
             }
         } else {
             if shouldAnimate {
-                let barOffset = max(bottomBar.bounds.height, 140)
+                let topOffset = max(topBar.bounds.height, 110)
+                let bottomOffset = max(bottomBar.bounds.height, 140)
                 UIView.animate(
                     withDuration: 0.20,
                     delay: 0,
                     options: [.curveEaseIn, .beginFromCurrentState]
                 ) {
+                    self.topBar.transform = CGAffineTransform(translationX: 0, y: -topOffset)
                     if !inIntro {
-                        self.bottomBar.transform = CGAffineTransform(translationX: 0, y: barOffset)
+                        self.bottomBar.transform = CGAffineTransform(translationX: 0, y: bottomOffset)
                     }
-                    self.header.transform = CGAffineTransform(translationX: 0, y: -18)
-                    self.header.alpha = 0
                     self.sides.alpha = 0
                 } completion: { [weak self] _ in
                     guard let self, self.animationRevision == revision, !self.isPresented else { return }
                     self.isHidden = true
+                    self.topBar.transform = .identity
                     self.bottomBar.transform = .identity
-                    self.header.transform = .identity
-                    self.header.alpha = 1
                     self.sides.alpha = 1
                 }
             } else {
                 isHidden = true
+                topBar.transform = .identity
                 bottomBar.transform = .identity
-                header.transform = .identity
-                header.alpha = 1
                 sides.alpha = 1
             }
         }

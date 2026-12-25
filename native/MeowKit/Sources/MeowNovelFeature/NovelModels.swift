@@ -348,14 +348,14 @@ public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var automaticSpeed: Double = 4
     public init() {}
     public static let themes: [NovelReaderThemePreset] = [
-        .init(name: "默认", stage: "#F7F4ED", paper: "#F7F2E8", popup: "#FFFFFF", foreground: "#292724"),
-        .init(name: "米白", stage: "#EEDDBB", paper: "#EEDDBB", popup: "#F8F0DF", foreground: "#403322"),
-        .init(name: "浅绿", stage: "#DCE8D5", paper: "#DCE8D5", popup: "#F0F7EC", foreground: "#25342B"),
-        .init(name: "浅蓝", stage: "#DCE6EB", paper: "#DCE6EB", popup: "#F0F6F8", foreground: "#293B49"),
-        .init(name: "浅粉", stage: "#F1DFDE", paper: "#F1DFDE", popup: "#FFF5F4", foreground: "#4C3339"),
-        .init(name: "浅灰", stage: "#E3E3E3", paper: "#E3E3E3", popup: "#F3F3F3", foreground: "#333333"),
-        .init(name: "夜间", stage: "#26282B", paper: "#101113", popup: "#17191A", foreground: "#A6AAB0", isNight: true),
-        .init(name: "纯白", stage: "#FFFFFF", paper: "#EFEFEF", popup: "#FFFFFF", foreground: "#262626")
+        .init(name: "默认", stage: "#F7F4ED", paper: "#F7F2E8", popup: "#F7F2E8", foreground: "#292724"),
+        .init(name: "米白", stage: "#EEDDBB", paper: "#EEDDBB", popup: "#EEDDBB", foreground: "#403322"),
+        .init(name: "浅绿", stage: "#DCE8D5", paper: "#DCE8D5", popup: "#DCE8D5", foreground: "#25342B"),
+        .init(name: "浅蓝", stage: "#DCE6EB", paper: "#DCE6EB", popup: "#DCE6EB", foreground: "#293B49"),
+        .init(name: "浅粉", stage: "#F1DFDE", paper: "#F1DFDE", popup: "#F1DFDE", foreground: "#4C3339"),
+        .init(name: "浅灰", stage: "#E3E3E3", paper: "#E3E3E3", popup: "#E3E3E3", foreground: "#333333"),
+        .init(name: "夜间", stage: "#26282B", paper: "#101113", popup: "#101113", foreground: "#A6AAB0", isNight: true),
+        .init(name: "纯白", stage: "#FFFFFF", paper: "#EFEFEF", popup: "#EFEFEF", foreground: "#262626")
     ]
 }
 

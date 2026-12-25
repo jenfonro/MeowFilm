@@ -12,9 +12,10 @@ struct NovelReaderPalette {
 
     init(settings: NovelReadingSettings) {
         let preset = NovelReadingSettings.themes[settings.theme]
+        let paperHex = settings.background.isEmpty ? preset.paper : settings.background
         stageColor = UIColor(novelHex: settings.bodyColor.isEmpty ? preset.stage : settings.bodyColor)
-        paperColor = UIColor(novelHex: settings.background.isEmpty ? preset.paper : settings.background)
-        popupColor = UIColor(novelHex: settings.popupColor.isEmpty ? preset.popup : settings.popupColor)
+        paperColor = UIColor(novelHex: paperHex)
+        popupColor = UIColor(novelHex: settings.popupColor.isEmpty ? paperHex : settings.popupColor)
         inkColor = UIColor(novelHex: settings.foreground.isEmpty ? preset.foreground : settings.foreground)
         isNight = settings.theme == 6
     }

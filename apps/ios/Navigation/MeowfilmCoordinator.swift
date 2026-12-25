@@ -34,6 +34,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private var filmNavigation: Task<Void, Never>?
     private var pendingFilmPlayerPresentation: Task<Void, Never>?
     private(set) weak var filmPlayer: FilmPlayerViewController?
+    private var shuttingDown = false
 
     init(window: UIWindow, assembly: MeowfilmAssembly,
          resetUserData: @escaping @MainActor () async throws -> Void) {
@@ -45,12 +46,17 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         super.init()
     }
 
-    func detach() {
-        observations.removeAll()
-        filmNavigation?.cancel()
-        filmNavigation = nil
+    func prepareForShutdown() {
+        shuttingDown = true
         pendingFilmPlayerPresentation?.cancel()
         pendingFilmPlayerPresentation = nil
+        filmNavigation?.cancel()
+        filmNavigation = nil
+    }
+
+    func detach() {
+        prepareForShutdown()
+        observations.removeAll()
         primaryPlaybackPresentation?.invalidate()
         root.removeNoticeBanner()
         PageViewController.invalidatePages(in: root)
@@ -511,6 +517,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func activateFilmPage(_ page: UIViewController) {
+        guard !shuttingDown, !assembly.closed else { return }
         pendingFilmPlayerPresentation?.cancel()
         pendingFilmPlayerPresentation = nil
         let previous = filmNavigation
@@ -566,6 +573,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         page.onDismiss = { [weak self] in
             guard let self else { return }
             self.filmPlayer = nil
+            guard !self.shuttingDown, !self.assembly.closed else { return }
             if let top = self.navigation.topViewController { self.activateFilmPage(top) }
         }
         page.present(from: root, animated: false, completion: completion)

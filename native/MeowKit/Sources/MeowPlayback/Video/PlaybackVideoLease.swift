@@ -52,7 +52,7 @@ public final class PlaybackVideoLease {
     private var pending: PlaybackVideoLease.OutputSession?
     private var active: PlaybackVideoLease.OutputSession?
     private var departing: (transport: OutputSession, attempt: PlayAttempt, systemOwnerEnded: Bool)?
-    private var retiringTask: Task<Void, Error>?
+    private var retiringTasks: [UUID: Task<Void, Error>] = [:]
     private var closed = false
     private var warmSlots: [ObjectIdentifier: WarmSlot] = [:]
 
@@ -330,15 +330,14 @@ public final class PlaybackVideoLease {
 
     public func cancelPending() async throws {
         if let candidate = pending {
-            try await retire(candidate).value
+            _ = retire(candidate)
         }
+        try await drainRetiringTasks()
     }
 
     public func drain() async throws {
         var failure: Error?
-        if let retiringTask {
-            do { try await retiringTask.value } catch { failure = error }
-        }
+        do { try await drainRetiringTasks() } catch { failure = error }
         do { try await coordinator.drainVideo() } catch { if failure == nil { failure = error } }
         if let failure { throw failure }
     }
@@ -458,12 +457,22 @@ public final class PlaybackVideoLease {
         #if os(iOS)
         onRemoveOutput?(candidate.output)
         #endif
+        let id = UUID()
         let task = Task { [weak self] in
-            defer { self?.retiringTask = nil }
+            defer { self?.retiringTasks.removeValue(forKey: id) }
             try await candidate.close()
         }
-        retiringTask = task
+        retiringTasks[id] = task
         return task
+    }
+
+    private func drainRetiringTasks() async throws {
+        let tasks = Array(retiringTasks.values)
+        var failure: Error?
+        for task in tasks {
+            do { try await task.value } catch { if failure == nil { failure = error } }
+        }
+        if let failure { throw failure }
     }
 
     private func checkDeadline(_ deadline: ContinuousClock.Instant) throws {
