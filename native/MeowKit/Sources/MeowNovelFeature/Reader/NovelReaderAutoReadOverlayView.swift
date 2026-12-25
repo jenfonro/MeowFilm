@@ -4,6 +4,8 @@ import UIKit
 @MainActor
 final class NovelReaderAutoReadOverlayView: UIView {
     let capsule = UIButton(type: .system), panel = UIView(), mode = UISegmentedControl(items: ["左右翻页", "上下滚屏"]), speed = UISlider(), exit = UIButton(type: .system)
+    private var panelVisible = false
+    private var panelAnimationRevision = 0
     var onExpand: (() -> Void)?; var onExit: (() -> Void)?
     var onMode: ((NovelAutoReadMode) -> Void)?; var onSpeed: ((Double) -> Void)?
     override init(frame: CGRect) {
@@ -22,10 +24,60 @@ final class NovelReaderAutoReadOverlayView: UIView {
             else { label.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16).isActive = true }
         }
         capsule.translatesAutoresizingMaskIntoConstraints = false; panel.translatesAutoresizingMaskIntoConstraints = false; mode.translatesAutoresizingMaskIntoConstraints = false; speed.translatesAutoresizingMaskIntoConstraints = false; exit.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([capsule.centerXAnchor.constraint(equalTo: centerXAnchor), capsule.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -16), capsule.heightAnchor.constraint(equalToConstant: 36), capsule.widthAnchor.constraint(equalToConstant: 156), panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24), panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24), panel.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8), panel.heightAnchor.constraint(equalToConstant: 180), mode.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20), mode.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22), mode.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22), speed.topAnchor.constraint(equalTo: mode.bottomAnchor, constant: 20), speed.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 48), speed.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -48), exit.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22), exit.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22), exit.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -16), exit.heightAnchor.constraint(equalToConstant: 42)])
+        NSLayoutConstraint.activate([capsule.centerXAnchor.constraint(equalTo: centerXAnchor), capsule.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -16), capsule.heightAnchor.constraint(equalToConstant: 36), capsule.widthAnchor.constraint(equalToConstant: 156), panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), panel.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8), panel.heightAnchor.constraint(equalToConstant: 180), mode.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20), mode.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22), mode.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22), speed.topAnchor.constraint(equalTo: mode.bottomAnchor, constant: 20), speed.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 48), speed.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -48), exit.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22), exit.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22), exit.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -16), exit.heightAnchor.constraint(equalToConstant: 42)])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-    func showPanel(_ visible: Bool) { panel.isHidden = !visible; capsule.isHidden = visible }
+    func showPanel(_ visible: Bool, animated: Bool = false) {
+        let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
+        if visible == panelVisible {
+            if !shouldAnimate {
+                panelAnimationRevision += 1
+                panel.layer.removeAllAnimations()
+                panel.transform = .identity
+                panel.isHidden = !visible
+                capsule.isHidden = visible
+            }
+            return
+        }
+        panelAnimationRevision += 1
+        let revision = panelAnimationRevision
+        panelVisible = visible
+        panel.layer.removeAllAnimations()
+        if visible {
+            capsule.isHidden = true
+            panel.isHidden = false
+            if shouldAnimate {
+                panel.transform = CGAffineTransform(translationX: 0, y: 210)
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+                ) {
+                    self.panel.transform = .identity
+                }
+            } else {
+                panel.transform = .identity
+            }
+        } else {
+            capsule.isHidden = false
+            if shouldAnimate, !panel.isHidden {
+                UIView.animate(
+                    withDuration: 0.20,
+                    delay: 0,
+                    options: [.curveEaseIn, .beginFromCurrentState]
+                ) {
+                    self.panel.transform = CGAffineTransform(translationX: 0, y: 210)
+                } completion: { [weak self] _ in
+                    guard let self, self.panelAnimationRevision == revision, !self.panelVisible else { return }
+                    self.panel.isHidden = true
+                    self.panel.transform = .identity
+                }
+            } else {
+                panel.isHidden = true
+                panel.transform = .identity
+            }
+        }
+    }
     func update(settings: NovelReadingSettings, surface: UIColor, ink: UIColor) {
         mode.selectedSegmentIndex = settings.autoReadMode == .paged ? 0 : 1
         if !speed.isTracking { speed.value = Float(settings.automaticSpeed) }

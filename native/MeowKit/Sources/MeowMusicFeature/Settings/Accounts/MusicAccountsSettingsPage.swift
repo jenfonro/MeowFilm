@@ -373,9 +373,15 @@ final class MusicAccountsViewController: SettingsListViewController {
                 else { self.sync.select(platform, playlists: true, overwritePlaylists: true) }
             }
             self.detail?.render()
-            let cancel = PageAlertAction(title: "取消", style: .cancel)
-            self.presentPageAlert(title: "开启\(platform.title)\(kind == .favorites ? "收藏同步" : "歌单同步")",
-                message: "本地\(kind == .favorites ? "「我的收藏」" : "歌单")不为空，请选择同步方式：", actions: [merge, overwrite, cancel])
+            let cancel = PageAlertAction(title: "取消", style: .cancel) { [weak self] in
+                self?.detail?.render()
+            }
+            let host: UIViewController = self.detail ?? self
+            host.presentPageAlert(
+                title: "开启\(platform.title)\(kind == .favorites ? "收藏同步" : "歌单同步")",
+                message: "本地\(kind == .favorites ? "「我的收藏」" : "歌单")不为空，请选择同步方式：",
+                actions: [merge, overwrite, cancel]
+            )
         }
     }
 

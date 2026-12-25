@@ -119,6 +119,10 @@ public final class FilmPlaybackModel: ObservableObject {
         return media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID)
     }
 
+    public var hasInFlightOrActivePlayback: Bool {
+        !runtimeClosed && (canControlPlayback || committingResolution != nil || playbackTask != nil || playbackStatus.busy)
+    }
+
     public var canStartPlayback: Bool {
         guard executionStage != nil, !restoringRead, snapshot?.noSources != true else { return false }
         return true
@@ -1458,12 +1462,28 @@ extension FilmPlaybackModel {
         }
     }
 
+    public func pausePlayback() {
+        guard !runtimeClosed else { return }
+        desiredPlaying = false
+        if let resolution = liveResolution ?? committingResolution,
+           media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) {
+            _ = media.pause(sessionID: resolution.sessionID)
+        }
+    }
+
     public func activatePlayback() {
         guard !runtimeClosed else { return }
         desiredPlaying = true
         userInitiatedPlayback = true
-        if snapshot?.current?.prewarm == true || playbackTask != nil && liveResolution == nil {
+        if snapshot?.current?.prewarm == true {
             _ = send("play", parameters: ["paused": .bool(false)])
+            return
+        }
+        if playbackTask != nil && liveResolution == nil {
+            if let preparing = committingResolution,
+               media.isCurrent(sessionID: preparing.sessionID, occurrenceID: preparing.occurrenceID) {
+                _ = media.resume(sessionID: preparing.sessionID, userInitiated: true)
+            }
             return
         }
         if let resolution = liveResolution {
@@ -1479,15 +1499,10 @@ extension FilmPlaybackModel {
 
     public func pauseOrResume() {
         guard !runtimeClosed else { return }
-        desiredPlaying.toggle()
-        if liveResolution == nil { return }
-        guard let resolution = liveResolution else { return }
-        if mediaState.paused {
-            if !media.resume(sessionID: resolution.sessionID, userInitiated: true) {
-                _ = send("play", parameters: ["paused": .bool(false)])
-            }
+        if desiredPlaying || (liveResolution != nil && !mediaState.paused) {
+            pausePlayback()
         } else {
-            _ = media.pause(sessionID: resolution.sessionID)
+            activatePlayback()
         }
     }
 

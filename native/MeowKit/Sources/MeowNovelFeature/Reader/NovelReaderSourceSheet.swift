@@ -158,6 +158,23 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
             return cell
         }
         updateGroupMenu()
+        let current = session.book
+        let initialRow = Row(
+            id: current.id,
+            name: currentSourceName(for: current),
+            status: current.latestChapterTitle.isEmpty ? "当前书源" : current.latestChapterTitle,
+            respondTimeMs: nil,
+            book: current,
+            current: true
+        )
+        titleLabel.text = "来源(1)"
+        dataSource.applyIfNeeded(projection.update(section: 0, items: [initialRow], id: \.id), animatingDifferences: false)
+    }
+
+    private func currentSourceName(for book: NovelBook) -> String {
+        (session.contentSource
+            ?? (try? session.feature.source(for: book))
+            ?? session.feature.sources.first(where: { $0.id == book.installationId }))?.name ?? book.installationId
     }
 
     private func makeCapsuleButton(title: String, color: UIColor) -> UIButton {
@@ -256,7 +273,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
                 if let error = search.error { search.error = nil; onError?(NovelError.invalidInput(error)) }
                 let current = session.book
                 let currentSubtitle = current.latestChapterTitle.isEmpty ? "当前书源" : current.latestChapterTitle
-                var rows = [Row(id: current.id, name: session.contentSource?.name ?? current.name,
+                var rows = [Row(id: current.id, name: currentSourceName(for: current),
                                 status: currentSubtitle, respondTimeMs: nil, book: current, current: true)]
                 for state in search.states where group.isEmpty || state.source.group.trimmingCharacters(in: .whitespacesAndNewlines) == group {
                     let matches = candidates.filter { $0.installationId == state.source.id && ($0.installationId != current.installationId || $0.bookUrl != current.bookUrl) }

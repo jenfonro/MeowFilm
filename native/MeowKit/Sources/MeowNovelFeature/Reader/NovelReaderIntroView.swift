@@ -8,8 +8,9 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
     private var bottomOffset: CGFloat { max(0, contentSize.height - bounds.height) }
     private let cover = NovelCoverView()
     private let name = UILabel(), author = UILabel(), latest = UILabel()
-    private let summary = UILabel(), kinds = UILabel(), shelf = UIButton(type: .system)
-    private let start = UIButton(type: .system)
+    private let summary = UILabel(), kinds = UILabel(), shelf = UIButton(type: .custom)
+    private let start = UIButton(type: .custom)
+    private let startSpinner = UIActivityIndicatorView(style: .medium)
     private var isModal = false
     var onStart: (() -> Void)?
     var onShelf: (() -> Void)?
@@ -31,15 +32,31 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
             label.textAlignment = .center; label.numberOfLines = label === kinds ? 1 : 2
             stack.addArrangedSubview(label)
         }
+        shelf.clipsToBounds = true
+        shelf.layer.cornerRadius = 22
+        shelf.layer.cornerCurve = .continuous
+        shelf.titleLabel?.font = .systemFont(ofSize: 14)
         shelf.addAction(UIAction { [weak self] _ in self?.onShelf?() }, for: .touchUpInside)
         summary.font = .systemFont(ofSize: 15); summary.numberOfLines = 0; summary.textAlignment = .center
         stack.addArrangedSubview(summary)
-        start.layer.cornerRadius = 22; start.setTitle("开始阅读", for: .normal)
+        start.clipsToBounds = true
+        start.layer.cornerRadius = 22
+        start.layer.cornerCurve = .continuous
+        start.titleLabel?.font = .systemFont(ofSize: 14)
+        start.setTitle("开始阅读", for: .normal)
+        start.setTitle("开始阅读", for: .disabled)
+        start.setTitle("开始阅读", for: .highlighted)
+        start.setTitleColor(.white, for: .normal)
+        start.setTitleColor(UIColor.white.withAlphaComponent(0.82), for: .highlighted)
+        start.setTitleColor(UIColor.white.withAlphaComponent(0.75), for: .disabled)
         start.accessibilityIdentifier = "novel.reader.start"
         start.addAction(UIAction { [weak self] _ in self?.onStart?() }, for: .touchUpInside)
+        startSpinner.color = .white
+        startSpinner.hidesWhenStopped = true
+        startSpinner.isUserInteractionEnabled = false
+        start.addSubview(startSpinner)
+        startSpinner.translatesAutoresizingMaskIntoConstraints = false
         let actions = UIStackView(arrangedSubviews: [shelf, start]); actions.spacing = 8; actions.distribution = .fillEqually; stack.addArrangedSubview(actions)
-        shelf.titleLabel?.font = .systemFont(ofSize: 14); shelf.layer.cornerRadius = 22
-        start.titleLabel?.font = .systemFont(ofSize: 14)
         actions.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 20),
@@ -48,7 +65,9 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
             stack.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -24),
             stack.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -48),
             cover.widthAnchor.constraint(equalToConstant: 132), cover.heightAnchor.constraint(equalToConstant: 176),
-            start.heightAnchor.constraint(equalToConstant: 44), shelf.heightAnchor.constraint(equalToConstant: 44)
+            start.heightAnchor.constraint(equalToConstant: 44), shelf.heightAnchor.constraint(equalToConstant: 44),
+            startSpinner.trailingAnchor.constraint(equalTo: start.trailingAnchor, constant: -14),
+            startSpinner.centerYAnchor.constraint(equalTo: start.centerYAnchor)
         ])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -60,7 +79,7 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         guard dragStartedNearBottom, contentOffset.y - bottomOffset >= 56, start.isEnabled else { return }
         onStart?()
     }
-    func update(session: NovelReadingSession, theme: PageTheme, ink: UIColor, visible: Bool) {
+    func update(session: NovelReadingSession, theme: PageTheme, ink: UIColor, isNight: Bool = false, visible: Bool) {
         let book = session.book
         cover.applyTheme(theme)
         cover.configure(book: book, source: session.contentSource, images: session.feature.images, load: visible)
@@ -74,12 +93,17 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
             label.textColor = ink; label.isHidden = label.text?.isEmpty != false
         }
         shelf.setTitle(session.shelfRetained ? "移出书架" : "加入书架", for: .normal)
-        shelf.backgroundColor = session.shelfRetained ? UIColor.systemRed.withAlphaComponent(0.12) : ink.withAlphaComponent(0.08)
+        shelf.backgroundColor = session.shelfRetained ? UIColor.systemRed.withAlphaComponent(isNight ? 0.22 : 0.12) : ink.withAlphaComponent(0.08)
         shelf.setTitleColor(session.shelfRetained ? .systemRed : ink, for: .normal)
-        start.isEnabled = !session.chapters.isEmpty && !session.loading
-        var config = UIButton.Configuration.plain(); config.title = session.loading ? nil : "开始阅读"; config.showsActivityIndicator = session.loading
-        config.baseForegroundColor = .white; config.titleTextAttributesTransformer = .init { value in var value = value; value.font = .systemFont(ofSize: 14); return value }; start.configuration = config
-        tintColor = ink; start.backgroundColor = UIColor(white: 0.16, alpha: 1)
+        let canStart = !session.chapters.isEmpty && !session.loading
+        start.isEnabled = canStart
+        let baseFill = isNight ? UIColor(white: 0.26, alpha: 1) : UIColor(red: 0.13, green: 0.13, blue: 0.14, alpha: 1)
+        start.backgroundColor = canStart ? baseFill : baseFill.withAlphaComponent(0.55)
+        if session.loading {
+            startSpinner.startAnimating()
+        } else {
+            startSpinner.stopAnimating()
+        }
     }
     func useAsModal() { isModal = true; start.isHidden = true; contentInset.top = 8 }
 }

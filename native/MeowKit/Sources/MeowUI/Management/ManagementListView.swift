@@ -106,21 +106,45 @@ open class ManagementPageViewController: PageViewController {
         guard row.controlsEnabled else {
             throw DebugAPIError.invalidState("Row '\(row.id)' is disabled")
         }
-        let mode = params["action"]?.stringValue
-        if mode == "toggle" || (mode == nil && row.open == nil && row.showsToggle && row.toggleEnabled) {
+        let mode = (params["verb"] ?? params["action"])?.stringValue?.lowercased()
+        switch mode {
+        case "edit":
+            guard let edit = row.edit else {
+                throw DebugAPIError.invalidState("Row '\(row.id)' is not editable")
+            }
+            edit()
+            return .object(["id": .string(row.id), "edited": .bool(true)])
+        case "open":
+            guard let open = row.open ?? row.edit else {
+                throw DebugAPIError.invalidState("Row '\(row.id)' cannot be opened")
+            }
+            open()
+            return .object(["id": .string(row.id), "invoked": .bool(true)])
+        case "toggle":
+            guard row.showsToggle, row.toggleEnabled else {
+                throw DebugAPIError.invalidState("Row '\(row.id)' is not toggleable")
+            }
             let next = !row.enabled
             row.toggle(next)
             return .object(["id": .string(row.id), "toggled": .bool(next)])
+        case nil:
+            if let open = row.open {
+                open()
+                return .object(["id": .string(row.id), "invoked": .bool(true)])
+            }
+            if let edit = row.edit {
+                edit()
+                return .object(["id": .string(row.id), "edited": .bool(true)])
+            }
+            if row.showsToggle && row.toggleEnabled {
+                let next = !row.enabled
+                row.toggle(next)
+                return .object(["id": .string(row.id), "toggled": .bool(next)])
+            }
+            throw DebugAPIError.invalidState("Row '\(row.id)' is not actionable")
+        default:
+            throw DebugAPIError.invalidArgument("Unsupported management row verb '\(mode ?? "")'")
         }
-        if let open = row.open {
-            open()
-            return .object(["id": .string(row.id), "invoked": .bool(true)])
-        }
-        if let edit = row.edit {
-            edit()
-            return .object(["id": .string(row.id), "edited": .bool(true)])
-        }
-        throw DebugAPIError.invalidState("Row '\(row.id)' is not actionable")
     }
 }
 

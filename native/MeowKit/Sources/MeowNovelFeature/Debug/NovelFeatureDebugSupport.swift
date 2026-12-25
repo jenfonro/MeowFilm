@@ -191,7 +191,10 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
                 guard blocks.indices.contains(element.blockIndex),
                       let blockText = blocks[element.blockIndex].text,
                       let range = element.range else { return nil }
-                return (blockText as NSString).substring(with: range)
+                let nsBlock = blockText as NSString
+                let safe = NSIntersectionRange(range, NSRange(location: 0, length: nsBlock.length))
+                guard safe.length > 0 else { return nil }
+                return nsBlock.substring(with: safe)
             }.joined(separator: "\n")
         }
         let settings = session.feature.local.settings

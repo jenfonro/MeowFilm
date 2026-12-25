@@ -145,9 +145,18 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         overlay.onShelf = { [weak self] in self?.toggleShelf() }; overlay.onSource = { [weak self] in self?.selectTab(.sources) }; overlay.onMore = { [weak self] in self?.confirmPurchase() }
         overlay.onIntro = { [weak self] in self?.selectTab(.intro) }; overlay.onTop = { [weak self] in self?.seek(0) }; overlay.onBottom = { [weak self] in self?.seek(1) }
         overlay.onRefresh = { [weak self] in guard let self else { return }; materialize(); session.refreshCatalog() }
-        overlay.onNight = { [weak self] in self?.toggleNight() }; overlay.onCatalog = { [weak self] in self?.selectTab(.catalog) }
-        overlay.onAutomatic = { [weak self] in self?.selectTab(.automatic) }; overlay.onSettings = { [weak self] in self?.selectTab(.settings) }
-        autoOverlay.onExpand = { [weak self] in self?.autoOverlay.showPanel(true) }; autoOverlay.onExit = { [weak self] in self?.selectTab(.none) }
+        overlay.onNight = { [weak self] in self?.toggleNight() }
+        overlay.onCatalog = { [weak self] in
+            guard let self else { return }
+            selectTab(activePanel == .catalog ? .none : .catalog)
+        }
+        overlay.onAutomatic = { [weak self] in self?.selectTab(.automatic) }
+        overlay.onSettings = { [weak self] in
+            guard let self else { return }
+            let isSettings = [.settings, .font, .background, .spacing, .more].contains(activePanel)
+            selectTab(isSettings ? .none : .settings)
+        }
+        autoOverlay.onExpand = { [weak self] in self?.autoOverlay.showPanel(true, animated: true) }; autoOverlay.onExit = { [weak self] in self?.selectTab(.none) }
         autoOverlay.onMode = { [weak self] mode in guard let self else { return }; var next = settings; next.autoReadMode = mode; saveSettings(next) }
         autoOverlay.onSpeed = { [weak self] speed in guard let self else { return }; var next = settings; next.automaticSpeed = speed; saveSettings(next) }
         dim.isUserInteractionEnabled = false; dim.backgroundColor = .black
@@ -180,18 +189,20 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         session.start()
     }
 
-    private func updateChrome() {
+    private func updateChrome(animated: Bool = false) {
         let inIntro = session.chapterIndex == -1
         positionLabel.isHidden = inIntro
         positionLabel.text = session.chapters.indices.contains(session.chapterIndex)
             ? session.chapters[session.chapterIndex].name
             : (session.content?.title ?? "")
         positionLabel.textColor = ink.withAlphaComponent(0.55)
-        overlay.isHidden = (activePanel == .none && !menuShown) || activePanel == .automatic || activePanel == .paused
-        overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, surface: surface, ink: ink)
+        let shouldShowOverlay = !(activePanel == .none && !menuShown) && activePanel != .automatic && activePanel != .paused
+        let hasBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(activePanel)
+        overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, hasBottomSheet: hasBottomSheet, surface: surface, ink: ink)
         overlay.more.isHidden = session.purchasableChapter == nil
+        overlay.setPresented(shouldShowOverlay, inIntro: inIntro, animated: animated)
         autoOverlay.isHidden = activePanel != .automatic && activePanel != .paused
-        autoOverlay.showPanel(activePanel == .paused)
+        autoOverlay.showPanel(activePanel == .paused, animated: animated)
         autoOverlay.update(settings: settings, surface: surface, ink: ink)
         reconcileClock()
     }
@@ -279,7 +290,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
         guard super.shouldBeginInteractiveBack(at: point, in: view),
               !animating, activePanel == .none, !menuShown, sheet == nil else { return false }
-        if !overlay.isHidden && !overlay.progress.isHidden {
+        if overlay.isPresented && !overlay.bottomBar.isHidden && !overlay.progress.isHidden {
             let sliderPoint = overlay.progress.convert(point, from: view)
             if overlay.progress.bounds.insetBy(dx: -12, dy: -16).contains(sliderPoint) {
                 return false
@@ -338,7 +349,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         intro.isHidden = session.chapterIndex != -1
         scroll.isHidden = session.content == nil
         if !intro.isHidden {
-            intro.update(session: session, theme: theme, ink: ink, visible: isPageVisible)
+            intro.update(session: session, theme: theme, ink: ink, isNight: readerPalette.isNight, visible: isPageVisible)
         }
         let changed = renderedContent != session.content || renderedChapter != chapterKey
         if changed {
@@ -683,7 +694,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let column = min(2, max(0, Int(3 * point.x / view.bounds.width)))
         let action = settings.clickAreaMode == .threeZone ? settings.threeZoneActions[row] : settings.nineGridActions[row * 3 + column]
         switch action {
-        case .menu: presentation.menuVisible.toggle(); updateChrome()
+        case .menu: presentation.menuVisible.toggle(); updateChrome(animated: true)
         case .prev: turn(-1, animated: true)
         case .next: turn(1, animated: true)
         case .none: break
@@ -696,7 +707,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         switch gesture.state {
         case .began:
             if animating { commitInFlightPageTurn() }
-            presentation.menuVisible = false; updateChrome()
+            presentation.menuVisible = false; updateChrome(animated: true)
         case .changed:
             if pageMode != .instant { moveFrames(local ? distance : 0) }
         case .ended:
@@ -728,7 +739,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         dragStartOffsetY = scrollView.isDecelerating ? nil : scrollView.contentOffset.y
         if session.automatic { selectTab(.paused) }
-        presentation.menuVisible = false; updateChrome()
+        presentation.menuVisible = false; updateChrome(animated: true)
     }
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         defer { dragStartOffsetY = nil }
@@ -793,27 +804,48 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if !presentPageModal(confirmation) { session.resume() }
     }
 
-    private func dismissPanel(preservingSourceSelection: Bool = false) {
-        guard activePanel != .none else { presentation.menuVisible = false; updateChrome(); return }
+    private func dismissPanel(preservingSourceSelection: Bool = false, animated: Bool = true) {
+        guard activePanel != .none else { presentation.menuVisible = false; updateChrome(animated: animated); return }
         let captured = formattingAnchor ?? currentAnchor()
+        let wasBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(activePanel)
         materialize()
         (sheet as? NovelReaderSourceSheet)?.stop()
-        sheet?.removeFromSuperview(); sheet = nil
+        let outgoing = sheet
+        sheet = nil
         if !preservingSourceSelection, activePanel == .catalog, session.sourceSelection != nil { session.cancelSourceSelection() }
         presentation.panel = .none
         session.automatic = false
         if let captured { pendingTransitionAnchor = captured }
         formattingAnchor = nil
         Task { [session] in await session.flushSettings() }
-        scrim.isHidden = true
         presentation.animating = false
         presentation.menuVisible = false
-        updateChrome()
+        if wasBottomSheet, let outgoing, animated, !UIAccessibility.isReduceMotionEnabled {
+            let slideY = max(outgoing.bounds.height + 72, 300)
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState]
+            ) {
+                outgoing.transform = CGAffineTransform(translationX: 0, y: slideY)
+                self.scrim.alpha = 0
+            } completion: { [weak self, weak outgoing] _ in
+                outgoing?.removeFromSuperview()
+                guard let self, self.sheet == nil else { return }
+                self.scrim.isHidden = true
+                self.scrim.alpha = 1
+            }
+        } else {
+            outgoing?.removeFromSuperview()
+            scrim.isHidden = true
+            scrim.alpha = 1
+        }
+        updateChrome(animated: animated)
         view.setNeedsLayout()
         scheduleLayout()
     }
-    private func selectTab(_ panel: NovelReaderPanel) {
-        if panel == .none { dismissPanel(); return }
+    private func selectTab(_ panel: NovelReaderPanel, animated: Bool = true) {
+        if panel == .none { dismissPanel(animated: animated); return }
         let captured = currentAnchor()
         let oldMode = pageMode
         let wasAutomatic = activePanel == .automatic || activePanel == .paused
@@ -821,8 +853,16 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         materialize()
         (sheet as? NovelReaderSourceSheet)?.stop()
         sheet?.removeFromSuperview(); sheet = nil
-        if activePanel == .catalog, panel != .catalog, session.sourceSelection != nil { session.cancelSourceSelection() }
-        dismissPanel(preservingSourceSelection: panel == .catalog); presentation.panel = panel; presentation.menuVisible = false; session.automatic = panel == .automatic
+        if activePanel != .none {
+            if activePanel == .catalog, panel != .catalog, session.sourceSelection != nil { session.cancelSourceSelection() }
+            if let anchor = formattingAnchor ?? captured { pendingTransitionAnchor = anchor }
+            formattingAnchor = nil
+            Task { [session] in await session.flushSettings() }
+            presentation.animating = false
+        }
+        presentation.panel = panel
+        presentation.menuVisible = false
+        session.automatic = panel == .automatic
         if oldMode != pageMode, let captured { pendingTransitionAnchor = captured }
         if wasAutomatic != isAutoPanel, let captured { pendingTransitionAnchor = captured }
         if panel == .settings || panel == .font || panel == .spacing || panel == .more || panel == .background {
@@ -831,8 +871,9 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let coversChrome = panel == .click || panel == .intro
         view.insertSubview(scrim, belowSubview: coversChrome ? dim : overlay)
         scrim.isHidden = panel == .none || isAutoPanel
+        scrim.alpha = 1
         if wasAutomatic != isAutoPanel { view.setNeedsLayout(); scheduleLayout() }
-        updateChrome()
+        updateChrome(animated: animated)
         let content: UIView
         switch panel {
         case .none, .automatic, .paused: return
@@ -854,7 +895,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             content = sources
         case .intro:
             let modal = NovelReaderIntroModal(surface: surface, ink: ink)
-            modal.content.update(session: session, theme: theme, ink: ink, visible: isPageVisible)
+            modal.content.update(session: session, theme: theme, ink: ink, isNight: readerPalette.isNight, visible: isPageVisible)
             modal.content.onShelf = { [weak self] in self?.toggleShelf() }
             modal.onClose = { [weak self] in self?.selectTab(.none) }
             content = modal
@@ -880,17 +921,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 self.colorUpdate = update
                 self.present(picker, animated: true)
             }
-            controls.onChoose = { [weak self] title, options, selected, select in
-                guard let self else { return }
-                let choice = NovelReaderChoiceView(title: title, options: options, selected: selected, surface: self.surface, ink: self.ink, select: select)
-                self.view.insertSubview(choice, belowSubview: self.dim); choice.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([choice.leadingAnchor.constraint(equalTo: self.view.leadingAnchor), choice.trailingAnchor.constraint(equalTo: self.view.trailingAnchor), choice.topAnchor.constraint(equalTo: self.view.topAnchor), choice.bottomAnchor.constraint(equalTo: self.view.bottomAnchor)])
-            }
             content = controls
         }
         sheet = content; content.accessibilityIdentifier = "novel.reader." + panel.rawValue
         view.insertSubview(content, belowSubview: dim)
         content.translatesAutoresizingMaskIntoConstraints = false
+        let inIntro = session.chapterIndex == -1
+        let sheetBottomAnchor = inIntro ? view.safeAreaLayoutGuide.bottomAnchor : overlay.tabsBarTopAnchor
+        let sheetBottomOffset: CGFloat = inIntro ? -8 : -6
         switch panel {
         case .click:
             NSLayoutConstraint.activate([
@@ -907,39 +945,56 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 content.centerYAnchor.constraint(equalTo: view.centerYAnchor),
                 content.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -36),
                 preferredHeight,
-                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.back.bottomAnchor, constant: 12),
-                content.bottomAnchor.constraint(lessThanOrEqualTo: overlay.previous.topAnchor, constant: -12)
+                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.headerBarBottomAnchor, constant: 12),
+                content.bottomAnchor.constraint(lessThanOrEqualTo: inIntro ? view.safeAreaLayoutGuide.bottomAnchor : overlay.bottomBarTopAnchor, constant: -12)
             ])
         case .sources:
             let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.54)
             preferredHeight.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-                content.topAnchor.constraint(equalTo: overlay.back.bottomAnchor, constant: 10),
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+                content.topAnchor.constraint(equalTo: overlay.headerBarBottomAnchor, constant: 10),
                 preferredHeight,
-                content.bottomAnchor.constraint(lessThanOrEqualTo: overlay.previous.topAnchor, constant: -10)
+                content.bottomAnchor.constraint(lessThanOrEqualTo: inIntro ? view.safeAreaLayoutGuide.bottomAnchor : overlay.bottomBarTopAnchor, constant: -10)
             ])
         case .catalog:
-            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.54)
+            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.58)
             preferredHeight.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-                content.bottomAnchor.constraint(equalTo: overlay.previous.topAnchor, constant: -10),
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+                content.bottomAnchor.constraint(equalTo: sheetBottomAnchor, constant: sheetBottomOffset),
                 preferredHeight,
-                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.back.bottomAnchor, constant: 10)
+                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.headerBarBottomAnchor, constant: 12)
             ])
         default:
-            let preferredHeight = content.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.48)
-            preferredHeight.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-                content.bottomAnchor.constraint(equalTo: overlay.previous.topAnchor, constant: -10),
-                preferredHeight,
-                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.back.bottomAnchor, constant: 10)
+                content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+                content.bottomAnchor.constraint(equalTo: sheetBottomAnchor, constant: sheetBottomOffset),
+                content.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.62),
+                content.topAnchor.constraint(greaterThanOrEqualTo: overlay.headerBarBottomAnchor, constant: 12)
             ])
+        }
+        let isBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(panel)
+        if isBottomSheet, animated, !UIAccessibility.isReduceMotionEnabled {
+            UIView.performWithoutAnimation {
+                view.layoutIfNeeded()
+                let slideY = max(content.bounds.height + 72, 300)
+                content.transform = CGAffineTransform(translationX: 0, y: slideY)
+                scrim.alpha = 0
+            }
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                usingSpringWithDamping: 0.92,
+                initialSpringVelocity: 0,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                content.transform = .identity
+                self.scrim.alpha = 1
+            }
         }
     }
 
@@ -1031,7 +1086,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             if (panel == .automatic || panel == .paused) && session.content == nil {
                 throw DebugAPIError.invalidState("Start reading first")
             }
-            selectTab(panel)
+            selectTab(panel, animated: false)
         default: throw DebugAPIError.invalidArgument("Unknown reader command")
         }
         await session.waitUntilLoaded(); consumeSessionFeedback(); layoutTasks.needsImageAdmission = true; layoutReady()

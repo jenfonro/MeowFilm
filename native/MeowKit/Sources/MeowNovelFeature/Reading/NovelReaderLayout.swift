@@ -62,19 +62,37 @@ public enum NovelReaderLayout {
         }
         func appendText(_ rawText: String, index: Int, font: UIFont, weight: Double) {
             let isTitle = index == -1
-            let text = isTitle ? rawText : "\u{3000}\u{3000}" + rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nsRaw = rawText as NSString
+            let trimmedRange: NSRange
+            if isTitle {
+                trimmedRange = NSRange(location: 0, length: nsRaw.length)
+            } else {
+                let ws = CharacterSet.whitespacesAndNewlines
+                var loc = 0
+                var end = nsRaw.length
+                while loc < end, let scalar = Unicode.Scalar(nsRaw.character(at: loc)), ws.contains(scalar) {
+                    loc += 1
+                }
+                while end > loc, let scalar = Unicode.Scalar(nsRaw.character(at: end - 1)), ws.contains(scalar) {
+                    end -= 1
+                }
+                guard end > loc else { return }
+                trimmedRange = NSRange(location: loc, length: end - loc)
+            }
+            let text = isTitle ? rawText : nsRaw.substring(with: trimmedRange)
+            let style = NSMutableParagraphStyle()
+            style.alignment = isTitle ? .center : .natural
+            style.firstLineHeadIndent = isTitle ? 0 : CGFloat(settings.fontSize) * 2
             let value = NSAttributedString(string: text, attributes: [
                 .font: font,
-                .paragraphStyle: {
-                    let style = NSMutableParagraphStyle()
-                    style.alignment = isTitle ? .center : .natural
-                    return style
-                }()
+                .paragraphStyle: style
             ])
             let setter = CTTypesetterCreateWithAttributedString(value)
             var start = 0
             while start < value.length {
-                let suggested = CTTypesetterSuggestLineBreak(setter, start, Double(width))
+                let indent: CGFloat = (!isTitle && start == 0) ? min(width * 0.5, CGFloat(settings.fontSize) * 2) : 0
+                let availableWidth = max(1, width - indent)
+                let suggested = CTTypesetterSuggestLineBreak(setter, start, Double(availableWidth))
                 let length = suggested > 0 ? suggested : (text as NSString).rangeOfComposedCharacterSequence(at: start).length
                 let line = CTTypesetterCreateLine(setter, CFRange(location: start, length: length))
                 var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
@@ -83,8 +101,8 @@ public enum NovelReaderLayout {
                 if !scrolling, !elements.isEmpty, y + ink > height { finish() }
                 let lineStride = max(ink, ceil(CGFloat(settings.fontSize) * CGFloat(settings.lineSpacing)))
                 let gap = start + length == value.length ? settings.paragraphSpacing : 0
-                let frame = CGRect(x: left, y: y, width: width, height: lineStride + CGFloat(gap))
-                elements.append(.init(blockIndex: index, range: NSRange(location: start, length: length), frame: frame,
+                let frame = CGRect(x: left + indent, y: y, width: availableWidth, height: lineStride + CGFloat(gap))
+                elements.append(.init(blockIndex: index, range: NSRange(location: trimmedRange.location + start, length: length), frame: frame,
                     imageOffset: 0, imageHeight: 0, inkHeight: ink, chapterStart: consumed, chapterWeight: weight,
                     chapterTotal: total, line: line, ascent: ascent))
                 start += length; y = frame.maxY

@@ -348,6 +348,18 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         if let button = downloadPlaylistsButton {
             items.append(DebugDialogActionDescriptor(index: items.count, label: "下载歌单", kind: "default", enabled: button.isEnabled))
         }
+        items.append(DebugDialogActionDescriptor(
+            index: items.count,
+            label: "收藏同步",
+            kind: syncFavoritesSwitch.isOn ? "toggle_on" : "toggle_off",
+            enabled: syncFavoritesSwitch.isEnabled
+        ))
+        items.append(DebugDialogActionDescriptor(
+            index: items.count,
+            label: "歌单同步",
+            kind: syncPlaylistsSwitch.isOn ? "toggle_on" : "toggle_off",
+            enabled: syncPlaylistsSwitch.isEnabled
+        ))
         return items
     }
 
@@ -359,6 +371,14 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         case "继续同步": actions.confirmDestructiveSync()
         case "重置同步状态": actions.resetSync()
         case "下载歌单": actions.perform(.downloadPlaylists)
+        case "收藏同步":
+            let next = !syncFavoritesSwitch.isOn
+            syncFavoritesSwitch.setOn(next, animated: false)
+            actions.perform(.favorites(next))
+        case "歌单同步":
+            let next = !syncPlaylistsSwitch.isOn
+            syncPlaylistsSwitch.setOn(next, animated: false)
+            actions.perform(.playlists(next))
         default: break
         }
     }
