@@ -3,6 +3,7 @@ import MeowDebug
 import MeowMusicPlatform
 
 public actor MusicSourceSession {
+    let id = UUID()
     enum Target: Sendable {
         case playback(occurrenceID: String)
         case inspection(accounts: [MusicAccountPlatform: MusicAccountSnapshot])
@@ -287,5 +288,6 @@ public actor MusicSourceSession {
     }
     func drain() async {
         for task in Array(probes.values) { await task.value }
+        await owner.sessionDrained(id)
     }
 }

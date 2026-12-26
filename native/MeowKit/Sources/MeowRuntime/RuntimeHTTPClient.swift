@@ -35,6 +35,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
     private let imageSession: URLSession?
     private let eventConfiguration: URLSessionConfiguration
     private let delegateQueue: OperationQueue?
+    private let onHostUnreachable: (@Sendable () -> Void)?
 
     public convenience init(baseURL: URL, timeout: TimeInterval = 30) throws {
         try self.init(baseURL: baseURL, timeout: timeout, configuration: .ephemeral)
@@ -49,6 +50,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         self.baseURL = baseURL
         self.timeout = timeout
         self.delegateQueue = delegateQueue
+        self.onHostUnreachable = nil
         state = RuntimeHTTPState(hasImageSession: true)
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -56,6 +58,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = timeout
+        configuration.httpMaximumConnectionsPerHost = 32
         // Each read owns its complete deadline so a single call can extend it.
         configuration.timeoutIntervalForResource = 0
         eventConfiguration = configuration.copy() as! URLSessionConfiguration
@@ -76,8 +79,10 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         baseURL = parent.baseURL
         timeout = 0
         delegateQueue = parent.delegateQueue
+        onHostUnreachable = { [weak parent] in parent?.invalidate() }
         state = RuntimeHTTPState(hasImageSession: false)
         let configuration = parent.eventConfiguration.copy() as! URLSessionConfiguration
+        configuration.httpMaximumConnectionsPerHost = 32
         configuration.timeoutIntervalForRequest = 0
         configuration.timeoutIntervalForResource = 0
         eventConfiguration = configuration
@@ -145,9 +150,11 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         if let debugOp { request.setValue(debugOp, forHTTPHeaderField: "X-Meow-Debug-Op") }
         if let debugTrace { request.setValue(debugTrace, forHTTPHeaderField: "X-Meow-Debug-Trace") }
         let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
-        let read = RuntimeHTTPImageRead(provider: provider, state: state)
+        let read = RuntimeHTTPImageRead(provider: provider, state: state, expectedRequestID: requestID) { [weak self] in
+            self?.notifyHostUnreachable()
+        }
         let outgoing = request
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
+        let data: Data = try await withTaskCancellationHandler(operation: { try await withCheckedThrowingContinuation { continuation in
                 state.start(continuation: continuation) {
                     let transport = imageSession ?? session
                     let task = transport.dataTask(with: outgoing)
@@ -155,7 +162,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                     read.install(task, continuation: continuation, timeout: timeout)
                     task.resume()
                 }
-            }
+            } }, onCancel: { read.cancel() })
         guard !isClosed else { throw RuntimeHTTPError.closed }
         if debugEnabled {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
@@ -213,7 +220,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard let first = moduleID.utf8.first, (97...122).contains(first),
               moduleID.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }),
-              after >= 0, after <= 9_007_199_254_740_991 else { throw RuntimeHTTPError.invalidRequest }
+              after >= -1, after <= 9_007_199_254_740_991 else { throw RuntimeHTTPError.invalidRequest }
         let requestID = UUID().uuidString.lowercased(), id = UUID()
         let url = URL(string: "/v1/\(moduleID)/events/\(sessionID.uuidString.lowercased())?after=\(after)",
                       relativeTo: baseURL)!.absoluteURL
@@ -235,7 +242,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             ]))
         }
         let state = state
-        let events = RuntimeHTTPEvents(sessionID: sessionID, after: after) { state.endEvents(id) }
+        let events = RuntimeHTTPEvents(sessionID: sessionID, after: after, expectedRequestID: requestID,
+                                       onConnectionLost: { [weak self] in self?.invalidate() }) { state.endEvents(id) }
         guard state.startEvents(id, events.connection) else { throw RuntimeHTTPError.closed }
         events.connection.start(request: request, configuration: eventConfiguration, admissionTimeout: timeout)
         return events
@@ -269,6 +277,11 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         }
     }
 
+    func notifyHostUnreachable() {
+        if let onHostUnreachable { onHostUnreachable() }
+        else { invalidate() }
+    }
+
     private func request(method: String, path: String, body: Data? = nil, raw: Bool = false,
                          module: RuntimeModule? = nil, timeout: TimeInterval? = nil,
                              onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
@@ -283,6 +296,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.httpShouldHandleCookies = false
+        request.setValue("close", forHTTPHeaderField: "Connection")
         request.setValue(requestID, forHTTPHeaderField: "X-Meow-Request-Id")
         let debugEnabled = DebugRuntime.isEnabled
         let debugOp = debugEnabled ? (DebugTraceContext.current.opId ?? DebugTraceContext.nextOpID()) : nil
@@ -299,7 +313,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let state = state
         let (data, response): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await withCheckedThrowingContinuation { continuation in
+            (data, response) = try await withTaskCancellationHandler(operation: { try await withCheckedThrowingContinuation { continuation in
                     state.start(continuation: continuation) {
                         do { try onDispatch?() }
                         catch { continuation.resume(throwing: error); return }
@@ -314,7 +328,9 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                 } else if code == NSURLErrorCancelled {
                                     continuation.resume(throwing: RuntimeHTTPError.cancelled)
                                 } else {
-                                    self.invalidate()
+                                    if code == NSURLErrorCannotConnectToHost || code == NSURLErrorCannotFindHost {
+                                        self.notifyHostUnreachable()
+                                    }
                                     continuation.resume(throwing: RuntimeHTTPError.connectionFailed(code))
                                 }
                             } else if let data, let response = response as? HTTPURLResponse {
@@ -324,7 +340,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                         owner.install(task, timeout: deadline)
                         task.resume()
                     }
-            }
+            } }, onCancel: { owner.cancel() })
         } catch {
             if debugEnabled {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
@@ -339,7 +355,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         // A successfully completed resource-acquisition response transfers a
         // lease to its owner. Late cancellation must not hide that receipt.
         guard !isClosed else { throw RuntimeHTTPError.closed }
-        let result = Result { try Self.value(data: data, response: response, module: module) }
+        let result = Result { try Self.value(data: data, response: response, module: module, expectedRequestID: requestID) }
         if debugEnabled {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
             let reqText: DebugJSONValue = raw
@@ -379,7 +395,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
     }
 
     fileprivate static func value(data: Data, response: HTTPURLResponse,
-                                  module: RuntimeModule?, imageFailure: Bool = false) throws -> RuntimeValue {
+                                  module: RuntimeModule?, imageFailure: Bool = false, expectedRequestID: String) throws -> RuntimeValue {
+        guard response.value(forHTTPHeaderField: "X-Meow-Request-Id") == expectedRequestID else { throw RuntimeHTTPError.invalidResponse }
         guard response.value(forHTTPHeaderField: "Content-Type") == "application/json",
               ([200, 400, 401, 403, 404, 413, 415].contains(response.statusCode) ||
                 imageFailure && response.statusCode == 502),
@@ -460,7 +477,7 @@ private final class RuntimeHTTPState: @unchecked Sendable {
     func rulesClient(create: () -> RuntimeHTTPClient) throws -> RuntimeHTTPClient {
         lock.lock(); defer { lock.unlock() }
         guard !closed else { throw RuntimeHTTPError.closed }
-        if let rulesTransport { return rulesTransport }
+        if let rulesTransport, !rulesTransport.isClosed { return rulesTransport }
         let client = create()
         rulesTransport = client
         return client
@@ -547,14 +564,18 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
     private let lock = NSLock()
     private let provider: RuntimeModule
     private let state: RuntimeHTTPState
+    private let expectedRequestID: String
+    private let onConnectionFailed: @Sendable () -> Void
     private var task: URLSessionDataTask?
     private var continuation: CheckedContinuation<Data, Error>?
     private var response: HTTPURLResponse?
     private var bytes = Data()
     private var failure: Error?
     private var timer: DispatchWorkItem?
-    init(provider: RuntimeModule, state: RuntimeHTTPState) {
-        self.provider = provider; self.state = state
+    init(provider: RuntimeModule, state: RuntimeHTTPState, expectedRequestID: String,
+         onConnectionFailed: @escaping @Sendable () -> Void) {
+        self.provider = provider; self.state = state; self.expectedRequestID = expectedRequestID
+        self.onConnectionFailed = onConnectionFailed
     }
     func install(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data, Error>, timeout: TimeInterval) {
         lock.lock()
@@ -564,6 +585,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         lock.unlock()
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
     }
+    func cancel() { lock.lock(); let task = task; if failure == nil { failure = RuntimeHTTPError.cancelled }; lock.unlock(); task?.cancel() }
     private func expire() {
         lock.lock()
         guard continuation != nil else { lock.unlock(); return }
@@ -578,7 +600,9 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         if let response = response as? HTTPURLResponse {
             self.response = response
             let type = response.mimeType?.lowercased() ?? ""
-            if response.statusCode == 200 && type.hasPrefix("image/") {
+            if response.value(forHTTPHeaderField: "X-Meow-Request-Id") != expectedRequestID {
+                failure = RuntimeHTTPError.invalidResponse
+            } else if response.statusCode == 200 && type.hasPrefix("image/") {
                 // Native ImageIO still validates and decodes the complete image.
             } else if type != "application/json" || response.statusCode == 200 {
                 failure = RuntimeHTTPError.invalidResponse
@@ -600,6 +624,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         self.continuation = nil; self.task = nil
         timer?.cancel(); timer = nil
         let result: Result<Data, Error>
+        var connectionFailed = false
         if let failure { result = .failure(failure) }
         else if let error {
             let code = (error as NSError).code
@@ -608,6 +633,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
             } else if code == NSURLErrorCancelled {
                 result = .failure(RuntimeHTTPError.cancelled)
             } else {
+                connectionFailed = (code == NSURLErrorCannotConnectToHost || code == NSURLErrorCannotFindHost)
                 result = .failure(RuntimeHTTPError.connectionFailed(code))
             }
         } else if let response {
@@ -615,7 +641,8 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
                 guard !bytes.isEmpty else { throw RuntimeHTTPError.invalidResponse }
                 if response.statusCode != 200 {
                     _ = try RuntimeHTTPClient.value(data: bytes, response: response,
-                                                    module: provider, imageFailure: true)
+                                                    module: provider, imageFailure: true,
+                                                    expectedRequestID: expectedRequestID)
                     throw RuntimeHTTPError.invalidResponse
                 }
                 return bytes
@@ -624,6 +651,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         bytes.removeAll()
         lock.unlock()
         let finalResult: Result<Data, Error> = state.isClosed ? .failure(RuntimeHTTPError.closed) : result
+        if connectionFailed { onConnectionFailed() }
         continuation.resume(with: finalResult)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask,

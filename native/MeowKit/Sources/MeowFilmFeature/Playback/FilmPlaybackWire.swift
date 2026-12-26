@@ -381,7 +381,7 @@ private extension FilmSelectionOption {
 public struct FilmWorkSnapshot: Equatable, Sendable {
     public let targetID: String
     public let keyword: String
-    public let kind: FilmPlaybackKind
+    public let kind: FilmPlaybackKind?
     public let title: String
     public let subtitle: String
     public let poster: String
@@ -406,7 +406,12 @@ public struct FilmWorkSnapshot: Equatable, Sendable {
         let fields = try value.filmRequiredObject()
         targetID = fields["targetId"]?.filmText ?? ""
         keyword = fields["keyword"]?.filmText ?? ""
-        kind = fields["kind"]?.filmText == "movie" ? .movie : .tv
+        if let raw = fields["kind"]?.filmText, !raw.isEmpty {
+            guard let parsed = FilmPlaybackKind(rawValue: raw) else { throw FilmPlaybackError.invalidResponse }
+            kind = parsed
+        } else {
+            kind = nil
+        }
         title = fields["title"]?.filmText ?? ""
         subtitle = fields["subtitle"]?.filmText ?? ""
         poster = fields["poster"]?.filmText ?? ""
@@ -756,6 +761,31 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         current?.path == other.current?.path && current?.fileName == other.current?.fileName
     }
 
+    public func hasSameDetailPresentation(as other: Self) -> Bool {
+        var lhs = player, rhs = other.player
+        lhs.current = nil; rhs.current = nil
+        let lhsSource = sourceMenu.selectedID.flatMap { id in sourceMenu.options.first { $0.id == id } }
+        let rhsSource = other.sourceMenu.selectedID.flatMap { id in other.sourceMenu.options.first { $0.id == id } }
+        let lhsLine = lineMenu.selectedID.flatMap { id in lineMenu.options.first { $0.id == id } }
+        let rhsLine = other.lineMenu.selectedID.flatMap { id in other.lineMenu.options.first { $0.id == id } }
+        return sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
+        entryResolution == other.entryResolution && stage == other.stage && error == other.error && errorStage == other.errorStage &&
+        reportError == other.reportError && noSources == other.noSources && work == other.work &&
+        sourceMenu.selectedID == other.sourceMenu.selectedID &&
+        lhsSource?.kind == rhsSource?.kind &&
+        lhsSource?.displayTitle == rhsSource?.displayTitle &&
+        lhsSource?.triggerLabel == rhsSource?.triggerLabel &&
+        lineMenu.selectedID == other.lineMenu.selectedID &&
+        lhsLine?.displayTitle == rhsLine?.displayTitle &&
+        lhsLine?.triggerLabel == rhsLine?.triggerLabel &&
+        directory == other.directory &&
+        lhs == rhs && current?.prewarm == other.current?.prewarm &&
+        current?.occurrenceID == other.current?.occurrenceID &&
+        current?.candidateID == other.current?.candidateID &&
+        current?.siteLabel == other.current?.siteLabel && current?.lineLabel == other.current?.lineLabel &&
+        current?.path == other.current?.path && current?.fileName == other.current?.fileName
+    }
+
 }
 
 public struct FilmPlayResolution: Sendable {
@@ -784,6 +814,42 @@ public struct FilmPlayResolution: Sendable {
         snapshot = try FilmPlaybackSnapshot(value: fields.filmValue("snapshot"))
         guard snapshot.sessionID == sessionID, snapshot.current?.occurrenceID == occurrenceID,
               snapshot.current?.candidateID == candidateID else { throw FilmPlaybackError.invalidResponse }
+    }
+}
+
+public struct FilmPrefetchedNeighbor: Sendable {
+    public let sessionID: UUID
+    public let direction: Int
+    public let occurrenceID: String
+    public let candidateID: String
+    public let mode: String
+    public let play: RuntimeValue
+    public let sourceInfo: RuntimeObject
+    public let resumePosition: Double
+
+    public static func decode(from value: RuntimeValue) throws -> FilmPrefetchedNeighbor? {
+        let fields = try value.filmRequiredObject()
+        guard let sessionID = UUID(uuidString: try fields.filmString("sessionId")),
+              let rawDirection = fields["direction"]?.filmNumber,
+              let direction = Int(exactly: rawDirection),
+              (direction == 1 || direction == -1) else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        guard try fields.filmBool("available") else { return nil }
+        let occurrenceID = try fields.filmString("occurrenceId")
+        let candidateID = try fields.filmString("candidateId")
+        let mode = try fields.filmString("mode")
+        let play = try fields.filmValue("play")
+        let sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
+        let position = fields["resumePosition"]?.filmNumber ?? 0
+        guard !occurrenceID.isEmpty, !candidateID.isEmpty, position.isFinite, position >= 0 else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        return FilmPrefetchedNeighbor(
+            sessionID: sessionID, direction: direction, occurrenceID: occurrenceID,
+            candidateID: candidateID, mode: mode, play: play,
+            sourceInfo: sourceInfo, resumePosition: position
+        )
     }
 }
 
@@ -850,6 +916,12 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "MEDIA_READ_FAILED": return "媒体读取失败"
         case "MEDIA_SEEK_FAILED", "MEDIA_READ_SEEK_FAILED": return "媒体跳转失败"
         case "MEDIA_DECRYPTION_FAILED": return "媒体解密失败"
+        case "MEDIA_CENC_AUXILIARY_UNAVAILABLE", "MEDIA_CENC_INIT_UNAVAILABLE": return "媒体加密初始化数据不可用"
+        case "MEDIA_CENC_INIT_INVALID", "MEDIA_CENC_INVALID", "MEDIA_CENC_SEGMENT_MALFORMED": return "媒体加密数据无效"
+        case "MEDIA_CENC_KEY_UNAVAILABLE": return "媒体解密密钥不可用"
+        case "MEDIA_CENC_LIMIT": return "媒体加密数据超出处理限制"
+        case "MEDIA_CENC_TRACK_UNAVAILABLE": return "媒体加密轨道不可用"
+        case "MEDIA_CENC_UNSUPPORTED", "MEDIA_CENC_UNSUPPORTED_SCHEME_CENC", "MEDIA_CENC_UNSUPPORTED_SCHEME_CBCS": return "媒体加密方案不受支持"
         case "MEDIA_RELEASE_FAILED": return "媒体关闭失败"
         case "SCRIPT_FAILURE", "CAT_FAILURE": return "脚本执行失败"
         case "SCRIPT_PROTOCOL_ERROR": return "脚本响应格式错误"

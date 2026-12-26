@@ -128,6 +128,9 @@ async function doubanSeason(record, metadataId, recognition, signal) {
 
 function mediaValue(value) {
   requireValue(object(value), 'UPSTREAM_FORMAT');
+  const omitUndefinedEntries = record => Object.fromEntries(
+    Object.entries(record).filter(([, item]) => item !== undefined),
+  );
   const normalizeHeader = input => {
     if (input === undefined || input === null || input === '') return {};
     if (typeof input === 'string') {
@@ -152,7 +155,7 @@ function mediaValue(value) {
   if (Array.isArray(url)) {
     if (url.some(object)) {
       requireValue(url.every(item => object(item) && typeof (item.url ?? item.playUrl) === 'string'), 'UPSTREAM_FORMAT');
-      url = url.map(item => ({ ...item, url: normalizeAddress(item.url ?? item.playUrl) }));
+      url = url.map(item => ({ ...omitUndefinedEntries(item), url: normalizeAddress(item.url ?? item.playUrl) }));
     } else if (url.length > 0 && url.length % 2 === 0 &&
       url.every((item, index) => typeof item === 'string' && (index % 2 === 0
         ? !/^https?:\/\//i.test(item) : /^https?:\/\//i.test(item)))) {
@@ -162,7 +165,14 @@ function mediaValue(value) {
   } else if (object(url)) {
     url = Object.entries(url).map(([name, address]) => ({ name, url: normalizeAddress(address) }));
   } else url = normalizeAddress(url);
-  return { ...value, url, header: headers, headers, format: value.format ?? value.type };
+  const format = value.format ?? value.type;
+  return {
+    ...omitUndefinedEntries(value),
+    url,
+    header: headers,
+    headers,
+    ...(format === undefined ? {} : { format }),
+  };
 }
 function addressTTL(value, at) {
   if (value.expiresAt === undefined) return ADDRESS;

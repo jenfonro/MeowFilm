@@ -12,7 +12,7 @@ import {
   stripRedirectHeaders,
 } from './http-transport.js';
 
-const { Headers } = loadCatWebValues();
+const { Headers, FormData } = loadCatWebValues();
 
 function knownBodyLength(rawBody) {
   if (rawBody == null) return null;

@@ -31,12 +31,16 @@ actor PanSettingsStore {
 
     func replace(_ provider: PanProviderID, credentials: RuntimeValue) async throws -> PanAccount {
         guard let supplied = credentials.objectValue else { throw RuntimeHTTPError.remote("INVALID_REQUEST") }
-        let fields = PanProvider.all.first { $0.id == provider }!.credentialFields
+        guard let definition = PanProvider.all.first(where: { $0.id == provider }) else {
+            throw RuntimeHTTPError.remote("INVALID_REQUEST")
+        }
+        let fields = definition.credentialFields
+        let allowed = Set(fields.map(\.rawValue))
+        guard supplied.keys.allSatisfy(allowed.contains) else { throw RuntimeHTTPError.remote("INVALID_REQUEST") }
         let filtered = RuntimeValue.object(RuntimeObject(uniqueKeysWithValues: fields.compactMap { field in
             supplied[field.rawValue].map { (field.rawValue, $0) }
         }))
         try Self.validateCredentials(provider, filtered)
-        let allowed = Set(fields.map(\.rawValue))
         let cookie = allowed.contains("cookie") ? supplied["cookie"]?.stringValue : nil
         let username = allowed.contains("username") ? supplied["username"]?.stringValue : nil
         let password = allowed.contains("password") ? supplied["password"]?.stringValue : nil
@@ -121,9 +125,14 @@ actor PanSettingsStore {
 
     public static func validateCredentials(_ provider: PanProviderID, _ credentials: RuntimeValue) throws {
         guard let fields = credentials.objectValue else { throw PanAccountError.invalidCredentials }
-        let allowed = PanProvider.all.first { $0.id == provider }!.credentialFields
+        guard let definition = PanProvider.all.first(where: { $0.id == provider }) else {
+            throw RuntimeHTTPError.remote("INVALID_REQUEST")
+        }
+        let allowed = definition.credentialFields
         for (name, value) in fields {
-            guard let field = allowed.first(where: { $0.rawValue == name }) else { continue }
+            guard let field = allowed.first(where: { $0.rawValue == name }) else {
+                throw RuntimeHTTPError.remote("INVALID_REQUEST")
+            }
             if field.isNumber {
                 guard value.panInteger != nil else { throw PanAccountError.invalidCredentials }
             } else {

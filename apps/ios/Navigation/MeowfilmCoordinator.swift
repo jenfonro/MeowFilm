@@ -34,6 +34,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private var filmNavigation: Task<Void, Never>?
     private var pendingFilmPlayerPresentation: Task<Void, Never>?
     private(set) weak var filmPlayer: FilmPlayerViewController?
+    private var shuttingDown = false
 
     init(window: UIWindow, assembly: MeowfilmAssembly,
          resetUserData: @escaping @MainActor () async throws -> Void) {
@@ -45,12 +46,17 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         super.init()
     }
 
-    func detach() {
-        observations.removeAll()
-        filmNavigation?.cancel()
-        filmNavigation = nil
+    func prepareForShutdown() {
+        shuttingDown = true
         pendingFilmPlayerPresentation?.cancel()
         pendingFilmPlayerPresentation = nil
+        filmNavigation?.cancel()
+        filmNavigation = nil
+    }
+
+    func detach() {
+        prepareForShutdown()
+        observations.removeAll()
         primaryPlaybackPresentation?.invalidate()
         root.removeNoticeBanner()
         PageViewController.invalidatePages(in: root)
@@ -86,6 +92,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         window.rootViewController = root
         root.installNoticeBanner(in: window)
         window.makeKeyAndVisible()
+        assembly.coordinatorErrorHandler = { [weak self] message in self?.root.enqueueError(message) }
         assembly.resourcesDidOpen = { [weak self] in
             guard let self, self.main == nil else { return }
             let retainedSettings = self.navigation.viewControllers.dropFirst()
@@ -104,6 +111,12 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             }
         }.store(in: &observations)
         assembly.$runtimeStartupError.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.showPendingError()
+        }.store(in: &observations)
+        assembly.$dataStorageError.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.showPendingError()
+        }.store(in: &observations)
+        assembly.$cacheStorageError.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.showPendingError()
         }.store(in: &observations)
         assembly.$startupFailed.receive(on: RunLoop.main).sink { [weak self] failed in
@@ -247,9 +260,9 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
     func makeFilmCategoryViewController(model: FilmCategoryModel) -> FilmCategoryViewController {
         let page = FilmCategoryViewController(model: model, images: assembly.filmImages, themeProvider: assembly.pageAppearance)
-        page.onSelectItem = { [weak self] item in
-            let kind: FilmPlaybackKind? = model.category.map { $0 == .movie ? .movie : .tv } ?? (item.entry?.siteEntry != nil ? nil : item.kind.map { $0 == .movie ? .movie : .tv })
-            self?.showFilm(item, kind: kind)
+        page.onSelectItem = { [weak self, weak page] item in
+            do { self?.showFilm(try item.resolvedForPlayback(category: model.category), kind: nil) }
+            catch { page?.enqueueError(error.localizedDescription) }
         }
         return page
     }
@@ -342,7 +355,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             themeProvider: assembly.pageAppearance
         )
         category.onSelectItem = { [weak self] item in
-            self?.showFilm(item, kind: item.kind == .movie ? .movie : .tv)
+            self?.showFilm(item, kind: nil)
         }
         pushPage(category, animated: animated)
     }
@@ -443,19 +456,26 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     func selectChannel(_ channel: MusicPublicBrowseChannel) {
         pendingChannel = channel
-        navigation.popToRootViewController(animated: true)
-        main?.select(.channels)
-        if let channels {
-            pendingChannel = nil
-            channels.select(channel)
+        let select = { [weak self] in
+            guard let self else { return }
+            self.navigation.popToRootViewController(animated: true)
+            self.main?.select(.channels)
+            if let channels = self.channels {
+                self.pendingChannel = nil
+                channels.select(channel)
+            }
         }
+        if root.presentedViewController != nil { root.dismiss(animated: true, completion: select) }
+        else { select() }
     }
 
     func showFilm(_ item: FilmItem, kind: FilmPlaybackKind?, animated: Bool = true) {
         let resolved: FilmItem
-        if let kind { resolved = item.withResolvedKind(kind.rawValue) }
-        else if item.entry?.siteEntry != nil { resolved = item }
-        else { (navigation.topViewController as? PageViewController)?.enqueueError("缺少影片类型"); return }
+        do { resolved = try item.resolvedForPlayback(kind: kind) }
+        catch {
+            (navigation.topViewController as? PageViewController)?.enqueueError(error.localizedDescription)
+            return
+        }
         let item = resolved
         let model: FilmPlaybackModel
         do { model = try assembly.makeFilmPlayback(item: item) }
@@ -483,7 +503,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         page.onSelectRelatedItem = { [weak self] in self?.showFilm($0, kind: $1) }
         page.onSelectItem = { [weak self] item in
             guard let kind = item.kind else { return }
-            self?.showFilm(item, kind: kind == .movie ? .movie : .tv)
+            self?.showFilm(item, kind: nil)
         }
         page.onActivatePlayback = { [weak self, weak page] in
             guard let self, let page, self.filmPlayer == nil else { return }
@@ -497,12 +517,13 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func activateFilmPage(_ page: UIViewController) {
+        guard !shuttingDown, !assembly.closed else { return }
         pendingFilmPlayerPresentation?.cancel()
         pendingFilmPlayerPresentation = nil
         let previous = filmNavigation
         previous?.cancel()
         let model = (page as? any FilmPlaybackPage)?.filmPlaybackModel
-        let departingModel = model == nil ? assembly.filmPlayback : nil
+        let departingModel = model == nil ? assembly.filmMediaPlayback : nil
         filmNavigation = Task { [weak self, weak page] in
             await previous?.value
             guard let self, !Task.isCancelled, let page, self.navigation.topViewController === page else { return }
@@ -523,14 +544,14 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func requestPresentFilmPlayer(_ model: FilmPlaybackModel) {
-        if assembly.filmPlayback === model { presentFilmPlayer(model); return }
+        if assembly.filmMediaPlayback === model { presentFilmPlayer(model); return }
         guard let pending = filmNavigation else { return }
         pendingFilmPlayerPresentation?.cancel()
         pendingFilmPlayerPresentation = Task { [weak self, weak model] in
             await pending.value
             guard let self, let model, !Task.isCancelled,
                   (self.navigation.topViewController as? any FilmPlaybackPage)?.filmPlaybackModel === model,
-                  self.assembly.filmPlayback === model else { return }
+                  self.assembly.filmMediaPlayback === model else { return }
             self.presentFilmPlayer(model)
         }
     }
@@ -542,7 +563,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         pendingFilmPlayerPresentation = nil
         let applicationState = UIApplication.shared.applicationState
         guard filmPlayer == nil,
-              restoring ? assembly.filmMediaPlayback === model : assembly.filmPlayback === model,
+              restoring ? assembly.filmMediaPlayback === model : assembly.filmMediaPlayback === model,
               root.presentedViewController == nil, !root.isBeingPresented, !root.isBeingDismissed,
               root.viewIfLoaded?.window != nil,
               applicationState == .active || restoring && applicationState != .background else { return false }
@@ -552,6 +573,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         page.onDismiss = { [weak self] in
             guard let self else { return }
             self.filmPlayer = nil
+            guard !self.shuttingDown, !self.assembly.closed else { return }
             if let top = self.navigation.topViewController { self.activateFilmPage(top) }
         }
         page.present(from: root, animated: false, completion: completion)
@@ -598,8 +620,8 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                                                   themeProvider: self.assembly.pageAppearance)
                 self.filmHomePage = page
                 page.onSelectPlaybackItem = { [weak self, weak page] item, category in
-                    let kind: FilmPlaybackKind? = category.map { $0 == .movie ? .movie : .tv } ?? (item.entry?.siteEntry != nil ? nil : item.kind.map { $0 == .movie ? .movie : .tv })
-                    self?.showFilm(item, kind: kind)
+                    do { self?.showFilm(try item.resolvedForPlayback(category: category), kind: nil) }
+                    catch { page?.enqueueError(error.localizedDescription) }
                 }
                 page.onSelectCategory = { [weak self] model in
                     guard let self else { return }
@@ -636,8 +658,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                             themeProvider: self.assembly.pageAppearance
                         )
                         filmLib.onSelectItem = { [weak self] item in
-                            let kind: FilmPlaybackKind = item.kind == .movie ? .movie : .tv
-                            self?.showFilm(item, kind: kind)
+                            self?.showFilm(item, kind: nil)
                         }
                         filmLib.onSelectSection = { [weak self] sectionKind in
                             self?.showFilmPersonalSection(sectionKind)
@@ -707,13 +728,44 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         root.install(surface: surface)
         let retainedSettings = navigation.viewControllers.dropFirst()
         navigation.setViewControllers([page] + retainedSettings, animated: false)
-        model.playback.$lastError.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.showPendingError()
+        model.playback.$errorEvent.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] event in
+            self?.root.enqueueNotice(PageNoticeItem(key: "music.playback.error.\(event.id)", text: "音乐播放失败：\(event.message)", persistent: true))
         }.store(in: &observations)
         showPendingError()
     }
 
     private func showPendingError() {
+        if root.hasInstalledNoticeBanner {
+            if let dataCode = assembly.dataStorageError {
+                root.clearNotice(key: "storage.cache.open.failure")
+                let text: String
+                if let cacheCode = assembly.cacheStorageError {
+                    text = "本地数据库不可用（数据：\(dataCode)，缓存：\(cacheCode)），点击前往「数据管理」清除本机数据"
+                } else {
+                    text = "本地数据库不可用（\(dataCode)），点击前往「数据管理」清除本机数据"
+                }
+                root.enqueueNotice(PageNoticeItem(
+                    key: "storage.open.failure",
+                    text: text,
+                    persistent: true,
+                    priority: 100,
+                    onTap: { [weak self] in self?.openDataManagementForRecovery() }
+                ))
+            } else {
+                root.clearNotice(key: "storage.open.failure")
+                if let cacheCode = assembly.cacheStorageError {
+                    root.enqueueNotice(PageNoticeItem(
+                        key: "storage.cache.open.failure",
+                        text: "缓存数据库不可用（\(cacheCode)），点击前往「缓存管理」重建缓存，或在「数据管理」清除本机数据",
+                        persistent: true,
+                        priority: 50,
+                        onTap: { [weak self] in self?.openCacheManagementForRecovery() }
+                    ))
+                } else {
+                    root.clearNotice(key: "storage.cache.open.failure")
+                }
+            }
+        }
         guard UIApplication.shared.applicationState == .active, root.isPageActive else { return }
         if assembly.startupFailed, !startupErrorAcknowledged {
             root.enqueueError("本地数据不可用", acknowledged: { [weak self] in
@@ -723,13 +775,34 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         }
         if main != nil, let error = assembly.runtimeStartupError, !runtimeStartupErrorPresented {
             runtimeStartupErrorPresented = true
-            root.enqueueError(error)
+            root.enqueueError("本地运行器启动失败：\(error)")
         }
-        guard let model = assembly.music else { return }
-        let error = model.playback.lastError
-        root.syncErrorSource("music.notice", message: error, acknowledged: { [weak model] in
-            if model?.playback.lastError == error { model?.playback.lastError = nil }
-        })
+    }
+
+    private func openDataManagementForRecovery() {
+        let navigate: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            if self.navigation.topViewController is MeowfilmDataManagementViewController { return }
+            self.navigation.pushViewController(self.makeDataManagementViewController(), animated: true)
+        }
+        if let modal = root.presentedViewController {
+            modal.dismiss(animated: false, completion: navigate)
+        } else {
+            navigate()
+        }
+    }
+
+    private func openCacheManagementForRecovery() {
+        let navigate: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            if self.navigation.topViewController is MeowfilmCacheManagementViewController { return }
+            self.navigation.pushViewController(self.makeCacheManagementViewController(), animated: true)
+        }
+        if let modal = root.presentedViewController {
+            modal.dismiss(animated: false, completion: navigate)
+        } else {
+            navigate()
+        }
     }
 
     func presenter() -> UIViewController {

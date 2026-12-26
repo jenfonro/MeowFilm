@@ -47,10 +47,7 @@ public final class RawResourceDirectory: @unchecked Sendable {
                 return nil
             }
             return data
-        } catch {
-            try? fm.removeItem(at: fileURL)
-            return nil
-        }
+        } catch { throw SQLiteStorageError.io }
     }
 
     public func write(_ data: Data) throws -> String {

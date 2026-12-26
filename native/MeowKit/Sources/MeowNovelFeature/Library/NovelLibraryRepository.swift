@@ -210,6 +210,14 @@ enum NovelLibraryRepository {
         guard !conflicts.isEmpty else { return nil }
         var inherited: (anchor: NovelAnchor, readAt: Date)?
         for conflict in conflicts {
+            if next.variables == nil {
+                let nodes = try db.query(
+                    "SELECT node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value " +
+                    "FROM novel_book_variables WHERE book_id=? ORDER BY node_id",
+                    [.text(conflict.id)]
+                ) { try SQLiteValueTree.readNodeRow($0, offset: 0) }
+                if !nodes.isEmpty { next.variables = try SQLiteValueTree.decode(nodes) }
+            }
             if conflict.onShelf {
                 if !next.onShelf {
                     next.onShelf = true

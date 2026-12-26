@@ -6,7 +6,7 @@ import MeowRuntime
 import MeowDebug
 
 @MainActor
-final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDelegate {
+final class NovelSourcesViewController: NovelManagementPage {
     private var loadedSources = false
     private var query = "", sort = 0, reverse = false, group: String?, family: String?, status = 0
     private let sortButton = ManagementListView.icon("management.sort", label: "排序")
@@ -41,6 +41,14 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         manager.search.placeholder = "搜索书源"; manager.onSearch = { [weak self] in self?.query = $0; self?.render() }
         let buttons = [sortButton, groupButton, moreButton]
         manager.configureToolbar(showsSearch: true, buttons: buttons)
+        let add = PageHeaderButton(image: PageIcon.image(.plus, size: PageIconMetrics.Size.pageHeader), accessibilityLabel: "添加书源", pageMenu: PageMenu(items: [
+            PageMenuItem(title: "新建书源", submenu: PageMenu(title: "新建书源", items: NovelSourceProtocol.allCases.map { value in action(value.title) { [weak self] in self?.newSource(value) } })),
+            action("本地导入") { [weak self] in self?.fileImport() },
+            action("网络导入") { [weak self] in self?.networkImport() },
+            action("粘贴导入") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; showPreview(try await feature.sourcesConfig.previewImport(text: UIPasteboard.general.string ?? "")) } }
+        ]))
+        add.accessibilityIdentifier = "novel.sources.add"
+        setManagementActions([add])
         manager.onSelection = { [weak self] in self?.menus() }
         manager.onDelete = { [weak self] in guard let self else { return }; remove(feature.sources.filter { self.manager.selected.contains($0.id) }) }
         render()
@@ -80,7 +88,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         let protocols = PageMenuItem(title: "书源协议", submenu: PageMenu(title: "书源协议", items: [action("全部协议", selected: family == nil) { [weak self] in self?.family = nil; self?.render() }] + NovelSourceProtocol.allCases.map { value in action(value.title, selected: family == value.rawValue) { [weak self] in self?.family = value.rawValue; self?.render() } }))
         groupButton.setPageMenu(PageMenu(items: [action("分组管理") { [weak self] in self?.manageGroups() }, protocols,
             action("全部分组", selected: group == nil && status == 0) { [weak self] in self?.group = nil; self?.status = 0; self?.render() }] + ["已启用", "已禁用", "已启用发现", "已禁用发现"].enumerated().map { index, title in action(title, selected: status == index + 1) { [weak self] in self?.status = index + 1; self?.group = nil; self?.render() } } + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.status = 0; self?.render() } }))
-        moreButton.setPageMenu(PageMenu(items: [PageMenuItem(title: "新建书源", submenu: PageMenu(title: "新建书源", items: NovelSourceProtocol.allCases.map { value in action(value.title) { [weak self] in self?.newSource(value) } })), action("本地导入") { [weak self] in self?.fileImport() }, action("网络导入") { [weak self] in self?.networkImport() }, action("粘贴导入") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; showPreview(try await feature.sourcesConfig.previewImport(text: UIPasteboard.general.string ?? "")) } }, action("导出书源") { [weak self] in self?.export(self?.feature.sources ?? []) }]))
+        moreButton.setPageMenu(PageMenu(items: [action("导出书源") { [weak self] in self?.export(self?.feature.sources ?? []) }]))
         manager.footerMore.setPageMenu(PageMenu(items: [action("导出选中书源") { [weak self] in guard let self else { return }; export(feature.sources.filter { self.manager.selected.contains($0.id) }) }, action("启用所选") { [weak self] in self?.batchEnabled(true) }, action("禁用所选") { [weak self] in self?.batchEnabled(false) }]))
     }
     private func rowMenu(_ source: NovelSource) -> PageMenu {
@@ -125,7 +133,11 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
             try await Self.mutate(feature) { try await feature.sourcesConfig.removeBatch(sources) }
         }
     }
-    private func export(_ sources: [NovelSource]) { perform { [weak self] in guard let self else { return }; try presentNovelExport(try await feature.sourcesConfig.export(sources), name: "book-sources.json", tempRoot: tempRoot) } }
+    private func export(_ sources: [NovelSource]) { perform { [weak self] in
+        guard let self else { return }
+        let data = Data(try await feature.sourcesConfig.export(sources).utf8)
+        _ = presentExportDocumentPicker(fileName: "book-sources.json", data: data, tempRootURL: tempRoot)
+    } }
     private func newSource(_ protocol: NovelSourceProtocol) { do { let page = try NovelSourceEditor(source: nil, protocol: `protocol`, definition: nil, feature: feature, tempRoot: tempRoot, themeProvider: themeProvider); navigationController?.pushViewController(page, animated: true) } catch { enqueueError(error.localizedDescription) } }
     private func edit(_ source: NovelSource) {
         perform { [weak self] in
@@ -135,24 +147,34 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
             navigationController?.pushViewController(page, animated: true)
         }
     }
-    private func fileImport() { let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .html], asCopy: true); picker.delegate = self; presentPageModal(picker) }
+    private func fileImport() {
+        presentImportDocumentPicker(contentTypes: [.json, .plainText, .html]) { [weak self] urls in
+            guard let self, let url = urls.first else { return }
+            perform { [weak self] in
+                guard let self else { return }
+                let text = try await Task.detached(priority: .userInitiated) {
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    return try String(contentsOf: url, encoding: .utf8)
+                }.value
+                try Task.checkCancellation()
+                showPreview(try await feature.sourcesConfig.previewImport(text: text, fileName: url.lastPathComponent))
+            }
+        }
+    }
     private func networkImport() {
         var preview: NovelSourceImportPreview?
-        addressDialog(label: "书源地址", placeholder: "网络书源地址", load: { [feature] url in preview = try await feature.sourcesConfig.previewImport(url: url) }, completed: { [weak self] in if let preview { self?.showPreview(preview) } })
-    }
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { dismissPageModal(controller); return }
-        dismissPageModal(controller) { [weak self] in self?.perform { [weak self] in
-            guard let self else { return }
-            let text = try await Task.detached(priority: .userInitiated) {
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                return try String(contentsOf: url, encoding: .utf8)
-            }.value
-            try Task.checkCancellation()
-            let preview = try await feature.sourcesConfig.previewImport(text: text, fileName: url.lastPathComponent)
-            showPreview(preview)
-        } }
+        let dialog = ManagementDialog(title: "网络导入", themeProvider: themeProvider)
+        let input = UITextView(); input.accessibilityIdentifier = "management.import.urls"; input.font = .systemFont(ofSize: 15); input.isScrollEnabled = true; input.heightAnchor.constraint(equalToConstant: 112).isActive = true
+        dialog.addBodyView(input)
+        dialog.submit = { [feature] in
+            let urls = input.text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !urls.isEmpty else { throw NovelError.invalidRule(["请输入网络书源地址"]) }
+            preview = try await feature.sourcesConfig.previewImport(urls: urls)
+            return true
+        }
+        dialog.accepted = { [weak self] in if let preview { self?.showPreview(preview) } }
+        presentPageModal(dialog)
     }
     private func showPreview(_ preview: NovelSourceImportPreview) {
         let dialog = ManagementDialog(title: "导入书源", action: "确定导入", themeProvider: themeProvider)
@@ -179,6 +201,5 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
             try await Self.mutate(feature) { try await feature.sourcesConfig.updateBatch(feature.sources.filter { NovelGroups.split($0.group).contains(old) }.map { ($0, ["group": .string(NovelGroups.replacing($0.group, old: old, new: next))]) }) }
         })
     }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { dismissPageModal(controller) }
 }
 #endif

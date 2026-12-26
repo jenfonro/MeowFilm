@@ -109,20 +109,17 @@ public extension FilmPlaybackModel {
         DebugRuntime.log(.filmPlayback, sub: "debug.command", event: command, data: .object(params))
         switch command {
         case "play":
-            if canControlPlayback {
-                if mediaState.paused { pauseOrResume() }
-            } else if canStartPlayback {
-                await send("play")?.value
-            } else {
+            guard hasInFlightOrActivePlayback || canStartPlayback else {
                 throw DebugAPIError.invalidState("Film playback cannot be started in current state")
             }
+            activatePlayback()
         case "pause":
-            guard canControlPlayback else {
+            guard hasInFlightOrActivePlayback else {
                 throw DebugAPIError.invalidState("No active film playback to pause")
             }
-            if !mediaState.paused { pauseOrResume() }
+            pausePlayback()
         case "toggle":
-            guard canControlPlayback || canStartPlayback else {
+            guard hasInFlightOrActivePlayback || canStartPlayback else {
                 throw DebugAPIError.invalidState("Film playback is not controllable right now")
             }
             pauseOrResume()

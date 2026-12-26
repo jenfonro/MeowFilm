@@ -78,6 +78,7 @@ final class MusicNeteaseFeedbackOutbox {
         authorization.revoke()
         scope = nil
         admissions.removeAll()
+        guard database.isAvailable else { return }
         try database.transactionSync { db in
             if preserving {
                 try db.execute("DELETE FROM ios_music_feedback_outbox WHERE instance IN (SELECT instance FROM ios_music_feedback_outbox WHERE state='inflight' AND phase='start') OR state='inflight'")

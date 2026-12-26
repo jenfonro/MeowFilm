@@ -191,7 +191,10 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
                 guard blocks.indices.contains(element.blockIndex),
                       let blockText = blocks[element.blockIndex].text,
                       let range = element.range else { return nil }
-                return (blockText as NSString).substring(with: range)
+                let nsBlock = blockText as NSString
+                let safe = NSIntersectionRange(range, NSRange(location: 0, length: nsBlock.length))
+                guard safe.length > 0 else { return nil }
+                return nsBlock.substring(with: safe)
             }.joined(separator: "\n")
         }
         let settings = session.feature.local.settings
@@ -311,10 +314,24 @@ extension NovelSourcesViewController: DebugManagementPageConfigurable {
             let action = request.params["command"]?.stringValue
             switch action {
             case "import":
-                let receipt = try await feature.sourcesConfig.importSources(text: request.params["text"]?.stringValue,
-                    url: request.params["url"]?.stringValue, fileName: request.params["fileName"]?.stringValue)
+                let urls = request.params["urls"]?.arrayValue?.compactMap(\.stringValue)
+                let url = request.params["url"]?.stringValue
+                let receipt: NovelImportReceipt
+                var previewFailureCount = 0
+                if let urls, !urls.isEmpty {
+                    let preview = try await feature.sourcesConfig.previewImport(urls: urls)
+                    previewFailureCount = preview.failures.count
+                    receipt = try await feature.sourcesConfig.importPreviewItems(preview.items)
+                } else if let url, url.contains(where: \.isNewline) {
+                    let preview = try await feature.sourcesConfig.previewImport(urls: url.components(separatedBy: .newlines))
+                    previewFailureCount = preview.failures.count
+                    receipt = try await feature.sourcesConfig.importPreviewItems(preview.items)
+                } else {
+                    receipt = try await feature.sourcesConfig.importSources(text: request.params["text"]?.stringValue,
+                        url: url, fileName: request.params["fileName"]?.stringValue)
+                }
                 try await feature.refreshSources()
-                return .object(["imported": .int(receipt.sources.count), "failed": .int(receipt.failures.count)])
+                return .object(["imported": .int(receipt.sources.count), "failed": .int(previewFailureCount + receipt.failures.count)])
             case "toggle":
                 guard let id = request.params["sourceId"]?.stringValue,
                       let source = feature.sources.first(where: { $0.id == id }) else { throw DebugAPIError.notFound("Source not found") }

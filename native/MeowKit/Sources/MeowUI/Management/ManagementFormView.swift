@@ -13,8 +13,10 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
     private lazy var fieldsTrailing = fields.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -16)
     private lazy var fieldsWidth = fields.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -32)
     private var embeddedInCard = false
+    private var showsSectionDividers = true
     private var themeables = ThemeableRegistry()
     private var checkRows: [(row: UIStackView, spacer: UIView)] = []
+    private var sectionEntries: [(container: UIStackView, section: UIView, separator: SettingsDividerView?, observation: NSKeyValueObservation)] = []
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -50,6 +52,7 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
             fields.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
+        sectionEntries.removeAll()
         themeables.removeAll()
         checkRows.removeAll()
     }
@@ -108,24 +111,71 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         return input
     }
 
+    public func configureSurface(usesCard: Bool) {
+        showsSectionDividers = usesCard
+        fields.spacing = usesCard ? 0 : 14
+        let showsCardBox = usesCard && !embeddedInCard
+        fields.clipsToBounds = showsCardBox
+        fields.layer.cornerRadius = showsCardBox ? 12 : 0
+        fields.layer.borderWidth = showsCardBox ? SettingsVisualMetrics.cardBorderWidth : 0
+        if !showsCardBox {
+            fields.backgroundColor = .clear
+        }
+        reconcileDividers()
+    }
+
     public func addSection(_ section: UIView) {
         if let themeable = section as? any PageThemeable { registerThemeable(themeable) }
-        if !fields.arrangedSubviews.isEmpty {
-            let separator = SettingsDividerView()
-            registerThemeable(separator)
-            fields.addArrangedSubview(separator)
+        var separator: SettingsDividerView?
+        if showsSectionDividers && !fields.arrangedSubviews.isEmpty {
+            let divider = SettingsDividerView()
+            registerThemeable(divider)
+            fields.addArrangedSubview(divider)
+            separator = divider
         }
         fields.addArrangedSubview(section)
+        trackSection(section, in: fields, separator: separator)
+        reconcileDividers()
         updateCheckRows()
     }
 
     private func addSection(_ section: UIView, to container: UIStackView, theme: PageTheme?) {
-        if !container.arrangedSubviews.isEmpty {
-            let separator = SettingsDividerView(theme: theme)
-            registerThemeable(separator)
-            container.addArrangedSubview(separator)
+        var separator: SettingsDividerView?
+        if (container !== fields || showsSectionDividers) && !container.arrangedSubviews.isEmpty {
+            let divider = SettingsDividerView(theme: theme)
+            registerThemeable(divider)
+            container.addArrangedSubview(divider)
+            separator = divider
         }
         container.addArrangedSubview(section)
+        trackSection(section, in: container, separator: separator)
+        reconcileDividers()
+    }
+
+    private func trackSection(_ section: UIView, in container: UIStackView, separator: SettingsDividerView?) {
+        let observation = section.observe(\.isHidden, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                self?.reconcileDividers()
+            }
+        }
+        sectionEntries.append((container: container, section: section, separator: separator, observation: observation))
+    }
+
+    private func reconcileDividers() {
+        var hasVisibleByContainer: [ObjectIdentifier: Bool] = [:]
+        for entry in sectionEntries {
+            let containerID = ObjectIdentifier(entry.container)
+            if !showsSectionDividers && entry.container === fields {
+                entry.separator?.isHidden = true
+                continue
+            }
+            let hasPrecedingVisible = hasVisibleByContainer[containerID] ?? false
+            let isVisible = !entry.section.isHidden
+            entry.separator?.isHidden = !(isVisible && hasPrecedingVisible)
+            if isVisible {
+                hasVisibleByContainer[containerID] = true
+            }
+        }
     }
 
     public func addCheckRow(_ buttons: [UIButton], spacing: CGFloat = 14) {
@@ -169,8 +219,9 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
 
     public func applyTheme(_ theme: PageTheme) {
         let settings = theme.settings
-        fields.backgroundColor = embeddedInCard ? .clear : UIColor(settings.surface)
-        fields.layer.borderWidth = embeddedInCard ? 0 : SettingsVisualMetrics.cardBorderWidth
+        let usesCardSurface = !embeddedInCard && showsSectionDividers
+        fields.backgroundColor = usesCardSurface ? UIColor(settings.surface) : .clear
+        fields.layer.borderWidth = usesCardSurface ? SettingsVisualMetrics.cardBorderWidth : 0
         fields.layer.borderColor = UIColor(theme.settings.border).cgColor
         tintColor = UIColor(settings.accent)
         themeables.apply(theme)

@@ -19,6 +19,7 @@ public actor MusicFeedbackService {
         var starting = true
         var end: (sample: MusicPlaybackFeedbackSample, reason: MusicPlaybackFeedbackReport.Reason)?
     }
+    private let dataDatabase: SQLiteDatabase
     private let accountSessions: MusicAccountSessionService
     private let platformClient: MusicPlatformClient
     private let preferences: MusicPreferencesService
@@ -40,6 +41,7 @@ public actor MusicFeedbackService {
     public init(dataDatabase: SQLiteDatabase, accountSessions: MusicAccountSessionService, platformClient: MusicPlatformClient,
                 preferences: MusicPreferencesService, songs: MusicSongService, queue: MusicQueueService,
                 recommendations: MusicRecommendationService, playbackSession: MusicPlaybackSessionService) {
+        self.dataDatabase = dataDatabase
         self.accountSessions = accountSessions
         self.platformClient = platformClient
         self.preferences = preferences
@@ -324,6 +326,19 @@ public actor MusicFeedbackService {
         try suspended.get()
     }
     public func close() async throws {
+        if !dataDatabase.isAvailable {
+            for work in Array(workers.values) { work.task.cancel() }
+            for work in Array(workers.values) { _ = await work.task.result }
+            listens.removeAll()
+            frozenEnds.removeAll()
+            currentAttempt = nil
+            occurrence = nil
+            last = nil
+            spent.removeAll()
+            try outbox.suspend(preserving: true)
+            closed = true
+            return
+        }
         try await finishCurrent(reason: .interrupt)
         for work in Array(workers.values) { _ = await work.task.result }
         try outbox.suspend(preserving: true)

@@ -28,6 +28,7 @@ open class SettingsFormViewController: PageViewController {
         form.interactiveBackOwner = self
         form.translatesAutoresizingMaskIntoConstraints = false
         form.keyboardDismissMode = .interactive
+        form.configureSurface(usesCard: usesFormCardSurface)
         if mergesHeaderIntoFormCard, let header = formHeader, formFooter == nil {
             cardContainer.translatesAutoresizingMaskIntoConstraints = false
             cardContainer.layer.cornerRadius = 12; cardContainer.layer.cornerCurve = .continuous
@@ -120,20 +121,12 @@ open class SettingsFormViewController: PageViewController {
         super.applyTheme()
         guard isViewLoaded else { return }
         form.backgroundColor = .clear
+        form.configureSurface(usesCard: usesFormCardSurface)
         form.applyTheme(theme)
         if mergesHeaderIntoFormCard {
             cardContainer.backgroundColor = UIColor(theme.settings.surface)
             cardContainer.layer.borderColor = UIColor(theme.settings.border).cgColor
             headerDivider.applyTheme(theme)
-        }
-        if mergesHeaderIntoFormCard {
-            form.fields.layer.borderWidth = 0
-        } else if !usesFormCardSurface {
-            form.fields.backgroundColor = .clear
-            form.fields.clipsToBounds = false
-            form.fields.layer.borderWidth = 0
-        } else if !mergesHeaderIntoFormCard {
-            form.fields.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
         }
         formThemeables.apply(theme)
         mutedLabels.applyColor(UIColor(theme.settings.muted))
@@ -163,4 +156,116 @@ open class SettingsFormViewController: PageViewController {
         return field
     }
 }
+public extension SettingsFormViewController {
+    @discardableResult
+    func addCapsuleTextField(label: String, text: String = "", changed: @escaping (String) -> Void = { _ in }) -> SettingsTextField {
+        let field = SettingsTextField(); field.inputAppearance = .capsule; field.text = text
+        field.addAction(UIAction { [weak field] _ in changed(field?.text ?? "") }, for: .editingChanged)
+        let title = UILabel(); title.text = label; title.font = .systemFont(ofSize: 13, weight: .regular); registerMutedLabel(title)
+        let stack = UIStackView(arrangedSubviews: [title, field]); stack.axis = .vertical; stack.spacing = 6
+        form.addSection(stack); registerInteractiveBackExclusion(field); return field
+    }
+
+    @discardableResult
+    func addCapsuleMenuField(label: String, value: String, action: @escaping () -> Void) -> UIButton {
+        let button = capsuleRow(title: value, hasTrailingChevron: true, action: action)
+        addCapsuleLabeledRow(label: label, content: button); return button
+    }
+
+    @discardableResult
+    func addCapsuleToggleRow(label: String, isOn: Bool, changed: @escaping (Bool) -> Void) -> UISwitch {
+        let toggle = UISwitch(); toggle.isOn = isOn; toggle.addAction(UIAction { _ in changed(toggle.isOn) }, for: .valueChanged)
+        let row = UIStackView(arrangedSubviews: [capsuleLabel(label), UIView(), toggle]); row.axis = .horizontal; row.alignment = .center
+        row.heightAnchor.constraint(equalToConstant: 42).isActive = true; form.addSection(row); registerInteractiveBackExclusion(toggle); return toggle
+    }
+
+    @discardableResult
+    func addCapsuleActionRow(title: String, action: @escaping () -> Void) -> UIButton {
+        let button = capsuleRow(title: title, action: action); form.addSection(button); return button
+    }
+
+    @discardableResult
+    func addPrimaryCapsuleButton(title: String, isBusy: Bool = false, action: @escaping () -> Void) -> SettingsActionButton {
+        let button = SettingsActionButton(title: title, size: .compactCapsule, theme: theme, action: action)
+        button.isBusy = isBusy
+        button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        let wrapper = UIStackView(arrangedSubviews: [button])
+        wrapper.axis = .vertical
+        wrapper.isLayoutMarginsRelativeArrangement = true
+        wrapper.directionalLayoutMargins = .init(top: 6, leading: 0, bottom: 0, trailing: 0)
+        form.addSection(wrapper)
+        registerThemeable(button)
+        return button
+    }
+
+    private func addCapsuleLabeledRow(label: String, content: UIView) {
+        let stack = UIStackView(arrangedSubviews: [capsuleLabel(label), content]); stack.axis = .vertical; stack.spacing = 6; form.addSection(stack)
+    }
+    private func capsuleLabel(_ text: String) -> UILabel {
+        let label = UILabel(); label.text = text; label.font = .systemFont(ofSize: 13, weight: .regular); registerMutedLabel(label); return label
+    }
+    private func capsuleRow(title: String, hasTrailingChevron: Bool = false, action: @escaping () -> Void) -> UIButton {
+        let button = SettingsCapsuleRowButton(
+            title: title,
+            hasTrailingChevron: hasTrailingChevron,
+            theme: theme,
+            action: action
+        )
+        registerThemeable(button)
+        registerInteractiveBackExclusion(button)
+        return button
+    }
+}
+
+@MainActor
+private final class SettingsCapsuleRowButton: UIButton, PageThemeable {
+    private let hasTrailingChevron: Bool
+
+    init(title: String, hasTrailingChevron: Bool, theme: PageTheme, action: @escaping () -> Void) {
+        self.hasTrailingChevron = hasTrailingChevron
+        super.init(frame: .zero)
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = .init(top: 0, leading: 16, bottom: 0, trailing: 14)
+        config.title = title
+        if hasTrailingChevron {
+            config.image = PageIcon.image(.down, size: 13)
+            config.imagePlacement = .trailing
+            config.imagePadding = 8
+        }
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attrs = incoming
+            attrs.font = .systemFont(ofSize: 15, weight: .regular)
+            return attrs
+        }
+        configuration = config
+        contentHorizontalAlignment = .fill
+        layer.cornerCurve = .continuous
+        layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+        heightAnchor.constraint(equalToConstant: SettingsVisualMetrics.rowHeight).isActive = true
+        addAction(UIAction { _ in action() }, for: .touchUpInside)
+        applyTheme(theme)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+    }
+
+    func applyTheme(_ theme: PageTheme) {
+        let settings = theme.settings
+        backgroundColor = UIColor(settings.surface)
+        layer.borderColor = UIColor(settings.border).cgColor
+        if var config = configuration {
+            config.baseForegroundColor = UIColor(settings.ink)
+            config.imageColorTransformer = hasTrailingChevron
+                ? UIConfigurationColorTransformer { _ in UIColor(settings.muted) }
+                : nil
+            configuration = config
+        }
+    }
+}
+
 #endif

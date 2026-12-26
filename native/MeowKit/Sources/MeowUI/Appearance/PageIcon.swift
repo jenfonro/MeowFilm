@@ -14,7 +14,8 @@ public enum PageIcon {
     }
     public enum SystemSymbol: String, Sendable {
         case speakerSlashFill = "speaker.slash.fill", speakerWave2Fill = "speaker.wave.2.fill", scope, doc, link
-        case arrowClockwise = "arrow.clockwise", chevronRight = "chevron.right"
+        case arrowClockwise = "arrow.clockwise", chevronRight = "chevron.right", chevronForward = "chevron.forward"
+        case chevronUpChevronDown = "chevron.up.chevron.down", checkmark
         case textLineFirstArrowtriangleForward = "text.line.first.and.arrowtriangle.forward"
         case sliderHorizontal3 = "slider.horizontal.3", musicNoteList = "music.note.list"
         case checkmarkCircleFill = "checkmark.circle.fill", circle
@@ -25,6 +26,9 @@ public enum PageIcon {
         case forwardEndFill = "forward.end.fill", pip
         case bookmark, bookmarkFill = "bookmark.fill", safari
         case arrowTriangle2Circlepath = "arrow.triangle.2.circlepath", moon, sunMax = "sun.max", textformatSize = "textformat.size"
+        case personCropCircle = "person.crop.circle", musicNote = "music.note", musicNoteHouse = "music.note.house"
+        case speakerSlash = "speaker.slash", magnifyingglass, playCircle = "play.circle", textAlignLeft = "text.alignleft"
+        case waveform, headphones
     }
     public static func system(_ symbol: SystemSymbol, pointSize: CGFloat = 18, weight: UIImage.SymbolWeight = .regular) -> UIImage {
         UIImage(systemName: symbol.rawValue, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))!

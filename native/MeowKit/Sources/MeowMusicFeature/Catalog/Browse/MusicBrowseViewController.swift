@@ -64,7 +64,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     var rows: [ItemID: (section: MusicPublicBrowseSection, item: MusicPublicBrowseItem)] = [:]
     private var projection = MeowUI.IndexedDiffableProjection<String, ItemID, MusicBrowseProjectionRow>()
     var dataSource: UICollectionViewDiffableDataSource<String, ItemID>!
-    lazy var tags = MusicChannelTagsView(themeProvider: themeProvider)
+    lazy var tags = FilterTagsView(themeProvider: themeProvider, identifier: "music.channel.tags", compact: false, showsExpandedBackground: true)
     let tagsBackdrop = UIButton(type: .custom)
     var tagsHeight: NSLayoutConstraint!
     var tagsLayoutWidth: CGFloat = -1
@@ -815,7 +815,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let selected = page?.selectedFilter ?? ""
         guard force || values != renderedFilters || selected != renderedFilter else { return }
         renderedFilters = values; renderedFilter = selected
-        tags.configure(filters: values, selectedID: selected, theme: theme) { [weak self] id in
+        tags.configure(filters: values.map { FilterTag(id: $0.id, title: $0.title, group: $0.group, isSelected: $0.id == selected) }, selectedID: selected, theme: theme) { [weak self] id in
             guard let self, self.isPageVisible, let page = self.page else { return }
             self.runPageTask { await page.selectFilter(id) }
         }

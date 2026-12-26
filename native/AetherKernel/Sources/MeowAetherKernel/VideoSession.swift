@@ -82,12 +82,14 @@ private final class AetherLogSinkBox: @unchecked Sendable {
         return text
     }
 
-    private static let urlRegex = try! NSRegularExpression(
-        pattern: #"(?i)\b(?:https?|rtsp|rtmp|file)://[^\s'"\)\]\},>]+"#
-    )
-    private static let credRegex = try! NSRegularExpression(
-        pattern: #"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-auth-token|access_token|token|sig|signature|key)\s*[:=]\s*[^\s,;\r\n]+"#
-    )
+    private static let urlRegex: NSRegularExpression = {
+        do { return try NSRegularExpression(pattern: #"(?i)\b(?:https?|rtsp|rtmp|file)://[^\s'"\)\]\},>]+"#) }
+        catch { fatalError("Invalid URL redaction expression: \(error)") }
+    }()
+    private static let credRegex: NSRegularExpression = {
+        do { return try NSRegularExpression(pattern: #"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-auth-token|access_token|token|sig|signature|key)\s*[:=]\s*[^\s,;\r\n]+"#) }
+        catch { fatalError("Invalid credential redaction expression: \(error)") }
+    }()
 }
 
 private final class AetherSessionCleanupBox: @unchecked Sendable {
@@ -121,6 +123,9 @@ private final class AetherSessionCleanupBox: @unchecked Sendable {
         return engine
     }
 }
+#if os(iOS)
+@MainActor private final class DisplayLinkProxy: NSObject { weak var owner: AetherVideoSession?; init(owner: AetherVideoSession) { self.owner = owner }; @objc func tick() { owner?.handleDisplayTick() } }
+#endif
 
 /// The dynamic-library boundary owns Aether's FFmpeg symbols. No upstream type
 /// or network credential crosses into the application's playback coordinator.
@@ -142,9 +147,10 @@ public final class AetherVideoSession {
     private var renderings: [UUID: Task<Void, Error>] = [:]
     private var closing: Task<Void, Never>?
     #if os(iOS)
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
+    private var displayLinkProxy: DisplayLinkProxy?
     #else
-    private var progressTimer: Timer?
+    nonisolated(unsafe) private var progressTimer: Timer?
     #endif
     private var lastProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
@@ -153,6 +159,7 @@ public final class AetherVideoSession {
     private var presented = false
     private var failure: AetherVideoFailure?
     private var lastLayer: ObjectIdentifier?
+    private var layerReadyObservation: NSKeyValueObservation?
     private var lastRate: Float = 0
     private var desiredGravity: AVLayerVideoGravity = .resizeAspect
     private var precedingDisplayedSurfaceID: IOSurfaceID?
@@ -172,6 +179,17 @@ public final class AetherVideoSession {
     public var onPlaybackIntent: (@MainActor (Bool) -> Void)?
     public var onEnd: (@MainActor () -> Void)?
     public var onDisplayLayerChanged: (() -> Void)?
+
+    nonisolated deinit {
+        #if os(iOS)
+        displayLink?.invalidate()
+        #else
+        progressTimer?.invalidate()
+        #endif
+        if let engine = cleanupBox.takeForDeinit() {
+            Task { @MainActor in await engine.stopAndDrain() }
+        }
+    }
 
     public var position: Double {
         if activeSeekState == .inFlight { return confirmedPosition }
@@ -274,10 +292,12 @@ public final class AetherVideoSession {
             } else if state == .ended, self.committed {
                 self.stopProgressLoop()
                 self.onEnd?()
-            } else if state == .playing, self.committed {
-                self.startProgressLoop()
+            } else if state == .playing {
+                if self.committed { self.startProgressLoop() }
+                self.wakeFirstFrameWaiters()
             } else if state == .paused {
                 self.stopProgressLoop()
+                self.wakeFirstFrameWaiters()
             }
         }.store(in: &subscriptions)
         engine.$isBuffering.sink { [weak self] _ in
@@ -289,8 +309,17 @@ public final class AetherVideoSession {
             self.notifyLayer()
             self.wakeFirstFrameWaiters()
         }.store(in: &subscriptions)
+        engine.$isSessionReady.sink { [weak self] ready in
+            guard let self, !self.cancelled, ready else { return }
+            self.notifyLayer()
+            self.wakeFirstFrameWaiters()
+        }.store(in: &subscriptions)
+        engine.$isSeeking.sink { [weak self] seeking in
+            guard let self, !self.cancelled, !seeking else { return }
+            self.wakeFirstFrameWaiters()
+        }.store(in: &subscriptions)
         engine.seekEvents.sink { [weak self] event in
-            guard let self, !self.cancelled, event.origin == .programmatic else { return }
+            guard let self, !self.cancelled, event.origin != .nativeScrub else { return }
             switch event.outcome {
             case .landed:
                 self.activeSeekState = .landed
@@ -302,12 +331,6 @@ public final class AetherVideoSession {
                 break
             }
         }.store(in: &subscriptions)
-    }
-
-    deinit {
-        if let engine = cleanupBox.takeForDeinit() {
-            Task { @MainActor in await engine.stopAndDrain() }
-        }
     }
 
     public func prepare(url: URL, format: String?, clearKeys: [String: Data],
@@ -380,6 +403,38 @@ public final class AetherVideoSession {
         try await waitForPresentedFrame(requireNewSurface: precedingDisplayedSurfaceID != nil)
     }
 
+    private func tryCompletePresentedFrame(requireNewSurface: Bool) -> Bool {
+        if let image = displayedPixelBuffer(),
+           CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0,
+           engine.hasFirstFrameReadyForDisplay {
+            let currentID = Self.surfaceID(of: image)
+            let surfaceChanged: Bool
+            if !requireNewSurface || displayLayer != nil {
+                surfaceChanged = true
+            } else if activeSeekState == .landed {
+                surfaceChanged = true
+            } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
+                surfaceChanged = (prevID != curID)
+            } else {
+                surfaceChanged = (precedingDisplayedSurfaceID == nil)
+            }
+            if surfaceChanged {
+                presented = true
+                engine.videoGravity = desiredGravity
+                notifyLayer()
+                return true
+            }
+        } else if let layer = playerLayer, displayLayer == nil,
+                  layer.isReadyForDisplay, engine.isSessionReady,
+                  (!requireNewSurface || (activeSeekState == .landed && !engine.isSeeking)) {
+            presented = true
+            engine.videoGravity = desiredGravity
+            notifyLayer()
+            return true
+        }
+        return false
+    }
+
     private func waitForPresentedFrame(requireNewSurface: Bool) async throws {
         try check()
         if presented { return }
@@ -394,29 +449,11 @@ public final class AetherVideoSession {
                 if activeSeekState == .failed {
                     throw AetherVideoFailure.seekFailed
                 }
-                if engine.hasFirstFrameReadyForDisplay,
-                   let image = displayedPixelBuffer(),
-                   CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0 {
-                    let currentID = Self.surfaceID(of: image)
-                    let surfaceChanged: Bool
-                    if !requireNewSurface || displayLayer != nil {
-                        surfaceChanged = true
-                    } else if activeSeekState == .landed {
-                        surfaceChanged = true
-                    } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
-                        surfaceChanged = (prevID != curID)
-                    } else {
-                        surfaceChanged = false
-                    }
-                    if surfaceChanged {
-                        presented = true
-                        engine.videoGravity = desiredGravity
-                        notifyLayer()
-                        return
-                    }
+                if tryCompletePresentedFrame(requireNewSurface: requireNewSurface) {
+                    return
                 }
                 guard ContinuousClock.now < deadline else { throw AetherVideoFailure.timedOut }
-                await waitForFirstFrameSignal(until: deadline)
+                await waitForFirstFrameSignal(requireNewSurface: requireNewSurface, until: deadline)
             }
         }
         let renderingID = UUID()
@@ -434,7 +471,7 @@ public final class AetherVideoSession {
         try check()
     }
 
-    private func waitForFirstFrameSignal(until deadline: ContinuousClock.Instant) async {
+    private func waitForFirstFrameSignal(requireNewSurface: Bool, until deadline: ContinuousClock.Instant) async {
         let token = UUID()
         let timeoutTask = Task { @MainActor [weak self] in
             let remaining = ContinuousClock.now.duration(to: deadline)
@@ -447,7 +484,8 @@ public final class AetherVideoSession {
         defer { timeoutTask.cancel() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if self.cancelled || self.failure != nil || self.activeSeekState == .failed {
+                if self.cancelled || self.failure != nil || self.activeSeekState == .failed
+                    || self.tryCompletePresentedFrame(requireNewSurface: requireNewSurface) {
                     continuation.resume()
                 } else {
                     self.firstFrameWaiters[token] = continuation
@@ -590,7 +628,8 @@ public final class AetherVideoSession {
     private func startProgressLoop() {
         #if os(iOS)
         guard displayLink == nil, !cancelled, committed else { return }
-        let link = CADisplayLink(target: self, selector: #selector(handleDisplayTick))
+        let proxy = DisplayLinkProxy(owner: self); displayLinkProxy = proxy
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -606,6 +645,7 @@ public final class AetherVideoSession {
         #if os(iOS)
         displayLink?.invalidate()
         displayLink = nil
+        displayLinkProxy = nil
         #else
         progressTimer?.invalidate()
         progressTimer = nil
@@ -613,7 +653,7 @@ public final class AetherVideoSession {
     }
 
     #if os(iOS)
-    @objc private func handleDisplayTick() {
+    @objc fileprivate func handleDisplayTick() {
         emitProgressIfDue()
     }
     #endif
@@ -641,6 +681,11 @@ public final class AetherVideoSession {
         let identity = layer.map(ObjectIdentifier.init)
         if identity != lastLayer {
             lastLayer = identity
+            layerReadyObservation?.invalidate()
+            layerReadyObservation = playerLayer?.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                Task { @MainActor [weak self] in self?.wakeFirstFrameWaiters() }
+            }
             engine.videoGravity = desiredGravity
             onDisplayLayerChanged?()
             wakeFirstFrameWaiters()
@@ -655,6 +700,8 @@ public final class AetherVideoSession {
         preparation?.cancel()
         seekOperation?.cancel()
         stopProgressLoop()
+        layerReadyObservation?.invalidate()
+        layerReadyObservation = nil
         renderings.values.forEach { $0.cancel() }
         wakeFirstFrameWaiters()
         precedingDisplayedSurfaceID = nil
@@ -676,6 +723,8 @@ public final class AetherVideoSession {
             engine.unbind(view: view)
             view.removeFromSuperview()
             subscriptions.removeAll()
+            layerReadyObservation?.invalidate()
+            layerReadyObservation = nil
             onFailure = nil; onProgress = nil; onTransportRate = nil; onEnd = nil
             engine.onExternalPlaybackIntent = nil; onPlaybackIntent = nil
             precedingDisplayedSurfaceID = nil

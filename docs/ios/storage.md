@@ -7,14 +7,14 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 - **永久数据与运行态库 `meowfilm/storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`）
 - **可重建缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4D464348`、`synchronous = NORMAL`）
 
-`MeowfilmResources` 打开双库（`SQLiteDatabase.openData` 与 `SQLiteDatabase.openCache`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会阻止启动，不会探测、迁移、兼容或删除旧数据。
+`MeowfilmResources` 打开双库（`SQLiteDatabase.openDataAllowingFault` 与 `SQLiteDatabase.openCacheAllowingFault`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；任一开库失败先释放已创建的 SQLite 语句、连接和文件句柄，再在该实例锁存 `openError: SQLiteStorageError?`。data 与 cache 的锁存相互隔离，后续读写快速返回同一真实错误；不自动删库、迁移或阻塞主界面进入。受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会锁存错误并由界面呈现，不会探测、迁移、兼容或删除旧数据；永久 `data` 库故障经「清除本机数据」同进程重建，独立 `cache` 库故障可经「缓存管理」同进程执行「重建缓存数据库」且不清除永久数据。
 
 ## 数据模型与 owner
 
 iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由共享 schema 生成器合并并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
 
-- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（119 张 `STRICT` 表、53 个索引）
-- `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（28 张 `STRICT` 表、13 个索引）
+- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（119 张 `STRICT` 表、54 个索引，含部分唯一索引、列级 `NOT NULL`／值域与 `CHECK` 约束）
+- `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（28 张 `STRICT` 表、21 个索引，含缓存过期／淘汰与查询索引）
 
 两份产物均不包含 `windows_*` 表。原生仓储以手写强类型 SQL 映射 Swift 模型，通过位置式 `SQLiteCursor` 解码；仅第三方开放定义和扩展使用 `SQLiteValueTree`，共同的数据模型边界见共享存储契约。
 
@@ -65,7 +65,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 - **WAL 读写分离**：`SQLiteDatabase` 与 `packages/storage/native/sqlite-storage.cc` 均采用真正双连接 WAL 读写分离：串行写线程持有读写连接处理写事务与维护；独立只读线程持有只读连接（`SQLITE_OPEN_READONLY` + `PRAGMA query_only=ON`）处理并发 `query`/`snapshot`，不与写事务互斥；写事务内重入只读调用自动复用当前写连接以保持读己所写。
 - **Prepared Statement LRU 缓存**：`SQLiteDatabase` 的读写连接及 `sqlite-storage.cc` 均维护有界 Prepared Statement LRU 缓存（上限 256 条、SQL ≤ 4096 字节、跳过 `PRAGMA`），复用句柄并在连接关闭前统一 `sqlite3_finalize`。
 - **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。Node 侧 iOS binding（`sqlite-storage.cc`）同样不做请求数/字节准入，由 `@meowfilm/storage` 的读写车道只排队、不设上限。
-- **生命周期**：短事务只读取和更改对应实体及关系；无变化更新不增加 WAL。关闭先拒绝新任务、排空已受理事务、释放全部缓存语句并关闭双库连接，不在关闭时执行 checkpoint／vacuum。`SQLiteArtworkByteCache` 在缓存上限 `limitBytes == 0` 时跳过 `touchLRU`，正上限下将条件 LRU 更新按批异步刷写。
+- **生命周期**：短事务只读取和更改对应实体及关系；无变化更新不增加 WAL。关闭先拒绝新任务、排空已受理事务、释放全部缓存语句并关闭双库连接，不在关闭时执行 checkpoint／vacuum。`SQLiteArtworkByteCache` 在缓存上限 `limitBytes == 0` 时跳过 `touchLRU`，正上限下将条件 LRU 更新按批异步刷写。缓存淘汰采用流式游标逐项删除，不将候选整表物化；淘汰期间仍受 owner 关闭排空约束。
 
 图片、音频和脚本源码资源字节使用文件目录，用户阅读背景图作为设置保存在共享 BLOB，在线歌词行／词保存在缓存库 `cached_music_lyrics*`。原始资源目录（`resources-v1/`，含统一图片目录 `artwork` 与音乐音频目录 `music-audio`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。
 
@@ -80,3 +80,10 @@ JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](.
 系统强制终止不保证发送或等待 `willTerminateNotification`。已确认的保存依赖运行期间的 COMMIT；终止通知仅停止音乐，不承担全量异步保存和资源排空。
 
 端侧共同边界见[共享 SQLite 契约](../common/settings-storage.md)，运行器 RPC 及能力边界见[公共 HTTP 契约](../runtime/runtime-bridge.md)。
+
+
+## iOS 专属 Schema 与故障边界
+
+`ios_film_player_preferences.video_scale` 取 `fit`、`fill` 或 `stretch`，并以 `CHECK` 约束保存；`ios_music_sync_selections.overwrite_favorites` 与 `overwrite_playlists` 为 `0/1` 非空列，分别记录收藏和歌单覆盖确认。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
+
+`commitOwnerRevision` 在事务内以 `WHERE revision = ?` 执行 CAS，校验整数溢出并在冲突时返回真实错误；`SQLiteDebugQuery` 仅接受 `sqlite3_stmt_readonly` 判定为只读的语句。`PlaybackVolumeStore.onPersistenceError` 将音量持久化失败交给装配层通知，不把内存音量伪装为已保存值。

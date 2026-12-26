@@ -10,105 +10,112 @@ enum NovelReaderPanel: String {
 
 @MainActor
 class NovelReaderSheet: UIView {
-    let body = UIStackView(), header = UIStackView(), titleLabel = UILabel()
-    let ink: UIColor
-    var onClose: (() -> Void)?
-
-    init(title: String, surface: UIColor, ink: UIColor) {
-        self.ink = ink
-        super.init(frame: .zero)
-        backgroundColor = surface; tintColor = ink
-        layer.cornerRadius = 18; layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        body.axis = .vertical; body.spacing = 8
-        addSubview(body)
-        body.translatesAutoresizingMaskIntoConstraints = false
-        header.spacing = 12; header.alignment = .center
-        titleLabel.text = title; titleLabel.font = .systemFont(ofSize: 17); titleLabel.textColor = ink
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        header.addArrangedSubview(titleLabel)
-        let close = button("", icon: .close) { [weak self] in self?.onClose?() }
-        close.accessibilityLabel = "关闭"
-        header.addArrangedSubview(close)
-        body.addArrangedSubview(header)
+    let body = UIStackView(), header = UIStackView(), titleLabel = UILabel(); let ink: UIColor; var onClose: (() -> Void)?
+    init(title: String, surface: UIColor, ink: UIColor, dockedToBottom: Bool = false) {
+        self.ink = ink; super.init(frame: .zero); backgroundColor = surface; tintColor = ink
+        clipsToBounds = true
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
+        if dockedToBottom {
+            layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            layer.borderWidth = 0
+            layer.borderColor = nil
+        } else {
+            layer.borderWidth = 0.5
+            layer.borderColor = ink.withAlphaComponent(0.12).cgColor
+        }
+        body.axis = .vertical; body.spacing = 8; body.translatesAutoresizingMaskIntoConstraints = false; addSubview(body)
+        let handle = UIView(); handle.backgroundColor = ink.withAlphaComponent(0.35); handle.layer.cornerRadius = 2; handle.translatesAutoresizingMaskIntoConstraints = false; addSubview(handle)
+        header.axis = .horizontal; header.alignment = .center; header.spacing = 8; titleLabel.text = title; titleLabel.font = .systemFont(ofSize: 17); titleLabel.textColor = ink; header.addArrangedSubview(titleLabel); body.addArrangedSubview(header)
+        let horizontalInset: CGFloat = dockedToBottom ? 20 : 16
+        let bottomTarget = dockedToBottom ? safeAreaLayoutGuide.bottomAnchor : bottomAnchor
         NSLayoutConstraint.activate([
-            body.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
-            body.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            header.heightAnchor.constraint(equalToConstant: 44), close.widthAnchor.constraint(equalToConstant: 40)
+            handle.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            handle.centerXAnchor.constraint(equalTo: centerXAnchor),
+            handle.widthAnchor.constraint(equalToConstant: 36),
+            handle.heightAnchor.constraint(equalToConstant: 4),
+            body.topAnchor.constraint(equalTo: topAnchor, constant: 20),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalInset),
+            body.bottomAnchor.constraint(equalTo: bottomTarget, constant: -12),
+            header.heightAnchor.constraint(equalToConstant: 40)
         ])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    func button(_ title: String, icon: PageIcon.Kind? = nil, action: @escaping () -> Void) -> UIButton {
-        let button = UIButton(type: .system)
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 15)
-        if let icon { button.setImage(PageIcon.image(icon, size: PageIconMetrics.Size.menu), for: .normal) }
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        return button
-    }
+    func button(_ title: String, icon: PageIcon.Kind? = nil, action: @escaping () -> Void) -> UIButton { let b = UIButton(type: .system); b.setTitle(title, for: .normal); b.titleLabel?.font = .systemFont(ofSize: 14); if let icon { b.setImage(PageIcon.image(icon, size: PageIconMetrics.Size.menu), for: .normal) }; b.addAction(UIAction { _ in action() }, for: .touchUpInside); return b }
 }
 
 @MainActor
 final class NovelReaderCatalogSheet: NovelReaderSheet, UITableViewDelegate {
-    private let table = UITableView()
-    private var dataSource: UITableViewDiffableDataSource<Int, Int>!
-    private var reversed = false, centerSelection = false
-    private let chapters: [NovelChapter], selected: Int, selectingSource: Bool
-    private var projection = IndexedDiffableProjection<Int, Int, Int>()
-    var onSelect: ((Int) -> Void)?
-    var onRefresh: (() -> Void)?
-
+    private let table = UITableView(); private var dataSource: UITableViewDiffableDataSource<Int, Int>!; private let chapters: [NovelChapter], selected: Int, selectingSource: Bool; private var reversed = false, shouldCenter = true; private var projection = IndexedDiffableProjection<Int, Int, Int>(); var onSelect: ((Int) -> Void)?; var onRefresh: (() -> Void)?
     init(session: NovelReadingSession, surface: UIColor, ink: UIColor) {
-        chapters = session.sourceSelection?.chapters ?? session.chapters
-        selected = session.chapterIndex; selectingSource = session.sourceSelection != nil
-        super.init(title: (selectingSource ? "选择对应章节" : "目录") + " · \(chapters.count) 章", surface: surface, ink: ink)
-        let order = button("倒序") { [weak self] in self?.reverseOrder() }
-        header.insertArrangedSubview(order, at: 1)
-        if !selectingSource {
-            header.insertArrangedSubview(button("刷新") { [weak self] in self?.onRefresh?() }, at: 2)
+        chapters = session.sourceSelection?.chapters ?? session.chapters; selected = session.chapterIndex; selectingSource = session.sourceSelection != nil; super.init(title: "目录 (\(chapters.count))", surface: surface, ink: ink, dockedToBottom: true)
+        func capsuleButton(_ title: String, action: (() -> Void)? = nil) -> UIButton {
+            let button = UIButton(type: .system)
+            var config = UIButton.Configuration.plain()
+            config.title = title
+            config.baseForegroundColor = .systemBlue
+            config.contentInsets = .init(top: 5, leading: 12, bottom: 5, trailing: 12)
+            config.titleTextAttributesTransformer = .init { attributes in
+                var updated = attributes
+                updated.font = .systemFont(ofSize: 13)
+                return updated
+            }
+            button.configuration = config
+            button.backgroundColor = ink.withAlphaComponent(0.08)
+            button.layer.cornerRadius = 15
+            button.clipsToBounds = true
+            button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            if let action {
+                button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+            }
+            return button
         }
-        body.addArrangedSubview(table)
-        table.backgroundColor = .clear; table.delegate = self; table.rowHeight = 48
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "chapter")
+        let controls = UIStackView()
+        controls.axis = .horizontal
+        controls.spacing = 8
+        controls.alignment = .center
+        let reverseButton = capsuleButton("倒序")
+        reverseButton.addAction(UIAction { [weak self, weak reverseButton] _ in
+            guard let self else { return }
+            reversed.toggle()
+            reverseButton?.configuration?.title = reversed ? "正序" : "倒序"
+            apply()
+        }, for: .touchUpInside)
+        let topButton = capsuleButton("顶部") { [weak self] in self?.table.setContentOffset(.zero, animated: false) }
+        let bottomButton = capsuleButton("底部") { [weak self] in guard let self else { return }; table.setContentOffset(CGPoint(x: 0, y: max(0, table.contentSize.height - table.bounds.height)), animated: false) }
+        let refreshButton = capsuleButton("刷新") { [weak self] in self?.onRefresh?() }
+        for item in [reverseButton, topButton, bottomButton, refreshButton, UIView()] { controls.addArrangedSubview(item) }
+        body.addArrangedSubview(controls); body.addArrangedSubview(table)
+        table.delegate = self; table.backgroundColor = .clear; table.rowHeight = 42; table.register(UITableViewCell.self, forCellReuseIdentifier: "chapter")
         dataSource = UITableViewDiffableDataSource<Int, Int>(tableView: table) { [weak self] table, path, index in
             let cell = table.dequeueReusableCell(withIdentifier: "chapter", for: path)
             guard let self else { return cell }
-            var content = cell.defaultContentConfiguration()
-            content.text = index == -1 ? "导读" : chapters[index].name
-            content.textProperties.font = .systemFont(ofSize: 15); content.textProperties.color = ink
-            content.textProperties.numberOfLines = 1
-            if index >= 0, chapters[index].isVip && !chapters[index].isPay {
-                content.image = PageIcon.system(.lock, pointSize: 14)
-            }
-            cell.accessoryType = index == selected && !selectingSource ? .checkmark : .none
-            cell.contentConfiguration = content; cell.backgroundColor = .clear
+            let isSelected = index == selected && !selectingSource
+            var c = cell.defaultContentConfiguration()
+            c.text = chapters[index].name
+            c.image = chapters[index].isVip && !chapters[index].isPay ? PageIcon.system(.lockFill, pointSize: 13) : nil
+            c.textProperties.font = .systemFont(ofSize: 15)
+            c.textProperties.color = isSelected ? .systemBlue : ink
+            cell.contentConfiguration = c
+            cell.tintColor = isSelected ? .systemBlue : ink
+            cell.backgroundColor = isSelected ? UIColor.systemBlue.withAlphaComponent(0.14) : .clear
+            cell.layer.cornerRadius = 12
+            cell.accessoryType = isSelected ? .checkmark : .none
             return cell
         }
-        update()
+        apply()
     }
-    private func reverseOrder() {
-        reversed.toggle()
-        (header.arrangedSubviews[1] as? UIButton)?.setTitle(reversed ? "正序" : "倒序", for: .normal)
-        update()
+    private func apply() {
+        var values = Array(0..<chapters.count); if reversed { values.reverse() }; shouldCenter = true
+        dataSource.applyIfNeeded(projection.update(section: 0, items: values, id: { $0 }), animatingDifferences: false) { [weak self] in self?.positionCurrentIfNeeded() }
     }
-    private func update() {
-        var indices = Array((selectingSource ? 0 : -1)..<chapters.count)
-        if reversed { indices.reverse() }
-        dataSource.applyIfNeeded(projection.update(section: 0, items: indices, id: { $0 })) { [weak self] in
-            self?.centerSelection = true
-            self?.setNeedsLayout()
-        }
+    func positionCurrentIfNeeded() {
+        guard shouldCenter, table.bounds.height > 0, chapters.indices.contains(selected), let path = dataSource.indexPath(for: selected) else { return }
+        shouldCenter = false; table.scrollToRow(at: path, at: .middle, animated: false)
     }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard centerSelection, table.bounds.height > 0, let path = dataSource.indexPath(for: selected) else { return }
-        centerSelection = false
-        table.scrollToRow(at: path, at: .middle, animated: false)
-    }
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if let index = dataSource.itemIdentifier(for: indexPath) { onSelect?(index) }
-    }
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) { if let index = dataSource.itemIdentifier(for: indexPath) { onSelect?(index) } }
 }
 #endif

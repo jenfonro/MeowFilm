@@ -157,9 +157,12 @@ public actor MusicOfficialAudioClient {
         for (id, entry) in pending where !MusicDomainWork.runIDs.contains(id) { await entry.drain() }
     }
     public func updateMeasuredDelivery(platform: MusicAccountPlatform, nativeID: String, quality: String, delivery: MusicAudioDelivery) async {
-        guard let account = try? await accountSessions.acquireSession(platform: platform, authenticated: false) else { return }
+        let account: MusicAccountSnapshot
+        do { account = try await accountSessions.acquireSession(platform: platform, authenticated: false) }
+        catch { return }
         let scope = account.scope ?? "guest:" + platform.rawValue
-        try? urlCache.updateMeasured(scope: scope, platform: platform.rawValue, nativeID: nativeID, quality: quality, delivery: delivery)
+        do { try urlCache.updateMeasured(scope: scope, platform: platform.rawValue, nativeID: nativeID, quality: quality, delivery: delivery) }
+        catch { DebugRuntime.logError(.storage, sub: "music.audio", event: "updateMeasured.failed", error: error) }
     }
     public func debugCacheStats() throws -> DebugJSONValue { try urlCache.debugStats() }
     public func close() async {

@@ -40,7 +40,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             guard let playback = model.playback else {
                 throw DebugAPIError.invalidState("Film site clean settings unavailable")
             }
-            page = FilmPlaybackPreferencesController(owner: playback, area: .siteClean, themeProvider: themeProvider)
+            page = FilmSiteCleanSettingsViewController(owner: playback, themeProvider: themeProvider)
         case "auto-prepare":
             guard let playback = model.playback else {
                 throw DebugAPIError.invalidState("Film auto prepare settings unavailable")
@@ -48,11 +48,6 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             page = FilmPlaybackPreferencesController(owner: playback, area: .autoPrepare, themeProvider: themeProvider)
         case "player":
             page = FilmPlayerSettingsController(owner: model.player, themeProvider: themeProvider)
-        case "cache":
-            guard let playback = model.playback else {
-                throw DebugAPIError.invalidState("Film cache management unavailable")
-            }
-            page = FilmMetadataCacheSettingsViewController(owner: playback, themeProvider: themeProvider)
         default:
             throw DebugAPIError.notFound("Unknown film settings section: \(section)")
         }
@@ -71,7 +66,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             settings: .object([
                 "domain": .string("film"),
                 "section": .string("root"),
-                "sections": .array(["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player", "cache"].map(DebugJSONValue.string)),
+                "sections": .array(["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player"].map(DebugJSONValue.string)),
                 "values": .object([
                     "playerEngine": .string(String(describing: model.player.preferences.engine)),
                     "playbackAvailable": .bool(model.playback != nil),
@@ -87,39 +82,6 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             return .object(["refreshed": .bool(true)])
         }
         throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmSettingsViewController")
-    }
-}
-
-extension FilmMetadataCacheSettingsViewController: DebugSettingsListConfigurable {
-    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.cache", moduleId: "general", route: "settings/cache", fallbackTitle: "缓存管理", domain: "general", section: "cache") }
-    public var debugIsBusy: Bool { owner.busy }
-    public var debugErrorText: String? { nil }
-
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(
-            target: "settings.cache",
-            kind: "settings",
-            loading: owner.busy,
-            settings: .object([
-                "domain": .string("general"),
-                "section": .string("cache"),
-                "scopes": .array(FilmMetadataCacheScope.allCases.map { .object(["id": .string($0.rawValue), "title": .string($0.title)]) })
-            ])
-        )
-    }
-
-    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
-        if request.action == "setting.action", request.params["command"]?.stringValue == "clear_cache" {
-            let scopeRaw = (request.params["scope"] ?? request.params["params"]?["scope"])?.stringValue
-                ?? FilmMetadataCacheScope.allCases.first?.rawValue
-                ?? ""
-            guard let scope = FilmMetadataCacheScope(rawValue: scopeRaw) else {
-                throw DebugAPIError.invalidArgument("Unknown cache scope: \(scopeRaw)")
-            }
-            try await owner.clearMetadataCache(scope)
-            return .object(["clearedScope": .string(scope.rawValue)])
-        }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmMetadataCacheSettingsViewController")
     }
 }
 

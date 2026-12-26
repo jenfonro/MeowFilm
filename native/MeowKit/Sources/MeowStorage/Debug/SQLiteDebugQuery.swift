@@ -37,6 +37,8 @@ extension SQLiteConnection {
         }
         defer { sqlite3_finalize(statement) }
 
+        guard isReadOnly, sqlite3_stmt_readonly(statement) != 0 else { throw SQLiteStorageError.readOnly }
+
         let colCount = Int(sqlite3_column_count(statement))
         let columns: [String] = (0..<colCount).map { i in
             sqlite3_column_name(statement, Int32(i)).map { String(cString: $0) } ?? "col_\(i)"

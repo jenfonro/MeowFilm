@@ -46,6 +46,30 @@ public actor RuntimeSession {
         return client
     }
 
+    /// Returns the currently bound loopback endpoint port without initiating startup.
+    public func currentEndpointPort() -> Int? {
+        guard case .success(let client)? = outcome, !client.isClosed else { return nil }
+        return URLComponents(url: client.endpointURL, resolvingAgainstBaseURL: false)?.port
+    }
+
+    public func probeDebugHealth() async -> (connected: Bool, baseUrl: String?) {
+        guard !closed, case .success(let client)? = outcome, !client.isClosed else {
+            return (false, nil)
+        }
+        do {
+            _ = try await client.describe(timeout: 1.5)
+            guard !closed, !client.isClosed else { return (false, nil) }
+            return (true, client.endpointURL.absoluteString)
+        } catch {
+            client.invalidate()
+            if case .success(let current)? = outcome, current !== client {
+                return (false, nil)
+            }
+            DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
+            return (false, nil)
+        }
+    }
+
     /// Probes the loopback HTTP listener after returning from background suspension
     /// and rebinds (or restarts the session) in place before foreground UI reads run.
     public func ensureHealthyOnForeground() async {
@@ -121,6 +145,7 @@ public actor RuntimeSession {
     private func connectionEnded(_ client: RuntimeHTTPClient) async {
         guard !closed, case .success(let current)? = outcome, current === client else { return }
         outcome = nil; launch = nil; connectionLifetime = nil
+        DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
         // A launcher may rebind its loopback listener or start a fresh session on
         // the persistent supervisor channel; physical executor exit remains terminal.
         await reconnect(forceRebind: true)
@@ -144,7 +169,8 @@ public actor RuntimeSession {
         guard !closed, let startup = launch else { return }
         await startup.value
         guard !closed, case .success(let client)? = outcome, !client.isClosed else { return }
-        try? await client.settingsChanged(change)
+        do { try await client.settingsChanged(change) }
+        catch { DebugRuntime.logError(.runtimeBridge, sub: "runtime.session", event: "settingsChanged", error: error) }
     }
 
     /// Observation may borrow an existing startup, but can never initiate one.
@@ -179,6 +205,7 @@ public actor RuntimeSession {
     public func close() async {
         if let stopping { await stopping.value; return }
         closed = true
+        DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
         let pendingHealthCheck = healthCheck
         healthCheck = nil
         pendingHealthCheck?.cancel()
@@ -214,6 +241,7 @@ public actor RuntimeSession {
     private func finish(_ result: Result<RuntimeHTTPClient, Error>) async {
         outcome = result
         if closed {
+            DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
             if case .success(let client) = result { await client.close() }
             return
         }
@@ -232,6 +260,7 @@ public actor RuntimeSession {
         } else {
             outcome = nil
             launch = nil
+            DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
             if case .failure(let error) = result {
                 DebugRuntime.logError(.runtimeBridge, sub: "session", event: "connect.failed", error: error)
             }

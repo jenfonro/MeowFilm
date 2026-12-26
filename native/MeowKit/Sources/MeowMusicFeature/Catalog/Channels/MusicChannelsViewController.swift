@@ -46,7 +46,10 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         return CGSize(width: viewport.width,
                       height: min(min(620, viewport.height * 0.72), safeTop + content))
     }
-    private let channelTabs = MusicChannelTabsView()
+    private lazy var channelTabs = PageUnderlineTabsView(fontSize: 17, indicatorTone: .ink, allowsHorizontalScrolling: true, contentInsetX: 8) { [weak self] index in
+        guard let self, channels.indices.contains(index) else { return }
+        select(channels[index])
+    }
     private let cataloguePlaceholder = UILabel()
     private let loadingSkeleton = MeowUI.LoadingSkeletonView()
 
@@ -246,6 +249,11 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         renderCatalogue()
     }
 
+    public override func retryIfInitialNetworkFailed() {
+        guard let catalogue, !catalogue.loaded, catalogue.error != nil, !catalogue.isLoading else { return }
+        runPageTask { await catalogue.retry() }
+    }
+
     private func renderCatalogue() {
         guard isPageVisible || catalogue?.sections.isEmpty != false else { return }
         var seen = Set<String>()
@@ -280,9 +288,10 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     private func updateChannelTabs() {
         guard isViewLoaded else { return }
         channelTabs.isHidden = channels.isEmpty || selection.channel == nil
-        channelTabs.configure(channels: channels, selectedID: selection.channel?.identity, theme: theme) {
-            [weak self] channel in self?.select(channel)
-        }
+        channelTabs.titles = channels.map(\.title)
+        channelTabs.itemAccessibilityIdentifiers = channels.map { "music.channel.tab.\($0.identity)" }
+        channelTabs.setPosition(CGFloat(max(0, channels.firstIndex(where: { $0.identity == selection.channel?.identity }) ?? 0)))
+        channelTabs.applyTheme(theme)
     }
 
     private func renderCatalogueState() {

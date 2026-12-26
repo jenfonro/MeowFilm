@@ -112,21 +112,12 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
             )
             return
         }
-        let dialog = ManagementDialog(title: "导入猫源", action: "保存", themeProvider: themeProvider)
-        dialog.view.accessibilityIdentifier = "film.cat.networkImport.modal"
-        let name = ManagementDialog.input(placeholder: "名称")
-        name.accessibilityIdentifier = "film.cat.editor.name"
-        let sourceURL = ManagementDialog.input(placeholder: "URL")
-        sourceURL.keyboardType = .URL
-        sourceURL.accessibilityIdentifier = "film.cat.editor.url"
-        dialog.addInput(name, title: "名称")
-        dialog.addInput(sourceURL, title: "URL")
-        dialog.submit = { [service] in
-            let trimmedName = name.text ?? ""
-            let trimmedURL = sourceURL.text ?? ""
-            _ = try await service.importNetwork(name: trimmedName, sourceURL: trimmedURL)
+        let dialog = ManagementDialog.makeAddressImport(title: "导入猫源", themeProvider: themeProvider) { [service] address in
+            let name = URL(string: address)?.deletingPathExtension().lastPathComponent ?? "猫源"
+            _ = try await service.importNetwork(name: name, sourceURL: address)
             return true
         }
+        dialog.view.accessibilityIdentifier = "film.cat.networkImport.modal"
         presentPageModal(dialog)
     }
 

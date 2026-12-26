@@ -7,11 +7,8 @@ import MeowStorage
 import MeowUI
 
 @MainActor
-final class MeowfilmDataManagementViewController: SettingsListViewController, UIDocumentPickerDelegate {
-    private enum ActivePicker {
-        case importing
-        case exporting(URL)
-    }
+final class MeowfilmDataManagementViewController: SettingsListViewController {
+    private enum ActivePicker { case importing, exporting }
     private enum TransferActivity {
         case importing
         case exporting
@@ -20,7 +17,6 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     private let transferProvider: @MainActor () -> MeowfilmSettingsTransfer?
     private let tempDirectory: AppTempDirectory?
     private let resetUserData: (@MainActor () async throws -> Void)?
-    private var filePicker: UIDocumentPickerViewController?
     private var activePicker: ActivePicker?
     private var activity: TransferActivity?
     private var requestingReset = false
@@ -63,39 +59,15 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         observe(transfer.$isBusy.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderSections() }
     }
 
-    @discardableResult
-    private func reconcileDismissedPicker() -> Bool {
-        guard let picker = filePicker, canPresentPageAlert, picker.presentingViewController == nil else { return false }
-        filePicker = nil
-        clearActivePicker()
-        renderSections()
-        return true
-    }
-
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
         ensureObservingTransfer()
-        if !reconcileDismissedPicker() { renderSections() }
-    }
-
-    override func pageDidFinishAppearing() {
-        super.pageDidFinishAppearing()
-        reconcileDismissedPicker()
-    }
-
-    override func pageDidBecomeInactive() {
-        clearActivePicker()
-        activity = nil
-        if let picker = filePicker {
-            filePicker = nil
-            dismissPageModal(picker, animated: false)
-        }
-        super.pageDidBecomeInactive()
+        renderSections()
     }
 
     private func renderSections() {
         guard isViewLoaded else { return }
-        let canTransfer = transfer != nil && !isTransferBusy && !requestingReset
+        let canTransfer = transfer != nil && transfer?.assembly?.dataStorageError == nil && !isTransferBusy && !requestingReset
         let transferRows: [SettingsListRow] = [
             SettingsListRow(
                 id: "import",
@@ -103,6 +75,13 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
                 accessory: isImporting ? .loading(accessibilityLabel: "导入全部数据") : .none,
                 enabled: canTransfer,
                 action: { [weak self] in self?.openImportPicker() }
+            ),
+            SettingsListRow(
+                id: "import_url",
+                title: "网络导入全部数据",
+                accessory: isImporting ? .loading(accessibilityLabel: "网络导入全部数据") : .none,
+                enabled: canTransfer,
+                action: { [weak self] in self?.openNetworkImport() }
             ),
             SettingsListRow(
                 id: "export",
@@ -133,27 +112,50 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     }
 
     func openImportPicker() {
-        guard transfer != nil else {
+        guard let transfer, transfer.assembly?.dataStorageError == nil else {
             enqueueError("数据服务暂不可用")
             return
         }
         guard canPresentPageAlert, !isTransferBusy, !requestingReset else { return }
         activePicker = .importing
         renderSections()
+        let presented = presentImportDocumentPicker(contentTypes: [.json], allowsMultiple: false, onPick: { [weak self] urls in
+            guard let self else { return }
+            self.clearActivePicker()
+            guard self.isPageActive, let file = urls.first else { self.renderSections(); return }
+            self.importSelectedFile(file)
+        }, onCancel: { [weak self] in
+            self?.clearActivePicker()
+            self?.renderSections()
+        })
+        if !presented { clearActivePicker(); renderSections() }
+    }
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
-        picker.allowsMultipleSelection = false
-        picker.delegate = self
-        filePicker = picker
-        if !presentPageModal(picker) {
-            filePicker = nil
-            activePicker = nil
-            renderSections()
+    private func openNetworkImport() {
+        guard let transfer, transfer.assembly?.dataStorageError == nil else { enqueueError("数据服务暂不可用"); return }
+        guard canPresentPageAlert, !isTransferBusy, !requestingReset else { return }
+        let dialog = ManagementDialog.makeAddressImport(themeProvider: themeProvider) { [weak self] address in
+            guard let self else { return false }
+            self.activity = .importing
+            self.renderSections()
+            do {
+                try await transfer.runManagedURLImport(address).value
+                self.activity = nil
+                self.renderSections()
+                self.enqueueNotice(title: "数据管理", message: "已导入全部设置数据")
+                return true
+            } catch {
+                self.activity = nil
+                self.renderSections()
+                throw error
+            }
         }
+        dialog.accepted = { [weak self] in self?.renderSections() }
+        _ = presentPageModal(dialog)
     }
 
     func startExport() {
-        guard let transfer else {
+        guard let transfer, transfer.assembly?.dataStorageError == nil else {
             enqueueError("数据服务暂不可用")
             return
         }
@@ -165,39 +167,20 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             self?.renderSections()
         }) { [weak self] in
             let bytes = try await transfer.exportData()
-            guard let self, self.isPageActive else { return }
+            guard let self, self.isPageActive, let root = self.tempDirectory?.rootURL else { return }
             self.clearActivePicker()
-            guard let root = self.tempDirectory?.rootURL else { throw MeowfilmSettingsTransferError.unavailable }
-            let exportDirectoryURL = root.appendingPathComponent("settings-export-\(UUID().uuidString)", isDirectory: true)
-            let fileURL = exportDirectoryURL.appendingPathComponent("meowfilm-settings.json", isDirectory: false)
-            do {
-                try FileManager.default.createDirectory(at: exportDirectoryURL, withIntermediateDirectories: true)
-                try bytes.write(to: fileURL, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o644))], ofItemAtPath: fileURL.path)
-            } catch {
-                try? FileManager.default.removeItem(at: exportDirectoryURL)
-                throw error
+            self.activity = .exporting
+            self.activePicker = .exporting
+            self.renderSections()
+            guard self.presentExportDocumentPicker(fileName: "meowfilm-settings.json", data: bytes, tempRootURL: root,
+                onComplete: { [weak self] in self?.clearActivePicker(); self?.activity = nil; self?.renderSections(); self?.enqueueNotice(title: "数据管理", message: "已导出全部数据") },
+                onCancel: { [weak self] in self?.clearActivePicker(); self?.activity = nil; self?.renderSections() }) else {
+                self.clearActivePicker()
+                self.activity = nil
+                throw MeowfilmSettingsTransferError.unavailable
             }
-            self.activePicker = .exporting(exportDirectoryURL)
-            self.presentExportPicker(fileURL)
         }
         renderSections()
-    }
-
-    private func presentExportPicker(_ url: URL) {
-        guard isPageActive, canPresentPageAlert else {
-            clearActivePicker()
-            return
-        }
-        renderSections()
-        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-        picker.delegate = self
-        filePicker = picker
-        if !presentPageModal(picker) {
-            filePicker = nil
-            clearActivePicker()
-            renderSections()
-        }
     }
 
     private func importSelectedFile(_ url: URL) {
@@ -228,50 +211,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         renderSections()
     }
 
-    private func removeExportDirectory(_ url: URL) {
-        do { try FileManager.default.removeItem(at: url) }
-        catch { DebugRuntime.logError(.storage, sub: "settings.export", event: "cleanup.failed", error: error) }
-    }
-
-    private func clearActivePicker() {
-        if case .exporting(let directory) = activePicker {
-            removeExportDirectory(directory)
-        }
-        activePicker = nil
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard controller === filePicker, let mode = activePicker else { return }
-        filePicker = nil
-        switch mode {
-        case .exporting:
-            dismissPageModal(controller) { [weak self] in
-                guard let self else { return }
-                self.clearActivePicker()
-                self.renderSections()
-                self.enqueueNotice(title: "数据管理", message: "已导出全部设置数据")
-            }
-        case .importing:
-            dismissPageModal(controller) { [weak self] in
-                guard let self else { return }
-                guard self.isPageActive, let file = urls.first else {
-                    self.clearActivePicker()
-                    self.renderSections()
-                    return
-                }
-                self.importSelectedFile(file)
-            }
-        }
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        dismissPageModal(controller) { [weak self] in
-            guard let self else { return }
-            self.filePicker = nil
-            self.clearActivePicker()
-            self.renderSections()
-        }
-    }
+    private func clearActivePicker() { activePicker = nil }
 
     @discardableResult
     func confirmUserDataReset() -> Bool {
@@ -313,7 +253,7 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
         [
                 "domain": .string("general"),
                 "section": .string("data"),
-                "transferAvailable": .bool(transfer != nil),
+                "transferAvailable": .bool(transfer != nil && transfer?.assembly?.dataStorageError == nil),
                 "transferBusy": .bool(isTransferBusy),
                 "requestingReset": .bool(requestingReset),
                 "resetAvailable": .bool(resetUserData != nil),
@@ -328,10 +268,13 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
             case ("import", _), (nil, 0):
                 openImportPicker()
                 return .object(["opened": .string("picker.import_settings")])
-            case ("export", _), (nil, 1):
+            case ("import_url", _), (nil, 1):
+                openNetworkImport()
+                return .object(["opened": .string("dialog.import_url")])
+            case ("export", _), (nil, 2):
                 startExport()
                 return .object(["started": .string("export_settings")])
-            case ("clear_user_data", _), (nil, 2):
+            case ("clear_user_data", _), (nil, 3):
                 guard confirmUserDataReset() else {
                     throw DebugAPIError.invalidState(
                         "Unable to present reset confirmation alert (canPresentPageAlert=\(canPresentPageAlert), isPageVisible=\(isPageVisible), hasWindow=\(view.window != nil), presented=\(presentedViewController != nil))"

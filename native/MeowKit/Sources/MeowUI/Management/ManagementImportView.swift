@@ -31,10 +31,15 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         self.selected = selected ?? Set(items.indices)
         super.init(frame: .zero)
 
-        allButton.setTitle("  全选", for: .normal)
+        var allConfig = UIButton.Configuration.plain()
+        allConfig.title = "全选"
+        allConfig.image = PageIcon.image(.selection, size: 20)
+        allConfig.imagePadding = 8
+        allConfig.contentInsets = .init(top: 0, leading: 12, bottom: 0, trailing: 12)
+        allButton.configuration = allConfig
         allButton.contentHorizontalAlignment = .leading
         allButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        allButton.layer.cornerRadius = 10
+        allButton.layer.cornerRadius = 18
         allButton.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
         allButton.titleLabel?.numberOfLines = 0
         allButton.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -52,7 +57,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         header.addArrangedSubview(allButton)
         header.addArrangedSubview(countLabel)
 
-        table.register(UITableViewCell.self, forCellReuseIdentifier: Self.cellReuseIdentifier)
+        table.register(ManagementImportItemCell.self, forCellReuseIdentifier: ManagementImportItemCell.reuseIdentifier)
         table.delegate = self
         table.backgroundColor = .clear
         table.separatorInset = .zero
@@ -61,7 +66,9 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         table.heightAnchor.constraint(equalToConstant: min(320, max(120, CGFloat(items.count) * 58))).isActive = true
 
         dataSource = UITableViewDiffableDataSource<Int, Int>(tableView: table) { [weak self] tableView, indexPath, index in
-            let cell = tableView.dequeueReusableCell(withIdentifier: Self.cellReuseIdentifier, for: indexPath)
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: ManagementImportItemCell.reuseIdentifier, for: indexPath
+            ) as! ManagementImportItemCell
             self?.configureCell(cell, at: index)
             return cell
         }
@@ -88,8 +95,13 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func applyTypography() {
-        allButton.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline)
+        let titleFont = UIFontMetrics(forTextStyle: .subheadline)
             .scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
+        allButton.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attrs = incoming
+            attrs.font = titleFont
+            return attrs
+        }
         countLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
         updateHeaderAxis()
         reconfigureVisibleRows()
@@ -114,7 +126,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         currentTheme = theme
         let settings = theme.settings
         tintColor = UIColor(settings.accent)
-        allButton.setTitleColor(UIColor(settings.ink), for: .normal)
+        allButton.configuration?.baseForegroundColor = UIColor(settings.ink)
         allButton.layer.borderColor = UIColor(settings.border).cgColor
         countLabel.textColor = UIColor(settings.muted)
         divider.applyTheme(theme)
@@ -125,52 +137,31 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
     private func updateHeaderAndVisibleRows() {
         let checked = selected.count == items.count && !items.isEmpty
         let settings = resolvedTheme.settings
-        allButton.setImage(
-            PageIcon.image(checked ? .selectionChecked : .selection, size: 20)
-                .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
-            for: .normal
-        )
+        allButton.configuration?.image = PageIcon.image(checked ? .selectionChecked : .selection, size: 20)
+            .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
         countLabel.text = "\(selected.count)/\(items.count)"
         reconfigureVisibleRows()
     }
 
-    private static let cellReuseIdentifier = "meow.management.importCell"
-
     private func reconfigureVisibleRows() {
         for indexPath in table.indexPathsForVisibleRows ?? [] {
             guard indexPath.row < items.count,
-                  let cell = table.cellForRow(at: indexPath) else { continue }
+                  let cell = table.cellForRow(at: indexPath) as? ManagementImportItemCell else { continue }
             configureCell(cell, at: indexPath.row)
         }
     }
 
-    private func configureCell(_ cell: UITableViewCell, at index: Int) {
+    private func configureCell(_ cell: ManagementImportItemCell, at index: Int) {
         let item = items[index]
-        let isSelected = selected.contains(index)
-        let settings = resolvedTheme.settings
-        cell.backgroundColor = .clear
-        cell.selectionStyle = .none
-        var content = UIListContentConfiguration.subtitleCell()
-        content.text = item.title
-        content.textProperties.font = UIFontMetrics(forTextStyle: .subheadline)
-            .scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
-        content.textProperties.color = UIColor(settings.ink)
-        content.secondaryText = item.detail.isEmpty ? nil : item.detail
-        content.secondaryTextProperties.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
-        content.secondaryTextProperties.color = UIColor(settings.muted)
-        content.secondaryTextProperties.numberOfLines = 0
-        content.image = PageIcon.image(isSelected ? .selectionChecked : .selection, size: 20)
-            .withTintColor(UIColor(isSelected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
-        content.imageToTextPadding = 10
-        content.directionalLayoutMargins = .init(top: 7, leading: 0, bottom: 7, trailing: 8)
-        cell.contentConfiguration = content
-        cell.accessibilityValue = isSelected ? "已选择" : "未选择"
         let status: SettingsStatusBadge.Status = (item.status == "已存在" || item.status == "已有") ? .warning : .success
-        let badge = (cell.accessoryView as? SettingsStatusBadge)
-            ?? SettingsStatusBadge(status: status, text: item.status, theme: resolvedTheme)
-        badge.update(status: status, text: item.status, theme: resolvedTheme)
-        badge.sizeToFit()
-        cell.accessoryView = badge
+        cell.configure(
+            title: item.title,
+            detail: item.detail,
+            status: status,
+            statusText: item.status,
+            selected: selected.contains(index),
+            theme: resolvedTheme
+        )
     }
 
     private func toggle(_ index: Int) {
@@ -184,6 +175,80 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         tableView.deselectRow(at: indexPath, animated: false)
         guard let index = dataSource.itemIdentifier(for: indexPath) else { return }
         toggle(index)
+    }
+}
+
+@MainActor
+private final class ManagementImportItemCell: UITableViewCell {
+    static let reuseIdentifier = "meow.management.importCell"
+    private let check = UIImageView()
+    private let titleLabel = UILabel()
+    private let detailLabel = UILabel()
+    private let badge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
+    private let detailRow = UIStackView()
+    private let textStack = UIStackView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+        check.contentMode = .center
+        check.setContentHuggingPriority(.required, for: .horizontal)
+        check.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.numberOfLines = 0
+        detailRow.axis = .horizontal
+        detailRow.alignment = .center
+        detailRow.spacing = 6
+        detailRow.addArrangedSubview(badge)
+        detailRow.addArrangedSubview(detailLabel)
+        textStack.axis = .vertical
+        textStack.spacing = 4
+        textStack.addArrangedSubview(titleLabel)
+        textStack.addArrangedSubview(detailRow)
+        let line = UIStackView(arrangedSubviews: [check, textStack])
+        line.axis = .horizontal
+        line.alignment = .center
+        line.spacing = 10
+        line.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(line)
+        NSLayoutConstraint.activate([
+            check.widthAnchor.constraint(equalToConstant: 20),
+            check.heightAnchor.constraint(equalToConstant: 20),
+            line.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            line.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
+            line.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(
+        title: String,
+        detail: String,
+        status: SettingsStatusBadge.Status,
+        statusText: String,
+        selected: Bool,
+        theme: PageTheme
+    ) {
+        let settings = theme.settings
+        titleLabel.text = title
+        titleLabel.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: .systemFont(ofSize: 15, weight: .regular), compatibleWith: traitCollection)
+        titleLabel.textColor = UIColor(settings.ink)
+        detailLabel.text = detail
+        detailLabel.isHidden = detail.isEmpty
+        detailLabel.font = UIFontMetrics(forTextStyle: .caption1)
+            .scaledFont(for: .systemFont(ofSize: 12, weight: .regular), compatibleWith: traitCollection)
+        detailLabel.textColor = UIColor(settings.muted)
+        badge.update(status: status, text: statusText, theme: theme)
+        detailRow.isHidden = detail.isEmpty && statusText.isEmpty
+        check.image = PageIcon.image(selected ? .selectionChecked : .selection, size: 20)
+            .withTintColor(UIColor(selected ? settings.accent : settings.muted), renderingMode: .alwaysOriginal)
+        accessibilityValue = selected ? "已选择" : "未选择"
     }
 }
 #endif

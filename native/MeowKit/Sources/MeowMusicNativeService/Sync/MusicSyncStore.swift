@@ -49,9 +49,9 @@ enum MusicSyncStore {
             value.orderOnly = row.4
         }
         var automatic: [MusicLibrarySyncSelection] = []
-        try db.scan("SELECT section,platform,favorites,playlists FROM ios_music_sync_selections WHERE scope=? ORDER BY section,position", [.text(scope)]) {
+        try db.scan("SELECT section,platform,favorites,playlists,overwrite_favorites,overwrite_playlists FROM ios_music_sync_selections WHERE scope=? ORDER BY section,position", [.text(scope)]) {
             guard let platform = MusicAccountPlatform(rawValue: try $0.text(1)) else { throw MusicServiceError.corruptStorage }
-            let selection = MusicLibrarySyncSelection(platform: platform, favorites: try $0.bool(2), playlists: try $0.bool(3))
+            let selection = MusicLibrarySyncSelection(platform: platform, favorites: try $0.bool(2), playlists: try $0.bool(3), overwriteFavorites: try $0.bool(4), overwritePlaylists: try $0.bool(5))
             if try $0.text(0) == "manual" { value.selections.append(selection) }
             else { automatic.append(selection) }
         }
@@ -134,8 +134,8 @@ enum MusicSyncStore {
         for (section, values) in [("manual", ledger.selections), ("automatic", ledger.automatic.selections)] {
             try db.execute("DELETE FROM ios_music_sync_selections WHERE scope=? AND section=?", [.text(scope), .text(section)])
             for (position, selection) in values.enumerated() {
-                try db.execute("INSERT INTO ios_music_sync_selections(scope,section,position,platform,favorites,playlists) VALUES(?,?,?,?,?,?)",
-                    [.text(scope), .text(section), .integer(position), .text(selection.platform.rawValue), .bool(selection.favorites), .bool(selection.playlists)])
+                try db.execute("INSERT INTO ios_music_sync_selections(scope,section,position,platform,favorites,playlists,overwrite_favorites,overwrite_playlists) VALUES(?,?,?,?,?,?,?,?)",
+                    [.text(scope), .text(section), .integer(position), .text(selection.platform.rawValue), .bool(selection.favorites), .bool(selection.playlists), .bool(selection.overwriteFavorites), .bool(selection.overwritePlaylists)])
             }
         }
         try db.execute("DELETE FROM ios_music_sync_scopes WHERE scope=?", [.text(scope)])

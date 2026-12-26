@@ -510,10 +510,9 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
         }
         reorderDataSource = ds
 
-        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(items.map(\.id), toSection: 0)
-        ds.apply(snapshot, animatingDifferences: false)
+        var builder = DiffableSnapshotBuilder<Int, String>()
+        builder.appendSection(0, items: items.map(\.id))
+        ds.apply(builder.build(), animatingDifferences: false)
 
         let handle = UILongPressGestureRecognizer(target: self, action: #selector(handleReorderGesture(_:)))
         handle.minimumPressDuration = 0
@@ -890,10 +889,9 @@ public final class PagePopupMenu: UIView, PageThemeable, DebugPopupMenuControlla
         }
         reorderItems = pinned + reordered
         if let ds = reorderDataSource {
-            var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(reorderItems.map(\.id), toSection: 0)
-            ds.apply(snapshot, animatingDifferences: false)
+            var builder = DiffableSnapshotBuilder<Int, String>()
+            builder.appendSection(0, items: reorderItems.map(\.id))
+            ds.apply(builder.build(), animatingDifferences: false)
         }
         let ids = reordered.map(\.id)
         reorderOnReorder?(ids)
@@ -940,7 +938,7 @@ extension PagePopupMenu: UICollectionViewDelegate, UICollectionViewDelegateFlowL
 // MARK: - Internal Row Views
 
 @MainActor
-private extension PageTheme {
+extension PageTheme {
     /// Dark popup menus need a visibly stronger row highlight than the faint page chip tint.
     var popupRowHighlight: UIColor { dark ? UIColor(white: 1, alpha: 0.2) : UIColor(chip) }
     var popupRowSelected: UIColor { dark ? UIColor(white: 1, alpha: 0.16) : UIColor(chip) }
@@ -1074,17 +1072,11 @@ private final class PagePopupMenuRowButton: UIControl {
             trailingView.image = nil
             trailingView.isHidden = true
         } else if item.submenu != nil {
-            trailingView.image = UIImage(
-                systemName: "chevron.forward",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-            )
+            trailingView.image = PageIcon.system(.chevronForward, pointSize: 12)
             trailingView.tintColor = UIColor(theme.muted)
             trailingView.isHidden = false
         } else if item.isSelected {
-            trailingView.image = UIImage(
-                systemName: "checkmark",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            )
+            trailingView.image = PageIcon.system(.checkmark, pointSize: 13)
             trailingView.tintColor = UIColor(theme.accent)
             trailingView.isHidden = false
         } else {
@@ -1107,119 +1099,6 @@ private final class PagePopupMenuRowButton: UIControl {
         subtitleLabel.isHidden = true
         trailingView.image = nil
         trailingView.isHidden = true
-    }
-}
-
-@MainActor
-private final class PageReorderableMenuCell: UICollectionViewCell, PageThemeable {
-    static let reuseIdentifier = "PageReorderableMenuCell"
-
-    private let checkView = UIImageView()
-    private let titleLabel = UILabel()
-    private let subtitleLabel = UILabel()
-    private let textStack = UIStackView()
-    private let handleView = UIImageView()
-    private let divider = UIView()
-    private var currentTheme = PageTheme()
-    private var isSelectedItem = false
-    private var isReorderableItem = true
-
-    override var isHighlighted: Bool {
-        didSet {
-            contentView.backgroundColor = isHighlighted ? currentTheme.popupRowHighlight : .clear
-        }
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-
-        checkView.contentMode = .scaleAspectFit
-        checkView.image = UIImage(
-            systemName: "checkmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        )
-        titleLabel.font = .systemFont(ofSize: 15, weight: .regular)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.isHidden = true
-        textStack.axis = .vertical
-        textStack.spacing = 2
-        textStack.addArrangedSubview(titleLabel)
-        textStack.addArrangedSubview(subtitleLabel)
-
-        handleView.image = PageIcon.image(.reorder, size: 18)
-        handleView.contentMode = .center
-        handleView.accessibilityLabel = "拖动排序"
-
-        for view in [checkView, textStack, handleView, divider] as [UIView] {
-            contentView.addSubview(view)
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(item: PageReorderableMenuItem, isLast: Bool, theme: PageTheme) {
-        isSelectedItem = item.isSelected
-        isReorderableItem = item.isReorderable
-        accessibilityIdentifier = item.accessibilityIdentifier ?? "page.popup.menu.item.\(item.id)"
-        accessibilityLabel = item.subtitle.map { "\(item.title)，\($0)" } ?? item.title
-        accessibilityTraits = item.isSelected ? [.button, .selected] : .button
-        titleLabel.text = item.title
-        if let subtitle = item.subtitle, !subtitle.isEmpty {
-            subtitleLabel.text = subtitle
-            subtitleLabel.isHidden = false
-        } else {
-            subtitleLabel.text = nil
-            subtitleLabel.isHidden = true
-        }
-        checkView.isHidden = !item.isSelected
-        handleView.isHidden = !item.isReorderable
-        divider.isHidden = isLast
-        applyTheme(theme)
-        setNeedsLayout()
-    }
-
-    func setDividerHidden(_ hidden: Bool) {
-        divider.isHidden = hidden
-    }
-
-    func setLifted(_ lifted: Bool) {
-        contentView.backgroundColor = lifted ? currentTheme.popupRowHighlight : .clear
-        layer.shadowOpacity = lifted ? 0.16 : 0
-        layer.shadowRadius = lifted ? 10 : 0
-        layer.shadowOffset = lifted ? CGSize(width: 0, height: 4) : .zero
-    }
-
-    func isReorderHandle(at point: CGPoint) -> Bool {
-        guard isReorderableItem, !handleView.isHidden else { return false }
-        return point.x >= bounds.width - 44
-    }
-
-    func applyTheme(_ theme: PageTheme) {
-        currentTheme = theme
-        checkView.tintColor = UIColor(theme.accent)
-        titleLabel.textColor = UIColor(isSelectedItem ? theme.accent : theme.ink)
-        subtitleLabel.textColor = UIColor(theme.muted)
-        handleView.tintColor = UIColor(theme.muted)
-        divider.backgroundColor = UIColor(theme.border)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = contentView.bounds.width
-        let height = contentView.bounds.height
-        checkView.frame = CGRect(x: 12, y: (height - 16) / 2, width: 16, height: 16)
-        let trailingSpace: CGFloat = isReorderableItem ? 44 : 14
-        let textX: CGFloat = 34
-        let textWidth = max(0, width - textX - trailingSpace)
-        let textHeight: CGFloat = subtitleLabel.isHidden ? 20 : 36
-        textStack.frame = CGRect(x: textX, y: (height - textHeight) / 2, width: textWidth, height: textHeight)
-        handleView.frame = CGRect(x: width - 44, y: 0, width: 44, height: height)
-        divider.frame = CGRect(x: 14, y: height - 0.5, width: max(0, width - 28), height: 0.5)
     }
 }
 

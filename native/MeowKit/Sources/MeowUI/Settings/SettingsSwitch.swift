@@ -25,6 +25,8 @@ public class SettingsSwitch: UIView, PageThemeable {
         }, for: .valueChanged)
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
     }
     public convenience init() { self.init(frame: .zero) }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -54,7 +56,14 @@ public class SettingsSwitch: UIView, PageThemeable {
         bounds.insetBy(dx: -max(0, (PageIconMetrics.hitTarget - bounds.width) / 2), dy: -max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)).contains(point)
     }
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else { return nil }; return control
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
+              control.isEnabled, self.point(inside: point, with: event) else { return nil }
+        let local = control.convert(point, from: self)
+        let clamped = CGPoint(
+            x: min(max(local.x, control.bounds.minX + 2), control.bounds.maxX - 2),
+            y: min(max(local.y, control.bounds.minY + 2), control.bounds.maxY - 2)
+        )
+        return control.hitTest(clamped, with: event) ?? control
     }
 }
 

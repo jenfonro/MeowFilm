@@ -127,7 +127,7 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
             return .object(["loaded": .bool(true)])
         case "tags.toggle":
             let rowIndex = request.params["rowIndex"]?.intValue ?? 0
-            tags.toggleRowExpansion(at: rowIndex)
+            tags.toggleExpansion()
             return .object(["expanded": .bool(tags.isExpanded), "rowIndex": .int(rowIndex)])
         default:
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MusicBrowseViewController")

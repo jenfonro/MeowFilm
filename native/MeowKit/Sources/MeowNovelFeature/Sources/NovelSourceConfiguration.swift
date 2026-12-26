@@ -57,34 +57,55 @@ public actor NovelSourceConfiguration {
         }
     }
     public func replaceAllDefinitions(_ items: [ExportedNovelSourceItem]) async throws {
-        let expectedRevision = try await database.snapshot { try $0.ownerRevision(Self.owner) }
         var normalized: [ExportedNovelSourceItem] = []
         var identities = Set<String>()
+        var sourceUrls = Set<String>()
         for item in items {
             let parsed = try Self.parse(item.definition, old: nil, order: item.order)
             guard item.order.isFinite, item.order > -1e308, item.order < 1e308,
                   item.revision > 0 else { throw NovelError.invalidInput("书源数据无效") }
             let proto = item.protocolName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard proto.isEmpty || proto == parsed.protocolName else { throw NovelError.invalidInput("书源数据无效") }
-            let rawID = item.installationId.trimmingCharacters(in: .whitespacesAndNewlines)
-            let id = rawID.isEmpty ? parsed.installationId : rawID
-            guard identities.insert(id).inserted else { throw NovelError.invalidInput("书源 ID 重复") }
             let rawURL = item.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = rawURL.isEmpty ? parsed.sourceUrl : rawURL
             guard !url.isEmpty else { throw NovelError.invalidInput("书源地址无效") }
+            guard sourceUrls.insert(url).inserted else { throw NovelError.invalidInput("书源地址重复") }
+            let rawID = item.installationId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawID.isEmpty { guard identities.insert(rawID).inserted else { throw NovelError.invalidInput("书源 ID 重复") } }
             let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            normalized.append(.init(installationId: id, revision: item.revision,
+            normalized.append(.init(installationId: rawID, revision: item.revision,
                 name: name.isEmpty ? parsed.name : name, sourceUrl: url, group: item.group,
                 order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
                 protocolName: parsed.protocolName, definition: parsed.definition))
         }
         let definitions = normalized
         let changed = try await database.transaction { db in
+            let expectedRevision = try db.ownerRevision(Self.owner)
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
-            let prior = try Self.list(db); let priorRevisions = Dictionary(uniqueKeysWithValues: prior.map { ($0.id, $0.revision) }); let ids = prior.map(\.id)
+            let prior = try Self.list(db)
+            let priorByID = Dictionary(uniqueKeysWithValues: prior.map { ($0.id, $0) })
+            let priorByURL = Dictionary(uniqueKeysWithValues: prior.map { ($0.sourceUrl, $0) })
+            var assignedIDs = Set<String>()
             try db.execute("DELETE FROM novel_sources")
-            for item in definitions { let rev = priorRevisions[item.installationId].map { max(item.revision, $0 + 1) } ?? item.revision; try Self.save(.init(installationId: item.installationId, revision: rev, name: item.name, sourceUrl: item.sourceUrl, group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, protocolName: item.protocolName, definition: item.definition), definition: true, db) }
-            return Array(Set(ids + definitions.map(\.installationId))).sorted()
+            var changed = prior.map(\.id)
+            for (index, item) in definitions.enumerated() {
+                let inherited = item.installationId.isEmpty ? priorByURL[item.sourceUrl] : nil
+                let id: String
+                let revision: Int
+                if let inherited, !assignedIDs.contains(inherited.id) {
+                    id = inherited.id; revision = max(item.revision, inherited.revision + 1)
+                } else if !item.installationId.isEmpty {
+                    id = item.installationId; revision = max(item.revision, priorByID[id].map { $0.revision + 1 } ?? item.revision)
+                } else {
+                    id = UUID().uuidString.lowercased(); revision = item.revision
+                }
+                guard assignedIDs.insert(id).inserted else { throw NovelError.invalidInput("书源 ID 重复") }
+                try Self.save(.init(installationId: id, revision: revision, name: item.name, sourceUrl: item.sourceUrl,
+                    group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
+                    protocolName: item.protocolName, definition: item.definition), definition: true, db, position: index, validateDuplicate: false)
+                changed.append(id)
+            }
+            return Array(Set(changed)).sorted()
         }
         await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changed))
     }
@@ -125,8 +146,8 @@ public actor NovelSourceConfiguration {
         return next
     }
     private func mutate(_ source: NovelSource?, item: ExportedNovelSourceItem, definition: Bool) async throws {
-        let expectedRevision = try await database.snapshot { try $0.ownerRevision(Self.owner) }
         try await database.transaction { db in
+            let expectedRevision = try db.ownerRevision(Self.owner)
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
             if let source { try Self.require(source, db) }
             try Self.save(item, definition: definition, db)
@@ -157,15 +178,60 @@ public actor NovelSourceConfiguration {
     public func previewImport(text: String? = nil, url: String? = nil, fileName: String? = nil) async throws -> NovelSourceImportPreview {
         let input = try await input(text: text, url: url)
         let existing = try await list()
+        let existingURLs = Set(existing.map(\.sourceUrl))
         var items: [NovelSourceImportItem] = [], failures: [NovelImportFailure] = []
         let entries = try Self.entries(input)
         for (index, entry) in entries.enumerated() {
             do {
                 let item = try Self.parseValue(entry, old: nil, order: Double(existing.count + index), fileName: fileName, origin: url)
                 items.append(.init(index: index, name: item.name, sourceUrl: item.sourceUrl, group: item.group,
-                    protocol: item.protocolName, exists: existing.contains { $0.sourceUrl == item.sourceUrl }, definition: item.definition))
+                    protocol: item.protocolName, exists: existingURLs.contains(item.sourceUrl), definition: item.definition))
             } catch { failures.append(.init(index: index, name: fileName ?? "", code: error.localizedDescription)) }
         }
+        return .init(items: items, failures: failures)
+    }
+    public func previewImport(urls: [String]) async throws -> NovelSourceImportPreview {
+        var addresses: [String] = []
+        var seen = Set<String>()
+        for line in urls.flatMap({ $0.components(separatedBy: .newlines) }) {
+            let address = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !address.isEmpty else { continue }
+            guard let parsed = URL(string: address), ["http", "https"].contains(parsed.scheme?.lowercased() ?? "") else {
+                throw NovelError.invalidInput("书源地址无效")
+            }
+            if seen.insert(address).inserted { addresses.append(address) }
+        }
+        guard !addresses.isEmpty else { throw NovelError.invalidInput("书源地址无效") }
+        let urls = addresses
+        var previews = Array<NovelSourceImportPreview?>(repeating: nil, count: urls.count)
+        var next = 0
+        var requestFailures: [Int: String] = [:]
+        await withTaskGroup(of: (Int, NovelSourceImportPreview?, String?).self) { group in
+            for _ in 0..<min(4, urls.count) where next < urls.count {
+                let index = next; next += 1; let address = urls[index]
+                group.addTask { do { return (index, try await self.previewImport(url: address), nil) } catch { return (index, nil, error.localizedDescription) } }
+            }
+            while let (index, preview, failure) = await group.next() {
+                previews[index] = preview
+                if let failure { requestFailures[index] = failure }
+                if next < urls.count {
+                    let current = next; next += 1; let address = urls[current]
+                    group.addTask { do { return (current, try await self.previewImport(url: address), nil) } catch { return (current, nil, error.localizedDescription) } }
+                }
+            }
+        }
+        var items: [NovelSourceImportItem] = [], failures: [NovelImportFailure] = [], seenSourceURLs = Set<String>()
+        var successfulRequests = 0
+        for (index, preview) in previews.enumerated() {
+            guard let preview else { failures.append(.init(index: index, name: urls[index], code: requestFailures[index] ?? "网络导入失败")); continue }
+            successfulRequests += 1
+            for item in preview.items where seenSourceURLs.insert(item.sourceUrl).inserted {
+                items.append(.init(index: items.count, name: item.name, sourceUrl: item.sourceUrl, group: item.group,
+                    protocol: item.protocol, exists: item.exists, definition: item.definition))
+            }
+            failures += preview.failures.map { .init(index: index, name: urls[index], code: $0.code) }
+        }
+        if successfulRequests == 0 { throw NovelError.invalidResponse }
         return .init(items: items, failures: failures)
     }
     public func importSources(text: String? = nil, url: String? = nil, fileName: String? = nil) async throws -> NovelImportReceipt {
@@ -173,45 +239,63 @@ public actor NovelSourceConfiguration {
         return try await importDefinitions(Self.entries(rawInput), fileName: fileName, origin: url)
     }
     public func importPreviewItems(_ items: [NovelSourceImportItem]) async throws -> NovelImportReceipt {
-        try await importDefinitions(try items.map { try Self.decodeDefinition($0.definition) }, fileName: nil, origin: nil)
+        let entries = try items.map { item -> RuntimeValue in
+            var value = Self.normalizeDefinition(try Self.decodeDefinition(item.definition))
+            if case .object(var fields) = value, fields["bookSourceUrl"] == nil,
+               !item.sourceUrl.isEmpty {
+                fields["bookSourceUrl"] = .string(item.sourceUrl)
+                value = .object(fields)
+            }
+            return value
+        }
+        return try await importDefinitions(entries, fileName: nil, origin: nil)
     }
     private func importDefinitions(_ entries: [RuntimeValue], fileName: String?, origin: String?) async throws -> NovelImportReceipt {
-        let (existing, expectedRevision) = try await database.snapshot { db in
-            (try Self.list(db), try db.ownerRevision(Self.owner))
-        }
-        let byURL = Dictionary(uniqueKeysWithValues: existing.map { ($0.sourceUrl, $0) })
-        var batchByURL: [String: (item: ExportedNovelSourceItem, value: RuntimeValue)] = [:]
-        var order: [String] = []
-        var failures: [NovelImportFailure] = []
-        for (index, input) in entries.enumerated() {
-            do {
-                let value = Self.normalizeDefinition(input)
-                let rawURL = value["bookSourceUrl"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let old = rawURL.flatMap { batchByURL[$0].map { Self.source($0.item) } ?? byURL[$0] }
-                var parsed = try Self.parseValue(value, old: old, order: Double(existing.count + index), fileName: fileName, origin: origin)
-                let previous = batchByURL[parsed.sourceUrl]?.item
-                if let previous {
-                    parsed = .init(installationId: previous.installationId, revision: previous.revision,
-                        name: parsed.name, sourceUrl: parsed.sourceUrl, group: parsed.group, order: parsed.order,
-                        enabled: parsed.enabled, enabledExplore: parsed.enabledExplore,
-                        protocolName: parsed.protocolName, definition: parsed.definition)
-                } else { order.append(parsed.sourceUrl) }
-                batchByURL[parsed.sourceUrl] = (parsed, value)
-            } catch { failures.append(.init(index: index, name: fileName ?? "", code: error.localizedDescription)) }
-        }
-        let saves = order.compactMap { batchByURL[$0] }
-        let imported = saves.map { Self.hints(Self.source($0.item), value: $0.value) }
-        if !saves.isEmpty {
-            try await database.transaction { db in
-                try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
-                for (item, value) in saves {
-                    if let old = byURL[item.sourceUrl] { try Self.require(old, db) }
-                    try Self.save(item, definition: true, db, parsedDefinition: value)
-                }
+        let result = try await database.transaction { db -> (sources: [NovelSource], failures: [NovelImportFailure], ids: [String]) in
+            let existing = try Self.list(db)
+            let expectedRevision = try db.ownerRevision(Self.owner)
+            let byURL = Dictionary(uniqueKeysWithValues: existing.map { ($0.sourceUrl, $0) })
+            var batchByURL: [String: (item: ExportedNovelSourceItem, value: RuntimeValue)] = [:]
+            let positions = Dictionary(uniqueKeysWithValues: try db.query("SELECT installation_id,position FROM novel_sources") { (try $0.text(0), try $0.integer(1)) })
+            var usedIDs = Set(existing.map(\.id)); var nextPosition = try db.queryOne("SELECT COALESCE(MAX(position)+1,0) FROM novel_sources") { try $0.integer(0) } ?? 0
+            var failures: [NovelImportFailure] = []
+            for (index, input) in entries.enumerated() {
+                do {
+                    let value = Self.normalizeDefinition(input)
+                    let rawURL = value["bookSourceUrl"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let old = rawURL.flatMap { batchByURL[$0].map { Self.source($0.item) } ?? byURL[$0] }
+                    var parsed = try Self.parseValue(value, old: old, order: Double(existing.count + index), fileName: fileName, origin: origin)
+                    if let previous = batchByURL[parsed.sourceUrl]?.item {
+                        parsed = .init(installationId: previous.installationId, revision: previous.revision, name: parsed.name,
+                            sourceUrl: parsed.sourceUrl, group: parsed.group, order: parsed.order, enabled: parsed.enabled,
+                            enabledExplore: parsed.enabledExplore, protocolName: parsed.protocolName, definition: parsed.definition)
+                    } else if old == nil {
+                        var installationId = parsed.installationId
+                        while usedIDs.contains(installationId) { installationId = UUID().uuidString.lowercased() }
+                        if installationId != parsed.installationId {
+                            parsed = .init(installationId: installationId, revision: parsed.revision, name: parsed.name,
+                                sourceUrl: parsed.sourceUrl, group: parsed.group, order: parsed.order, enabled: parsed.enabled,
+                                enabledExplore: parsed.enabledExplore, protocolName: parsed.protocolName, definition: parsed.definition)
+                        }
+                        usedIDs.insert(installationId)
+                    }
+                    batchByURL[parsed.sourceUrl] = (parsed, value)
+                } catch { failures.append(.init(index: index, name: fileName ?? "", code: error.localizedDescription)) }
             }
-            await notifySettingsChanged(.novelSources(sections: ["sources"], sources: saves.map(\.item.installationId)))
+            let saves = batchByURL.values.sorted { $0.item.order < $1.item.order }
+            guard !saves.isEmpty else { return ([], failures, []) }
+            try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
+            var imported: [NovelSource] = []; var ids: [String] = []
+            for (item, value) in saves {
+                let position = positions[item.installationId] ?? nextPosition
+                nextPosition = max(nextPosition, position + 1)
+                try Self.save(item, definition: true, db, parsedDefinition: value, position: position, validateDuplicate: false)
+                imported.append(Self.hints(Self.source(item), value: value)); ids.append(item.installationId)
+            }
+            return (imported, failures, ids)
         }
-        return .init(sources: imported, failures: failures)
+        if !result.ids.isEmpty { await notifySettingsChanged(.novelSources(sections: ["sources"], sources: result.ids)) }
+        return .init(sources: result.sources, failures: result.failures)
     }
     private func input(text: String?, url: String?) async throws -> String {
         if let text { return text }
@@ -382,11 +466,11 @@ extension NovelSourceConfiguration {
     public func importTransferFields(_ sourcesArr: [Any]) async throws {
             var items: [ExportedNovelSourceItem] = []
             for (idx, raw) in sourcesArr.enumerated() {
-                guard let obj = JSONObject.dict(raw), let defVal = obj["definition"] else { continue }
+                guard let obj = JSONObject.dict(raw), let defVal = obj["definition"] else { throw NovelError.invalidInput("书源数据无效") }
                 let defText: String
-                guard defVal is JSONObject.Fields else { continue }
+                guard defVal is JSONObject.Fields else { throw NovelError.invalidInput("书源定义无效") }
                 defText = String(decoding: try JSONObject.encode(defVal), as: UTF8.self)
-                guard !defText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                guard !defText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NovelError.invalidInput("书源定义无效") }
                 let id = JSONObject.str(obj["installationId"]) ?? ""
                 let name = JSONObject.str(obj["name"]) ?? ""
                 let url = JSONObject.str(obj["sourceUrl"]) ?? ""
@@ -446,11 +530,20 @@ extension NovelSourceConfiguration {
         let revision = try db.queryOne("SELECT revision FROM novel_sources WHERE installation_id=?", [.text(source.id)]) { try $0.integer(0) }
         guard revision == source.revision else { throw SQLiteStorageError.conflict }
     }
-    static func save(_ item: ExportedNovelSourceItem, definition: Bool, _ db: SQLiteConnection, parsedDefinition: RuntimeValue? = nil) throws {
-        let duplicate = try db.queryOne("SELECT installation_id FROM novel_sources WHERE source_url=? AND installation_id<>? LIMIT 1", [.text(item.sourceUrl), .text(item.installationId)]) { try $0.text(0) }
-        guard duplicate == nil else { throw NovelError.invalidInput("书源地址与已有书源重复") }
-        let position = try db.queryOne("SELECT position FROM novel_sources WHERE installation_id=?", [.text(item.installationId)]) { try $0.integer(0) }
-            ?? db.queryOne("SELECT COALESCE(MAX(position)+1,0) FROM novel_sources") { try $0.integer(0) }!
+    static func save(_ item: ExportedNovelSourceItem, definition: Bool, _ db: SQLiteConnection, parsedDefinition: RuntimeValue? = nil,
+                     position explicitPosition: Int? = nil, validateDuplicate: Bool = true) throws {
+        if validateDuplicate {
+            let duplicate = try db.queryOne("SELECT installation_id FROM novel_sources WHERE source_url=? AND installation_id<>? LIMIT 1", [.text(item.sourceUrl), .text(item.installationId)]) { try $0.text(0) }
+            guard duplicate == nil else { throw NovelError.invalidInput("书源地址与已有书源重复") }
+        }
+        let position: Int
+        if let explicitPosition {
+            position = explicitPosition
+        } else if let existing = try db.queryOne("SELECT position FROM novel_sources WHERE installation_id=?", [.text(item.installationId)]) { try $0.integer(0) } {
+            position = existing
+        } else {
+            position = try db.queryOne("SELECT COALESCE(MAX(position)+1,0) FROM novel_sources") { try $0.integer(0) } ?? 0
+        }
         try db.upsert("novel_sources", columns: ["installation_id", "position", "revision", "name", "source_url", "source_group", "sort_order", "enabled", "enabled_explore", "protocol"],
             values: [.text(item.installationId), .integer(position), .integer(item.revision), .text(item.name), .text(item.sourceUrl), .text(item.group), .real(item.order), .bool(item.enabled), .bool(item.enabledExplore), .text(item.protocolName)], key: ["installation_id"])
         if definition {

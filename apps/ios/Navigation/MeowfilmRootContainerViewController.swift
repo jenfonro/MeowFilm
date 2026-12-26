@@ -12,6 +12,8 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
 
     let navigation: PageNavigationController
     private let noticeBanner = PageNoticeBannerView()
+    var hasInstalledNoticeBanner: Bool { noticeBanner.window != nil }
+    var activeNoticeItem: PageNoticeItem? { noticeBanner.currentNotice }
     private(set) var dock: MeowfilmDockView?
     var onSelectPage: ((MeowfilmPrimaryPage) -> Void)?
     private var keyboardHeight: CGFloat = 0

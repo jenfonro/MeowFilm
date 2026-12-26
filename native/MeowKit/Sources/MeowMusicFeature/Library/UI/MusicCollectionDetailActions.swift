@@ -29,7 +29,7 @@ extension MusicCollectionViewController {
     func openDailyStyle() {
         guard canPresentPageAlert, let page = remotePage, canActRemotely(page), page.dailyStyle != nil else { return }
         presentPageSheet(MusicDailyStyleViewController(page: page, catalog: model.services.catalog,
-            accounts: model.accounts, appearance: appearance, themeProvider: themeProvider), prefersGrabberVisible: false)
+            accounts: model.accounts, themeProvider: themeProvider), prefersGrabberVisible: false)
     }
     func playAll() {
         if let page = localPage { page.playFiltered(toggleCurrent: true) }

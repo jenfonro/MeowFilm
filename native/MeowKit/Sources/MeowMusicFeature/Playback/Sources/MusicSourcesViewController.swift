@@ -31,7 +31,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private let currentCard = UIView()
     private let currentCardContainer = UIView()
     private let currentTitle = UILabel()
-    private let currentBadge = UILabel()
+    private let currentBadge = CircularBadgeView()
     private let currentQuality = UILabel()
     private let currentSource = UILabel()
     private let footerView = LoadMoreTableFooterView()
@@ -74,10 +74,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         bodyContainer.addSubview(contentStack)
         currentTitle.text = "当前播放"
         currentTitle.font = .systemFont(ofSize: 12, weight: .regular)
-        currentBadge.textAlignment = .center
-        currentBadge.font = .systemFont(ofSize: 11, weight: .regular)
-        currentBadge.layer.cornerRadius = 13
-        currentBadge.clipsToBounds = true
         currentBadge.translatesAutoresizingMaskIntoConstraints = false
         currentQuality.font = .systemFont(ofSize: 15, weight: .regular)
         currentSource.font = .systemFont(ofSize: 12, weight: .regular)
@@ -233,7 +229,10 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
             guard let self else { return }
             defer { self.changing = false; self.render() }
             do { try await self.sourceSession.choose(sourceID: id, from: session); if self.admitted { self.requestDismiss() } }
-            catch {}
+            catch {
+                let failure = MusicServiceError.sanitized(error)
+                if self.admitted, failure != .cancelled { self.enqueueError("音乐选源失败：\(failure.localizedDescription)") }
+            }
         }
     }
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
@@ -247,7 +246,11 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
                 guard let self else { return }
                 defer { self.changing = false; self.render() }
                 if self.canSelect {
-                    do { try await self.sourceSession.excludeRecording(source) } catch {}
+                    do { try await self.sourceSession.excludeRecording(source) }
+                    catch {
+                        let failure = MusicServiceError.sanitized(error)
+                        if !Task.isCancelled, failure != .cancelled { self.enqueueError("音乐错源管理失败：\(failure.localizedDescription)") }
+                    }
                 } else {
                     do {
                         try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
@@ -281,8 +284,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         guard isViewLoaded else { return }
         currentCard.backgroundColor = UIColor(theme.chip)
         currentTitle.textColor = UIColor(theme.muted)
-        currentBadge.backgroundColor = UIColor(theme.accent).withAlphaComponent(0.14)
-        currentBadge.textColor = UIColor(theme.accent)
+        currentBadge.applyTheme(theme)
         currentQuality.textColor = UIColor(theme.ink); currentSource.textColor = UIColor(theme.muted)
         refresh.tintColor = UIColor(theme.accent)
         footerView.applyTheme(theme)

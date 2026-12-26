@@ -12,6 +12,7 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
     case unavailable = "UNAVAILABLE", accessUnavailable = "ACCESS_UNAVAILABLE", staleAccess = "STALE_ACCESS"
     case staleResult = "STALE_RESULT", staleRevision = "STALE_REVISION"
     case storageFailed = "STORAGE_FAILED", storageConflict = "STORAGE_CONFLICT"
+    case storageSchemaMismatch = "STORAGE_SCHEMA_MISMATCH"
     case corruptStorage = "CORRUPT_STORAGE"
     case notFound = "NOT_FOUND"
     case sourceRequired = "SOURCE_REQUIRED", sourceUnavailable = "SOURCE_UNAVAILABLE", targetChanged = "TARGET_CHANGED"
@@ -42,6 +43,7 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
         case .sourceRequired: return "未选择音源"
         case .sourceUnavailable: return "音源不可用"
         case .targetChanged, .staleResult, .staleRevision, .revisionConflict, .storageConflict: return "内容已更改"
+        case .storageSchemaMismatch: return "本地数据结构不兼容"
         case .authRequired: return "未登录"
         case .sessionExpired: return "登录已失效，需要重新登录"
         case .permissionDenied: return "平台未授予此内容的访问或播放权限"
@@ -105,7 +107,8 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
         if let error = error as? SQLiteStorageError {
             switch error {
             case .conflict: return .staleRevision
-            case .corrupt, .invalidSchema: return .corruptStorage
+            case .invalidSchema: return .storageSchemaMismatch
+            case .corrupt: return .corruptStorage
             case .closed: return .closed
             default: return .storageFailed
             }
@@ -210,11 +213,8 @@ public struct MusicRecordingIdentity: Sendable {
         self.init(title: track.title, artist: track.artistText, duration: track.baselineDuration ?? track.durationSeconds, artistNames: track.artists.isEmpty ? nil : track.artists)
     }
     public func matches(_ incoming: Self) -> Bool {
-        guard let key = lookupKey, key == incoming.lookupKey,
-              let baseline = duration, let proposed = incoming.duration else { return false }
-        let baselineMs = Int64((baseline * 1000).rounded())
-        let proposedMs = Int64((proposed * 1000).rounded())
-        return abs(baselineMs - proposedMs) <= 5000
+        guard let key = lookupKey, !key.isEmpty else { return false }
+        return key == incoming.lookupKey
     }
     public static func normalize(_ value: String) -> String {
         let compatible = value.precomposedStringWithCompatibilityMapping

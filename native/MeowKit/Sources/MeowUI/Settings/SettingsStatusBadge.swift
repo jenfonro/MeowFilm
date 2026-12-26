@@ -47,6 +47,8 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
         self.status = status
         label.text = text
         accessibilityLabel = text
+        label.invalidateIntrinsicContentSize()
+        invalidateIntrinsicContentSize()
         applyTheme(theme)
     }
 
@@ -69,6 +71,18 @@ public final class SettingsStatusBadge: UIView, PageThemeable {
     public override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+
+    public override var intrinsicContentSize: CGSize {
+        let labelSize = label.intrinsicContentSize
+        return CGSize(
+            width: 24 + ceil(max(0, labelSize.width)),
+            height: 6 + max(6, ceil(max(0, labelSize.height)))
+        )
+    }
+
+    public override func sizeThatFits(_ size: CGSize) -> CGSize {
+        intrinsicContentSize
     }
 }
 #endif

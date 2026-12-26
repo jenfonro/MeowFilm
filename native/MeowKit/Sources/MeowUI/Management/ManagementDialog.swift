@@ -87,6 +87,20 @@ open class ManagementDialog: FloatingCardDialogController {
         onCancel?()
     }
 
+    public static func makeAddressImport(title: String = "网络导入", themeProvider: any PageThemeProviding, onImport: @escaping (String) async throws -> Bool) -> ManagementDialog {
+        let dialog = ManagementDialog(title: title, action: "导入", themeProvider: themeProvider)
+        let input = input(placeholder: "地址")
+        input.inputAppearance = .capsule
+        input.constraints.filter { $0.firstAttribute == .height }.forEach { $0.isActive = false }
+        input.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        dialog.addInput(input, title: "地址")
+        dialog.submit = { [weak input] in
+            guard let value = input?.text else { return false }
+            return try await onImport(value)
+        }
+        return dialog
+    }
+
     public static func input(placeholder: String, multiline: Bool = false) -> SettingsTextField {
         let field = SettingsTextField()
         field.inputAppearance = .outlined

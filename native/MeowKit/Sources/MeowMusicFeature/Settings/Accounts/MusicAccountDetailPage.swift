@@ -40,6 +40,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var logoutButton: SettingsActionButton!
     private var syncConfirmButton: SettingsActionButton!
     private var syncResetButton: SettingsActionButton!
+    private var downloadPlaylistsButton: SettingsActionButton!
     private var subscriptions: Set<AnyCancellable> = []
     private var displayedAccount: MusicAccountStatus?
     private var displayedSync: MusicLibrarySyncSelection?
@@ -47,7 +48,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var displayedCanRefresh: Bool?
     private var displayedCanSync: Bool?
     private var displayedCanResetSync: Bool?
-    enum SyncAction { case confirmDestructive, reset }
+    enum SyncAction { case confirmDestructive, reset, downloadPlaylists }
     private var activeSyncAction: SyncAction?
     private var syncWasBusy = false
 
@@ -69,7 +70,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.accounts.detail"
-        setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34))
+        setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: .musicNoteList, size: 34))
         moreButton.setImage(PageIcon.image(.more, size: 20), for: .normal)
         moreButton.accessibilityLabel = "更多"
         moreButton.accessibilityIdentifier = "music.accounts.detail.more"
@@ -100,10 +101,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         registerMutedLabel(expiryLabel)
         addBodyView(expiryLabel)
         syncContainer.axis = .vertical
-        addSwitch("收藏歌曲", control: syncFavoritesSwitch, identifier: "syncFavorites") { [weak self] in
+        addSwitch("收藏同步", control: syncFavoritesSwitch, identifier: "syncFavorites") { [weak self] in
             self?.actions.perform(.favorites($0))
         }
-        addSwitch("歌单", control: syncPlaylistsSwitch, identifier: "syncPlaylists") { [weak self] in
+        addSwitch("歌单同步", control: syncPlaylistsSwitch, identifier: "syncPlaylists") { [weak self] in
             self?.actions.perform(.playlists($0))
         }
         addBodyView(syncContainer)
@@ -117,6 +118,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         }
         syncResetButton = button("重置同步状态", id: "resetSync", style: .destructive) { [weak self] in self?.actions.resetSync() }
         refreshProfileButton = button("刷新资料", id: "refreshProfile", style: .primary) { [weak self] in self?.actions.perform(.refreshProfile) }
+        downloadPlaylistsButton = button("下载歌单", id: "downloadPlaylists", style: .primary) { [weak self] in self?.actions.perform(.downloadPlaylists) }
         logoutButton = button("退出登录", id: "logout", style: .destructive) { [weak self] in self?.actions.logout() }
         Publishers.MergeMany([
             accounts.$rows.map { _ -> Void in }.eraseToAnyPublisher(),
@@ -126,7 +128,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             access.$displaySnapshots.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$state.map { _ -> Void in }.eraseToAnyPublisher(),
             sync.$selections.map { _ -> Void in }.eraseToAnyPublisher(),
-            sync.$busy.map { _ -> Void in }.eraseToAnyPublisher()
+            sync.$busy.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$automaticRevision.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$savingPreferences.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$downloadingPlatform.map { _ -> Void in }.eraseToAnyPublisher()
         ]).receive(on: RunLoop.main).sink { [weak self] in
             guard let self else { return }
             if sync.busy { syncWasBusy = true }
@@ -138,6 +143,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         render()
+        if sync.automaticRevision == nil { Task { await sync.load() } }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -206,7 +212,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             }
         }
     }
-    private func render() {
+    func render() {
         guard isViewLoaded, let summary else { return }
         let account = summary.account
         let membership = summary.membership(at: Date())
@@ -216,10 +222,11 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         validationLabel.text = account.phase == .requiresValidation ? account.phase.title : nil
         if view.window != nil, presentedViewController == nil { avatar.load(account.profile?.avatarURL) }
         let signedIn = account.phase == .signedIn
-        let ready = signedIn && !accounts.isBusy && !sync.busy && sync.automaticRevision != nil
+        let hasSession = signedIn || account.phase == .requiresValidation
+        let ready = hasSession && !accounts.isBusy && !sync.savingPreferences && sync.automaticRevision != nil
         let selection = sync.selection(platform)
-        syncFavoritesSwitch.isOn = selection.favorites
-        syncPlaylistsSwitch.isOn = selection.playlists
+        if syncFavoritesSwitch.isOn != selection.favorites { syncFavoritesSwitch.setOn(selection.favorites, animated: view.window != nil) }
+        if syncPlaylistsSwitch.isOn != selection.playlists { syncPlaylistsSwitch.setOn(selection.playlists, animated: view.window != nil) }
         syncFavoritesSwitch.isEnabled = ready
         syncPlaylistsSwitch.isEnabled = ready
         syncConfirmButton.isHidden = !sync.needsDestructiveConfirmation
@@ -228,6 +235,8 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         syncResetButton.isHidden = !canResetSync
         syncResetButton.isBusy = sync.busy && activeSyncAction == .reset
         syncResetButton.isEnabled = canResetSync && !sync.busy
+        downloadPlaylistsButton.isBusy = sync.downloadingPlatform == platform
+        downloadPlaylistsButton.isEnabled = ready && !sync.busy && sync.downloadingPlatform == nil
         let syncIssue = sync.state.issues.first {
             ($0.platform == nil || $0.platform == platform) && ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code)
         }
@@ -336,6 +345,21 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         if let button = syncResetButton, !button.isHidden {
             items.append(DebugDialogActionDescriptor(index: items.count, label: "重置同步状态", kind: "destructive", enabled: button.isEnabled))
         }
+        if let button = downloadPlaylistsButton {
+            items.append(DebugDialogActionDescriptor(index: items.count, label: "下载歌单", kind: "default", enabled: button.isEnabled))
+        }
+        items.append(DebugDialogActionDescriptor(
+            index: items.count,
+            label: "收藏同步",
+            kind: syncFavoritesSwitch.isOn ? "toggle_on" : "toggle_off",
+            enabled: syncFavoritesSwitch.isEnabled
+        ))
+        items.append(DebugDialogActionDescriptor(
+            index: items.count,
+            label: "歌单同步",
+            kind: syncPlaylistsSwitch.isOn ? "toggle_on" : "toggle_off",
+            enabled: syncPlaylistsSwitch.isEnabled
+        ))
         return items
     }
 
@@ -346,6 +370,15 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         case "退出登录": actions.logout()
         case "继续同步": actions.confirmDestructiveSync()
         case "重置同步状态": actions.resetSync()
+        case "下载歌单": actions.perform(.downloadPlaylists)
+        case "收藏同步":
+            let next = !syncFavoritesSwitch.isOn
+            syncFavoritesSwitch.setOn(next, animated: false)
+            actions.perform(.favorites(next))
+        case "歌单同步":
+            let next = !syncPlaylistsSwitch.isOn
+            syncPlaylistsSwitch.setOn(next, animated: false)
+            actions.perform(.playlists(next))
         default: break
         }
     }

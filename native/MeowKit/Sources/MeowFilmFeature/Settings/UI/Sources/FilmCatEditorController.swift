@@ -1,21 +1,26 @@
 #if os(iOS)
 import UIKit
-import UniformTypeIdentifiers
 import MeowContracts
 import MeowUI
 import Foundation
+import UniformTypeIdentifiers
 import MeowStorage
 
 @MainActor
-final class FilmCatEditorController: SettingsListViewController, UIDocumentPickerDelegate {
+final class FilmCatEditorController: SettingsFormViewController {
+    override var usesFormCardSurface: Bool { false }
     enum Mode {
         case importLocal, edit(FilmCatSource), updateLocal(FilmCatSource)
     }
     let service: FilmSourceService
     let mode: Mode
-    let name = filmTextField("名称", id: "film.cat.editor.name")
-    let sourceURL = filmTextField("URL", id: "film.cat.editor.url")
+    var name: SettingsTextField!
+    var sourceURL: SettingsTextField!
     private(set) var file: FilmScriptFileSnapshot?
+    private var chooseFileButton: UIButton!
+    private var saveButton: SettingsActionButton!
+    private var initialName = ""
+    private var initialURL = ""
     private var busy = false
     private var busyRowID: String?
     var onSaved: (() -> Void)?
@@ -25,14 +30,18 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
         super.init(themeProvider: themeProvider)
         switch mode {
         case .importLocal: pageTitle = "导入猫源"
-        case .edit(let cat): pageTitle = "编辑猫源"; name.text = cat.name; sourceURL.text = cat.sourceUrl
-        case .updateLocal(let cat): pageTitle = "更新猫源"; name.text = cat.name
+        case .edit(let cat): pageTitle = "编辑猫源"; initialName = cat.name; initialURL = cat.sourceUrl ?? ""
+        case .updateLocal(let cat): pageTitle = "更新猫源"; initialName = cat.name
         }
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        name = addCapsuleTextField(label: "名称", text: initialName)
+        sourceURL = addCapsuleTextField(label: "URL", text: initialURL)
         sourceURL.keyboardType = .URL
+        chooseFileButton = addCapsuleActionRow(title: "选择 .js 文件") { [weak self] in self?.chooseFile() }
+        saveButton = addPrimaryCapsuleButton(title: "保存", action: { [weak self] in self?.save() })
         render()
     }
 
@@ -47,35 +56,10 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
     private var isUpdatingLocal: Bool { if case .updateLocal = mode { return true }; return false }
 
     func render() {
-        guard isViewLoaded else { return }
-        var sections: [SettingsListSection] = []
-        if !isUpdatingLocal {
-            sections.append(filmInputSection(name, enabled: !busy, sectionID: "name"))
-        }
-        if !local {
-            sections.append(filmInputSection(sourceURL, enabled: !busy, sectionID: "url"))
-        }
-        if local, importing || isUpdatingLocal {
-            sections.append(SettingsListSection(id: "file", title: "文件", rows: [
-                SettingsListRow(
-                    id: "film.cat.editor.file",
-                    title: file?.fileName ?? "选择 .js 文件",
-                    accessory: busyAccessory("film.cat.editor.file"),
-                    enabled: !busy,
-                    action: { [weak self] in self?.chooseFile() }
-                ),
-            ]))
-        }
-        sections.append(SettingsListSection(id: "save", rows: [
-            SettingsListRow(
-                id: "film.cat.editor.save",
-                title: "保存",
-                accessory: busyAccessory("film.cat.editor.save"),
-                enabled: !busy,
-                action: { [weak self] in self?.save() }
-            ),
-        ]))
-        applySections(sections)
+        saveButton?.isBusy = busy
+        name?.superview?.isHidden = isUpdatingLocal
+        sourceURL?.superview?.isHidden = local
+        chooseFileButton?.isHidden = !importing && !isUpdatingLocal
     }
 
     private func busyAccessory(_ rowID: String) -> SettingsListRow.Accessory {
@@ -83,17 +67,10 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
     }
 
     func chooseFile() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType(filenameExtension: "js") ?? .javaScript], asCopy: true)
-        picker.allowsMultipleSelection = false; picker.delegate = self
-        presentPageModal(picker)
+        _ = presentImportDocumentPicker(contentTypes: [.javaScript], allowsMultiple: false, onPick: { [weak self] urls in
+            guard let url = urls.first else { return }; self?.readFile(url)
+        })
     }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { dismissPageModal(controller); return }
-        dismissPageModal(controller) { [weak self] in self?.readFile(url) }
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { dismissPageModal(controller) }
 
     func readFile(_ url: URL) {
         guard !busy else { return }

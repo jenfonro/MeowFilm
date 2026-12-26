@@ -26,6 +26,21 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         ) { [weak self] _ in
             self?.render()
         }
+        observeDistinct(
+            assembly.cachePreferences.$persistenceError.dropFirst().eraseToAnyPublisher(),
+            immediateOnMain: false,
+            whenVisible: true
+        ) { [weak self] error in
+            guard let error else { return }
+            self?.enqueueError("图片缓存设置失败：\(error)")
+        }
+        observeDistinct(
+            assembly.$cacheStorageError.dropFirst().eraseToAnyPublisher(),
+            immediateOnMain: false,
+            whenVisible: true
+        ) { [weak self] _ in
+            self?.render()
+        }
         if let filmPlayback = assembly.filmSettings?.playback {
             observeDistinct(
                 filmPlayback.$busy.dropFirst().eraseToAnyPublisher(),
@@ -93,6 +108,19 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
             )
         ]
 
+        if let code = assembly.cacheStorageError {
+            sections.insert(SettingsListSection(id: "cache.storage.error", rows: [
+                SettingsListRow(id: "settings.cache.storageError", title: "缓存数据库不可用（\(code)）", enabled: false),
+                SettingsListRow(
+                    id: "settings.cache.rebuild",
+                    title: "重建缓存数据库",
+                    destructive: true,
+                    enabled: !busy && assembly.resources != nil,
+                    action: { [weak self] in self?.confirmRebuildCacheStorage() }
+                )
+            ]), at: 0)
+        }
+
         if let filmPlayback = assembly.filmSettings?.playback {
             let filmBusy = busy || filmPlayback.busy
             let filmRows = FilmMetadataCacheScope.allCases.map { scope in
@@ -158,6 +186,24 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         render()
     }
 
+    private func confirmRebuildCacheStorage() {
+        presentPageConfirmation(title: "重建缓存数据库", message: nil, confirmTitle: "重建",
+            cancelTitle: "取消", destructive: true, onConfirm: { [weak self] in self?.rebuildCacheStorage() })
+    }
+
+    private func rebuildCacheStorage() {
+        guard !hasActivePageTask(key: "cache") else { return }
+        let assembly = self.assembly
+        runPageTask(
+            key: "cache",
+            onFinally: { [weak self] in self?.render() }
+        ) { [weak self] in
+            try await assembly.rebuildFaultedCacheStorage()
+            self?.enqueueNotice(title: "已重建缓存数据库")
+        }
+        render()
+    }
+
     private func clearFilmMetadataCache(_ scope: FilmMetadataCacheScope, owner: FilmPlaybackSettingsModel) {
         guard !owner.busy, !hasActivePageTask(key: "cache") else { return }
         runPageTask(
@@ -209,6 +255,9 @@ extension MeowfilmCacheManagementViewController: DebugSettingsListConfigurable {
             case "settings.cache.clearMusic":
                 confirmClearMusicCaches()
                 return .object(["opened": .string("dialog.clear_music")])
+            case "settings.cache.rebuild":
+                confirmRebuildCacheStorage()
+                return .object(["opened": .string("dialog.rebuild_cache")])
             default:
                 let prefix = "settings.cache."
                 if id.hasPrefix(prefix),

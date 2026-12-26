@@ -26,7 +26,7 @@ final class MusicLyricCell: UITableViewCell {
         label.font = metrics.scaledFont(for: .systemFont(ofSize: 18), compatibleWith: traits)
         var total = ceil(label.sizeThatFits(size).height) + 16
         let secondaryFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .systemFont(ofSize: 13.5), compatibleWith: traits)
+            for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traits)
         if let translated = preferences.translation(line.translation, expanded: true) {
             label.text = translated
             label.font = secondaryFont
@@ -41,11 +41,11 @@ final class MusicLyricCell: UITableViewCell {
     }
 
     private let lyric = MusicTimedLyricView()
+    private let stack = UIStackView()
     private let translation = UILabel()
     private let romanization = UILabel()
     private var line: MusicLyricLine?
-    private var colors = MusicLyricColors(backgrounds: [.init(rgb: 0xffffff)],
-                                         accent: .init(rgb: 0x4f365d), artwork: false)
+    private var colors = MusicLyricColors(palette: .preset(.sky), backgrounds: [.init(rgb: 0xffffff)], dark: false, artwork: false)
     private var lyricSelected = false
     private var active = false
     private var previewDragging = false
@@ -59,7 +59,7 @@ final class MusicLyricCell: UITableViewCell {
             label.textAlignment = .center
             label.lineBreakMode = .byWordWrapping
         }
-        let stack = UIStackView(arrangedSubviews: [lyric, translation, romanization])
+        stack.addArrangedSubview(lyric); stack.addArrangedSubview(translation); stack.addArrangedSubview(romanization)
         stack.axis = .vertical
         stack.spacing = 6
         contentView.addSubview(stack)
@@ -79,7 +79,7 @@ final class MusicLyricCell: UITableViewCell {
         self.previewDragging = previewDragging
         applyLyricStyle()
         let secondaryFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .systemFont(ofSize: 13.5), compatibleWith: traitCollection)
+            for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
         translation.text = preferences.translation(line.translation, expanded: true)
         translation.isHidden = translation.text == nil
         translation.font = secondaryFont
@@ -120,15 +120,20 @@ final class MusicLyricCell: UITableViewCell {
         let foreground = UIColor(colors.highlight)
         let muted = UIColor(lyricSelected && !active ? colors.highlight : active ? colors.unsung : colors.normal)
         lyric.configure(line: line, color: foreground, muted: muted, font: lyricFont)
+        let scale: CGFloat = active ? 1.10 : 1
+        stack.alpha = active || lyricSelected ? 1 : 0.52
+        if UIAccessibility.isReduceMotionEnabled { stack.transform = CGAffineTransform(scaleX: scale, y: scale) }
+        else { UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) { self.stack.transform = CGAffineTransform(scaleX: scale, y: scale) } }
+        lyric.setGlow(color: foreground, enabled: active, dark: colors.dark)
     }
 
     private func updateSurfaceStyle() {
         let selectedSurface = lyricSelected && !previewDragging
         contentView.backgroundColor = selectedSurface
-            ? UIColor(colors.highlight).withAlphaComponent(0.08) : .clear
+            ? UIColor(colors.highlight).withAlphaComponent(colors.dark ? 0.14 : 0.09) : .clear
         contentView.layer.borderColor = selectedSurface
             ? UIColor(colors.highlight).withAlphaComponent(0.28).cgColor : UIColor.clear.cgColor
-        let secondaryColor = UIColor(lyricSelected || active ? colors.highlight : colors.normal)
+        let secondaryColor = UIColor(lyricSelected || active ? colors.secondaryHighlight : colors.normal)
         translation.textColor = secondaryColor
         romanization.textColor = secondaryColor
     }
@@ -207,6 +212,13 @@ private final class MusicTimedLyricView: UIView {
         }
         textLabel.textColor = muted
         highlight.textColor = color
+    }
+
+    func setGlow(color: UIColor, enabled: Bool, dark: Bool) {
+        highlight.layer.shadowColor = color.cgColor
+        highlight.layer.shadowRadius = enabled ? 6 : 0
+        highlight.layer.shadowOpacity = enabled ? (dark ? 0.34 : 0.16) : 0
+        highlight.layer.shadowOffset = .zero
     }
 
     override var intrinsicContentSize: CGSize {

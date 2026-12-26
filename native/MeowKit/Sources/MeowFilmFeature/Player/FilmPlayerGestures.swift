@@ -8,6 +8,9 @@ extension FilmPlayerViewController {
         singleTap = UITapGestureRecognizer(target: self, action: #selector(tapVideo(_:)))
         doubleTap = UITapGestureRecognizer(target: self, action: #selector(tapVideo(_:)))
         doubleTap.numberOfTapsRequired = 2
+        videoPinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchVideo(_:)))
+        videoPinch.delegate = self
+        video.addGestureRecognizer(videoPinch)
         videoPan = UIPanGestureRecognizer(target: self, action: #selector(panVideo(_:)))
         videoPan.maximumNumberOfTouches = 1
         hold = UILongPressGestureRecognizer(target: self, action: #selector(holdVideo(_:)))
@@ -47,12 +50,14 @@ extension FilmPlayerViewController {
         }
         if hasOpenOverlayPanel { return gestureRecognizer === singleTap }
         if gestureRecognizer === hold || gestureRecognizer === videoPan {
-            guard model.controlIdentity != nil else { return false }
+            guard isShortVideo || model.controlIdentity != nil else { return false }
+        }
+        if gestureRecognizer === videoPinch {
+            return !isShortVideo && !isInteractionLocked && isLandscapeMode && model.controlIdentity != nil
         }
         if gestureRecognizer === videoPan {
             let preferences = model.playerPreferences
-            return preferences.swipeSeek || preferences.swipeBrightness || preferences.swipeVolume ||
-                preferences.swipeEpisodes && isShortVideo
+            return (isShortVideo && preferences.swipeEpisodes) || (model.controlIdentity != nil && (preferences.swipeSeek || (!isShortVideo && (preferences.swipeBrightness || preferences.swipeVolume))))
         }
         return true
     }
@@ -63,6 +68,12 @@ extension FilmPlayerViewController {
     }
 
     var hasOpenOverlayPanel: Bool { interaction.panel == .settings || interaction.panel == .info }
+
+    @objc private func pinchVideo(_ gesture: UIPinchGestureRecognizer) {
+        guard gesture.state == .ended, !isInteractionLocked, isLandscapeMode else { return }
+        if gesture.scale > 1.15 { model.setVideoScale(.fill) }
+        else if gesture.scale < 0.85 { model.setVideoScale(.fit) }
+    }
 
     @objc private func tapVideo(_ gesture: UITapGestureRecognizer) {
         if isInteractionLocked { toggleLockButtonVisibility(); return }
@@ -88,23 +99,44 @@ extension FilmPlayerViewController {
         let translation = gesture.translation(in: video)
         switch gesture.state {
         case .began:
-            guard canUseVideoGestures, !hasOpenOverlayPanel, let identity = model.controlIdentity,
+            guard canUseVideoGestures, !hasOpenOverlayPanel, isShortVideo || model.controlIdentity != nil,
+                  let identity = model.controlIdentity ?? (isShortVideo ? model.shortVideoControlIdentity : nil),
                   let screen = view.window?.screen else { return }
             let state = model.mediaState
             let point = gesture.location(in: view)
             hasExitedCancelZone = !isInsidePreview(CGPoint(x: point.x - translation.x, y: point.y - translation.y))
+            shortVideoDrag = nil
             panInteraction = FilmPlayerPanInteraction(identity: identity, preferences: model.playerPreferences,
                 region: .init(x: Double(gesture.location(in: video).x - translation.x), width: Double(video.bounds.width)),
                 shortVideo: isShortVideo,
                 initialPosition: state.position, duration: state.duration,
                 initialVolume: state.volume, initialBrightness: Double(screen.brightness))
-            updatePan(translation: translation)
+            if translation.x != 0 || translation.y != 0 {
+                handlePanChanged(translation: translation)
+            }
         case .changed:
-            guard canUseVideoGestures, !hasOpenOverlayPanel, panInteraction?.identity == model.controlIdentity else {
+            guard canUseVideoGestures, !hasOpenOverlayPanel,
+                  isShortVideo || panInteraction?.identity == model.controlIdentity else {
                 cancelVideoGestures(); return
             }
-            updatePan(translation: translation)
+            handlePanChanged(translation: translation)
         case .ended:
+            if shortVideoDrag == true {
+                let velocity = gesture.velocity(in: video).y
+                let height = Double(video.bounds.height)
+                let moved = Double(translation.y)
+                let forward = moved < 0
+                let shouldSwitch = abs(moved) >= min(110, height * 0.16) || abs(velocity) >= 460 && abs(moved) >= 28
+                shortVideoDrag = nil
+                panInteraction = nil
+                let canSwitch = forward ? shortVideoPager.canNext : shortVideoPager.canPrevious
+                shortVideoPager.settle(forward: shouldSwitch && canSwitch ? forward : nil) { [weak self] in
+                    guard let self else { return }
+                    if shouldSwitch { self.dispatch(.episodeStep(forward: forward)) }
+                }
+                return
+            }
+            shortVideoDrag = nil
             updatePan(translation: translation)
             guard var interaction = panInteraction else { return }
             panInteraction = nil
@@ -116,20 +148,40 @@ extension FilmPlayerViewController {
             case nil: break
             }
             if cancelled { self.dispatch(.cancelGesture) }
-            else { self.dispatch(.endSeek) }
+            else { panStartBrightness = nil; self.dispatch(.endSeek) }
         case .cancelled, .failed:
+            let wasShortVideoDrag = shortVideoDrag == true
+            shortVideoDrag = nil
             panInteraction = nil
+            if wasShortVideoDrag { shortVideoPager.settle(forward: nil) {} }
             self.dispatch(.cancelGesture)
         default: break
         }
     }
 
+    private func handlePanChanged(translation: CGPoint) {
+        if shortVideoDrag == nil, translation.x != 0 || translation.y != 0 {
+            if isShortVideo, abs(translation.y) > abs(translation.x) {
+                shortVideoDrag = model.playerPreferences.swipeEpisodes
+            } else {
+                shortVideoDrag = false
+            }
+        }
+        if shortVideoDrag == true {
+            shortVideoPager.follow(translation.y)
+        } else if shortVideoDrag == false {
+            updatePan(translation: translation)
+        }
+    }
+
     private func updatePan(translation: CGPoint) {
+        if shortVideoDrag == true { return }
         guard var interaction = panInteraction, interaction.identity == model.controlIdentity else { return }
         let previousMode = interaction.mode
         let change = interaction.update(x: Double(translation.x), y: Double(translation.y),
                                         width: Double(video.bounds.width), height: Double(video.bounds.height))
         panInteraction = interaction
+        if shortVideoDrag == true { return }
         if previousMode == nil {
             let preferences = interaction.preferences
             let haptic: Bool
@@ -144,6 +196,7 @@ extension FilmPlayerViewController {
             case .volume, .brightness: self.dispatch(.panFeedbackStarted(haptic: haptic))
             default: break
             }
+            if interaction.mode == .brightness { panStartBrightness = view.window?.screen.brightness }
         }
         switch change {
         case .seek(let target):
@@ -158,6 +211,11 @@ extension FilmPlayerViewController {
             dispatch(.brightnessChanged(value: brightness))
         case nil: break
         }
+    }
+
+    var isLandscapeMode: Bool {
+        guard interaction.orientationPreference == .landscape, !isShortVideo else { return false }
+        return view.window?.windowScene?.interfaceOrientation.isLandscape == true
     }
 
     func cancelVideoGestures() {

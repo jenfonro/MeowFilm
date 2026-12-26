@@ -468,4 +468,58 @@ private final class FilterTagButton: UIButton {
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
 }
+@MainActor
+public final class WrappingFilterTagsView: UIView, PageThemeable {
+    public var onSelect: ((String) -> Void)?
+    private var filters: [FilterTag] = []
+    private var selectedID = ""
+    private var theme = PageTheme()
+    private var measuredWidth: CGFloat = 0
+
+    public override var intrinsicContentSize: CGSize {
+        let width = bounds.width > 0 ? bounds.width : measuredWidth
+        guard width > 0 else { return CGSize(width: UIView.noIntrinsicMetric, height: 30) }
+        var x: CGFloat = 0, y: CGFloat = 0
+        for button in subviews {
+            let itemWidth = button.intrinsicContentSize.width
+            if x > 0 && x + itemWidth > width { x = 0; y += 38 }
+            x += itemWidth + 8
+        }
+        return CGSize(width: UIView.noIntrinsicMetric, height: subviews.isEmpty ? 0 : y + 30)
+    }
+
+    public func configure(filters: [FilterTag], selectedID: String, theme: PageTheme, onSelect: @escaping (String) -> Void) {
+        self.filters = filters; self.selectedID = selectedID; self.theme = theme; self.onSelect = onSelect
+        subviews.forEach { $0.removeFromSuperview() }
+        for filter in filters {
+            var config = UIButton.Configuration.filled()
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+            let button = UIButton(configuration: config); button.setTitle(filter.title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular); button.layer.cornerRadius = 15
+            button.accessibilityIdentifier = "filter.\(filter.id)"
+            button.addAction(UIAction { [weak self] _ in self?.onSelect?(filter.id) }, for: .touchUpInside); addSubview(button)
+        }
+        updateAppearance(); invalidateIntrinsicContentSize(); setNeedsLayout()
+    }
+    public func applyTheme(_ theme: PageTheme) { self.theme = theme; updateAppearance() }
+    private func updateAppearance() {
+        for (index, button) in subviews.enumerated() where filters.indices.contains(index) {
+            let button = button as! UIButton
+            let selected = filters[index].id == selectedID
+            button.backgroundColor = UIColor(selected ? theme.accent : theme.control)
+            button.setTitleColor(UIColor(selected ? theme.onAccent : theme.ink), for: .normal)
+        }
+    }
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if measuredWidth != bounds.width { measuredWidth = bounds.width; invalidateIntrinsicContentSize() }
+        var x: CGFloat = 0, y: CGFloat = 0
+        for button in subviews {
+            let w = button.intrinsicContentSize.width
+            if x > 0 && x + w > bounds.width { x = 0; y += 38 }
+            button.frame = CGRect(x: x, y: y, width: w, height: 30); x += w + 8
+        }
+    }
+}
+
 #endif

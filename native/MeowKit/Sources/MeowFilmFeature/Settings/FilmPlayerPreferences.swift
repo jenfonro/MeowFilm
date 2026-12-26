@@ -21,6 +21,7 @@ public enum FilmPlayerTapAction: String, Codable, Sendable, CaseIterable {
 /// Device-local playback controls, separate from Node-owned matching preferences.
 public struct FilmPlayerPreferences: Codable, Equatable, Sendable {
     public var engine: PlaybackVideoEngine = .ksplayer
+    public var videoScale: FilmVideoScale = .fit
     public var defaultRate: Double = 1
     public var holdRate: Double = 2
     public var seekStep: Double = 15
@@ -87,6 +88,7 @@ private enum FilmPlayerPreferencesError: LocalizedError {
 public final class FilmPlayerPreferencesStore: ObservableObject {
     @Published public private(set) var preferences = FilmPlayerPreferences()
     @Published public private(set) var persistenceError: String?
+    public var hasLoadError: Bool { persistenceError != nil }
     private var database: SQLiteDatabase?
     private var tail: Task<Void, Never>?
     private var closed = false
@@ -127,7 +129,7 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
     }
 
     private func mutate(_ apply: @escaping @Sendable (inout FilmPlayerPreferences) -> Void) async -> Bool {
-        guard !closed else { return false }
+        guard !closed, !hasLoadError else { return false }
         let previous = tail
         let work = Task {
             await previous?.value
@@ -157,7 +159,8 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
     public func close() async {
         closed = true
         await tail?.value
-        do { try await database?.flush() }
+        guard let database, database.isAvailable, !hasLoadError else { return }
+        do { try await database.flush() }
         catch { DebugRuntime.logError(.storage, sub: "film.player-preferences", event: "flush.error", error: error) }
     }
 }
@@ -166,6 +169,7 @@ extension FilmPlayerPreferencesStore {
     public func exportTransferFields() -> [String: Any] {
         [
                     "engine": preferences.engine.rawValue,
+                    "videoScale": preferences.videoScale.rawValue,
                     "defaultRate": preferences.defaultRate,
                     "holdRate": preferences.holdRate,
                     "seekStep": preferences.seekStep,
@@ -188,6 +192,12 @@ extension FilmPlayerPreferencesStore {
     public func importTransferFields(_ fields: JSONObject.Fields) async throws {
             let current = preferences
             var candidate = current
+            if let value = fields["videoScale"] {
+                guard let raw = value as? String, let scale = FilmVideoScale(rawValue: raw) else {
+                    throw FilmPlayerPreferencesError.invalidPreferences
+                }
+                candidate.videoScale = scale
+            }
             if let raw = JSONObject.str(fields["engine"]), let eng = PlaybackVideoEngine(rawValue: raw) {
                 candidate.engine = eng
             }
@@ -226,8 +236,9 @@ extension FilmPlayerPreferencesStore {
             if let b = JSONObject.bool(fields["hapticSeek"]) { candidate.hapticSeek = b }
             try candidate.normalize()
             guard !closed else { throw SQLiteStorageError.closed }
+            let candidateToSave = candidate
             await tail?.value
-            if let database { try await database.transaction { try FilmPlayerPreferencesRepository.save(candidate, $0) } }
+            if let database { try await database.transaction { try FilmPlayerPreferencesRepository.save(candidateToSave, $0) } }
             preferences = candidate; persistenceError = nil
     }
 }

@@ -30,7 +30,9 @@ public final class NovelWebBroker {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var started = false
-    private var suspended = false
+    private var owners: [UUID: Set<String>] = [:]
+    private var unscopedOwners = Set<UUID>()
+    private let legacyOwner = UUID()
     public init(runtime: NovelRuntime) { self.runtime = runtime }
     public func start() async {
         guard !started, !closed else { return }; started = true
@@ -42,12 +44,12 @@ public final class NovelWebBroker {
         if await runtime.hasActiveCalls() { activate() }
     }
     private func activate() {
-        guard observation == nil, !closed, !suspended else { return }
+        guard observation == nil, !closed, !owners.isEmpty || !unscopedOwners.isEmpty else { return }
         observation = Task { [weak self] in
             guard let self else { return }
             defer {
                 observation = nil
-                if Task.isCancelled, !suspended, !closed { Task { [weak self, runtime] in
+                if Task.isCancelled, (!owners.isEmpty || !unscopedOwners.isEmpty), !closed { Task { [weak self, runtime] in
                     if await runtime.hasActiveCalls() { self?.activate() }
                 } }
             }
@@ -59,9 +61,12 @@ public final class NovelWebBroker {
                     try Task.checkCancellation()
                     guard let values = result["requests"].array else { throw NovelError.invalidResponse }
                     let requests = try values.map(NovelWebRequest.parse)
-                    valid = Set(requests.map(\.id))
+                    let activeInstallations = Set(owners.values.flatMap { $0 })
+                    let acceptsAllInstallations = !unscopedOwners.isEmpty
+                    let accepted = requests.filter { acceptsAllInstallations || activeInstallations.contains($0.installationId) }
+                    valid = Set(accepted.map(\.id))
                     if let current, !valid.contains(current) { interaction?.cancel() }
-                    if current == nil, let next = requests.first {
+                    if current == nil, let next = accepted.first {
                         if let present { begin(next, using: present) }
                         else { cancelPending(next) }
                     }
@@ -70,8 +75,8 @@ public final class NovelWebBroker {
             } catch is CancellationError { }
             catch {
                 if !closed, !Task.isCancelled {
-                    suspended = true
                     valid.removeAll(); interaction?.cancel(); onError?(error.localizedDescription)
+                    if !owners.isEmpty || !unscopedOwners.isEmpty { Task { [weak self, runtime] in if await runtime.hasActiveCalls() { self?.activate() } } }
                 }
             }
             if let events { await events.cancel(); self.events = nil }
@@ -86,7 +91,7 @@ public final class NovelWebBroker {
                 if current == request.id { current = nil }
             }
             let fields: RuntimeObject = ["id": .string(request.id), "cancelled": .bool(true)]
-            let receipt = await Task { try await runtime.call("web.respond", .object(fields)) }.result
+            let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
             if case .failure(let error) = receipt, !(error is CancellationError),
                !closed, valid.contains(request.id),
                (error as? RuntimeHTTPError) != .remote("STALE_SOURCE") { onError?(error.localizedDescription) }
@@ -118,31 +123,31 @@ public final class NovelWebBroker {
             }
             // A UI task may already be cancelled. The accepted cancellation
             // response still has to reach the runtime owner and finish.
-            let receipt = await Task { try await runtime.call("web.respond", .object(fields)) }.result
+            let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
             if case .failure(let error) = receipt, !(error is CancellationError),
                !closed, valid.contains(request.id),
                (error as? RuntimeHTTPError) != .remote("STALE_SOURCE") { onError?(error.localizedDescription) }
         }
         running[taskID] = interaction
     }
-    public func suspend() {
-        suspended = true
-        stopObservation()
+    public func setActive(_ active: Bool, owner: UUID, installationIDs: Set<String>? = nil) {
+        if active {
+            if let installationIDs { owners[owner] = installationIDs; unscopedOwners.remove(owner) }
+            else { owners.removeValue(forKey: owner); unscopedOwners.insert(owner) }
+        } else { owners.removeValue(forKey: owner); unscopedOwners.remove(owner) }
+        guard !closed else { return }
+        if owners.isEmpty && unscopedOwners.isEmpty { stopObservation() }
+        else if observation == nil { activate() }
     }
+    public func suspend() { setActive(false, owner: legacyOwner) }
+    public func resume() { setActive(true, owner: legacyOwner) }
     private func stopObservation() {
         observation?.cancel(); interaction?.cancel(); valid.removeAll()
-    }
-    public func resume() {
-        guard !closed else { return }
-        suspended = false
-        Task { [weak self, runtime] in
-            if await runtime.hasActiveCalls() { self?.activate() }
-        }
     }
     public func close() async {
         guard !closed else { return }; closed = true
         await runtime.setActivityHandler(nil)
-        suspend()
+        owners.removeAll(); unscopedOwners.removeAll(); stopObservation()
         if let events { await events.cancel() }
         await observation?.value
         for task in Array(running.values) { await task.value }

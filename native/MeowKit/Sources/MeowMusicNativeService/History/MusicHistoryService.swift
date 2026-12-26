@@ -134,5 +134,11 @@ public actor MusicHistoryService {
         else { try store.forget() }
     }
 
-    public func close() throws { try flushDurableState() }
+    public func close() throws {
+        guard dataDatabase.isAvailable else {
+            temporaryPlays.removeAll()
+            return
+        }
+        try flushDurableState()
+    }
 }

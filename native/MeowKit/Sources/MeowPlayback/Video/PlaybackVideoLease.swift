@@ -8,6 +8,19 @@ import MeowDebug
 /// page lifetime when actual PiP is retained; never create one per view.
 @MainActor
 public final class PlaybackVideoLease {
+    @MainActor public final class WarmSlot {
+        public let attemptID: String
+        public let resourceID: String
+        public var output: any PlaybackVideoOutput
+        public var videoSize: CGSize
+        public var duration: Double?
+        public var isReady: Bool
+        fileprivate let session: OutputSession
+        fileprivate init(session: OutputSession, ready: Bool) {
+            self.session = session; self.attemptID = session.media.attemptID; self.resourceID = session.media.resourceID
+            self.output = session.output; self.videoSize = session.kernel.videoSize; self.duration = session.kernel.duration; self.isReady = ready
+        }
+    }
     public let owner: String
     #if os(iOS)
     public var onStageOutput: (@MainActor (any PlaybackVideoOutput) -> Void)?
@@ -39,8 +52,68 @@ public final class PlaybackVideoLease {
     private var pending: PlaybackVideoLease.OutputSession?
     private var active: PlaybackVideoLease.OutputSession?
     private var departing: (transport: OutputSession, attempt: PlayAttempt, systemOwnerEnded: Bool)?
-    private var retiringTask: Task<Void, Error>?
+    private var retiringTasks: [UUID: Task<Void, Error>] = [:]
     private var closed = false
+    private var warmSlots: [ObjectIdentifier: WarmSlot] = [:]
+
+    public func prewarmSlot(_ media: PlaybackVideoMediaLease, initialRate: Double? = nil, showsNowPlaying: Bool = true) async throws -> PlaybackVideoLease.WarmSlot {
+        guard !closed, let input = media.takeInput() else { throw PlaybackVideoError.staleAttempt }
+        func makeSession(_ engine: PlaybackVideoEngine?) throws -> OutputSession {
+            OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine), initialRate: initialRate, showsNowPlaying: showsNowPlaying)
+        }
+        var session = try makeSession(nil)
+        do {
+            try await session.prepare()
+            session.output.volume = 0
+            try await session.kernel.renderFirstVideoFrame()
+            try session.kernel.setRate(0)
+        } catch {
+            guard Self.error(error) == .unsupportedFormat, session.kernel.engine == .aether else { throw error }
+            await session.closeLocal()
+            session = try makeSession(.ksplayer)
+            try await session.prepare()
+            session.output.volume = 0
+            try await session.kernel.renderFirstVideoFrame()
+            try session.kernel.setRate(0)
+        }
+        let slot = WarmSlot(session: session, ready: true); warmSlots[ObjectIdentifier(slot)] = slot; return slot
+    }
+
+    public func promoteWarmSlot(_ slot: PlaybackVideoLease.WarmSlot, paused: Bool = false, retainCurrentAsWarmSlot: Bool = true) async throws -> (attempt: PlayAttempt, retainedPrevious: PlaybackVideoLease.WarmSlot?) {
+        guard warmSlots.removeValue(forKey: ObjectIdentifier(slot)) != nil else { throw PlaybackVideoError.staleAttempt }
+        let result = try await coordinator.commitWarmSlot(slot.session, lease: self, paused: paused, retainCurrent: retainCurrentAsWarmSlot)
+        var retained: PlaybackVideoLease.WarmSlot?
+        if let session = result.retained {
+            try? session.kernel.setRate(0); session.output.volume = 0
+            if session.kernel.seekable && session.kernel.position > 0.25 {
+                Task { @MainActor [weak session] in
+                    guard let session else { return }
+                    _ = try? await session.kernel.seek(to: 0)
+                }
+            }
+            let retainedSlot = WarmSlot(session: session, ready: true)
+            retained = retainedSlot
+            warmSlots[ObjectIdentifier(retainedSlot)] = retainedSlot
+        }
+        emit(.started, transport: slot.session, attempt: result.attempt)
+        return (result.attempt, retained)
+    }
+
+    public func suspendActiveToWarmSlot() -> PlaybackVideoLease.WarmSlot? {
+        guard let active = coordinator.detachActiveTransport() else { return nil }
+        try? active.kernel.setRate(0); active.output.volume = 0
+        if active.kernel.seekable && active.kernel.position > 0.25 {
+            Task { @MainActor [weak active] in
+                guard let active else { return }
+                _ = try? await active.kernel.seek(to: 0)
+            }
+        }
+        let slot = WarmSlot(session: active, ready: true); warmSlots[ObjectIdentifier(slot)] = slot
+        self.active = nil
+        return slot
+    }
+
+    public func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws { warmSlots.removeValue(forKey: ObjectIdentifier(slot)); try await slot.session.close() }
 
     init(
         coordinator: VideoPlaybackCoordinator, owner: String,
@@ -257,15 +330,14 @@ public final class PlaybackVideoLease {
 
     public func cancelPending() async throws {
         if let candidate = pending {
-            try await retire(candidate).value
+            _ = retire(candidate)
         }
+        try await drainRetiringTasks()
     }
 
     public func drain() async throws {
         var failure: Error?
-        if let retiringTask {
-            do { try await retiringTask.value } catch { failure = error }
-        }
+        do { try await drainRetiringTasks() } catch { failure = error }
         do { try await coordinator.drainVideo() } catch { if failure == nil { failure = error } }
         if let failure { throw failure }
     }
@@ -278,7 +350,10 @@ public final class PlaybackVideoLease {
         }
         if let attempt { coordinator.stop(attempt: attempt) }
         var failure: Error?
-        do { try await drain() } catch { failure = error }
+        let slots = Array(warmSlots.values)
+        warmSlots.removeAll()
+        for slot in slots { do { try await slot.session.close() } catch { if failure == nil { failure = error } } }
+        do { try await drain() } catch { if failure == nil { failure = error } }
         if active === stopped { active = nil }
         if let id = attempt?.id, departing?.attempt.id == id { departing = nil }
         if let failure { throw failure }
@@ -290,6 +365,9 @@ public final class PlaybackVideoLease {
             binding?.cancel(); binding = nil
             departing = nil
         }
+        let slots = Array(warmSlots.values)
+        warmSlots.removeAll()
+        for slot in slots { try? await slot.session.close() }
         try await stop()
     }
 
@@ -379,12 +457,22 @@ public final class PlaybackVideoLease {
         #if os(iOS)
         onRemoveOutput?(candidate.output)
         #endif
+        let id = UUID()
         let task = Task { [weak self] in
-            defer { self?.retiringTask = nil }
+            defer { self?.retiringTasks.removeValue(forKey: id) }
             try await candidate.close()
         }
-        retiringTask = task
+        retiringTasks[id] = task
         return task
+    }
+
+    private func drainRetiringTasks() async throws {
+        let tasks = Array(retiringTasks.values)
+        var failure: Error?
+        for task in tasks {
+            do { try await task.value } catch { if failure == nil { failure = error } }
+        }
+        if let failure { throw failure }
     }
 
     private func checkDeadline(_ deadline: ContinuousClock.Instant) throws {

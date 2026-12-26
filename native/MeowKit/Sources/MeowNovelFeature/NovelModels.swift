@@ -60,10 +60,10 @@ extension NovelSource {
             protocol: try fields.decode(String.self, forKey: .protocol),
             actions: try fields.decode([String].self, forKey: .actions),
             errorCode: try fields.decodeIfPresent(String.self, forKey: .errorCode),
-            weight: try? fields.decode(Double.self, forKey: .weight),
-            lastUpdateTime: try? fields.decode(Double.self, forKey: .lastUpdateTime),
-            respondTime: try? fields.decode(Double.self, forKey: .respondTime),
-            hasExplore: try? fields.decode(Bool.self, forKey: .hasExplore))
+            weight: try fields.decodeIfPresent(Double.self, forKey: .weight),
+            lastUpdateTime: try fields.decodeIfPresent(Double.self, forKey: .lastUpdateTime),
+            respondTime: try fields.decodeIfPresent(Double.self, forKey: .respondTime),
+            hasExplore: try fields.decodeIfPresent(Bool.self, forKey: .hasExplore))
     }
 }
 
@@ -205,7 +205,7 @@ public struct NovelBlock: Codable, Equatable, Sendable {
         case "image":
             let src = try fields.decode(String.self, forKey: .src)
             guard !src.isEmpty else { throw NovelError.invalidResponse }
-            self.init(src: src, alt: (try? fields.decode(String.self, forKey: .alt)) ?? "")
+            self.init(src: src, alt: try fields.decodeIfPresent(String.self, forKey: .alt) ?? "")
         default: throw NovelError.invalidResponse
         }
     }
@@ -335,7 +335,8 @@ public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var threeZoneActions: [NovelClickZoneAction] = [.prev, .menu, .next]
     public var nineGridActions: [NovelClickZoneAction] = [.prev, .prev, .next, .prev, .menu, .next, .prev, .next, .next]
     public var fontName: String = ""
-    public var lineSpacing: Double = 8
+    /// Line-height multiplier shared with the Windows reader.
+    public var lineSpacing: Double = 1.8
     public var paragraphSpacing: Double = 16
     public var margin: Double = 22
     public var contentWidth: Double = 680
@@ -346,11 +347,30 @@ public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var backgroundImage: Data?
     public var automaticSpeed: Double = 4
     public init() {}
-    public static let themes: [(name: String, background: String, foreground: String)] = [
-        ("纸白", "#F7F4ED", "#292724"), ("米黄", "#EEDDBB", "#403322"),
-        ("浅绿", "#DCE8D5", "#25342B"), ("雾蓝", "#DCE6EB", "#293B49"),
-        ("浅粉", "#F1DFDE", "#4C3339"), ("浅灰", "#E3E3E3", "#333333"),
-        ("深灰", "#303235", "#D0D0D0"), ("夜间", "#171819", "#ADADA9")]
+    public static let themes: [NovelReaderThemePreset] = [
+        .init(name: "默认", stage: "#F7F4ED", paper: "#F7F2E8", popup: "#F7F2E8", foreground: "#292724"),
+        .init(name: "米白", stage: "#EEDDBB", paper: "#EEDDBB", popup: "#EEDDBB", foreground: "#403322"),
+        .init(name: "浅绿", stage: "#DCE8D5", paper: "#DCE8D5", popup: "#DCE8D5", foreground: "#25342B"),
+        .init(name: "浅蓝", stage: "#DCE6EB", paper: "#DCE6EB", popup: "#DCE6EB", foreground: "#293B49"),
+        .init(name: "浅粉", stage: "#F1DFDE", paper: "#F1DFDE", popup: "#F1DFDE", foreground: "#4C3339"),
+        .init(name: "浅灰", stage: "#E3E3E3", paper: "#E3E3E3", popup: "#E3E3E3", foreground: "#333333"),
+        .init(name: "夜间", stage: "#26282B", paper: "#101113", popup: "#101113", foreground: "#A6AAB0", isNight: true),
+        .init(name: "纯白", stage: "#FFFFFF", paper: "#EFEFEF", popup: "#EFEFEF", foreground: "#262626")
+    ]
+}
+
+public struct NovelReaderThemePreset: Sendable, Equatable {
+    public let name: String
+    public let stage: String
+    public let paper: String
+    public let popup: String
+    public let foreground: String
+    public let isNight: Bool
+    public init(name: String, stage: String, paper: String, popup: String, foreground: String, isNight: Bool = false) {
+        self.name = name; self.stage = stage; self.paper = paper; self.popup = popup; self.foreground = foreground; self.isNight = isNight
+    }
+    // Kept as source-compatible aliases for storage/import code; the reader uses stage/paper explicitly.
+    public var background: String { paper }
 }
 
 extension RuntimeValue {

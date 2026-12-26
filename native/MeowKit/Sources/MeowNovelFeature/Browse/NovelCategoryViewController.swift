@@ -48,12 +48,12 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
 
     public override func pageDidBecomeHidden() {
         guard !isCoveredByOwnedNovelWeb(feature) else { return }
-        feature.web.suspend()
+        model.setWebActive(false)
         super.pageDidBecomeHidden()
     }
 
     public override func pageDidBecomeInactive() {
-        feature.web.suspend()
+        model.setWebActive(false)
         super.pageDidBecomeInactive()
         let model = model
         Task { await model.close() }

@@ -1,10 +1,11 @@
 -- iOS-specific permanent film player preferences and music appearance/playback/library extras, similar queue, network references, sync fences, and feedback outbox.
 CREATE TABLE ios_film_player_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    engine TEXT NOT NULL,
-    default_rate REAL NOT NULL,
-    hold_rate REAL NOT NULL,
-    seek_step REAL NOT NULL,
+    engine TEXT NOT NULL CHECK (length(engine) > 0),
+    default_rate REAL NOT NULL CHECK (default_rate > 0),
+    hold_rate REAL NOT NULL CHECK (hold_rate > 0),
+    seek_step REAL NOT NULL CHECK (seek_step > 0),
+    video_scale TEXT NOT NULL DEFAULT 'fit' CHECK (video_scale IN ('fit', 'fill', 'stretch')),
     shows_control_center INTEGER NOT NULL CHECK (shows_control_center IN (0, 1)),
     recognizes_chapters INTEGER NOT NULL CHECK (recognizes_chapters IN (0, 1)),
     single_tap_center TEXT NOT NULL,
@@ -27,8 +28,8 @@ CREATE TABLE ios_music_channel_selection (
 ) STRICT;
 
 CREATE TABLE ios_search_history (
-    query_text TEXT PRIMARY KEY NOT NULL,
-    used_at_ms INTEGER NOT NULL
+    query_text TEXT PRIMARY KEY NOT NULL CHECK (length(trim(query_text)) > 0),
+    used_at_ms INTEGER NOT NULL CHECK (used_at_ms >= 0)
 ) STRICT;
 
 CREATE INDEX idx_ios_search_history_recent ON ios_search_history(used_at_ms DESC, query_text);
@@ -93,7 +94,7 @@ CREATE TABLE ios_music_playback_state (
     scope TEXT PRIMARY KEY NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
     show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1)),
     occurrence_id TEXT,
-    position_seconds REAL NOT NULL DEFAULT 0
+    position_seconds REAL NOT NULL DEFAULT 0 CHECK (position_seconds >= 0)
 ) STRICT;
 
 CREATE TABLE ios_music_fm_selections (
@@ -110,7 +111,7 @@ CREATE TABLE ios_music_fm_selections (
 CREATE TABLE ios_music_library_status (
     scope TEXT PRIMARY KEY NOT NULL REFERENCES music_library_state(scope) ON DELETE CASCADE,
     status_phase TEXT NOT NULL DEFAULT 'idle',
-    status_at_ms INTEGER NOT NULL DEFAULT 0,
+    status_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (status_at_ms >= 0),
     status_code TEXT
 ) STRICT;
 
@@ -206,8 +207,8 @@ CREATE TABLE ios_music_network_references (
     name TEXT NOT NULL,
     creator TEXT NOT NULL DEFAULT '',
     artwork TEXT NOT NULL DEFAULT '',
-    song_count INTEGER NOT NULL DEFAULT 0,
-    revision INTEGER NOT NULL DEFAULT 0,
+    song_count INTEGER NOT NULL DEFAULT 0 CHECK (song_count >= 0),
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
     present INTEGER NOT NULL DEFAULT 1 CHECK (present IN (0, 1)),
     pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
     rel_account_id TEXT,
@@ -222,9 +223,9 @@ CREATE INDEX idx_ios_music_network_references_order ON ios_music_network_referen
 CREATE TABLE ios_music_sync_state (
     scope TEXT PRIMARY KEY NOT NULL REFERENCES music_library_state(scope) ON DELETE CASCADE,
     phase TEXT NOT NULL DEFAULT 'idle',
-    auto_revision INTEGER NOT NULL DEFAULT 0,
-    auto_intent_revision INTEGER NOT NULL DEFAULT 0,
-    auto_settled_intent_revision INTEGER NOT NULL DEFAULT 0,
+    auto_revision INTEGER NOT NULL DEFAULT 0 CHECK (auto_revision >= 0),
+    auto_intent_revision INTEGER NOT NULL DEFAULT 0 CHECK (auto_intent_revision >= 0),
+    auto_settled_intent_revision INTEGER NOT NULL DEFAULT 0 CHECK (auto_settled_intent_revision >= 0),
     auto_order_only TEXT
 ) STRICT;
 
@@ -235,6 +236,8 @@ CREATE TABLE ios_music_sync_selections (
     platform TEXT NOT NULL,
     favorites INTEGER NOT NULL CHECK (favorites IN (0, 1)),
     playlists INTEGER NOT NULL CHECK (playlists IN (0, 1)),
+    overwrite_favorites INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_favorites IN (0, 1)),
+    overwrite_playlists INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_playlists IN (0, 1)),
     PRIMARY KEY (scope, section, platform)
 ) STRICT;
 

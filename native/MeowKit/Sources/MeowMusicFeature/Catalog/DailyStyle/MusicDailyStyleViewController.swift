@@ -13,17 +13,14 @@ public final class MusicDailyStyleViewController: PageViewController {
     let model: MusicDailyStyleViewModel
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
-    private let busyRow = UIStackView()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let busyLabel = UILabel()
-    private let categoryWrap = MusicWrappingChipsView()
-    private let tagWrap = MusicWrappingChipsView()
+    private let categoryWrap = WrappingFilterTagsView()
+    private let tagWrap = WrappingFilterTagsView()
 
     public init(
         page: MusicPublicBrowseViewModel,
         catalog: MusicCatalogService,
         accounts: MusicAccountAccessStore,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding
+        themeProvider: any PageThemeProviding
     ) {
         model = MusicDailyStyleViewModel(page: page, catalog: catalog, accounts: accounts)
         super.init(themeProvider: themeProvider)
@@ -65,16 +62,6 @@ public final class MusicDailyStyleViewController: PageViewController {
             contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
         ])
 
-        busyLabel.text = "正在处理"
-        busyLabel.font = .preferredFont(forTextStyle: .subheadline)
-        busyRow.axis = .horizontal
-        busyRow.alignment = .center
-        busyRow.spacing = 8
-        busyRow.addArrangedSubview(spinner)
-        busyRow.addArrangedSubview(busyLabel)
-        busyRow.addArrangedSubview(UIView())
-
-        contentStack.addArrangedSubview(busyRow)
         contentStack.addArrangedSubview(categoryWrap)
         contentStack.addArrangedSubview(tagWrap)
 
@@ -95,8 +82,6 @@ public final class MusicDailyStyleViewController: PageViewController {
     public override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
-        spinner.color = UIColor(theme.muted)
-        busyLabel.textColor = UIColor(theme.muted)
         categoryWrap.applyTheme(theme)
         tagWrap.applyTheme(theme)
     }
@@ -105,40 +90,20 @@ public final class MusicDailyStyleViewController: PageViewController {
         guard isViewLoaded else { return }
         let categories = model.available ? model.categories : []
         let enabled = model.available && !model.working
-        busyRow.isHidden = !model.working
-        if model.working { spinner.startAnimating() } else { spinner.stopAnimating() }
+        done?.isBusy = model.working
 
         categoryWrap.isHidden = categories.isEmpty
-        categoryWrap.configure(
-            items: categories.map { category in
-                MusicWrappingChipsView.Item(
-                    id: "music.dailyStyle.category.\(category.id)",
-                    title: category.name,
-                    selected: category.id == model.category,
-                    enabled: enabled,
-                    action: { [weak model] in model?.selectCategory(category.id) }
-                )
-            },
-            theme: theme
-        )
+        categoryWrap.configure(filters: categories.map { FilterTag(id: $0.id, title: $0.name) }, selectedID: model.category, theme: theme) { [weak model] id in
+            model?.selectCategory(id)
+        }
 
         if let activeCategory = categories.first(where: { $0.id == model.category }) {
             tagWrap.isHidden = false
-            tagWrap.configure(
-                items: activeCategory.tags.map { tag in
-                    MusicWrappingChipsView.Item(
-                        id: "music.dailyStyle.tag.\(tag.id)",
-                        title: tag.name,
-                        selected: model.selected.contains(tag.id),
-                        enabled: enabled,
-                        action: { [weak model] in model?.selectTag(tag.id) }
-                    )
-                },
-                theme: theme
-            )
+            tagWrap.configure(filters: activeCategory.tags.map { FilterTag(id: $0.id, title: $0.name) },
+                selectedID: model.selected.first ?? "", theme: theme) { [weak model] id in model?.selectTag(id) }
         } else {
             tagWrap.isHidden = true
-            tagWrap.configure(items: [], theme: theme)
+            tagWrap.configure(filters: [], selectedID: "", theme: theme) { _ in }
         }
 
         done?.isEnabled = model.canSave
@@ -160,86 +125,4 @@ public final class MusicDailyStyleViewController: PageViewController {
     private func close() { (navigationController ?? self).dismissSelf(animated: true) }
 }
 
-@MainActor
-private final class MusicWrappingChipsView: UIView {
-    struct Item {
-        let id: String
-        let title: String
-        let selected: Bool
-        let enabled: Bool
-        let action: @MainActor () -> Void
-    }
-
-    private var buttons: [UIButton] = []
-    private var selectedStates: [Bool] = []
-    private var cachedHeight: CGFloat = 0
-    private var lastWidth: CGFloat = 0
-
-    func configure(items: [Item], theme: PageTheme) {
-        selectedStates = items.map(\.selected)
-        while buttons.count > items.count {
-            buttons.removeLast().removeFromSuperview()
-        }
-        while buttons.count < items.count {
-            let button = UIButton(type: .system)
-            button.titleLabel?.lineBreakMode = .byTruncatingTail
-            button.layer.borderWidth = 0.5
-            button.clipsToBounds = true
-            addSubview(button)
-            buttons.append(button)
-        }
-        for (button, item) in zip(buttons, items) {
-            var config = UIButton.Configuration.plain()
-            config.title = item.title
-            config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = .systemFont(ofSize: 13)
-                return out
-            }
-            config.baseForegroundColor = UIColor(theme.ink)
-            button.configuration = config
-            button.backgroundColor = UIColor(item.selected ? theme.buttonSelected : theme.chip)
-            button.layer.borderColor = UIColor(item.selected ? theme.buttonSelected : theme.border).cgColor
-            button.isEnabled = item.enabled
-            button.accessibilityIdentifier = item.id
-            button.accessibilityLabel = item.title
-            button.accessibilityTraits = item.selected ? [.button, .selected] : .button
-            if !item.enabled { button.accessibilityTraits.insert(.notEnabled) }
-            button.removeAction(identifiedBy: UIAction.Identifier("chip"), for: .touchUpInside)
-            button.addAction(UIAction(identifier: UIAction.Identifier("chip")) { _ in item.action() }, for: .touchUpInside)
-        }
-        setNeedsLayout()
-
-    }
-
-    func applyTheme(_ theme: PageTheme) {
-        for (button, selected) in zip(buttons, selectedStates) {
-            button.configuration?.baseForegroundColor = UIColor(theme.ink)
-            button.backgroundColor = UIColor(selected ? theme.buttonSelected : theme.chip)
-            button.layer.borderColor = UIColor(selected ? theme.buttonSelected : theme.border).cgColor
-        }
-    }
-
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: cachedHeight)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = bounds.width
-        guard width > 0 else { return }
-        let sizes = buttons.map { $0.sizeThatFits(CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)) }
-        let rows = FilterTagRows(width: width, items: sizes)
-        for (button, frame) in zip(buttons, rows.frames) {
-            button.frame = frame
-            button.layer.cornerRadius = frame.height / 2
-        }
-        if abs(cachedHeight - rows.size.height) > 0.5 || abs(lastWidth - width) > 0.5 {
-            cachedHeight = rows.size.height
-            lastWidth = width
-            invalidateIntrinsicContentSize()
-        }
-    }
-}
 #endif

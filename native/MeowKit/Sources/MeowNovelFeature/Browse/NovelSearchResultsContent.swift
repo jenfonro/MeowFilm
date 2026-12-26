@@ -32,6 +32,19 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     private var queryTask: Task<Void, Never>?
     private var keyword = ""
     private var paginationHeld = true, showsFooter = false
+    private var isCoveredByImmersiveReader: Bool {
+        if let navigationController, navigationController.topViewController is NovelReaderViewController { return true }
+        var node: UIViewController? = self
+        while let current = node {
+            var presented = current.presentedViewController
+            while let controller = presented {
+                if controller is NovelReaderViewController, !controller.isBeingDismissed { return true }
+                presented = controller.presentedViewController
+            }
+            node = current.parent
+        }
+        return false
+    }
     private var projection = IndexedDiffableProjection<Int, String, NovelSearchCard>()
     var rows: [NovelSearchCard] { session?.cards ?? [] }
 
@@ -104,7 +117,13 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
                 self.queryTask = nil
                 self.session = session
                 session.attach()
-                subscription = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.render() }
+                subscription = Publishers.MergeMany([
+                    session.$cards.map { _ in () }.eraseToAnyPublisher(),
+                    session.$rawMode.map { _ in () }.eraseToAnyPublisher(),
+                    session.$states.map { _ in () }.eraseToAnyPublisher(),
+                    session.$loading.map { _ in () }.eraseToAnyPublisher(),
+                    session.$error.map { _ in () }.eraseToAnyPublisher()
+                ]).receive(on: RunLoop.main).sink { [weak self] in self?.render() }
                 render()
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -122,10 +141,10 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     public override func pageDidBecomeVisible() {
         if !keyword.isEmpty { submit(keyword) }
     }
-    public override func pageDidBecomeHidden() { if !isCoveredByOwnedNovelWeb(feature) { cancel() } }
+    public override func pageDidBecomeHidden() { if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { cancel() } }
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if !isCoveredByOwnedNovelWeb(feature) { cancel() }
+        if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { cancel() }
     }
     public func cancel() {
         subscription = nil; queryTask?.cancel(); queryTask = nil

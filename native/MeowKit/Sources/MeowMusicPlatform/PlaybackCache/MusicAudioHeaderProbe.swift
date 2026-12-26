@@ -13,6 +13,30 @@ public enum MusicAudioHeaderProbe: Sendable {
     private static let timeout: TimeInterval = 6
     private static let managedHeaders: Set<String> = ["host", "content-length", "accept-encoding", "range", "accept"]
 
+    private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        let origin: URL
+        init(origin: URL) { self.origin = origin }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            guard let destination = request.url else { completionHandler(nil); return }
+            func port(_ url: URL) -> Int? {
+                if let p = url.port { return p }
+                return url.scheme?.lowercased() == "https" ? 443 : url.scheme?.lowercased() == "http" ? 80 : nil
+            }
+            let same = origin.scheme?.lowercased() == destination.scheme?.lowercased()
+                && origin.host?.lowercased() == destination.host?.lowercased()
+                && port(origin) == port(destination)
+            var next = request
+            if !same {
+                for name in ["Cookie", "Authorization", "Proxy-Authorization"] { next.setValue(nil, forHTTPHeaderField: name) }
+                if var components = URLComponents(url: destination, resolvingAgainstBaseURL: false) {
+                    components.user = nil; components.password = nil; next.url = components.url
+                }
+            }
+            completionHandler(next)
+        }
+    }
+
     private struct Header {
         let codec: String
         let lossless: Bool
@@ -43,7 +67,8 @@ public enum MusicAudioHeaderProbe: Sendable {
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = timeout * 2
-        let session = URLSession(configuration: configuration)
+        let delegate = RedirectDelegate(origin: url)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         let bytes: URLSession.AsyncBytes
@@ -83,10 +108,20 @@ public enum MusicAudioHeaderProbe: Sendable {
         if looksLikePlaylist(data) { return nil }
 
         var containerData = data
-        if let tagEnd = id3v2End(data), tagEnd >= data.count, tagEnd <= 4_194_304 {
+        if let mdatEnd = mdatEndOffset(data), mdatEnd > Int64(data.count), mdatEnd <= 256 * 1024 * 1024 {
+            var tailRequest = makeRequest(url: url, headers: headers)
+            tailRequest.setValue("bytes=\(mdatEnd)-\(mdatEnd + Int64(rangeLimit) - 1)", forHTTPHeaderField: "Range")
+            let pair = try await session.bytes(for: tailRequest)
+            if let tailHTTP = pair.1 as? HTTPURLResponse, tailHTTP.statusCode == 206 {
+                var tailData = Data(); tailData.reserveCapacity(rangeLimit)
+                for try await byte in pair.0 { if tailData.count >= rangeLimit { break }; tailData.append(byte) }
+                if !tailData.isEmpty, !looksLikeHTML(tailData) { containerData = tailData }
+            }
+        } else if let tagEnd = id3v2End(data), tagEnd >= data.count, tagEnd <= 4_194_304 {
             var tailRequest = makeRequest(url: url, headers: headers)
             tailRequest.setValue("bytes=\(tagEnd)-\(tagEnd + rangeLimit - 1)", forHTTPHeaderField: "Range")
-            if let pair = try? await session.bytes(for: tailRequest) {
+            do {
+                let pair = try await session.bytes(for: tailRequest)
                 let tail = pair.0
                 let tailHTTP = pair.1 as? HTTPURLResponse
                 if tailHTTP?.statusCode == 206 {
@@ -97,10 +132,10 @@ public enum MusicAudioHeaderProbe: Sendable {
                             if tailData.count >= rangeLimit { break }
                             tailData.append(byte)
                         }
-                    } catch {}
+                    } catch { }
                     if !tailData.isEmpty, !looksLikeHTML(tailData) { containerData = tailData }
                 }
-            }
+            } catch { }
         }
 
         let totalBytes = totalSize(http)
@@ -210,7 +245,7 @@ public enum MusicAudioHeaderProbe: Sendable {
         if fourCC(bytes, offset) == "RIFF", fourCC(bytes, offset + 8) == "WAVE" {
             return parseWAV(bytes, offset: offset, totalBytes: totalBytes)
         }
-        if offset + 8 <= bytes.count, fourCC(bytes, offset + 4) == "ftyp" {
+        if offset + 8 <= bytes.count, ["ftyp", "moov"].contains(fourCC(bytes, offset + 4) ?? "") {
             return parseMP4(bytes, offset: offset, totalBytes: totalBytes)
         }
         if let mp3 = parseMP3(bytes, offset: offset, totalBytes: totalBytes) { return mp3 }
@@ -292,7 +327,8 @@ public enum MusicAudioHeaderProbe: Sendable {
         let bitrate = Double(kbps * 1000)
         var duration: Double?
         if let totalBytes, totalBytes > Int64(offset) {
-            duration = Double(totalBytes - Int64(offset)) * 8 / bitrate
+            let id3 = id3v2End(Data(bytes)) ?? offset
+            duration = Double(max(0, totalBytes - Int64(max(offset, id3)))) * 8 / bitrate
         }
         return Header(codec: "mp3", lossless: false, sampleRate: sampleRate, bitDepth: 0,
                       channels: channels, bitrate: Int64(bitrate), duration: duration)
@@ -472,6 +508,27 @@ public enum MusicAudioHeaderProbe: Sendable {
     }
 
     private struct Box { let type: String; let start: Int; let end: Int }
+
+    private static func mdatEndOffset(_ data: Data) -> Int64? {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 16, fourCC(bytes, 4) == "ftyp" else { return nil }
+        var p = 0
+        while p + 8 <= bytes.count {
+            let size = be32(bytes, p)
+            guard let type = fourCC(bytes, p + 4) else { return nil }
+            if type == "mdat" {
+                if size == 1, p + 16 <= bytes.count {
+                    let large = (UInt64(be32(bytes, p + 8)) << 32) | UInt64(be32(bytes, p + 12))
+                    return large > 0 ? Int64(p) + Int64(large) : nil
+                }
+                return size > 0 ? Int64(p) + Int64(size) : nil
+            }
+            if size < 8 { return nil }
+            p += Int(size)
+            if p > bytes.count { break }
+        }
+        return nil
+    }
 
     private static func boxes(_ bytes: [UInt8], start: Int, end: Int) -> [Box] {
         var result: [Box] = []

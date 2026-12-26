@@ -38,12 +38,11 @@ public final class MusicQueueViewController: MusicPageViewController,
                                                 viewportHeight: Double(viewport.height))
         return CGSize(width: metrics.width, height: metrics.height)
     }
-    private let handle = UIButton(type: .system), grabber = UIView(), categories = UIStackView()
-    private let indicator = UIView()
-    private lazy var tabs = {
-        let theme = self.theme
-        return MusicReferenceQueuePage.allCases.map { MusicQueueTabButton(page: $0, theme: theme) }
-    }()
+    private let handle = UIButton(type: .system), grabber = UIView()
+    private lazy var categories = PageUnderlineTabsView(fontSize: 14, indicatorTone: .accent, allowsHorizontalScrolling: true) { [weak self] index in
+        guard let self, let category = MusicReferenceQueuePage(rawValue: index) else { return }
+        pager.select(MusicReferenceQueueStrip.tab(category, selected: selected, history: queue.playedPlaylists.map(\.id)))
+    }
     private let clear = UIButton(type: .system), dots = UIPageControl()
     let pager = MusicQueuePagerViewController()
     private lazy var current = MusicQueueCurrentPage(artworkImages: artworkImages)
@@ -99,22 +98,10 @@ public final class MusicQueueViewController: MusicPageViewController,
         handle.isAccessibilityElement = true
         handle.addAction(UIAction { [weak self] _ in self?.dismissSelf(animated: true) }, for: .touchUpInside)
         sheet.install(on: self, dragHandle: handle)
-        categories.distribution = .fillEqually
-        categories.spacing = 4
         categories.accessibilityIdentifier = "music.queue.tabs"
-        indicator.layer.cornerRadius = 12
-        indicator.isUserInteractionEnabled = false
-        indicator.accessibilityIdentifier = "music.queue.tab.indicator"
-        categories.addSubview(indicator)
-        for (index, tab) in tabs.enumerated() {
-            categories.addArrangedSubview(tab)
-            tab.accessibilityIdentifier = "music.queue.tab.\(index)"
-            tab.addAction(UIAction { [weak self] _ in
-                guard let self, let category = MusicReferenceQueuePage(rawValue: index) else { return }
-                self.pager.select(MusicReferenceQueueStrip.tab(category, selected: self.selected,
-                                                               history: self.queue.playedPlaylists.map(\.id)))
-            }, for: .touchUpInside)
-        }
+        categories.titles = MusicReferenceQueuePage.allCases.map(\.title)
+        categories.itemAccessibilityIdentifiers = MusicReferenceQueuePage.allCases.indices.map { "music.queue.tab.\($0)" }
+        categories.expandsHitArea = true
         clear.setImage(PageIcon.image(.remove, size: 18), for: .normal)
         clear.accessibilityIdentifier = "music.queue.clear"
         clear.addAction(UIAction { [weak self] _ in self?.clearSelectedHistory() }, for: .touchUpInside)
@@ -228,11 +215,8 @@ public final class MusicQueueViewController: MusicPageViewController,
         let handleHeight = CGFloat(metrics.handleHeight)
         handle.frame = CGRect(x: 0, y: 0, width: width, height: handleHeight)
         grabber.frame = CGRect(x: (width - 32) / 2, y: (handleHeight - 4) / 2, width: 32, height: 4)
-        for tab in tabs { tab.setFontSize(CGFloat(metrics.tabFontSize)) }
-        let tabWidth = tabs.map { max(0, $0.intrinsicContentSize.width) }.max() ?? 0
-        let preferred = tabWidth * CGFloat(tabs.count) + categories.spacing * CGFloat(tabs.count - 1)
         categories.frame = CGRect(x: padding + 2, y: handleHeight,
-            width: min(preferred, max(0, width - padding * 2 - 4 - 48)), height: 44)
+            width: max(0, width - padding * 2 - 48), height: 44)
         positionIndicator(pager.categoryPosition)
         clear.frame = CGRect(x: width - padding - 44, y: handleHeight, width: 44, height: 44)
         let top = handleHeight + 44 + CGFloat(metrics.headingBottomPadding)
@@ -262,7 +246,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         guard isViewLoaded else { return }
         view.backgroundColor = UIColor(theme.surface)
         grabber.backgroundColor = UIColor(theme.border)
-        indicator.backgroundColor = UIColor(theme.chip)
+        categories.applyTheme(theme)
         clear.tintColor = UIColor(theme.muted)
         dots.pageIndicatorTintColor = UIColor(theme.border)
         dots.currentPageIndicatorTintColor = UIColor(theme.accent)
@@ -473,13 +457,8 @@ public final class MusicQueueViewController: MusicPageViewController,
     private func renderChrome() {
         guard currentDataSource != nil else { return }
         let category = MusicReferenceQueueStrip.category(selected)
-        let theme = self.theme
-        for (index, tab) in tabs.enumerated() {
-            let active = index == category.rawValue
-            tab.configure(count: index == MusicReferenceQueuePage.current.rawValue ? entries.count : nil,
-                          theme: theme)
-            tab.accessibilityTraits = active ? [.button, .selected] : .button
-        }
+        categories.badges = MusicReferenceQueuePage.allCases.map { $0 == .current ? entries.count : nil }
+        categories.setPosition(pager.categoryPosition)
         clear.accessibilityLabel = "清空" + category.title
         dots.numberOfPages = queue.playedPlaylists.count
         dots.currentPage = queue.playedPlaylists.firstIndex(where: { "history:" + $0.id == selected }) ?? 0
@@ -489,26 +468,11 @@ public final class MusicQueueViewController: MusicPageViewController,
                           count: entries.count, theme: theme)
         songs.setEmpty(playedProjection.items.isEmpty ? "还没有播放记录" : nil, theme: theme)
         emptyHistory.setEmpty("还没有已播歌单", theme: theme)
-        positionIndicator(pager.categoryPosition)
+        categories.setPosition(pager.categoryPosition)
         view.setNeedsLayout()
     }
 
-    private func positionIndicator(_ position: CGFloat) {
-        guard let interval = PagePagingTabTransition.interval(position: position, count: tabs.count) else { return }
-        let position = CGFloat(interval.lower) + interval.progress
-        UIView.performWithoutAnimation {
-            for (index, tab) in tabs.enumerated() {
-                tab.applySelection(PagePagingTabTransition.selectionAmount(position: position, index: index))
-            }
-            guard let first = tabs.first, first.bounds.width > 0 else { return }
-            let x = PagePagingTabTransition.interpolate(
-                tabs[interval.lower].frame.minX,
-                tabs[interval.upper].frame.minX,
-                progress: interval.progress
-            )
-            indicator.frame = CGRect(x: x, y: 6, width: first.bounds.width, height: 32)
-        }
-    }
+    private func positionIndicator(_ position: CGFloat) { categories.setPosition(position) }
 
     private func captureQueueIntent() -> MusicReferenceQueueIntent? {
         guard isPageActive, selected == "current", !playback.isClosed, reorderTask == nil,
@@ -637,91 +601,6 @@ public final class MusicQueueViewController: MusicPageViewController,
     nonisolated deinit {}
 }
 
-@MainActor
-private final class MusicQueueTabButton: UIButton {
-    private let page: MusicReferenceQueuePage, text = UILabel(), badge = UILabel()
-    private var count: Int?, fontSize: CGFloat = 14
-    private var primary: PageColor, secondary: PageColor
-    private var primaryColor: UIColor, secondaryColor: UIColor
-
-    init(page: MusicReferenceQueuePage, theme: PageTheme) {
-        self.page = page
-        primary = theme.ink; secondary = theme.muted
-        primaryColor = UIColor(theme.ink); secondaryColor = UIColor(theme.muted)
-        super.init(frame: .zero)
-        text.numberOfLines = 1
-        text.lineBreakMode = .byClipping
-        text.textAlignment = .center
-        text.textColor = secondaryColor
-        text.isAccessibilityElement = false
-        text.accessibilityIdentifier = "music.queue.tab.title.\(page.rawValue)"
-        addSubview(text)
-        badge.font = UIFont.monospacedDigitSystemFont(ofSize: 8, weight: .regular)
-        badge.textColor = secondaryColor
-        badge.isAccessibilityElement = false
-        badge.accessibilityIdentifier = "music.queue.tab.badge.\(page.rawValue)"
-        addSubview(badge)
-        isAccessibilityElement = true
-        renderTitle()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(count: Int?, theme: PageTheme) {
-        if primary != theme.ink || secondary != theme.muted {
-            primary = theme.ink; secondary = theme.muted
-            primaryColor = UIColor(theme.ink); secondaryColor = UIColor(theme.muted)
-        }
-        if self.count != count { self.count = count; renderTitle() }
-    }
-
-    func setFontSize(_ size: CGFloat) {
-        guard fontSize != size else { return }
-        fontSize = size
-        renderTitle()
-    }
-
-    override var intrinsicContentSize: CGSize {
-        let side = max(18, badge.isHidden ? 0 : ceil(badge.intrinsicContentSize.width) + 4)
-        return CGSize(width: ceil(text.intrinsicContentSize.width) + side * 2, height: 44)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let size = text.intrinsicContentSize
-        text.bounds = CGRect(x: 0, y: 0, width: min(size.width, max(0, bounds.width - 36)), height: size.height)
-        text.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        positionBadge()
-    }
-
-    func applySelection(_ amount: CGFloat) {
-        let scale = (fontSize + 2 * amount) / (fontSize + 2)
-        text.transform = CGAffineTransform(scaleX: scale, y: scale)
-        text.textColor = amount == 0 ? secondaryColor : amount == 1 ? primaryColor :
-            UIColor(secondary.mixed(with: primary, ratio: Double(amount)))
-        badge.textColor = text.textColor
-        positionBadge()
-    }
-
-    private func positionBadge() {
-        guard !badge.isHidden else { return }
-        let size = badge.intrinsicContentSize, title = text.frame
-        badge.frame = CGRect(x: min(title.maxX, bounds.maxX - size.width),
-                             y: title.minY - 1, width: size.width, height: size.height)
-    }
-
-    private func renderTitle() {
-        // Draw at the largest size; paging only scales down and blends text color.
-        let typeface = UIFont.systemFont(ofSize: fontSize + 2)
-        text.font = typeface
-        text.text = page.title
-        badge.text = count.map(String.init)
-        badge.isHidden = count == nil
-        accessibilityLabel = count.map { "\(page.title) \($0)" } ?? page.title
-        invalidateIntrinsicContentSize()
-        setNeedsLayout()
-    }
-}
 struct MusicReferenceQueueMetrics: Equatable, Sendable {
     let width: Double
     let height: Double

@@ -4,20 +4,117 @@ import MeowMusicPlatform
 import MeowStorage
 import Synchronization
 
-/// Mutable song facts and observers are confined to the borrowed database write lane.
+/// Mutable song facts live in SQLite or the bounded LRU temporary pool guarded by a mutex;
+/// reads execute concurrently on `dataDatabase.read` while mutations run on `dataDatabase.write`.
 public final class MusicSongService: @unchecked Sendable {
+    private struct TemporaryPool {
+        static let capacity = 2_048
+        var songs: [String: MusicSong] = [:]
+        var sourceOwners: [String: String] = [:]
+        var lastAccess: [String: UInt64] = [:]
+        var accessClock: UInt64 = 0
+        var pinnedIDs: Set<String> = []
+        var failedImages: [String: Set<URL>] = [:]
+        var closed = false
+
+        mutating func touch(_ id: String) {
+            accessClock &+= 1
+            lastAccess[id] = accessClock
+        }
+
+        mutating func set(_ song: MusicSong) {
+            let id = song.songID
+            if let existing = songs[id] {
+                for source in existing.sources where !song.sources.contains(where: { $0.sourceKey == source.sourceKey }) {
+                    if sourceOwners[source.sourceKey] == id { sourceOwners.removeValue(forKey: source.sourceKey) }
+                }
+            }
+            songs[id] = song
+            for source in song.sources { sourceOwners[source.sourceKey] = id }
+            touch(id)
+        }
+
+        mutating func remove(_ id: String) {
+            guard let song = songs.removeValue(forKey: id) else {
+                lastAccess.removeValue(forKey: id)
+                return
+            }
+            lastAccess.removeValue(forKey: id)
+            for source in song.sources where sourceOwners[source.sourceKey] == id {
+                sourceOwners.removeValue(forKey: source.sourceKey)
+            }
+        }
+
+        mutating func evictIfNeeded(protected: Set<String>) {
+            guard songs.count > Self.capacity else { return }
+            let overflow = songs.count - Self.capacity
+            let keep = protected.union(pinnedIDs)
+            var candidates = songs.keys.filter { !keep.contains($0) }
+            if candidates.isEmpty { return }
+            candidates.sort { (lastAccess[$0] ?? 0) < (lastAccess[$1] ?? 0) }
+            for id in candidates.prefix(overflow) {
+                remove(id)
+            }
+        }
+
+        mutating func removeAll() {
+            songs.removeAll()
+            sourceOwners.removeAll()
+            lastAccess.removeAll()
+            pinnedIDs.removeAll()
+            failedImages.removeAll()
+        }
+    }
+
+    private struct TemporaryUndoLog {
+        var previousSongs: [String: MusicSong?] = [:]
+        var previousLastAccess: [String: UInt64?] = [:]
+        var previousOwners: [String: String?] = [:]
+
+        mutating func captureSong(_ id: String, from pool: TemporaryPool) {
+            if previousSongs[id] == nil {
+                previousSongs[id] = .some(pool.songs[id])
+                previousLastAccess[id] = .some(pool.lastAccess[id])
+            }
+        }
+
+        mutating func captureOwner(_ sourceKey: String, from pool: TemporaryPool) {
+            if previousOwners[sourceKey] == nil {
+                previousOwners[sourceKey] = .some(pool.sourceOwners[sourceKey])
+            }
+        }
+
+        func apply(to pool: inout TemporaryPool) {
+            for (id, value) in previousSongs {
+                if let value { pool.songs[id] = value }
+                else { pool.songs.removeValue(forKey: id) }
+            }
+            for (id, value) in previousLastAccess {
+                if let value { pool.lastAccess[id] = value }
+                else { pool.lastAccess.removeValue(forKey: id) }
+            }
+            for (key, value) in previousOwners {
+                if let value { pool.sourceOwners[key] = value }
+                else { pool.sourceOwners.removeValue(forKey: key) }
+            }
+        }
+    }
+
     public let dataDatabase: SQLiteDatabase
     public let runID = UUID().uuidString.lowercased()
-    private var temporary: [String: MusicSong] = [:]
-    private var tempSourceOwners: [String: String] = [:]
-    private var failedImages: [String: Set<URL>] = [:]
+    private let temporaryPool = Mutex<TemporaryPool>(TemporaryPool())
     private let scope: String
-    private var closed = false
     private let observers = Mutex<(closed: Bool, items: [UUID: AsyncStream<Set<String>>.Continuation])>((false, [:]))
 
     public init(dataDatabase: SQLiteDatabase, scope: String = "device") {
         self.dataDatabase = dataDatabase
         self.scope = scope
+    }
+
+    public func updatePinnedSongIDs(_ ids: Set<String>) {
+        temporaryPool.withLock { pool in
+            pool.pinnedIDs = ids
+        }
     }
 
     public func readSong(_ id: String) async throws -> MusicSong {
@@ -31,17 +128,28 @@ public final class MusicSongService: @unchecked Sendable {
     }
 
     public func readSongs(_ ids: Set<String>) async throws -> [String: MusicSong] {
-        try await dataDatabase.write { [self] db in try readSongs(db, ids: ids) }
+        try await dataDatabase.read { [self] db in try readSongs(db, ids: ids) }
     }
 
     func readSongsSync(_ ids: Set<String>) throws -> [String: MusicSong] {
-        try dataDatabase.writeSync { db in try readSongs(db, ids: ids) }
+        try dataDatabase.readSync { db in try readSongs(db, ids: ids) }
     }
 
     private func readSongs(_ db: SQLiteConnection, ids: Set<String>) throws -> [String: MusicSong] {
-        guard !closed else { throw MusicServiceError.closed }
+        try temporaryPool.withLock { guard !$0.closed else { throw MusicServiceError.closed } }
         var rows = try MusicSongStore.readSongs(db, ids: ids)
-        for id in ids where rows[id] == nil { rows[id] = temporary[id] }
+        let missing = ids.filter { rows[$0] == nil }
+        if !missing.isEmpty {
+            try temporaryPool.withLock { pool in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                for id in missing {
+                    if let song = pool.songs[id] {
+                        pool.touch(id)
+                        rows[id] = song
+                    }
+                }
+            }
+        }
         return rows
     }
 
@@ -51,32 +159,38 @@ public final class MusicSongService: @unchecked Sendable {
         try MusicSongStore.filterPersistedSongIDs(db, ids: ids)
     }
 
-    func matchingSongs(_ song: MusicSong) throws -> [MusicSong] {
-        try dataDatabase.writeSync { db in
-            guard !closed else { throw MusicServiceError.closed }
+    func matchingSongs(_ song: MusicSong) async throws -> [MusicSong] {
+        try await dataDatabase.read { [self] db in
+            let tempSnapshot = try temporaryPool.withLock { pool -> (songs: [String: MusicSong], owners: [String: String]) in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                return (pool.songs, pool.sourceOwners)
+            }
             var ids = Set<String>()
             for source in song.sources {
-                if let id = tempSourceOwners[source.sourceKey] { ids.insert(id) }
+                if let id = tempSnapshot.owners[source.sourceKey] { ids.insert(id) }
                 if let id = try db.queryOne("SELECT song_id FROM music_song_sources WHERE source_key=?", [.text(source.sourceKey)], map: { try $0.text(0) }) { ids.insert(id) }
             }
             if ids.isEmpty, let key = song.recording.lookupKey {
                 ids.formUnion(try db.query("SELECT song_id FROM music_songs WHERE match_key=?", [.text(key)]) { try $0.text(0) })
-                ids.formUnion(temporary.values.filter { $0.recording.lookupKey == key }.map(\.songID))
+                ids.formUnion(tempSnapshot.songs.values.filter { $0.recording.lookupKey == key }.map(\.songID))
             }
             return try ids.sorted().compactMap { id in
-                guard let existing = try MusicSongStore.read(db, id: id) ?? temporary[id] else { throw MusicServiceError.corruptStorage }
+                guard let existing = try MusicSongStore.read(db, id: id) ?? tempSnapshot.songs[id] else { throw MusicServiceError.corruptStorage }
                 return song.sources.contains(where: { incoming in existing.sources.contains { $0.sourceKey == incoming.sourceKey } }) || existing.recording.matches(song.recording) ? existing : nil
             }
         }
     }
 
-    func songsMatchingQuery(_ query: String) throws -> [MusicSong] {
-        try dataDatabase.writeSync { db in
-            guard !closed else { throw MusicServiceError.closed }
+    func songsMatchingQuery(_ query: String) async throws -> [MusicSong] {
+        try await dataDatabase.read { [self] db in
+            let tempSongs = try temporaryPool.withLock { pool -> [MusicSong] in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                return Array(pool.songs.values)
+            }
             let normalized = MusicRecordingIdentity.normalize(query)
             let ids = try db.query("SELECT song_id FROM music_songs WHERE search_query=?", [.text(normalized)]) { try $0.text(0) }
             let saved = try MusicSongStore.readSongs(db, ids: Set(ids))
-            return Array(saved.values) + temporary.values.filter { MusicRecordingIdentity.normalize($0.title + " " + $0.artistText) == normalized }
+            return Array(saved.values) + tempSongs.filter { MusicRecordingIdentity.normalize($0.title + " " + $0.artistText) == normalized }
         }
     }
 
@@ -94,28 +208,42 @@ public final class MusicSongService: @unchecked Sendable {
 
     private func adoptSongs(_ db: SQLiteConnection, input: [MusicSong], authoritative: Bool, durable: Bool,
                             metadataPolicy: MusicMetadataPreferences) throws -> [MusicSong] {
-        guard !closed else { throw MusicServiceError.closed }
-        let oldTemporary = temporary, oldOwners = tempSourceOwners
+        try temporaryPool.withLock { guard !$0.closed else { throw MusicServiceError.closed } }
+        var undo = TemporaryUndoLog()
         do {
             let rows = try SQLiteDatabase.transaction(db, commit: { try $0() }) {
-                try adoptInTransaction($0, songs: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy)
+                try adoptInTransaction($0, songs: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy, undo: &undo)
             }
             try didCommit(db, ids: Set(rows.map(\.songID)))
             return rows
         } catch {
-            temporary = oldTemporary
-            tempSourceOwners = oldOwners
+            temporaryPool.withLock { pool in undo.apply(to: &pool) }
             throw error
         }
     }
 
     public func adoptInTransaction(_ db: SQLiteConnection, songs input: [MusicSong], authoritative: Bool = false,
                                    durable: Bool = false, metadataPolicy: MusicMetadataPreferences) throws -> [MusicSong] {
-        guard !closed else { throw MusicServiceError.closed }
+        var undo = TemporaryUndoLog()
+        return try adoptInTransaction(db, songs: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy, undo: &undo)
+    }
+
+    private func adoptInTransaction(_ db: SQLiteConnection, songs input: [MusicSong], authoritative: Bool,
+                                    durable: Bool, metadataPolicy: MusicMetadataPreferences,
+                                    undo: inout TemporaryUndoLog) throws -> [MusicSong] {
+        try temporaryPool.withLock { guard !$0.closed else { throw MusicServiceError.closed } }
         guard db.isInTransaction else { throw MusicServiceError.storageConflict }
         var accepted: [String: MusicSong] = [:]
-        var owners = tempSourceOwners
-        func existing(_ id: String) throws -> MusicSong? { try accepted[id] ?? MusicSongStore.read(db, id: id) ?? temporary[id] }
+        var owners = temporaryPool.withLock { $0.sourceOwners }
+        func existing(_ id: String) throws -> MusicSong? {
+            if let song = accepted[id] { return song }
+            if let song = try MusicSongStore.read(db, id: id) { return song }
+            return temporaryPool.withLock { pool in
+                guard let song = pool.songs[id] else { return nil }
+                pool.touch(id)
+                return song
+            }
+        }
         var result: [MusicSong] = []
         for proposed in input {
             for source in proposed.sources where owners[source.sourceKey] == nil {
@@ -136,13 +264,15 @@ public final class MusicSongService: @unchecked Sendable {
                         sourceMatches.formUnion(try db.query("SELECT song_id FROM music_song_sources WHERE platform=? AND \(column)=?", [.text(source.platform), .text(value)]) { try $0.text(0) })
                     }
                 }
-                let candidates = Set(indexed).union(sourceMatches).union(temporary.values.filter { $0.recording.lookupKey == key }.map(\.songID))
+                let persistedCandidates = Set(indexed).union(sourceMatches)
+                let tempMatches = temporaryPool.withLock { $0.songs.values.filter { $0.recording.lookupKey == key }.map(\.songID) }
+                let candidates = persistedCandidates.union(tempMatches)
                     .union(accepted.values.filter { $0.recording.lookupKey == key }.map(\.songID))
                 let matches = try candidates.sorted().filter { candidate in
                     guard let song = try existing(candidate) else { return false }
                     return song.recording.matches(proposed.recording)
                 }
-                if matches.count == 1 { id = matches[0] }
+                id = matches.first(where: { persistedCandidates.contains($0) }) ?? matches.first
             }
             let songID = id ?? UUID().uuidString.lowercased()
             let previous = try existing(songID)
@@ -171,12 +301,19 @@ public final class MusicSongService: @unchecked Sendable {
             }
             if merged.sources.count > 1 { merged.sources = [merged.sources[0]] + merged.sources.dropFirst().sorted { $0.sourceKey < $1.sourceKey } }
             if merged.baselineDuration == nil { merged.baselineDuration = proposed.recording.duration }
-            projectArtwork(&merged, policy: metadataPolicy, force: false)
+            let failed = temporaryPool.withLock { $0.failedImages[songID] ?? [] }
+            projectArtwork(&merged, policy: metadataPolicy, failedURLs: failed, force: false)
             let persisted = try MusicSongStore.filterPersistedSongIDs(db, ids: [songID]).contains(songID)
             if durable || persisted { try MusicSongStore.upsert(db, song: merged) }
             else {
-                temporary[songID] = merged
-                for source in merged.sources { tempSourceOwners[source.sourceKey] = songID }
+                temporaryPool.withLock { pool in
+                    undo.captureSong(songID, from: pool)
+                    if let existingTemp = pool.songs[songID] {
+                        for source in existingTemp.sources { undo.captureOwner(source.sourceKey, from: pool) }
+                    }
+                    for source in merged.sources { undo.captureOwner(source.sourceKey, from: pool) }
+                    pool.set(merged)
+                }
             }
             for source in merged.sources { owners[source.sourceKey] = songID }
             accepted[songID] = merged
@@ -185,23 +322,43 @@ public final class MusicSongService: @unchecked Sendable {
             projected.occurrenceID = proposed.occurrenceID
             result.append(projected)
         }
+        let needsEviction = temporaryPool.withLock { $0.songs.count > TemporaryPool.capacity }
+        if needsEviction {
+            let queueSongIDs = Set(try db.query("SELECT DISTINCT song_id FROM music_queue_entries WHERE scope=?", [.text(scope)]) { try $0.text(0) })
+            let protected = Set(accepted.keys).union(queueSongIDs)
+            temporaryPool.withLock { pool in
+                guard pool.songs.count > TemporaryPool.capacity else { return }
+                let overflow = pool.songs.count - TemporaryPool.capacity
+                let keep = protected.union(pool.pinnedIDs)
+                var candidates = pool.songs.keys.filter { !keep.contains($0) }
+                guard !candidates.isEmpty else { return }
+                candidates.sort { (pool.lastAccess[$0] ?? 0) < (pool.lastAccess[$1] ?? 0) }
+                for evictedID in candidates.prefix(overflow) {
+                    undo.captureSong(evictedID, from: pool)
+                    if let song = pool.songs[evictedID] {
+                        for source in song.sources { undo.captureOwner(source.sourceKey, from: pool) }
+                    }
+                    pool.remove(evictedID)
+                }
+            }
+        }
         return result
     }
 
     func didCommit(_ db: SQLiteConnection, ids: Set<String>) throws {
         let persisted = try MusicSongStore.filterPersistedSongIDs(db, ids: ids)
-        for id in persisted {
-            if let song = temporary.removeValue(forKey: id) {
-                for source in song.sources { tempSourceOwners.removeValue(forKey: source.sourceKey) }
+        if !persisted.isEmpty {
+            temporaryPool.withLock { pool in
+                for id in persisted { pool.remove(id) }
             }
         }
         notifyObservers(ids)
     }
 
-    private func projectArtwork(_ song: inout MusicSong, policy: MusicMetadataPreferences, force: Bool) {
+    private func projectArtwork(_ song: inout MusicSong, policy: MusicMetadataPreferences, failedURLs: Set<URL>, force: Bool) {
         let available = song.sources.filter { source in
             MusicPlatformID(rawValue: source.platform).map(policy.enabledPlatforms.contains) == true &&
-                MusicArtworkURL.normalized(source.text("img")).map { !(failedImages[song.songID] ?? []).contains($0) } == true
+                MusicArtworkURL.normalized(source.text("img")).map { !failedURLs.contains($0) } == true
         }
         let retained = force ? nil : available.first { $0.sourceKey == song.artworkSourceKey }
         let selected = retained ?? policy.platforms.lazy.compactMap { platform in available.first { $0.platform == platform.rawValue } }.first
@@ -218,28 +375,44 @@ public final class MusicSongService: @unchecked Sendable {
     }
 
     private func reprojectArtwork(_ db: SQLiteConnection, metadataPolicy: MusicMetadataPreferences) throws {
-        guard !closed else { throw MusicServiceError.closed }
+        let (tempKeys, failedBySong) = try temporaryPool.withLock { pool -> (Set<String>, [String: Set<URL>]) in
+            guard !pool.closed else { throw MusicServiceError.closed }
+            return (Set(pool.songs.keys), pool.failedImages)
+        }
         let ids = try db.query("SELECT song_id FROM music_songs") { try $0.text(0) }
         var updated: [String: MusicSong] = [:]
         try SQLiteDatabase.transaction(db, commit: { try $0() }) { db in
-            for id in Set(ids).union(temporary.keys) {
-                guard var song = try MusicSongStore.read(db, id: id) ?? temporary[id] else { throw MusicServiceError.notFound }
-                projectArtwork(&song, policy: metadataPolicy, force: true)
-                if temporary[id] == nil { try MusicSongStore.upsert(db, song: song) }
+            for id in Set(ids).union(tempKeys) {
+                let tempSong = temporaryPool.withLock { $0.songs[id] }
+                guard var song = try MusicSongStore.read(db, id: id) ?? tempSong else { throw MusicServiceError.notFound }
+                projectArtwork(&song, policy: metadataPolicy, failedURLs: failedBySong[id] ?? [], force: true)
+                if tempSong == nil { try MusicSongStore.upsert(db, song: song) }
                 else { updated[id] = song }
             }
         }
-        temporary.merge(updated) { _, new in new }
+        if !updated.isEmpty {
+            temporaryPool.withLock { pool in
+                for (_, song) in updated where pool.songs[song.songID] != nil {
+                    pool.set(song)
+                }
+            }
+        }
         notifyObservers(Set(ids).union(updated.keys))
     }
 
     public func failedArtwork(songID: String, url: URL) async throws -> URL? {
         try await dataDatabase.write { [self] db in
-            guard !closed else { throw MusicServiceError.closed }
-            guard var song = try MusicSongStore.read(db, id: songID) ?? temporary[songID] else { throw MusicServiceError.notFound }
+            let tempSong = try temporaryPool.withLock { pool -> MusicSong? in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                return pool.songs[songID]
+            }
+            guard var song = try MusicSongStore.read(db, id: songID) ?? tempSong else { throw MusicServiceError.notFound }
             guard song.coverURL == url else { return song.coverURL }
-            failedImages[songID, default: []].insert(url)
-            projectArtwork(&song, policy: try MusicPreferencesService.readMetadata(db, scope: scope), force: true)
+            let failed = temporaryPool.withLock { pool -> Set<URL> in
+                pool.failedImages[songID, default: []].insert(url)
+                return pool.failedImages[songID] ?? []
+            }
+            projectArtwork(&song, policy: try MusicPreferencesService.readMetadata(db, scope: scope), failedURLs: failed, force: true)
             try saveArtwork(db, song: song)
             return song.coverURL
         }
@@ -247,9 +420,12 @@ public final class MusicSongService: @unchecked Sendable {
 
     public func succeededArtwork(songID: String, url: URL) async throws {
         try await dataDatabase.write { [self] db in
-            guard !closed else { throw MusicServiceError.closed }
-            _ = failedImages[songID]?.remove(url)
-            guard var song = try MusicSongStore.read(db, id: songID) ?? temporary[songID] else { throw MusicServiceError.notFound }
+            let tempSong = try temporaryPool.withLock { pool -> MusicSong? in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                _ = pool.failedImages[songID]?.remove(url)
+                return pool.songs[songID]
+            }
+            guard var song = try MusicSongStore.read(db, id: songID) ?? tempSong else { throw MusicServiceError.notFound }
             guard song.coverURL != url, song.sources.contains(where: { MusicArtworkURL.normalized($0.text("img")) == url }) else { return }
             song.coverURL = url
             song.artworkSourceKey = song.sources.first { MusicArtworkURL.normalized($0.text("img")) == url }?.sourceKey
@@ -261,14 +437,20 @@ public final class MusicSongService: @unchecked Sendable {
     public func recordMeasuredDuration(songID: String, durationSeconds: Double) async throws {
         guard durationSeconds.isFinite, durationSeconds > 0 else { return }
         try await dataDatabase.write { [self] db in
-            guard !closed else { throw MusicServiceError.closed }
-            guard var song = try MusicSongStore.read(db, id: songID) ?? temporary[songID] else { return }
+            let tempSong = try temporaryPool.withLock { pool -> MusicSong? in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                return pool.songs[songID]
+            }
+            guard var song = try MusicSongStore.read(db, id: songID) ?? tempSong else { return }
             guard song.durationSeconds <= 0 else { return }
             song.durationSeconds = durationSeconds
             if song.baselineDuration == nil { song.baselineDuration = durationSeconds }
-            if temporary[songID] != nil {
-                temporary[songID] = song
-            } else {
+            let updatedTemp = temporaryPool.withLock { pool -> Bool in
+                guard pool.songs[songID] != nil else { return false }
+                pool.set(song)
+                return true
+            }
+            if !updatedTemp {
                 try SQLiteDatabase.transaction(db, commit: { try $0() }) {
                     try MusicSongStore.upsert($0, song: song)
                 }
@@ -279,9 +461,11 @@ public final class MusicSongService: @unchecked Sendable {
 
     /// Promotes any in-memory temporary songs referenced by `ids` into durable `music_songs` inside an open write lane.
     func persistTemporaryInTransaction(_ db: SQLiteConnection, ids: Set<String>) throws {
-        guard !closed else { throw MusicServiceError.closed }
+        let targets = try temporaryPool.withLock { pool -> [MusicSong] in
+            guard !pool.closed else { throw MusicServiceError.closed }
+            return ids.compactMap { pool.songs[$0] }
+        }
         guard db.isInTransaction else { throw MusicServiceError.storageConflict }
-        let targets = ids.compactMap { temporary[$0] }
         guard !targets.isEmpty else { return }
         for song in targets {
             try MusicSongStore.upsert(db, song: song)
@@ -291,8 +475,10 @@ public final class MusicSongService: @unchecked Sendable {
     func persistTemporarySync(ids: Set<String>) throws {
         guard !ids.isEmpty else { return }
         try dataDatabase.writeSync { db in
-            guard !closed else { throw MusicServiceError.closed }
-            let targets = ids.compactMap { temporary[$0] }
+            let targets = try temporaryPool.withLock { pool -> [MusicSong] in
+                guard !pool.closed else { throw MusicServiceError.closed }
+                return ids.compactMap { pool.songs[$0] }
+            }
             guard !targets.isEmpty else { return }
             try SQLiteDatabase.transaction(db, commit: { try $0() }) { tx in
                 for song in targets {
@@ -304,8 +490,14 @@ public final class MusicSongService: @unchecked Sendable {
     }
 
     private func saveArtwork(_ db: SQLiteConnection, song: MusicSong) throws {
-        if temporary[song.songID] != nil { temporary[song.songID] = song }
-        else { try SQLiteDatabase.transaction(db, commit: { try $0() }) { try MusicSongStore.upsert($0, song: song) } }
+        let updatedTemp = temporaryPool.withLock { pool -> Bool in
+            guard pool.songs[song.songID] != nil else { return false }
+            pool.set(song)
+            return true
+        }
+        if !updatedTemp {
+            try SQLiteDatabase.transaction(db, commit: { try $0() }) { try MusicSongStore.upsert($0, song: song) }
+        }
         notifyObservers([song.songID])
     }
 
@@ -330,11 +522,11 @@ public final class MusicSongService: @unchecked Sendable {
     }
 
     public func close() async throws {
-        try await dataDatabase.write { [self] _ in
-            closed = true
-            temporary.removeAll()
-            tempSourceOwners.removeAll()
-            failedImages.removeAll()
+        let retireInMemoryState: @Sendable () -> Void = { [self] in
+            temporaryPool.withLock { pool in
+                pool.closed = true
+                pool.removeAll()
+            }
             let active = observers.withLock { state -> [AsyncStream<Set<String>>.Continuation] in
                 state.closed = true
                 let list = Array(state.items.values)
@@ -343,5 +535,10 @@ public final class MusicSongService: @unchecked Sendable {
             }
             for observer in active { observer.finish() }
         }
+        guard dataDatabase.isAvailable else {
+            retireInMemoryState()
+            return
+        }
+        try await dataDatabase.write { _ in retireInMemoryState() }
     }
 }

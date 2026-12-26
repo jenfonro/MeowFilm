@@ -159,7 +159,7 @@ public actor MusicAccountTransferService {
         // Codec owns validation for both whole-app and standalone imports.
         let entries = try MusicAccountTransfer.decode(MusicAccountTransfer.encode(entries))
         var changed: [MusicAccountPlatform] = []
-        for platform in MusicAccountPlatform.allCases {
+        for platform in MusicAccountPlatform.allCases where entries.contains(where: { $0.platform == platform }) {
             let baseline = try await sessions.snapshot(platform: platform)
             let credential = try entries.first { $0.platform == platform }.map(MusicAccountTransfer.credential)
             let unchanged: Bool
@@ -205,9 +205,54 @@ public actor MusicAccountTransferService {
 
 extension MusicAccountTransferService {
     public func exportTransferJSON() async throws -> Any {
-        try JSONObject.decodeValue(MusicAccountTransfer.encode(try await exportTransferEntries()))
+        let entries = try await exportTransferEntries()
+        let byPlatform = Dictionary(uniqueKeysWithValues: entries.map { ($0.platform, $0) })
+        let rows: [JSONValue] = try MusicAccountPlatform.allCases.map { platform in
+            guard let entry = byPlatform[platform] else {
+                return .object(["platform": .string(platform.rawValue), "userId": .null, "credentials": .null])
+            }
+            let credential = try MusicAccountTransfer.credential(entry)
+            let fields = try MusicAccountTransfer.entry(credential, platform: platform).credentials
+            return .object(["platform": .string(platform.rawValue), "userId": .string(entry.userID),
+                            "credentials": .object(fields.mapValues(JSONValue.string))])
+        }
+        return try JSONObject.decodeValue(JSONEncoder().encode(JSONValue.array(rows)))
     }
     public func importOfflineTransferJSON(_ value: Any) async throws {
-        try await importOfflineTransferEntries(MusicAccountTransfer.decode(JSONObject.encode(value)))
+        guard let rows = value as? [Any] else { throw MusicAccountTransferError.invalidFile }
+        var seen = Set<MusicAccountPlatform>()
+        var entries: [MusicAccountTransferEntry] = []
+        for item in rows {
+            guard let row = item as? JSONObject.Fields, let name = row["platform"] as? String,
+                  let platform = MusicAccountPlatform(rawValue: name), seen.insert(platform).inserted,
+                  let user = row["userId"], let credentials = row["credentials"] else {
+                throw MusicAccountTransferError.invalidFile
+            }
+            let userID = user as? String
+            let fields = credentials as? JSONObject.Fields
+            let emptyIdentity = user is NSNull || userID == ""
+            let emptyCredentials = credentials is NSNull || fields?.count == 0
+            if emptyIdentity || emptyCredentials {
+                guard emptyIdentity && emptyCredentials else { throw MusicAccountTransferError.invalidFile }
+                continue
+            }
+            guard let userID, let fields else { throw MusicAccountTransferError.invalidFile }
+            entries += try MusicAccountTransfer.decode(JSONObject.encode([row]))
+        }
+        var changed: [MusicAccountPlatform] = []
+        for platform in MusicAccountPlatform.allCases where seen.contains(platform) {
+            let baseline = try await sessions.snapshot(platform: platform)
+            let credential = try entries.first { $0.platform == platform }.map(MusicAccountTransfer.credential)
+            let unchanged: Bool
+            if let old = baseline.credential, let credential {
+                let normalize: (String) -> String = { $0.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted().joined(separator: ";") }
+                unchanged = old.userID == credential.userID && normalize(old.cookie) == normalize(credential.cookie)
+            } else { unchanged = baseline.credential == nil && credential == nil }
+            if unchanged { continue }
+            _ = try await sessions.replace(platform: platform, credential: credential,
+                profile: credential.map { _ in .init(nickname: "") }, validatedAt: nil, expected: baseline)
+            if credential != nil { changed.append(platform) }
+        }
+        await sessions.scheduleBackgroundDetailsRefresh(platforms: changed)
     }
 }

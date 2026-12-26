@@ -7,15 +7,32 @@ public final class MusicHomeSnapshotStore: Sendable {
     private let database: SQLiteDatabase
     public init(cacheDatabase: SQLiteDatabase) { database = cacheDatabase }
     public func read() async throws -> (source: MusicPlatformID, page: MusicPublicBrowsePage)? {
-        try await database.snapshot { try Self.read($0) }
+        guard database.isAvailable else { return nil }
+        return try await database.snapshot { try Self.read($0) }
     }
     public func write(_ page: MusicPublicBrowsePage, source: MusicPlatformID) async throws {
+        guard database.isAvailable else { return }
         guard Self.estimatedBytes(page) <= 8 * 1024 * 1024 else { throw MusicServiceError.limit }
         try await database.transaction { try Self.write($0, page: page, source: source) }
     }
-    public func clear() async throws { try await database.transaction { try Self.clear($0) } }
+    public func clear() async throws {
+        guard database.isAvailable else { return }
+        try await database.transaction { try Self.clear($0) }
+    }
+    public func clear(platform: MusicAccountPlatform) async throws {
+        guard database.isAvailable else { return }
+        try await database.transaction { db in
+            guard let source = try db.queryOne("SELECT source FROM ios_music_home_state WHERE singleton=1", map: { try $0.text(0) }),
+                  source == platform.rawValue else { return }
+            try Self.clear(db)
+        }
+    }
     public func debugStats() async throws -> DebugJSONValue {
-        try await database.read { db in
+        guard database.isAvailable else {
+            return .object(["available": .bool(false), "hasSnapshot": .bool(false), "sectionCount": .int(0),
+                "itemCount": .int(0), "maximumBytes": .int(8 * 1024 * 1024)])
+        }
+        return try await database.read { db in
             let sections = try db.queryOne("SELECT count(*) FROM ios_music_home_sections") { try $0.integer(0) }!
             let items = try db.queryOne("SELECT count(*) FROM ios_music_home_items") { try $0.integer(0) }!
             return .object(["hasSnapshot": .bool(sections > 0), "sectionCount": .int(sections),

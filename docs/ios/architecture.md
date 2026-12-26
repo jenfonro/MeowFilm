@@ -4,7 +4,7 @@ meowfilm 是单一 iPhone App。窗口、导航、呈现、手势及全部页面
 
 App 最低 iOS18；Swift Package 的 macOS15 目标仅用于 `scripts/verify-native.sh` 主机 SwiftPM 快速编译校验，不新增 Mac 客户端。构建输入与工具链验证边界见[发布](release.md)。
 
-共同规则分别见[页面数据请求](../common/pages/data-requests.md)和[音乐平台客户端上下文](../common/music/platform-client-context.md)。本文件说明 Swift Package 与 UIKit 的端侧装配，不把目标契约视为已完成实现。
+共同规则分别见[页面数据请求](../common/pages/data-requests.md)和[音乐平台客户端上下文](../common/music/platform-client-context.md)。本文件说明 Swift Package 与 UIKit 的端侧装配及现行契约。
 
 ## 应用工程
 
@@ -27,7 +27,7 @@ App 最低 iOS18；Swift Package 的 macOS15 目标仅用于 `scripts/verify-nat
 
 设置内容使用 `PageTheme.settings` 提供的 `SettingsTheme`，仅由浅／深外观决定，不依赖歌曲、命名预设或自定义基准色。所有设置页统一使用中性不透明卡片、淡中性渐变轮廓、行分隔线和独立输入底／边界；正文、辅助文字与字段提示保持可读对比度。操作、选中和开关为稳定蓝色，危险操作为红色，来源状态使用可读的成功／警告／错误语义色；平台标识与真实颜色数据不重染。
 
-设置窗口背景和 App 页头仍使用原 `PageTheme` 渐变；首页、播放器、原始播放目录、FM 选择器和阅读正文的配色契约不变。原始目录复用影视列表布局但显式不采用设置语义色。该投影不读写偏好，不新增主题模式或存储。
+设置窗口背景和 App 页头仍使用原 `PageTheme` 渐变；首页、播放器、原始播放目录、FM 选择器和阅读正文的配色契约不变。产品品牌色唯一种子为皇家钴蓝 `#2563EB`，由 `PageTheme`／`PagePalette` 派生强调色，禁止业务页另设品牌色。`PageTypography` 与 `PageCornerRadius` 是跨页字号、常规字重和曲率的唯一度量源；默认画布为晴空主题 `.sky`，首次启动及损坏偏好回退该内存默认，不覆盖持久记录。原始目录复用影视列表布局但显式不采用设置语义色。该投影不读写偏好，不新增主题模式或存储。
 
 App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/` 统一纯 UIKit 底座：`SettingsVisualMetrics`、`SettingsRowBackgroundView`、`SettingsTableView`、常驻槽位复用的 `SettingsTableCell`（含常驻领先图标槽位，无销毁重建路径，实现 `prepareForReuse()`）、`SettingsListViewController`（基于 `MeowUI/List/` Diffable 底座与 `DisplaySignature` 增量刷新）、`SettingsFormViewController`（支持可选 `formHeader`／`formFooter` 与 `usesFormCardSurface`）、`SettingsSwitch`、`SettingsDividerView`、`SettingsSectionHeaderView`、`SettingsBadgeView`、`SettingsActionButton` 与 `SettingsSegmentedControl`。全部设置页（含影视设置、规则编辑与管理列表）统一使用 `PageTheme` 语义配色，零冗余设置包装壳；`SettingsListRow` 内置 `LeadingIcon`（`.symbol`／`.asset`／`.badge`）与 `.loading`／`.hint`／`.action` 一等配件，嵌入内容槽位编译期强制要求 `ThemeableView`（`UIView & PageThemeable`）。设置根页及其下级页面通过 `PageChromePolicy` 声明隐藏胶囊播放器并撤销底部占位；导航与播放器均不显示时，Dock 的背景及触摸层也不再覆盖页面。返回设置栈外恢复原播放器状态，不停止播放。
 
@@ -41,9 +41,9 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 ### 启动与首页发布
 
-`MeowfilmLaunchController` 先完成用户数据清除的冷启动屏障，SQLite 尚未打开时由 `MeowfilmLaunchViewController` 展示等待或错误／重启确认，不提供设置入口。屏障成功后创建 `MeowfilmAssembly`，复用同一启动视图进入本地与运行器准备阶段，此时可以打开并保留设置栈。
+`MeowfilmLaunchController` 仅在存在未完成的用户数据清除请求时执行冷启动屏障；SQLite 尚未打开期间由 `MeowfilmLaunchViewController` 展示等待。开库失败不转为空壳错误页，仍创建 `MeowfilmAssembly` 并进入带错误横幅的真实主壳；清除请求排空成功后在同一进程重建双库与页面。
 
-装配并行启动运行器的九模块校验和本地 SQLite 预读。发布各域模型前，小说装入书架、阅读偏好和书源，影视装入规则、来源、播放偏好、刮削配置、网盘接管与本地账号，音乐装入偏好、错源和搜索设置。首帧直接消费这些本地状态，不等待 Node RPC 或账号在线验证。数据库基线失败停留在错误阻断态；数据库正常时，无论运行器成功或失败都安装五主栏。冷启动在实体设备上先由 `MeowfilmAssembly` 通过 `MeowfilmNetworkAccessMonitor` 等待无线数据权限；初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
+装配并行启动运行器的九模块校验和本地 SQLite 预读。发布各域模型前，小说装入书架、阅读偏好和书源，影视装入规则、来源、播放偏好、刮削配置、网盘接管与本地账号，音乐装入偏好、错源和搜索设置。首帧直接消费这些本地状态，不等待 Node RPC 或账号在线验证。双库基线失败由 `SQLiteDatabase` 锁存并暴露错误码，但不阻塞主界面：无论 data 或 cache 故障，`MeowfilmAssembly` 仍装配完整真实业务对象图、五主栏和[通用、音乐、影视、小说]四类设置页。故障页顶部常驻错误码横幅，各业务页按所属库显示 `STORAGE_SCHEMA_MISMATCH`、`STORAGE_CORRUPT` 等真实错误；设置→通用→数据管理中的「清除本机数据」可在同一进程排空、删除应用数据根并重建全新 v1 双库，故障锁存随新装配解除。数据库正常时，无论运行器成功或失败都安装五主栏。冷启动的本地 SQLite 偏好快照就绪即呈现主界面，不等待 Node 冷启动或网络探测；`MeowfilmNetworkAccessMonitor` 仅异步观察网络。初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
 
 原生音乐和账号服务准备本地账号、首页来源与展示快照后发布模型；不等待远端账号校验、首页 HTTP 或全部脚本装载完成。关闭后不再发布迟到模型。普通终止停止播放，不等待业务排空；同进程用户数据重置先持久记录请求并停止交互／新任务准入，再等待音乐、影视、小说、图片、Web、运行器与存储所有者实际关闭。排空成功后删除应用自有数据根，释放旧装配、页面、导航和缓存，在同一进程内建立新双库、业务 owner、运行器及根页面。任一步失败均阻断新装配，保留未完成重置请求；中断后的冷启动在开库前完成该请求。正常重置无需退出或手动重启应用。
 
@@ -235,3 +235,12 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 | `film.library`（`film_favorites`） | 影视收藏身份，以 `target_id`（`work:<sessionKey>`）保存 `keyword`、展示字段及可选 `tmdb`／`douban`／`site_*` 引用，见[影视收藏](film.md#详情和收藏) |
 
 歌曲／录音、来源、队列 occurrence、播放 attempt、账号访问目标身份和文件版本是相互独立的身份，不能用标题、短期 URL 或队列位置替代。
+
+
+## 跨页页面底座与操作契约
+
+设置、管理、账号、播放器和阅读器均复用同一页面生命周期与视觉底座。`SettingsFormViewController` 提供胶囊字段、分组和表单构建器，表单主保存按钮固定为底部 `42pt` 主色胶囊；超长多卡／多分组表单（书源编辑与影视规则编辑）在保留该底部保存按钮的同时，按契约保留右上角页头快捷「保存」双入口；`ManagementPageViewController` 提供常态胶囊搜索、页头新建／导入和统一网络导入 `ManagementDialog`。系统文件选择始终由页面托管的 `UIDocumentPickerViewController` 处理，文件副本交给所属 owner 读取。`PhotoLibraryImageSaver` 以 PhotoKit `.addOnly` 权限将二维码等图片直接写入系统相册，不弹出分享面板。
+
+跨页通知统一带模块与动作前缀，由根容器的 `PageNoticeBannerView` 呈现；取消、轮次更替和页面失活的迟到通知静默丢弃。页面左缘命中测试采用 `x <= 28pt` 返回优先，再将其余横向手势交给当前页面。
+
+数据管理同时提供本地文件导入与 `http`/`https` 网络导入；导入只更新文件中出现的配置块，缺省块保持原值，只有显式空标记才清除（包括 `pan.accounts`、音乐账号与同步选择）。

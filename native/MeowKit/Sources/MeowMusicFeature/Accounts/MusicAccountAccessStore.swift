@@ -9,7 +9,6 @@ import MeowMusicPlatform
 public final class MusicAccountAccessStore: ObservableObject {
     @Published public private(set) var snapshots: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
     @Published public private(set) var displaySnapshots: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
-    @Published public private(set) var lastError: String?
     private let sessions: MusicAccountSessionService
     private let invalidateSearch: @MainActor () async -> Void
     private let library: MusicLibraryController

@@ -757,6 +757,19 @@ public actor FilmSourceService {
                 )
             }
             if let change { await self.notifySettingsChanged(change) }
+            if scripts?.contains(where: \.enabled) == true {
+                try await self.managed {
+                    do {
+                        _ = try await self.transport.call("refresh")
+                        try await self.synchronize()
+                    } catch {
+                        if !(error is CancellationError), !Task.isCancelled {
+                            await self.reportRuntime(error)
+                            DebugRuntime.logError(.filmCatalog, sub: "sources", event: "cat.import.converge.failed", error: error)
+                        }
+                    }
+                }
+            }
             await self.observeStartedRuntime()
         }
     }

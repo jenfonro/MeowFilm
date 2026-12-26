@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import MeowContracts
 import MeowDebug
+import MeowPlayback
 import MeowRuntime
 
 /// High-frequency playback telemetry store (position, buffering, rate, chapters, preferences).
@@ -53,23 +54,21 @@ public final class FilmPlaybackModel: ObservableObject {
     @Published public private(set) var snapshot: FilmPlaybackSnapshot?
     @Published public internal(set) var presentation: FilmPlaybackSnapshot?
     @Published public private(set) var opening = false
-    @Published public private(set) var observationError: FilmPlaybackError?
-    @Published public internal(set) var actionError: FilmPlaybackError?
-    @Published public private(set) var mediaStopError: FilmPlaybackError?
-    @Published public private(set) var sessionReleaseError: FilmPlaybackError?
+    @Published public private(set) var desiredPlaying = false
+    @Published public internal(set) var errorState = FilmPlaybackErrorState()
     @Published public private(set) var presentationStatus: FilmPlaybackStatus?
     @Published public private(set) var switchingStatusTitle: String?
     @Published public var requestedShortVideoMode: Bool = false
-    private var userInitiatedPlayback = false
-    private var reportsUserProgress: Bool {
+    var userInitiatedPlayback = false
+    var reportsUserProgress: Bool {
         userInitiatedPlayback && snapshot?.player.current?.prewarm != true
     }
     public var activeDisplayItem: FilmDirectoryItem? {
         guard let items = presentation?.directory.items else { return nil }
         return items.first(where: \.active) ?? items.first
     }
-    private var suspended = false
-    private var acknowledgedErrorTokens: Set<String> = []
+    var suspended = false
+    var acknowledgedErrorTokens: Set<String> = []
     public internal(set) var mediaState: FilmMediaState {
         get { mediaStore.mediaState }
         set {
@@ -115,77 +114,13 @@ public final class FilmPlaybackModel: ObservableObject {
         nativeStatus == .paused && !userInitiatedPlayback && (playbackPreferences?.preferences?.iosAutoPrepare ?? true)
     }
 
-    public var detailStatusTitle: String? {
-        if snapshot?.noSources == true || presentation == nil && opening || isAutoPreparedPaused { return nil }
-        let error = actionError ?? snapshot?.error.map { FilmPlaybackError(code: $0) }
-        if let error, !FilmPlaybackError.isCancelled(error) { return error.localizedDescription }
-        if playbackStatus == .unavailable { return snapshot?.noSources == true ? nil : "未找到匹配片源" }
-        return playbackStatus.title
-    }
-
-    var hasVideoOutput: Bool {
-        canControlPlayback && mediaState.videoWidth > 0 && mediaState.videoHeight > 0
-    }
-
-    public var playerStatusTitle: String? {
-        if let switchingStatusTitle { return switchingStatusTitle }
-        if hasVideoOutput || playerErrorMessage != nil { return nil }
-        if let nativeStatus {
-            switch nativeStatus {
-            case .buffering: return "正在缓冲"
-            case .preparing: return "准备播放…"
-            case .playing, .paused, .ended: return nil
-            default: break
-            }
-        }
-        if executionStage != nil, let title = snapshot?.loadingStageTitle { return title }
-        return playbackTask != nil ? "加载片源…" : nil
-    }
-
-    public var playerErrorMessage: String? {
-        if hasVideoOutput && nativeStatus != .failed { return nil }
-        if snapshot?.noSources == true { return "暂无可用视频源" }
-        let errors: [FilmPlaybackError?] = [actionError, observationError,
-                                            snapshot?.error.map { FilmPlaybackError(code: $0) }]
-        guard let error = errors.compactMap({ $0 })
-            .first(where: { !FilmPlaybackError.isCancelled($0) && $0.code != "NO_VIDEO_SOURCES" }) else { return nil }
-        guard liveResolution == nil || nativeStatus == .failed else { return nil }
-        return error.localizedDescription
-    }
-
-    public var activeDirectoryErrorMessage: String? {
-        if let code = snapshot?.directory.error {
-            let error = FilmPlaybackError(code: code)
-            if !FilmPlaybackError.isCancelled(error) { return error.localizedDescription }
-        }
-        if let error = observationError, !FilmPlaybackError.isCancelled(error) {
-            return error.localizedDescription
-        }
-        if snapshot == nil, let error = actionError, !FilmPlaybackError.isCancelled(error), error.code != "NO_VIDEO_SOURCES" { return error.localizedDescription }
-        return nil
-    }
-
-    public var currentErrorNotice: (token: String, message: String)? {
-        let active: FilmPlaybackSnapshot? = executionStage == nil ? nil : snapshot
-        func visible(_ error: FilmPlaybackError?) -> FilmPlaybackError? {
-            guard let error else { return nil }
-            if FilmPlaybackError.isCancelled(error) { return nil }
-            if error.code == "NO_VIDEO_SOURCES" || error.code == "NOT_CONFIGURED" && snapshot?.noSources == true { return nil }
-            return error
-        }
-        let error = visible(actionError) ?? visible(observationError) ?? visible(mediaStopError) ?? visible(sessionReleaseError)
-            ?? visible(active?.reportError.map { FilmPlaybackError(code: $0) })
-            ?? visible(active?.directory.error.map { FilmPlaybackError(code: $0) })
-            ?? visible(active?.error.map { FilmPlaybackError(code: $0) })
-        guard let error else { acknowledgedErrorTokens.removeAll(); return nil }
-        let token = "\(sessionID?.uuidString ?? "none"):\(error.code)"
-        guard !acknowledgedErrorTokens.contains(token) else { return nil }
-        return (token, error.localizedDescription)
-    }
-
     public var canControlPlayback: Bool {
         guard !runtimeClosed, let resolution = liveResolution else { return false }
         return media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID)
+    }
+
+    public var hasInFlightOrActivePlayback: Bool {
+        !runtimeClosed && (canControlPlayback || committingResolution != nil || playbackTask != nil || playbackStatus.busy)
     }
 
     public var canStartPlayback: Bool {
@@ -217,7 +152,7 @@ public final class FilmPlaybackModel: ObservableObject {
     }
     public var sessionID: UUID? { allocatedSessionID }
     public internal(set) var liveResolution: FilmPlayResolution?
-    private var committingResolution: FilmPlayResolution?
+    var committingResolution: FilmPlayResolution?
     public var hasPlayableResolution: Bool { liveResolution != nil && nativeStatus != .failed && !mediaStopped }
     var restoringRead: Bool { restorePresentation != nil }
     public var executionStage: String? {
@@ -264,12 +199,16 @@ public final class FilmPlaybackModel: ObservableObject {
     var playbackTask: Task<FilmPlaybackSnapshot, Error>?
     var pendingOpenActionTask: Task<Void, Never>?
     var stoppingMedia: Task<Void, Never>?
+    private var playerExitTask: Task<Void, Never>?
+    var shortVideoEpisodeCache: ShortVideoEpisodeCache?
+    private let shortVideoTemporaryDirectory: URL
+    var shortVideoPreloadCoordinator: ShortVideoPreloadCoordinator?
+    var shortVideoPrewarmTask: Task<Void, Never>?
     var commandWorker: Task<Void, Never>?
     var queuedCommands: [Command] = []
     var mediaStopped = true
     var closeDrained = false
-    var lastProgressSentAt: ContinuousClock.Instant?
-    var lastProgressPaused: Bool?
+    let progressReporter = FilmPlaybackProgressReporter()
 
     struct Command {
         let action: String
@@ -283,11 +222,13 @@ public final class FilmPlaybackModel: ObservableObject {
                 searchContext: FilmSearchContext? = nil,
                 playerPreferences: FilmPlayerPreferencesStore? = nil,
                 playbackPreferences: FilmPlaybackSettingsModel? = nil,
+                temporaryDirectory: URL = FileManager.default.temporaryDirectory,
                 request: @escaping @Sendable () async throws -> FilmPlaybackRequest) {
         self.transport = transport; self.media = media; makeRequest = request
         self.searchContext = searchContext
         preferencesStore = playerPreferences ?? FilmPlayerPreferencesStore()
         self.playbackPreferences = playbackPreferences
+        shortVideoTemporaryDirectory = temporaryDirectory
         chapterModel = FilmPlaybackChapterModel(transport: transport)
         var previousPreferences = preferencesStore.preferences
         preferencesObservation = preferencesStore.$preferences.removeDuplicates().dropFirst().sink { [weak self] value in
@@ -436,6 +377,12 @@ public final class FilmPlaybackModel: ObservableObject {
         closed = false; retained = false; released = false
         closeDrained = false
         allocatedSessionID = nil; hasSessionBeenOpened = false; snapshot = nil
+        cancelShortVideoPrewarm()
+        if let coordinator = shortVideoPreloadCoordinator {
+            shortVideoPreloadCoordinator = nil
+            Task { try? await coordinator.close() }
+        }
+        shortVideoEpisodeCache = nil
         restorePresentation = nil
         observationError = nil; actionError = nil
         mediaStopError = nil; sessionReleaseError = nil
@@ -602,6 +549,7 @@ public final class FilmPlaybackModel: ObservableObject {
     func accept(_ value: FilmPlaybackSnapshot, reconcileMedia: Bool = true) {
         guard value.sessionID == allocatedSessionID else { return }
         if let current = snapshot, current.sessionID == value.sessionID, value.sequence <= current.sequence { return }
+        let wasShortVideo = snapshot?.player.shortVideo == true
         snapshot = value
         if let previous = restorePresentation {
             if !value.directory.loading {
@@ -617,6 +565,17 @@ public final class FilmPlaybackModel: ObservableObject {
             presentation = next
         }
         if reconcileMedia { reconcileMediaState(with: value) }
+        if wasShortVideo && !value.player.shortVideo {
+            cancelShortVideoPrewarm()
+            Task { @MainActor [weak self] in
+                guard let self, self.snapshot?.player.shortVideo != true else { return }
+                await self.clearShortVideoSessionCache()
+                self.mediaStore.notifyChange()
+            }
+        } else if !wasShortVideo && value.player.shortVideo,
+                  let active = liveResolution, active.sessionID == value.sessionID {
+            scheduleShortVideoPrewarm(from: active, payload: shortVideoEpisodeCache?.payload(for: active.occurrenceID))
+        }
         updateChapters()
         if value.stage != "idle" { autoPrepareTriggered = false }
         if !autoPrepareTriggered, hasSessionBeenOpened, restorePresentation == nil,
@@ -646,6 +605,19 @@ public final class FilmPlaybackModel: ObservableObject {
         }
     }
 
+    func cancelShortVideoPrewarm() {
+        shortVideoPrewarmTask?.cancel()
+        shortVideoPrewarmTask = nil
+    }
+
+    private func clearShortVideoSessionCache() async {
+        cancelShortVideoPrewarm()
+        guard let coordinator = shortVideoPreloadCoordinator else { shortVideoEpisodeCache = nil; return }
+        shortVideoPreloadCoordinator = nil
+        shortVideoEpisodeCache = nil
+        try? await coordinator.close()
+    }
+
     public func close(allowSystemOwner: Bool = false) async {
         cancelTemporaryRate()
         closed = true
@@ -662,13 +634,59 @@ public final class FilmPlaybackModel: ObservableObject {
     /// Leaves the player back to the detail page: stops native output, reports the last
     /// progress and releases the active stream route, while the detail SSE, snapshot and
     /// allocated session stay intact for a warm re-entry.
+    @discardableResult
+    func beginPlayerExit() -> Task<Void, Never>? {
+        if let playerExitTask { return playerExitTask }
+        cancelTemporaryRate()
+        let keepForSystemOwner = !runtimeClosed && hasSystemOwner
+        let priorPlayback: Task<FilmPlaybackSnapshot, Error>?
+        if keepForSystemOwner {
+            priorPlayback = nil
+        } else {
+            cancelShortVideoPrewarm()
+            priorPlayback = playbackTask
+            priorPlayback?.cancel()
+            if playbackTask != nil {
+                playbackTask = nil
+                switchingStatusTitle = nil
+            }
+            if let sessionID {
+                _ = media.pause(sessionID: sessionID)
+                media.setVolume(sessionID: sessionID, volume: 0)
+            }
+        }
+        let task = Task { [self] in
+            await runPlayerExit(allowSystemOwner: true, capturedPlayback: priorPlayback, useCaptured: true)
+            playerExitTask = nil
+        }
+        playerExitTask = task
+        return task
+    }
+
     public func exitPlayer(allowSystemOwner: Bool = true) async {
+        if allowSystemOwner, let playerExitTask {
+            await playerExitTask.value
+            return
+        }
+        await runPlayerExit(allowSystemOwner: allowSystemOwner, capturedPlayback: nil, useCaptured: false)
+    }
+
+    private func runPlayerExit(
+        allowSystemOwner: Bool,
+        capturedPlayback: Task<FilmPlaybackSnapshot, Error>?,
+        useCaptured: Bool
+    ) async {
         cancelTemporaryRate()
         if allowSystemOwner && !runtimeClosed && hasSystemOwner { return }
-        if let task = playbackTask {
-            task.cancel()
-            playbackTask = nil
-            switchingStatusTitle = nil
+        cancelShortVideoPrewarm()
+        let targetPlayback = useCaptured ? capturedPlayback : playbackTask
+        if let targetPlayback {
+            targetPlayback.cancel()
+            if playbackTask == targetPlayback {
+                playbackTask = nil
+                switchingStatusTitle = nil
+            }
+            _ = await targetPlayback.result
         }
         queuedCommands.removeAll { $0.mediaIntent }
         if let sessionID {
@@ -676,12 +694,15 @@ public final class FilmPlaybackModel: ObservableObject {
             try? await media.stop(sessionID: sessionID)
         }
         liveResolution = nil
+        await clearShortVideoSessionCache()
         mediaState = FilmMediaState()
         nativeStatus = nil
         mediaStopped = true
-        actionError = nil
-        userInitiatedPlayback = false
-        if let sessionID, !released, !closed {
+        if playbackTask == nil {
+            actionError = nil
+            userInitiatedPlayback = false
+        }
+        if let sessionID, !released, !closed, closingTask == nil, playbackTask == nil {
             requestedShortVideoMode = false
             if snapshot?.player.shortVideo == true {
                 await command("shortvideo", parameters: ["enabled": .bool(false)])?.value
@@ -710,11 +731,13 @@ public final class FilmPlaybackModel: ObservableObject {
             retained = false
         }
         if !retained {
+            cancelShortVideoPrewarm()
             activePlayback?.cancel()
         }
         observationTask?.cancel()
         let keepNative = retained
         closingTask = Task { [self] in
+            await playerExitTask?.value; playerExitTask = nil
             await observationTask?.value; observationTask = nil
             _ = await stoppingMedia?.value; stoppingMedia = nil
             _ = await openingTask?.value
@@ -780,6 +803,7 @@ public final class FilmPlaybackModel: ObservableObject {
             self.runtimeAvailabilityTask?.cancel()
             self.recoveryTask?.cancel()
             self.runtimeClosureTask?.cancel()
+            self.shortVideoPrewarmTask?.cancel()
             self.observationTask?.cancel(); self.commandWorker?.cancel()
         }
     }
@@ -792,7 +816,8 @@ extension FilmPlaybackModel {
     @discardableResult
     public func send(_ action: String, parameters: RuntimeObject = [:]) -> Task<Void, Never>? {
         acknowledgedErrorTokens.removeAll()
-        if action == "resume" { userInitiatedPlayback = true }
+        if action == "resume" { userInitiatedPlayback = true; desiredPlaying = true }
+        if action == "pause" { desiredPlaying = false }
         DebugRuntime.log(.filmPlayback, sub: "session", event: "action.\(action)", level: .debug, data: .object([
             "action": .string(action),
             "sessionId": .optional(sessionID?.uuidString.lowercased()),
@@ -860,6 +885,7 @@ extension FilmPlaybackModel {
     }
 
     func cancelPlaybackAdmission() {
+        cancelShortVideoPrewarm()
         playbackTask?.cancel()
     }
 
@@ -883,8 +909,9 @@ extension FilmPlaybackModel {
             : makeResolveRequest(action, parameters: parameters)
         let resolveAction = request.0
         let resolveParameters = request.1
+        let retainsShortVideoDonor = snapshot?.player.shortVideo == true && (action == "next" || action == "previous")
         let stopsCurrentMedia = action != "prepare" && action != "block" &&
-            Self.switchesPlaybackTarget(action, parameters: parameters)
+            Self.switchesPlaybackTarget(action, parameters: parameters) && !retainsShortVideoDonor
         queuedCommands.removeAll { $0.mediaIntent }
         playbackTask?.cancel()
         var task: Task<FilmPlaybackSnapshot, Error>?
@@ -894,6 +921,8 @@ extension FilmPlaybackModel {
                   !self.closed || self.retained else {
                 throw CancellationError()
             }
+            await self.playerExitTask?.value
+            try Task.checkCancellation()
             if action == "block" {
                 let snapshot = try await self.blockAndSwitch(parameters: parameters, sessionID: sessionID, owner: owner)
                 guard self.playbackTask == owner, !Task.isCancelled else { throw CancellationError() }
@@ -980,6 +1009,9 @@ extension FilmPlaybackModel {
                 guard allocatedSessionID == sessionID else { continue }
                 if command.ui, closed { continue }
                 accept(value, reconcileMedia: true)
+                if command.action == "shortvideo", command.parameters["enabled"] == .bool(false) {
+                    await clearShortVideoSessionCache()
+                }
                 if command.action == "select.item", snapshot?.stage == "stopped",
                    !hasSystemOwner, !userInitiatedPlayback, !suspended,
                    playbackPreferences?.preferences?.iosAutoPrepare == true {
@@ -1187,6 +1219,7 @@ extension FilmPlaybackModel {
         var resolveParameters = fields
         var previousResolution = liveResolution
         var lastMediaError: Error?
+        var didRetryExpired = false
 
         while true {
             var request = resolveParameters
@@ -1197,7 +1230,9 @@ extension FilmPlaybackModel {
                     resolveAction != "play" || request["season"] != nil || request["episode"] != nil {
                 request["mode"] = .string("smart")
             }
-            if requestedPaused && !userInitiatedPlayback { request["prewarm"] = .bool(true) }
+            let shouldPause = isPrewarm || !desiredPlaying
+            request["paused"] = .bool(shouldPause)
+            if shouldPause && !userInitiatedPlayback { request["prewarm"] = .bool(true) }
             do {
                 let parameters = RuntimeValue.object(request)
                 let value = try await transport.call("play.resolve", parameters: parameters)
@@ -1214,7 +1249,7 @@ extension FilmPlaybackModel {
                       current.candidateID == resolution.candidateID else {
                     throw FilmPlaybackError.invalidResponse
                 }
-                let paused = current.paused
+                let paused = isPrewarm || !desiredPlaying
                 // Node promotes an existing prewarm in place. Keep its prepared native lease.
                 if !paused, liveResolution?.occurrenceID == resolution.occurrenceID,
                    media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID),
@@ -1222,41 +1257,89 @@ extension FilmPlaybackModel {
                     liveResolution = resolution
                     return resolution.snapshot
                 }
-                let payload = try FilmPlayPayload(value: resolution.play,
-                    occurrenceID: resolution.occurrenceID,
-                    title: resolution.sourceInfo["title"]?.filmText ?? resolution.snapshot.work.title,
-                    position: resolution.resumePosition, paused: paused)
+                let cache: ShortVideoEpisodeCache
+                if let existing = shortVideoEpisodeCache { cache = existing }
+                else {
+                    cache = try ShortVideoEpisodeCache(sessionID: sessionID, temporaryDirectory: shortVideoTemporaryDirectory)
+                    shortVideoEpisodeCache = cache
+                }
+                let payload: FilmPlayPayload
+                if let cached = cache.payload(for: resolution.occurrenceID) { payload = cached }
+                else {
+                    payload = try FilmPlayPayload(value: resolution.play,
+                        occurrenceID: resolution.occurrenceID,
+                        title: resolution.sourceInfo["title"]?.filmText ?? resolution.snapshot.work.title,
+                        position: resolution.resumePosition, paused: paused)
+                    cache.insert(payload, for: resolution.occurrenceID)
+                }
+                let inputs = try payload.inputs.map { try cache.cachedInput(for: $0) }
                 let preservePosition = !paused && preservesPosition(from: previousResolution, to: resolution)
                 let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
                     self?.receiveMedia(event, resolution: resolution)
                 }
                 committingResolution = resolution
                 defer { if committingResolution?.occurrenceID == resolution.occurrenceID { committingResolution = nil } }
-                nativeStatus = .preparing
-                do {
-                    try await media.play(resolution, inputs: payload.inputs, paused: paused, model: self,
-                                         preservePosition: preservePosition, receive: receive)
-                } catch {
-                    guard !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
-                          self.playbackTask == owner, !Task.isCancelled else { throw error }
-                    guard resolution.mode == "smart" else { throw error }
-                    lastMediaError = error
-                    previousResolution = resolution
-                    nativeStatus = nil
-                    resolveAction = "switch"
-                    resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
-                                         "failureCode": .string(FilmPlaybackError.from(error).code),
-                                         "paused": .bool(requestedPaused)]
-                    continue
+                var didPromoteWarmSlot = false
+                if resolution.snapshot.player.shortVideo, (action == "next" || action == "previous"),
+                   let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: sessionID),
+                   coordinator.hasWarmSlot(resolution.occurrenceID) {
+                    do {
+                        didPromoteWarmSlot = try await coordinator.promote(
+                            resolution.occurrenceID,
+                            paused: paused,
+                            previousOffset: action == "next" ? -1 : 1,
+                            receive: receive
+                        )
+                    } catch {
+                        cache.invalidate(occurrenceID: resolution.occurrenceID)
+                    }
+                }
+                if !didPromoteWarmSlot {
+                    if resolution.snapshot.player.shortVideo, (action == "next" || action == "previous"),
+                       let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: sessionID),
+                       let previous = previousResolution {
+                        coordinator.retainCurrent(for: previous.occurrenceID, offset: action == "next" ? -1 : 1)
+                    }
+                    nativeStatus = .preparing
+                    do {
+                        try await media.play(resolution, inputs: inputs, paused: paused, model: self,
+                                             preservePosition: preservePosition, receive: receive)
+                    } catch {
+                        guard !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
+                              self.playbackTask == owner, !Task.isCancelled else { throw error }
+                        if isExpiredMediaError(error) {
+                            cache.invalidate(occurrenceID: resolution.occurrenceID)
+                            if !didRetryExpired {
+                                didRetryExpired = true
+                                previousResolution = resolution
+                                continue
+                            }
+                        }
+                        guard resolution.mode == "smart" else { throw error }
+                        lastMediaError = error
+                        previousResolution = resolution
+                        nativeStatus = nil
+                        resolveAction = "switch"
+                        resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
+                                             "failureCode": .string(FilmPlaybackError.from(error).code),
+                                             "paused": .bool(requestedPaused)]
+                        continue
+                    }
                 }
                 guard self.allocatedSessionID == sessionID, self.playbackTask == owner, !Task.isCancelled,
                       media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID) else {
                     throw CancellationError()
                 }
+                if desiredPlaying, paused { _ = media.resume(sessionID: sessionID, userInitiated: true) }
+                if !desiredPlaying, !paused { _ = media.pause(sessionID: sessionID) }
                 liveResolution = resolution
                 mediaStopped = false
                 if let state = media.state(sessionID: sessionID, occurrenceID: resolution.occurrenceID) { mediaState = state }
                 nativeStatus = mediaState.paused ? .paused : .playing
+                mediaStore.notifyChange()
+                if resolution.snapshot.player.shortVideo {
+                    scheduleShortVideoPrewarm(from: resolution, payload: payload)
+                }
                 if reportsUserProgress && !mediaState.paused { await reportProgressWithFeedback() }
                 return resolution.snapshot
             } catch {
@@ -1285,6 +1368,11 @@ extension FilmPlaybackModel {
                 throw finalError
             }
         }
+    }
+
+    private func isExpiredMediaError(_ error: Error) -> Bool {
+        let code = FilmPlaybackError.from(error).code
+        return ["MEDIA_HTTP_UNAUTHORIZED", "MEDIA_HTTP_EXPIRED", "MEDIA_RESOURCE_REVOKED", "MEDIA_READ_REVOKED", "HTTP_403", "HTTP_410"].contains(code)
     }
 
     private func preservesPosition(from current: FilmPlayResolution?, to resolution: FilmPlayResolution) -> Bool {
@@ -1318,6 +1406,7 @@ extension FilmPlaybackModel {
             if reportsUserProgress { queueProgress(state) }
         case .started(let occurrenceID):
             guard occurrenceID == resolution.occurrenceID else { return }
+            guard desiredPlaying, !mediaState.paused else { return }
             nativeStatus = mediaState.paused ? .paused : .playing
             Task { [weak self] in
                 guard let self, self.reportsUserProgress else { return }
@@ -1373,35 +1462,6 @@ extension FilmPlaybackModel {
         }
     }
 
-    private func progressFields(_ resolution: FilmPlayResolution, state: FilmMediaState) -> RuntimeObject {
-        ["sessionId": .string(resolution.sessionID.uuidString.lowercased()),
-         "occurrenceId": .string(resolution.occurrenceID),
-         "position": .number(state.position), "duration": .number(state.duration),
-         "paused": .bool(state.paused)]
-    }
-
-    private func queueProgress(_ state: FilmMediaState, force: Bool = false) {
-        guard let resolution = liveResolution, state.occurrenceID == resolution.occurrenceID else { return }
-        let now = ContinuousClock.now
-        if !force, lastProgressPaused == state.paused, let lastProgressSentAt,
-           lastProgressSentAt.duration(to: now) < .seconds(2) { return }
-        lastProgressSentAt = now; lastProgressPaused = state.paused
-        enqueue(.init(action: "play.progress", parameters: progressFields(resolution, state: state),
-                      key: "play.progress.\(resolution.occurrenceID)", mediaIntent: false, ui: false))
-    }
-
-    func reportProgress(force: Bool = false) async throws {
-        guard reportsUserProgress, let resolution = liveResolution, let sessionID, resolution.sessionID == sessionID,
-              !released, resolution.occurrenceID == mediaState.occurrenceID else { return }
-        _ = try await transport.call("play.progress", parameters: .object(progressFields(resolution, state: mediaState)))
-        lastProgressSentAt = .now; lastProgressPaused = mediaState.paused
-    }
-
-    func flushProgress() async throws {
-        guard !released, liveResolution != nil else { return }
-        try await reportProgress(force: true)
-    }
-
     func stopMedia(sessionID: UUID, reportProgress: Bool) async throws {
         if reportProgress && reportsUserProgress { try await flushProgress() }
         try await media.stop(sessionID: sessionID)
@@ -1455,11 +1515,28 @@ extension FilmPlaybackModel {
         }
     }
 
+    public func pausePlayback() {
+        guard !runtimeClosed else { return }
+        desiredPlaying = false
+        if let resolution = liveResolution ?? committingResolution,
+           media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) {
+            _ = media.pause(sessionID: resolution.sessionID)
+        }
+    }
+
     public func activatePlayback() {
         guard !runtimeClosed else { return }
+        desiredPlaying = true
         userInitiatedPlayback = true
-        if snapshot?.current?.prewarm == true || playbackTask != nil && liveResolution == nil {
+        if snapshot?.current?.prewarm == true {
             _ = send("play", parameters: ["paused": .bool(false)])
+            return
+        }
+        if playbackTask != nil && liveResolution == nil {
+            if let preparing = committingResolution,
+               media.isCurrent(sessionID: preparing.sessionID, occurrenceID: preparing.occurrenceID) {
+                _ = media.resume(sessionID: preparing.sessionID, userInitiated: true)
+            }
             return
         }
         if let resolution = liveResolution {
@@ -1475,18 +1552,75 @@ extension FilmPlaybackModel {
 
     public func pauseOrResume() {
         guard !runtimeClosed else { return }
-        if snapshot?.current?.prewarm == true { activatePlayback(); return }
-        guard let resolution = liveResolution else {
-            if snapshot?.noSources != true { _ = send("play", parameters: ["paused": .bool(false)]) }
-            return
-        }
-        if mediaState.paused {
-            if !media.resume(sessionID: resolution.sessionID, userInitiated: true) {
-                _ = send("play", parameters: ["paused": .bool(false)])
-            }
+        if desiredPlaying || (liveResolution != nil && !mediaState.paused) {
+            pausePlayback()
         } else {
-            _ = media.pause(sessionID: resolution.sessionID)
+            activatePlayback()
         }
+    }
+
+    private func scheduleShortVideoPrewarm(from resolution: FilmPlayResolution, payload: FilmPlayPayload?) {
+        cancelShortVideoPrewarm()
+        guard let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: resolution.sessionID) else { return }
+        if let payload {
+            for input in payload.inputs {
+                Task { try? await coordinator.cache.cacheDirectMediaBytes(for: input) }
+            }
+        }
+        let sessionID = resolution.sessionID
+        let anchorOccurrenceID = resolution.occurrenceID
+        let fallbackTitle = resolution.sourceInfo["title"]?.filmText ?? resolution.snapshot.work.title
+        shortVideoPrewarmTask = Task { @MainActor [weak self, weak coordinator] in
+            guard let self, let coordinator,
+                  self.allocatedSessionID == sessionID,
+                  self.liveResolution?.occurrenceID == anchorOccurrenceID,
+                  self.snapshot?.player.shortVideo == true else { return }
+            await coordinator.prewarmNeighbors(
+                from: resolution,
+                fallbackTitle: fallbackTitle,
+                model: self,
+                isCurrentAnchor: { [weak self] in
+                    self?.allocatedSessionID == sessionID &&
+                    self?.liveResolution?.occurrenceID == anchorOccurrenceID &&
+                    self?.snapshot?.player.shortVideo == true
+                },
+                onSlotReady: { [weak self] in
+                    self?.mediaStore.notifyChange()
+                }
+            )
+            if !Task.isCancelled && self.liveResolution?.occurrenceID == anchorOccurrenceID {
+                self.shortVideoPrewarmTask = nil
+            }
+        }
+    }
+
+    private func ensureShortVideoPreloadCoordinator(sessionID: UUID) throws -> ShortVideoPreloadCoordinator {
+        if let coordinator = shortVideoPreloadCoordinator {
+            if coordinator.neighborProvider == nil {
+                coordinator.neighborProvider = FilmShortVideoNeighborProvider(transport: transport)
+            }
+            return coordinator
+        }
+        let cache: ShortVideoEpisodeCache
+        if let existing = shortVideoEpisodeCache { cache = existing }
+        else { cache = try ShortVideoEpisodeCache(sessionID: sessionID, temporaryDirectory: shortVideoTemporaryDirectory) }
+        shortVideoEpisodeCache = cache
+        let coordinator = ShortVideoPreloadCoordinator(
+            cache: cache,
+            media: media,
+            neighborProvider: FilmShortVideoNeighborProvider(transport: transport)
+        )
+        shortVideoPreloadCoordinator = coordinator
+        return coordinator
+    }
+
+    func shortVideoWarmSlot(offset: Int) -> PlaybackVideoLease.WarmSlot? {
+        shortVideoPreloadCoordinator?.warmSlot(offset: offset)
+    }
+
+    var shortVideoControlIdentity: FilmPlayerControlIdentity? {
+        guard let snapshot, let occurrence = snapshot.current?.occurrenceID else { return nil }
+        return .init(sessionID: snapshot.sessionID, occurrenceID: occurrence)
     }
 
     var controlIdentity: FilmPlayerControlIdentity? {
@@ -1605,7 +1739,10 @@ extension FilmPlaybackModel {
         catch { mediaStopError = FilmPlaybackError.from(error) }
     }
     #if os(iOS)
-    public func setVideoScale(_ scale: FilmVideoScale) { if let sessionID { media.setVideoScale(sessionID: sessionID, scale: scale) } }
+    public func setVideoScale(_ scale: FilmVideoScale) {
+        if let sessionID { media.setVideoScale(sessionID: sessionID, scale: scale) }
+        Task { await preferencesStore.set(\.videoScale, scale) }
+    }
     #endif
 }
 
@@ -1617,7 +1754,7 @@ enum FilmPlaybackPresentation {
         let posterURL = artwork(.string(work.poster)) ?? entry.posterURL
         let backdropURL = artwork(.string(work.backdrop)) ?? original.backdropURL
         let logoURL = artwork(.string(work.logo))
-        let itemKind = FilmItemKind(rawValue: work.kind.rawValue) ?? entry.kind
+        let itemKind = work.kind.map { FilmItemKind(rawValue: $0.rawValue) ?? entry.kind } ?? entry.kind
 
         let updatedEntry: FilmEntry? = if let base = entry.entry {
             FilmEntry(

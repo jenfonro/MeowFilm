@@ -47,7 +47,7 @@ final class MusicPlaybackControlsView: UIView {
     private let favorite = UIButton(type: .system), mode = UIButton(type: .system)
     private let more = UIButton(type: .system), quality = UIButton(type: .system)
     private let collapse = UIButton(type: .system)
-    private let progress = MusicProgressSlider()
+    private let progress = PlaybackScrubSlider()
     private let compactTrack = CAShapeLayer(), compactProgress = CAShapeLayer()
     private let playOutline = CAShapeLayer()
     private var subscriptions: [AnyCancellable] = []
@@ -198,17 +198,18 @@ final class MusicPlaybackControlsView: UIView {
             button.addAction(UIAction { [weak self] _ in self?.onPresent?(.queue) }, for: .touchUpInside)
         }
         more.addAction(UIAction { [weak self] _ in self?.onMore?() }, for: .touchUpInside)
-        progress.addAction(UIAction { [weak self] _ in
+        progress.onBegin = { [weak self] in
             guard let self else { return }
-            self.presentation.holdDock()
-            self.scrubFence = self.presentation.fence
-        }, for: .touchDown)
-        progress.addAction(UIAction { [weak self] _ in
+            self.presentation.holdDock(); self.scrubFence = self.presentation.fence
+        }
+        progress.onMove = { [weak self] value, _ in
             guard let self, self.scrubFence?.admits(self.presentation.fence, permitted: self.rendering) == true else { return }
-            self.elapsed.text = MusicMiniPlayerText.time(Double(self.progress.value))
-        }, for: .valueChanged)
-        progress.addAction(UIAction { [weak self] _ in self?.finishSeek() }, for: [.touchUpInside, .touchUpOutside])
-        progress.addAction(UIAction { [weak self] _ in self?.cancelSeek() }, for: .touchCancel)
+            self.elapsed.text = MusicMiniPlayerText.time(value)
+        }
+        progress.onFinish = { [weak self] result in
+            guard let self else { return }
+            if result == nil { self.cancelSeek() } else { self.finishSeek() }
+        }
         subscriptions = [
             presentation.playback.$wantsPlay.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.queue.$isChangingQueue.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
@@ -763,10 +764,11 @@ final class MusicPlaybackControlsView: UIView {
         playSpinner.color = ink
         compactPlaySpinner.color = ink
         let muted = UIColor(theme.muted)
-        progress.minimumTrackTintColor = layout == .full ? muted : ink
-        progress.tintColor = progress.minimumTrackTintColor
-        progress.maximumTrackTintColor = muted.withAlphaComponent(layout == .full ? 0.18 : 0.22)
-        progress.thumbColor = layout == .full ? muted : ink
+        progress.accentColor = layout == .full
+            ? UIColor(presentation.appearance.effectivePalette.lightAccent)
+            : ink
+        progress.trackColor = muted.withAlphaComponent(layout == .full ? 0.18 : 0.22)
+        progress.bufferColor = muted.withAlphaComponent(0.60)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         compactTrack.strokeColor = ink.withAlphaComponent(0.18).cgColor
@@ -805,9 +807,9 @@ final class MusicPlaybackControlsView: UIView {
             return
         }
         if scrubFence == nil && !presentation.playback.transport.isSeeking {
-            let maxDuration = Float(max(1, clock.duration ?? 0))
-            if progress.maximumValue != maxDuration { progress.maximumValue = maxDuration }
-            let nextValue = Float(max(0, min(clock.duration ?? 0, clock.position)))
+            let maxDuration = max(1, clock.duration ?? 0)
+            if progress.duration != maxDuration { progress.duration = maxDuration }
+            let nextValue = max(0, min(clock.duration ?? 0, clock.position))
             if progress.value != nextValue { progress.value = nextValue }
             let time = MusicMiniPlayerText.time(clock.position)
             if elapsed.text != time { elapsed.text = time }

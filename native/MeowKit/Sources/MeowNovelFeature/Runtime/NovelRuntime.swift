@@ -153,13 +153,12 @@ public struct NovelSourceClient: Sendable {
     }
     private func books(_ value: RuntimeValue, source: NovelSource) throws -> [NovelBook] {
         guard let items = value.array else { throw NovelError.invalidResponse }
-        let books = items.compactMap { item -> NovelBook? in
-            guard let book = try? NovelBook.parse(item, source: source),
-                  !book.bookUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !book.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let books = try items.map { item -> NovelBook in
+            let book = try NovelBook.parse(item, source: source)
+            guard !book.bookUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !book.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NovelError.invalidResponse }
             return book
         }
-        guard items.isEmpty || !books.isEmpty else { throw NovelError.invalidResponse }
         return books
     }
     public func detail(_ book: NovelBook, source: NovelSource) async throws -> NovelBook {

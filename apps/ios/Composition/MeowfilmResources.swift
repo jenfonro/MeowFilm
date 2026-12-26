@@ -56,8 +56,8 @@ struct MeowfilmResources: Sendable {
         self.dataRoot = root
         let tempDirectory = try AppTempDirectory(dataRoot: root)
         self.tempDirectory = tempDirectory
-        let database = try SQLiteDatabase.openData(dataRoot: root)
-        let cacheDatabase = try SQLiteDatabase.openCache(dataRoot: root)
+        let database = SQLiteDatabase.openDataAllowingFault(dataRoot: root)
+        let cacheDatabase = SQLiteDatabase.openCacheAllowingFault(dataRoot: root)
         self.database = database
         self.cacheDatabase = cacheDatabase
         var resources = root.appendingPathComponent("resources-v1", isDirectory: true)
@@ -67,13 +67,13 @@ struct MeowfilmResources: Sendable {
         backupValues.isExcludedFromBackup = true
         try resources.setResourceValues(backupValues)
         #endif
-        let initialImageCacheLimitMb = try database.readSync { db in
+        let initialImageCacheLimitMb = (try? database.readSync { db in
             try db.queryOne(
                 "SELECT image_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
                 [],
                 map: { Int(try $0.int64(0)) }
             ) ?? 0
-        }
+        }) ?? 0
         artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialImageCacheLimitMb)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)
         musicAudioCache = NativeMusicAudioFileCache(database: cacheDatabase,
@@ -88,7 +88,8 @@ struct MeowfilmResources: Sendable {
         }
         self.filmSettings = filmSettings
         let connection: @Sendable () async throws -> RuntimeHTTPClient = {
-            try await scriptSession.connection()
+            if let error = database.openError { throw error }
+            return try await scriptSession.connection()
         }
         novelSources = NovelSourceConfiguration(database: database, notifySettingsChanged: { [scriptSession] change in
             await scriptSession.notifySettingsChanged(change)

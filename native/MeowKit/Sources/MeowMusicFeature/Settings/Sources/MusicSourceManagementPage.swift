@@ -8,7 +8,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
-final class MusicSourceManagementViewController: ManagementPageViewController, UIDocumentPickerDelegate {
+final class MusicSourceManagementViewController: ManagementPageViewController {
     let state: MusicSourceManagementState
     let appearance: MusicAppearancePreferencesStore
     private var observation: AnyCancellable?
@@ -45,7 +45,13 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         add.accessibilityIdentifier = "music.sources.add"
         setManagementActions([add])
         observeDistinct(state.queue.$preferences.eraseToAnyPublisher()) { [weak state] _ in state?.reconcileSettings() }
-        observation = state.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+        observation = Publishers.MergeMany([
+            state.$official.map { _ -> Void in }.eraseToAnyPublisher(), state.$scripts.map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$details.map { _ -> Void in }.eraseToAnyPublisher(), state.$savingOfficial.map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$importing.map { _ -> Void in }.eraseToAnyPublisher(), state.$pending.map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$checking.map { _ -> Void in }.eraseToAnyPublisher(), state.$officialChecks.map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$error.map { _ -> Void in }.eraseToAnyPublisher(), state.$selected.map { _ -> Void in }.eraseToAnyPublisher()
+        ]).receive(on: RunLoop.main).sink { [weak self] in
             guard let self, isPageVisible else { return }
             render()
         }
@@ -111,30 +117,18 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
     func openFiles(updating id: String? = nil) {
         guard isPageActive, !state.importing else { return }
         updatingID = id
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
-        picker.allowsMultipleSelection = id == nil
-        picker.delegate = self
-        if !presentPageModal(picker) { updatingID = nil }
-    }
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        dismissPageModal(controller)
-        if let id = updatingID, let file = urls.first { state.update(id, file: file) }
-        else { state.importFiles(urls) }
-        updatingID = nil
-    }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        dismissPageModal(controller)
-        updatingID = nil
+        presentImportDocumentPicker(contentTypes: [.javaScript], allowsMultiple: id == nil,
+            onPick: { [weak self] urls in
+                guard let self else { return }
+                if let id = self.updatingID, let file = urls.first { self.state.update(id, file: file) }
+                else { self.state.importFiles(urls) }
+                self.updatingID = nil
+            }, onCancel: { [weak self] in self?.updatingID = nil })
     }
     func openURL() {
-        let dialog = ManagementDialog(title: "网络导入", action: "导入", themeProvider: themeProvider)
-        let input = ManagementDialog.input(placeholder: "网络地址")
-        input.accessibilityIdentifier = "music.sources.url"
-        input.keyboardType = .URL
-        dialog.addInput(input, title: "网络地址")
-        dialog.submit = { [weak state] in
+        let dialog = ManagementDialog.makeAddressImport(themeProvider: themeProvider) { [weak state] address in
             guard let state else { return false }
-            return try await state.submitDownload(input.text ?? "")
+            return try await state.submitDownload(address)
         }
         presentPageModal(dialog)
     }
@@ -235,7 +229,11 @@ final class MusicScriptSourceDetailViewController: SettingsListViewController {
     }
     override func viewDidLoad() {
         super.viewDidLoad()
-        observation = state.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+        observation = Publishers.MergeMany([
+            state.$scripts.map { _ -> Void in }.eraseToAnyPublisher(), state.$details.map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$pending.map { _ -> Void in }.eraseToAnyPublisher(), state.$checking.map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$error.map { _ -> Void in }.eraseToAnyPublisher()
+        ]).receive(on: RunLoop.main).sink { [weak self] in
             guard let self, isPageVisible else { return }
             render()
         }
@@ -266,7 +264,8 @@ final class MusicScriptSourceDetailViewController: SettingsListViewController {
         ]
         var sections = [
             SettingsListSection(id: "info", rows: info.filter { !$0.2.isEmpty }.map {
-                SettingsListRow(id: "music.sources.detail." + $0.0, title: $0.1, detail: $0.2)
+                    SettingsListRow(id: "music.sources.detail." + $0.0, title: $0.1, detail: $0.2,
+                        accessory: $0.0 == "state" ? .statusBadge(Self.statusBadge(item.state).status, Self.statusBadge(item.state).text) : .none)
             }),
             SettingsListSection(id: "checks", title: "平台检测", rows: MusicPlatformID.allCases.filter {
                 item.platforms.contains($0) || item.check?.platforms[$0.rawValue] != nil
@@ -294,6 +293,15 @@ final class MusicScriptSourceDetailViewController: SettingsListViewController {
         case .starting: "启动中"
         case .ready: "运行中"
         case .failed: "加载失败"
+        }
+    }
+    static func statusBadge(_ value: MusicScriptSourceItem.State) -> (status: SettingsStatusBadge.Status, text: String) {
+        switch value {
+        case .failed: return (.danger, "加载失败")
+        case .starting: return (.info, "启动中")
+        case .disabled: return (.neutral, "已停用")
+        case .idle: return (.neutral, "已启用")
+        case .ready: return (.success, "运行中")
         }
     }
 }

@@ -4,14 +4,14 @@ import Combine
 import MeowUI
 
 /// Pure UIKit film playback preferences (`preferences`, `siteClean`, `autoPrepare`) built directly
-/// on `SettingsListViewController` with native table reordering and zero SwiftUI hosting.
+/// on `SettingsListViewController` with native table reordering.
 @MainActor
-final class FilmPlaybackPreferencesController: SettingsListViewController {
+class FilmPlaybackPreferencesController: SettingsListViewController {
     enum Area { case preferences, siteClean, autoPrepare }
     private let owner: FilmPlaybackSettingsModel
     let area: Area
     private var saving: Task<Void, Never>?
-    private let keywords = filmTextField("关键字匹配规则", id: "film.preferences.keywords")
+    private let keywords = SettingsTextField()
 
     override var avoidsKeyboard: Bool { true }
     override var allowsRowReordering: Bool { area == .preferences }
@@ -28,8 +28,11 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        keywords.inputAppearance = .capsule
         table.accessibilityIdentifier = "film.preferences.list"
-        pageHeader.setTrailing([PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }])
+        if area != .siteClean {
+            pageHeader.setTrailing([PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }])
+        }
         keywords.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let values = (keywords.text ?? "").split(whereSeparator: { $0 == "," || $0 == "，" })
@@ -194,5 +197,26 @@ final class FilmPlaybackPreferencesController: SettingsListViewController {
             }
         }
     }
+}
+
+/// Dedicated site-clean form route; keeping it separate prevents the preferences
+/// list from carrying site-clean-only state or actions.
+@MainActor
+final class FilmSiteCleanSettingsViewController: SettingsFormViewController {
+    override var usesFormCardSurface: Bool { false }
+    private let owner: FilmPlaybackSettingsModel
+    private var keywords: SettingsTextField!
+    private var saving: Task<Void, Never>?
+    init(owner: FilmPlaybackSettingsModel, themeProvider: any PageThemeProviding) { self.owner = owner; super.init(themeProvider: themeProvider); pageTitle = "站点净化设置" }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        keywords = addCapsuleTextField(label: "关键字匹配规则") { [weak self] value in self?.owner.edit { $0.siteCleanKeywords = value.split(whereSeparator: { $0 == "," || $0 == "，" }).map { FilmPlaybackSettingsModel.trimInput(String($0)) }.filter { !$0.isEmpty } } }
+        addCapsuleActionRow(title: "恢复默认关键词") { [weak self] in self?.owner.restoreDraft(.siteClean); self?.render() }
+        addPrimaryCapsuleButton(title: "保存") { [weak self] in self?.save() }
+        render()
+    }
+    override func pageDidBecomeActive() { if owner.draft == nil { runPageTask(key: "load") { [weak self] in try await self?.owner.loadPreferences(); self?.render() } } }
+    private func render() { guard isViewLoaded else{return}; if let d=owner.draft, !keywords.isFirstResponder { keywords.text = d.siteCleanKeywords.joined(separator: ",") }; keywords.isEnabled = !owner.preferencesBusy }
+    private func save() { guard saving == nil else{return}; view.endEditing(true); saving = Task { [weak self] in guard let self else{return}; defer{saving=nil}; do { try await owner.savePreferences(); enqueueNotice(title:"已保存") } catch is CancellationError {} catch { enqueueError(error.localizedDescription) } } }
 }
 #endif

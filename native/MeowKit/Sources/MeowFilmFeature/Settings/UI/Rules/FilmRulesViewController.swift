@@ -58,6 +58,14 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private var testWork: Task<Void, Never>?
     private var pendingTest: (request: FilmRuleRequest, rules: [FilmMatchRule])?
     private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
+    private lazy var inlineSaveButton: SettingsActionButton = {
+        let button = SettingsActionButton(title: "保存", style: .primary, size: .compactCapsule, theme: theme) { [weak self] in
+            self?.save()
+        }
+        button.accessibilityIdentifier = "film.rules.save.inline"
+        button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        return button
+    }()
     private lazy var addButton = SettingsActionButton(title: "添加规则", image: PageIcon.image(.plus, size: 14), style: .plain, size: .inlinePlain) { [weak self] in
         guard let self, !owner.busy, !writing else { return }
         cancelTest(); owner.add(group); render()
@@ -92,6 +100,8 @@ final class FilmRulePageViewController: SettingsFormViewController {
         form.fields.spacing = SettingsVisualMetrics.sectionSpacing
         cards.axis = .vertical; cards.spacing = SettingsVisualMetrics.sectionSpacing
         form.fields.addArrangedSubview(cards)
+        form.fields.addArrangedSubview(inlineSaveButton)
+        registerThemeable(inlineSaveButton)
         loading.text = "加载中"; loading.font = .preferredFont(forTextStyle: .body)
         loading.adjustsFontForContentSizeCategory = true
         registerMutedLabel(loading)
@@ -177,9 +187,12 @@ final class FilmRulePageViewController: SettingsFormViewController {
     }
     private func updateControls() {
         let enabled = owner.draft != nil && !owner.busy && !writing
+        let saving = writing && writingButton == .save
         for editor in editors { editor.setEnabled(enabled) }
         saveButton.isEnabled = owner.draft != nil && !owner.busy && !writing
-        saveButton.isBusy = writing && writingButton == .save
+        saveButton.isBusy = saving
+        inlineSaveButton.isEnabled = saveButton.isEnabled
+        inlineSaveButton.isBusy = saving
         restoreButton.isBusy = writing && writingButton == .restore
         addButton.isEnabled = enabled; restoreButton.isEnabled = enabled
         testButton.isEnabled = testing || enabled

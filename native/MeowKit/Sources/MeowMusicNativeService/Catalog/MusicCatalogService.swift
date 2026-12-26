@@ -15,6 +15,8 @@ public actor MusicCatalogService {
         let destination: MusicPublicBrowseDestination
         let platform: MusicPlatformID
         let cursor: MusicBrowseCursor?
+        let accountScope: String?
+        let accountGeneration: Int
     }
     private var pending: [BrowseRequest: Task<MusicPublicBrowsePage, Error>] = [:]
     private var observers: [UUID: AsyncStream<MusicHomeChange>.Continuation] = [:]
@@ -79,6 +81,14 @@ public actor MusicCatalogService {
         home = nil
         for continuation in observers.values { continuation.yield(.invalidated) }
     }
+    public func clearCachedHome(platform: MusicAccountPlatform) async throws {
+        try await homeSnapshot.clear(platform: platform)
+        if home?.selection.selected.accountPlatform == platform { home = nil }
+        for (key, task) in Array(pending) where key.platform.accountPlatform == platform {
+            task.cancel(); pending.removeValue(forKey: key)
+        }
+        for continuation in observers.values { continuation.yield(.invalidated) }
+    }
 
     public func homePage(cursor: MusicBrowseCursor? = nil, refresh: Bool = false) async throws -> MusicPublicBrowsePage {
         guard !closed else { throw MusicServiceError.closed }
@@ -115,10 +125,19 @@ public actor MusicCatalogService {
     private func browse(_ destination: MusicPublicBrowseDestination, platform: MusicPlatformID,
                         cursor: MusicBrowseCursor?, refresh: Bool = false) async throws -> MusicPublicBrowsePage {
         guard !closed else { throw MusicServiceError.closed }
-        let key = BrowseRequest(destination: destination, platform: platform, cursor: cursor)
+        let account = platform.accountPlatform
+        var accountScope: String?
+        var accountGeneration = 0
+        if let account {
+            let snapshot = try await accountSessions.snapshot(platform: account)
+            accountScope = snapshot.scope
+            accountGeneration = snapshot.generation
+        }
+        let fingerprint = (accountScope, accountGeneration)
+        let key = BrowseRequest(destination: destination, platform: platform, cursor: cursor,
+            accountScope: fingerprint.0, accountGeneration: fingerprint.1)
         if !refresh, let task = pending[key] { return try await task.value }
         let catalog = platformCatalog
-        let account = platform.accountPlatform
         let sessions = accountSessions
         let task = Task {
             if let account {

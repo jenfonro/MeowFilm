@@ -21,7 +21,7 @@ public actor MusicNativePresentationCache {
     }
 
     public func lyrics(songID: String, authorization: MusicQueueAuthorization) throws -> MusicLyricsResult? {
-        guard !closed, !Task.isCancelled, authorization.isActive else { return nil }
+        guard !closed, !Task.isCancelled, authorization.isActive, database.isAvailable else { return nil }
             let value = try database.readSync { db in
                 try SQLiteDatabase.readSnapshot(db) { db -> MusicLyricsResult? in
                     let now = Date()
@@ -70,7 +70,7 @@ public actor MusicNativePresentationCache {
 
     public func storeLyrics(_ lines: [MusicLyricLine], sourceKey: String, songID: String,
                             authorization: MusicQueueAuthorization) throws {
-        guard !closed, !Task.isCancelled, authorization.isActive,
+        guard !closed, !Task.isCancelled, authorization.isActive, database.isAvailable,
               !lines.isEmpty, Self.usableLyrics(lines) else { return }
         let bytes = lines.reduce(songID.utf8.count + sourceKey.utf8.count) {
             $0 + 96 + $1.text.utf8.count + $1.translation.utf8.count + $1.romanization.utf8.count +
@@ -118,7 +118,7 @@ public actor MusicNativePresentationCache {
     }
 
     public func played(songID: String, confirmedAt: Date) throws {
-        guard !closed, !Task.isCancelled, confirmedAt.timeIntervalSince1970.isFinite,
+        guard !closed, !Task.isCancelled, database.isAvailable, confirmedAt.timeIntervalSince1970.isFinite,
               confirmedAt.timeIntervalSince1970 > 0 else { return }
         let oldest = Date().addingTimeInterval(-Self.lifetime)
         let confirmedMs = SQLiteValue.epochMillis(confirmedAt)
@@ -140,13 +140,16 @@ public actor MusicNativePresentationCache {
     }
 
     private func removeCleared() throws {
-        guard !closed else { return }
+        guard !closed, database.isAvailable else { return }
         try database.transactionSync { db in
             try db.execute("DELETE FROM cached_music_lyrics")
         }
     }
 
     public func debugStats() throws -> DebugJSONValue {
+        guard database.isAvailable else {
+            return .object(["available": .bool(false), "lyricCount": .int(0), "lyricBytes": .integer(0), "totalBytes": .integer(0), "closed": .bool(closed)])
+        }
         let row = try database.readSync { db in
             try db.queryOne("SELECT count(*),coalesce(sum(stored_bytes),0) FROM cached_music_lyrics") {
                 (try $0.integer(0), try $0.int64(1))

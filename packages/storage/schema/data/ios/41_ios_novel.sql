@@ -16,8 +16,8 @@ CREATE TABLE ios_novel_search_purify_rules (
 CREATE TABLE ios_novel_reading_extras (
     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
     brightness INTEGER NOT NULL DEFAULT 100 CHECK (brightness BETWEEN 30 AND 100),
-    body_color TEXT NOT NULL DEFAULT '',
-    popup_color TEXT NOT NULL DEFAULT '',
+    body_color TEXT NOT NULL DEFAULT '' CHECK (body_color = '' OR body_color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]'),
+    popup_color TEXT NOT NULL DEFAULT '' CHECK (popup_color = '' OR popup_color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]'),
     top_margin REAL NOT NULL DEFAULT 12 CHECK (top_margin >= 0),
     bottom_margin REAL NOT NULL DEFAULT 12 CHECK (bottom_margin >= 0),
     animate_duration_ms INTEGER NOT NULL DEFAULT 220 CHECK (animate_duration_ms BETWEEN 0 AND 500),
@@ -37,3 +37,5 @@ CREATE TABLE ios_novel_progress_extras (
     subline_ratio REAL NOT NULL DEFAULT 0 CHECK (subline_ratio >= 0 AND subline_ratio <= 1),
     in_title_zone INTEGER NOT NULL DEFAULT 0 CHECK (in_title_zone IN (0, 1))
 ) STRICT;
+
+CREATE INDEX idx_ios_novel_search_purify_rules_order ON ios_novel_search_purify_rules(sort_order, rule_id);

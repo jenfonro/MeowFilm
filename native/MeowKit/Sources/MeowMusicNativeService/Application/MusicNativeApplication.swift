@@ -30,6 +30,7 @@ public actor MusicNativeApplication {
     public nonisolated let feedback: MusicFeedbackService
     public nonisolated let lyrics: MusicLyricService
     public nonisolated let scripts: NativeMusicScriptService
+    private let cacheDatabase: SQLiteDatabase
     private let drainID = UUID()
     private var started = false
     private var closed = false
@@ -85,6 +86,7 @@ public actor MusicNativeApplication {
         self.chorusCache = chorusCache
         self.playbackSession = playbackSession
         self.scripts = scripts
+        self.cacheDatabase = cacheDatabase
         resolver = MusicSourceResolver(songs: songs, preferences: preferences, exclusions: exclusions, matcher: matcher,
             queue: queue, playbackSession: playbackSession, officialAudio: officialAudio, scripts: scripts)
         feedback = MusicFeedbackService(dataDatabase: dataDatabase, accountSessions: accountSessions,
@@ -105,11 +107,10 @@ public actor MusicNativeApplication {
             try await feedback.revoke(platform: platform)
             try await officialAudio.revoke(platform: platform)
             try await chorusCache.clear(platform: platform)
-            try await audioFileCache?.clearOfficial()
-            try await homeSnapshot.clear()
-            try await catalog.clearCachedHome()
+            try await audioFileCache?.clearOfficial(platform: platform)
+            try await homeSnapshot.clear(platform: platform)
+            try await catalog.clearCachedHome(platform: platform)
         }
-        try await accountSessions.bindPlatformSessions()
         await scripts.start()
         await scripts.setOnRemoved { [weak resolver] id in try await resolver?.scriptRemoved(id) }
         preferences.setHomeSourceInvalidation { [weak catalog] in try await catalog?.clearCachedHome() }
@@ -118,8 +119,21 @@ public actor MusicNativeApplication {
         _ = try preferences.metadataPreferencesSync()
         _ = try preferences.playbackPreferencesSync()
         _ = try exclusions.sourceExclusionsSync()
-        _ = try await catalog.restoredHome()
+        // Home snapshots are reconstructable cache data. A cache open failure
+        // must not take the durable data store (accounts/library/history) down;
+        // once the cache is available, query failures still propagate.
+        if cacheDatabase.isAvailable {
+            _ = try await catalog.restoredHome()
+        }
         started = true
+        // Runtime publication is deliberately detached from local startup.  The
+        // account snapshot is pushed once the runtime connection becomes ready;
+        // reconnects are handled by the client publication queue.
+        let sessions = accountSessions
+        Task {
+            do { try await sessions.bindPlatformSessions() }
+            catch { DebugRuntime.logError(.musicPlayback, sub: "accounts", event: "bindPlatformSessions", error: error) }
+        }
     }
 
     public func clearCaches() async throws {

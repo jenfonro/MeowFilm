@@ -18,7 +18,7 @@ public final class NovelSearchSession: ObservableObject {
     @Published public private(set) var cards: [NovelSearchCard] = []
     @Published public private(set) var rawMode = false
     private var lockedPosters: [String: String] = [:]
-    private var consumers = 0
+    var consumerCount = 0
     private var displayedRules: [NovelSearchPurifyRule] = []
     @Published public private(set) var states: [NovelSearchSourceState] = []
     @Published public private(set) var loading = false
@@ -40,6 +40,7 @@ public final class NovelSearchSession: ObservableObject {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var active = false
+    private let webOwner = UUID()
     private var sourceObservation: AnyCancellable?
     public init(feature: NovelFeature) {
         self.feature = feature
@@ -83,10 +84,10 @@ public final class NovelSearchSession: ObservableObject {
         active = start
         if start { startWave(onlyPending: true) }
     }
-    func attach() { consumers += 1 }
+    func attach() { consumerCount += 1 }
     func detach() {
-        consumers -= 1
-        if consumers == 0 { cancel() }
+        consumerCount -= 1
+        if consumerCount == 0 { cancel() }
     }
     func candidates(for book: NovelBook) async throws -> [NovelBook] {
         let groups = cards.map { NovelSearchBook(book: $0.primaryBook, candidates: $0.candidates, groupKey: $0.id) }
@@ -117,7 +118,6 @@ public final class NovelSearchSession: ObservableObject {
     }
     private func startWave(onlyPending: Bool) {
         guard !closed, activeWaveID == nil, !loading, !query.isEmpty else { return }
-        feature.web.resume()
         active = true
         error = nil
         let requested = states.filter { state in
@@ -125,6 +125,7 @@ public final class NovelSearchSession: ObservableObject {
             if case .exhausted = state.status { return false }; return true
         }
         guard !requested.isEmpty else { return }
+        feature.web.setActive(true, owner: webOwner, installationIDs: Set(requested.map { $0.source.id }))
         let taskID = UUID()
         activeWaveID = taskID; waveKeyword = query; pendingSources = requested.map(\.source); nextIndex = 0; inFlight = 0
         loading = true
@@ -158,7 +159,7 @@ public final class NovelSearchSession: ObservableObject {
                 else {
                     switch result {
                     case .success(let incoming):
-                        let added = incoming.filter { seenKeys.insert($0.installationId + "\n" + $0.bookUrl).inserted }
+                        let added = incoming.filter { self.seenKeys.insert($0.installationId + "\n" + $0.bookUrl).inserted }
                         raw.append(contentsOf: added); states[index].page = page; states[index].status = added.isEmpty ? .exhausted : .loaded
                         if !added.isEmpty { mergeDirty = true; mergePendingSources += 1; scheduleMerge(immediate: mergePendingSources >= Self.mergeBatchThreshold) }
                     case .failure(let failure): states[index].status = .failed(failure.localizedDescription)
@@ -239,7 +240,7 @@ public final class NovelSearchSession: ObservableObject {
         }
     }
     public func cancel() {
-        if active { feature.web.suspend() }
+        feature.web.setActive(false, owner: webOwner)
         mergeDirty = mergeDirty || activeMergeID != nil || finishingWaveID != nil
         activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; active = false
         mergePendingSources = 0

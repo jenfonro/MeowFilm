@@ -258,6 +258,8 @@ async function writeStream(response, source, signal) {
 }
 
 function writeChunk(response, chunk, signal) {
+  if (response.destroyed) return Promise.reject(failure('MEDIA_CANCELLED'));
+  if (signal.aborted) return Promise.reject(signalError(signal));
   if (response.write(chunk)) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const cleanup = () => { response.removeListener('drain', drained); response.removeListener('close', closed); response.removeListener('error', errored); signal.removeEventListener('abort', aborted); };
@@ -267,13 +269,15 @@ function writeChunk(response, chunk, signal) {
     const errored = error => done(error);
     const aborted = () => done(signalError(signal));
     response.once('drain', drained); response.once('close', closed); response.once('error', errored); signal.addEventListener('abort', aborted, { once: true });
-    if (signal.aborted) aborted();
+    if (response.destroyed) closed();
+    else if (signal.aborted) aborted();
   });
 }
 
 async function writeHlsSegment(record, request, response, resource) {
-  const incoming = await upstream(record, resource.url, request.method, clientForwarded(request));
+  const incoming = await upstream(record, resource.url, request.method === 'HEAD' ? 'GET' : request.method, clientForwarded(request));
   if (request.method === 'HEAD') {
+    incoming.incoming.destroy();
     response.writeHead(incoming.incoming.statusCode, responseValues(incoming.incoming));
     response.end();
     return;
@@ -318,13 +322,13 @@ async function writeHlsSegment(record, request, response, resource) {
   }
   response.writeHead(stripped ? 200 : incoming.incoming.statusCode, outputHeaders);
   const bodyPrefix = stripped ? prefix.subarray(offset) : prefix;
-  if (request.method !== 'HEAD' && bodyPrefix.length) response.write(bodyPrefix);
+  if (request.method !== 'HEAD' && bodyPrefix.length) await writeChunk(response, bodyPrefix, record.controller.signal);
   if (!ended) {
     for (;;) {
       if (record.controller.signal.aborted) throw signalError(record.controller.signal);
       const row = await iterator.next();
       if (row.done) break;
-      if (request.method !== 'HEAD' && !response.write(row.value)) await new Promise(resolve => response.once('drain', resolve));
+      if (request.method !== 'HEAD') await writeChunk(response, row.value, record.controller.signal);
     }
   }
   if (!incoming.incoming.complete) throw failure('MEDIA_UPSTREAM_ERROR');
@@ -421,7 +425,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
   async function start() {
     if (closed) throw failure('MEDIA_CLOSED');
     if (!starting) {
-      const instance = http.createServer((request, response) => { void handle(request, response); });
+      const instance = http.createServer({ requestTimeout: 0, keepAliveTimeout: 0, headersTimeout: 0 }, (request, response) => { void handle(request, response); });
       instance.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
       instance.on('clientError', (_error, socket) => socket.destroy());
       server = instance;
@@ -614,12 +618,14 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
       return;
     }
     const format = resource.format ?? formatOf(resource.url);
-    const { incoming, url } = await upstream(work, resource.url, request.method,
+    const upstreamMethod = format === 'hls' && request.method === 'HEAD' ? 'GET' : request.method;
+    const { incoming, url } = await upstream(work, resource.url, upstreamMethod,
       format === 'hls' ? {} : clientForwarded(request));
     const contentType = incoming.headers['content-type'] ?? '';
     const detected = manifestFormat(url, contentType, format ?? '') ||
       (hlsContentType(contentType) ? 'hls' : '');
     if (request.method === 'HEAD') {
+      incoming.destroy();
       response.writeHead(incoming.statusCode, responseValues(incoming, Boolean(detected)));
       response.end();
       return;

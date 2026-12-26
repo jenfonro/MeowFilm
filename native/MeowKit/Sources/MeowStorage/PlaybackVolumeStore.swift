@@ -11,6 +11,7 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
     private var writer: Task<Void, Never>?
     private var closed = false
     public private(set) var persistenceError: String?
+    public var onPersistenceError: (@MainActor (String) -> Void)?
 
     public init() {}
 
@@ -25,6 +26,15 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
         persist()
     }
 
+    public func reload() async throws {
+        guard !closed, let database else { throw ContractError.staleSession }
+        await writer?.value
+        let saved = try await database.read { try PlaybackVolumeRepository.loadAll($0) }
+        values = saved
+        pending.removeAll()
+        persistenceError = nil
+    }
+
     public func volume(for owner: String) -> Double { values[owner] ?? 1 }
 
     public func exportedVolumes() -> [String: Double] {
@@ -36,11 +46,14 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
 
     public func importVolumes(_ imported: [String: Double]) async throws -> Set<String> {
         guard !closed else { throw ContractError.staleSession }
-        await writer?.value
-        let batch = imported.filter { owner, volume in
-            [PlaybackVolumeOwner.music.rawValue, PlaybackVolumeOwner.film.rawValue].contains(owner) &&
-                volume.isFinite && (0...1).contains(volume) && values[owner] != volume
+        for (owner, volume) in imported {
+            guard [PlaybackVolumeOwner.music.rawValue, PlaybackVolumeOwner.film.rawValue].contains(owner),
+                  volume.isFinite, (0...1).contains(volume) else {
+                throw SQLiteStorageError.invalidValue
+            }
         }
+        await writer?.value
+        let batch = imported.filter { values[$0.key] != $0.value }
         guard !batch.isEmpty else { return [] }
         if let database {
             try await database.transaction { try PlaybackVolumeRepository.saveBatch(batch, $0) }
@@ -72,6 +85,7 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
                     persistenceError = nil
                 } catch {
                     persistenceError = "音量保存失败"
+                    onPersistenceError?(persistenceError!)
                 }
             }
             writer = nil
@@ -81,7 +95,9 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
     public func close() async {
         closed = true
         await writer?.value
-        _ = try? await database?.flush()
+        if let database, database.isAvailable {
+            _ = try? await database.flush()
+        }
     }
 }
 
@@ -89,7 +105,12 @@ private enum PlaybackVolumeRepository {
     static func loadAll(_ db: SQLiteConnection) throws -> [String: Double] {
         var result: [String: Double] = [:]
         try db.scan("SELECT owner, volume FROM playback_volume") { cursor in
-            result[try cursor.text(0)] = try cursor.double(1)
+            let owner = try cursor.text(0)
+            let volume = try cursor.double(1)
+            guard [PlaybackVolumeOwner.music.rawValue, PlaybackVolumeOwner.film.rawValue].contains(owner), volume.isFinite, (0...1).contains(volume) else {
+                throw SQLiteStorageError.corrupt
+            }
+            result[owner] = volume
         }
         return result
     }

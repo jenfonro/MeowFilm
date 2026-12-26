@@ -4,6 +4,9 @@ import MeowDebug
 import MeowStorage
 import MeowRuntime
 import ImageIO
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct NovelLibraryEntry: Codable, Equatable, Sendable, Identifiable {
     public var book: NovelBook
@@ -227,7 +230,8 @@ public actor NovelLibrary {
             (30...100).contains(settings.brightness) && (0...500).contains(settings.animateDurationMs) &&
             settings.threeZoneActions.count == 3 && settings.nineGridActions.count == 9 &&
             color(settings.bodyColor) && color(settings.popupColor) &&
-            [settings.lineSpacing, settings.paragraphSpacing, settings.margin, settings.topMargin, settings.bottomMargin].allSatisfy({ $0.isFinite && $0 >= 0 }) &&
+            (1.2...4.0).contains(settings.lineSpacing) &&
+            [settings.paragraphSpacing, settings.margin, settings.topMargin, settings.bottomMargin].allSatisfy({ $0.isFinite && $0 >= 0 }) &&
             settings.contentWidth.isFinite && settings.contentWidth > 0 &&
             settings.automaticSpeed.isFinite && (1...10).contains(settings.automaticSpeed) &&
             NovelReadingSettings.themes.indices.contains(settings.theme) &&
@@ -350,10 +354,16 @@ extension NovelLibrary {
             if let b = JSONObject.bool(readObj["bold"]) {
                 next.fontWeight = b ? 700 : 400
             }
-            if let ff = JSONObject.str(readObj["fontFamily"]), !ff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                next.fontName = ff
+            if let ff = JSONObject.str(readObj["fontFamily"]) {
+                let family = ff.trimmingCharacters(in: .whitespacesAndNewlines)
+#if canImport(UIKit)
+                next.fontName = family.isEmpty || UIFont(name: family, size: 12) == nil ? "" : family
+#else
+                next.fontName = ""
+#endif
             }
-            if let ls = JSONObject.double(readObj["lineSpacing"]), ls >= 0 {
+            if let ls = JSONObject.double(readObj["lineSpacing"]) {
+                guard ls.isFinite, (1.2...4.0).contains(ls) else { throw NovelError.invalidInput("段落行高无效") }
                 next.lineSpacing = ls
             }
             if let ps = JSONObject.double(readObj["paragraphSpacing"]), ps >= 0 {
@@ -372,10 +382,12 @@ extension NovelLibrary {
                 next.theme = th
             }
             if let fg = JSONObject.str(readObj["foreground"]), Self.isValidOptionalHexColor(fg) {
-                next.foreground = fg
+                let preset = NovelReadingSettings.themes[next.theme]
+                next.foreground = [preset.foreground, "#262626"].contains { $0.caseInsensitiveCompare(fg) == .orderedSame } ? "" : fg
             }
             if let bg = JSONObject.str(readObj["background"]), Self.isValidOptionalHexColor(bg) {
-                next.background = bg
+                let preset = NovelReadingSettings.themes[next.theme]
+                next.background = [preset.paper, "#F7F2E8"].contains { $0.caseInsensitiveCompare(bg) == .orderedSame } ? "" : bg
             }
             if let image = readObj["backgroundImage"] {
                 if image is NSNull { next.backgroundImage = nil }

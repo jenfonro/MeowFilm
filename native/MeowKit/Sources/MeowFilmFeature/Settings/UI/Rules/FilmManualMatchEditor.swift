@@ -4,24 +4,16 @@ import MeowRuntime
 import MeowUI
 
 @MainActor
-final class FilmManualMatchEditor: SettingsListViewController {
+final class FilmManualMatchEditor: SettingsFormViewController {
+    override var usesFormCardSurface: Bool { false }
     private let owner: FilmPlaybackSettingsModel
     private let original: FilmManualMatch?
     private let id: String
     private var kind: String
-    private lazy var target = filmTextField("影片身份", id: "film.manual.target", value: original?.targetID ?? "")
-    private lazy var name = filmTextField("名称", id: "film.manual.name", value: original?.name ?? "")
-    private lazy var sourceKey = filmTextField("来源身份", id: "film.manual.source",
-        value: original?.value["sourceKey"]?.filmText ?? "")
-    private lazy var detailID = filmTextField("站点详情 ID", id: "film.manual.detail",
-        value: original?.value["detailId"]?.filmScalar ?? "")
-    private lazy var share = filmTextField("分享地址", id: "film.manual.share",
-        value: original?.value["share"]?.filmObject?["url"]?.filmText ?? "")
-    private lazy var password = filmTextField("提取码", id: "film.manual.password",
-        value: original?.value["share"]?.filmObject?["password"]?.filmText ?? "")
-    private lazy var season = filmTextField("季线索", id: "film.manual.season",
-        value: original?.value["seasonHint"]?.filmScalar ?? "")
-    private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
+    private var target: SettingsTextField!, name: SettingsTextField!, sourceKey: SettingsTextField!, detailID: SettingsTextField!, share: SettingsTextField!, password: SettingsTextField!, season: SettingsTextField!
+    private var kindButton: UIButton!, targetMenuButton: UIButton!, sourceMenuButton: UIButton!, detailTypeButton: UIButton!, providerButton: UIButton!
+    private var saveButton: SettingsActionButton!
+    private var removeButton: SettingsActionButton?
     private var numericDetailID: Bool
     private var provider: FilmPanProvider?
     private var enabled: Bool
@@ -39,77 +31,153 @@ final class FilmManualMatchEditor: SettingsListViewController {
     }
 
     override func viewDidLoad() {
-        super.viewDidLoad()
-        view.accessibilityIdentifier = "film.manual.editor"
-        table.accessibilityIdentifier = "film.manual.form"
-        pageHeader.setTrailing([saveButton])
-        share.keyboardType = .URL; season.keyboardType = .numberPad
-        update()
-    }
-    private func update() {
-        guard isViewLoaded else { return }
-        let editable = task == nil
-        saveButton.isEnabled = editable
-        saveButton.isBusy = !editable
-        func action(_ id: String, _ title: String, _ detail: String? = nil, _ perform: @escaping () -> Void) -> SettingsListRow {
-            SettingsListRow(id: id, title: title, detail: detail, enabled: editable, action: perform)
+        super.viewDidLoad(); view.accessibilityIdentifier = "film.manual.editor"
+        targetMenuButton = addCapsuleMenuField(label: "从历史记录选择", value: "选择影片") {}
+        targetMenuButton.accessibilityIdentifier = "film.manual.chooseTarget"
+        targetMenuButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            let choices = self.targetChoices()
+            guard !choices.isEmpty else { return nil }
+            return PageMenu(title: "影片", items: choices.map { choice in
+                PageMenuItem(title: choice.title, isSelected: self.target.text == choice.targetID) { [weak self] in
+                    guard let self else { return }
+                    self.target.text = choice.targetID
+                    self.name.text = choice.title
+                    self.setMenuTitle(self.targetMenuButton, choice.title)
+                }
+            })
         }
-        var sections = [SettingsListSection(id: "kind", rows: [action("film.manual.kind", "类型", kind == "site" ? "站点" : "分享") { [weak self] in self?.chooseKind() }]),
-            filmInputSection(target, enabled: editable), filmInputSection(name, enabled: editable)]
-        if owner.playbackSnapshot?() != nil || owner.library?.historyTargets.isEmpty == false {
-            sections.append(SettingsListSection(id: "target-choice", rows: [action("film.manual.choose-target", "选择影片") { [weak self] in self?.chooseTarget() }]))
+        target = addCapsuleTextField(label: "影片身份", text: original?.targetID ?? "") { _ in }
+        name = addCapsuleTextField(label: "名称", text: original?.name ?? "") { _ in }
+        kindButton = addCapsuleMenuField(label: "类型", value: kindTitle) {}
+        kindButton.accessibilityIdentifier = "film.manual.kind"
+        kindButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            return PageMenu(title: "类型", items: [
+                PageMenuItem(title: "站点", isSelected: self.kind == "site") { [weak self] in
+                    guard let self else { return }
+                    self.kind = "site"
+                    self.render()
+                },
+                PageMenuItem(title: "分享", isSelected: self.kind == "share") { [weak self] in
+                    guard let self else { return }
+                    self.kind = "share"
+                    self.render()
+                },
+            ])
         }
-        if kind == "site" {
-            sections.append(filmInputSection(sourceKey, enabled: editable))
-            if owner.playbackSnapshot?()?.sourceMenu.options.contains(where: { $0.kind == "site" }) == true {
-                sections.append(SettingsListSection(id: "source-choice", rows: [action("film.manual.choose-source", "选择站点详情") { [weak self] in self?.chooseSource() }]))
+        sourceMenuButton = addCapsuleMenuField(label: "站点选片", value: "选择站点详情") {}
+        sourceMenuButton.accessibilityIdentifier = "film.manual.chooseSource"
+        sourceMenuButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            do {
+                let choices = try self.siteChoices()
+                guard !choices.isEmpty else { return nil }
+                return PageMenu(title: "站点详情", items: choices.map { choice in
+                    PageMenuItem(
+                        title: choice.title,
+                        isSelected: self.sourceKey.text == choice.sourceKey && self.detailID.text == choice.detailID
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.sourceKey.text = choice.sourceKey
+                        self.detailID.text = choice.detailID
+                        self.numericDetailID = choice.isNumeric
+                        self.setMenuTitle(self.sourceMenuButton, choice.title)
+                        self.render()
+                    }
+                })
+            } catch {
+                self.enqueueError(error.localizedDescription)
+                return nil
             }
-            sections.append(filmInputSection(detailID, enabled: editable))
-            sections.append(SettingsListSection(id: "detail-type", rows: [action("film.manual.detail-type", "详情 ID 类型", numericDetailID ? "数字" : "文本") { [weak self] in self?.chooseDetailType() }]))
-        } else {
-            sections.append(SettingsListSection(id: "provider", rows: [action("film.manual.provider", "网盘", provider?.title ?? "未选择") { [weak self] in self?.chooseProvider() }]))
-            sections += [filmInputSection(share, enabled: editable), filmInputSection(password, enabled: editable)]
         }
-        sections.append(filmInputSection(season, enabled: editable))
-        sections.append(SettingsListSection(id: "options", rows: [
-            SettingsListRow(id: "film.manual.enabled", title: "启用", accessory: .toggle(isOn: enabled, enabled: editable) { [weak self] in self?.enabled = $0 }, enabled: editable),
-            SettingsListRow(id: "film.manual.auto-disable", title: "连续失败自动停用", accessory: .toggle(isOn: autoDisable, enabled: editable) { [weak self] in self?.autoDisable = $0 }, enabled: editable),
-        ]))
-        if let original {
-            sections.append(SettingsListSection(id: "existing", rows: [
-                SettingsListRow(id: "film.manual.failures", title: "失败次数", detail: String(original.failureCount)),
-                action("film.manual.remove", "删除") { [weak self] in self?.remove() },
-            ]))
+        sourceKey = addCapsuleTextField(label: "来源身份", text: original?.value["sourceKey"]?.filmText ?? "") { _ in }
+        detailID = addCapsuleTextField(label: "站点详情 ID", text: original?.value["detailId"]?.filmScalar ?? "") { _ in }
+        detailTypeButton = addCapsuleMenuField(label: "详情 ID 类型", value: detailTypeTitle) {}
+        detailTypeButton.accessibilityIdentifier = "film.manual.detailType"
+        detailTypeButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            return PageMenu(title: "详情 ID 类型", items: [
+                PageMenuItem(title: "文本", isSelected: !self.numericDetailID) { [weak self] in
+                    guard let self else { return }
+                    self.numericDetailID = false
+                    self.render()
+                },
+                PageMenuItem(title: "数字", isSelected: self.numericDetailID) { [weak self] in
+                    guard let self else { return }
+                    self.numericDetailID = true
+                    self.render()
+                },
+            ])
         }
-        applySections(sections)
+        providerButton = addCapsuleMenuField(label: "网盘", value: provider?.title ?? "未选择") {}
+        providerButton.accessibilityIdentifier = "film.manual.provider"
+        providerButton.setPageMenu { [weak self] in
+            guard let self else { return nil }
+            return PageMenu(title: "网盘", items: FilmPanProvider.allCases.map { option in
+                PageMenuItem(title: option.title, isSelected: self.provider == option) { [weak self] in
+                    guard let self else { return }
+                    self.provider = option
+                    self.render()
+                }
+            })
+        }
+        share = addCapsuleTextField(label: "分享地址", text: original?.value["share"]?.filmObject?["url"]?.filmText ?? "") { _ in }
+        password = addCapsuleTextField(label: "提取码", text: original?.value["share"]?.filmObject?["password"]?.filmText ?? "") { _ in }
+        season = addCapsuleTextField(label: "季线索", text: original?.value["seasonHint"]?.filmScalar ?? "") { _ in }
+        share.keyboardType = .URL; season.keyboardType = .numberPad
+        addCapsuleToggleRow(label: "启用", isOn: enabled) { [weak self] in self?.enabled = $0 }
+        addCapsuleToggleRow(label: "连续失败自动停用", isOn: autoDisable) { [weak self] in self?.autoDisable = $0 }
+        saveButton = addPrimaryCapsuleButton(title: "保存", action: { [weak self] in self?.save() })
+        if original != nil {
+            let button = SettingsActionButton(title: "删除", style: .tintedDestructive, size: .compactCapsule, theme: theme) { [weak self] in
+                self?.remove()
+            }
+            button.accessibilityIdentifier = "film.manual.remove"
+            button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+            form.addSection(button)
+            registerThemeable(button)
+            removeButton = button
+        }
+        render()
     }
-
-    private func chooseKind() {
-        choose("类型", choices: [("站点", { [weak self] in self?.kind = "site"; self?.update() }),
-                                  ("分享", { [weak self] in self?.kind = "share"; self?.update() })])
+    private var kindTitle: String { kind == "site" ? "站点" : "分享" }
+    private var detailTypeTitle: String { numericDetailID ? "数字" : "文本" }
+    private func render() {
+        guard isViewLoaded else { return }
+        let isShare = kind == "share"
+        sourceMenuButton.superview?.isHidden = isShare
+        sourceKey.superview?.isHidden = isShare
+        detailID.superview?.isHidden = isShare
+        detailTypeButton.superview?.isHidden = isShare
+        providerButton.superview?.isHidden = !isShare
+        share.superview?.isHidden = !isShare
+        password.superview?.isHidden = !isShare
+        setMenuTitle(kindButton, kindTitle)
+        setMenuTitle(detailTypeButton, detailTypeTitle)
+        setMenuTitle(providerButton, provider?.title ?? "未选择")
     }
-    private func chooseProvider() {
-        choose("网盘", choices: FilmPanProvider.allCases.map { provider in
-            (provider.title, { [weak self] in self?.provider = provider; self?.update() })
-        })
+    private func setMenuTitle(_ button: UIButton, _ title: String) {
+        var config = button.configuration
+        config?.title = title
+        config?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var value = attrs
+            value.font = .systemFont(ofSize: 15, weight: .regular)
+            return value
+        }
+        button.configuration = config
     }
-    private func chooseTarget() {
-        var choices: [(String, () -> Void)] = []
+    private func targetChoices() -> [(title: String, targetID: String)] {
+        var choices: [(title: String, targetID: String)] = []
         var identities = Set<Data>()
         if let snapshot = owner.playbackSnapshot?() {
             identities.insert(Data(snapshot.targetID.utf8))
-            choices.append((snapshot.work.title, { [weak self] in
-                self?.target.text = snapshot.targetID
-                self?.name.text = snapshot.work.title
-            }))
+            choices.append((snapshot.work.title, snapshot.targetID))
         }
         for item in owner.library?.historyTargets ?? [] where identities.insert(Data(item.targetID.utf8)).inserted {
-            choices.append((item.title, { [weak self] in
-                self?.target.text = item.targetID
-                self?.name.text = item.title
-            }))
+            choices.append((item.title, item.targetID))
         }
-        choose("影片", choices: choices)
+        return choices
     }
     private func siteChoices() throws -> [(title: String, sourceKey: String, detailID: String, isNumeric: Bool)] {
         guard let snapshot = owner.playbackSnapshot?() else { return [] }
@@ -121,32 +189,6 @@ final class FilmManualMatchEditor: SettingsListViewController {
             if case .number = detailID { isNumeric = true } else { isNumeric = false }
             return (row.displayTitle, sourceKey, detailID.display, isNumeric)
         }
-    }
-    private func chooseSource() {
-        do {
-            choose("站点详情", choices: try siteChoices().map { choice in
-            (choice.title, { [weak self] in
-                self?.sourceKey.text = choice.sourceKey
-                self?.detailID.text = choice.detailID
-                self?.numericDetailID = choice.isNumeric
-                self?.update()
-            })
-            })
-        } catch { enqueueError(error.localizedDescription) }
-    }
-    private func chooseDetailType() {
-        choose("详情 ID 类型", choices: [
-            ("文本", { [weak self] in self?.numericDetailID = false; self?.update() }),
-            ("数字", { [weak self] in self?.numericDetailID = true; self?.update() }),
-        ])
-    }
-    private func choose(_ title: String, choices: [(String, () -> Void)]) {
-        guard canPresentPageAlert, !choices.isEmpty else { return }
-        presentPageActionSheet(
-            title: title,
-            sourceView: view,
-            actions: choices.map { name, action in PageAlertAction(title: name, handler: action) }
-        )
     }
 
     private func item() throws -> FilmManualMatch {
@@ -191,8 +233,19 @@ final class FilmManualMatchEditor: SettingsListViewController {
     }
 
     private func performMutation(operation: @escaping @MainActor () async throws -> Void) {
+        saveButton.isBusy = true
+        saveButton.isEnabled = false
+        removeButton?.isEnabled = false
         task = Task { [weak self] in
-            defer { self?.task = nil; self?.update() }
+            defer {
+                if let self {
+                    self.task = nil
+                    self.saveButton.isBusy = false
+                    self.saveButton.isEnabled = true
+                    self.removeButton?.isEnabled = true
+                    self.view.setNeedsLayout()
+                }
+            }
             do {
                 try await operation()
                 if let self, self.isPageActive, self.navigationController?.topViewController === self {
@@ -202,7 +255,6 @@ final class FilmManualMatchEditor: SettingsListViewController {
                 self?.enqueueError(error.localizedDescription)
             }
         }
-        update()
     }
 }
 #endif
