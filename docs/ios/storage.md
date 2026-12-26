@@ -7,7 +7,7 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 - **永久数据与运行态库 `meowfilm/storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`）
 - **可重建缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4D464348`、`synchronous = NORMAL`）
 
-`MeowfilmResources` 打开双库（`SQLiteDatabase.openDataAllowingFault` 与 `SQLiteDatabase.openCacheAllowingFault`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；任一开库失败先释放已创建的 SQLite 语句、连接和文件句柄，再在该实例锁存 `openError: SQLiteStorageError?`。data 与 cache 的锁存相互隔离，后续读写快速返回同一真实错误；不自动删库、迁移或阻塞主界面进入。受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会锁存错误并由界面呈现，不会探测、迁移、兼容或删除旧数据；同进程清除本机数据是唯一的显式重建路径。
+`MeowfilmResources` 打开双库（`SQLiteDatabase.openDataAllowingFault` 与 `SQLiteDatabase.openCacheAllowingFault`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；任一开库失败先释放已创建的 SQLite 语句、连接和文件句柄，再在该实例锁存 `openError: SQLiteStorageError?`。data 与 cache 的锁存相互隔离，后续读写快速返回同一真实错误；不自动删库、迁移或阻塞主界面进入。受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会锁存错误并由界面呈现，不会探测、迁移、兼容或删除旧数据；永久 `data` 库故障经「清除本机数据」同进程重建，独立 `cache` 库故障可经「缓存管理」同进程执行「重建缓存数据库」且不清除永久数据。
 
 ## 数据模型与 owner
 

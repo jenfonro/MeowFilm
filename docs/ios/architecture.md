@@ -239,7 +239,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 ## 跨页页面底座与操作契约
 
-设置、管理、账号、播放器和阅读器均复用同一页面生命周期与视觉底座。`SettingsFormViewController` 提供胶囊字段、分组和表单构建器，表单主保存按钮固定为底部 `42pt` 主色胶囊（`D-IOS-5`）；超长多卡／多分组表单（书源编辑与影视规则编辑）在保留该底部保存按钮的同时，按契约保留右上角页头快捷「保存」双入口；`ManagementPageViewController` 提供常态胶囊搜索、页头新建／导入和统一网络导入 `ManagementDialog`。系统文件选择始终由页面托管的 `UIDocumentPickerViewController` 处理，文件副本交给所属 owner 读取。`PhotoLibraryImageSaver` 以 PhotoKit `.addOnly` 权限将二维码等图片直接写入系统相册，不弹出分享面板。
+设置、管理、账号、播放器和阅读器均复用同一页面生命周期与视觉底座。`SettingsFormViewController` 提供胶囊字段、分组和表单构建器，表单主保存按钮固定为底部 `42pt` 主色胶囊；超长多卡／多分组表单（书源编辑与影视规则编辑）在保留该底部保存按钮的同时，按契约保留右上角页头快捷「保存」双入口；`ManagementPageViewController` 提供常态胶囊搜索、页头新建／导入和统一网络导入 `ManagementDialog`。系统文件选择始终由页面托管的 `UIDocumentPickerViewController` 处理，文件副本交给所属 owner 读取。`PhotoLibraryImageSaver` 以 PhotoKit `.addOnly` 权限将二维码等图片直接写入系统相册，不弹出分享面板。
 
 跨页通知统一带模块与动作前缀，由根容器的 `PageNoticeBannerView` 呈现；取消、轮次更替和页面失活的迟到通知静默丢弃。页面左缘命中测试采用 `x <= 28pt` 返回优先，再将其余横向手势交给当前页面。
 
