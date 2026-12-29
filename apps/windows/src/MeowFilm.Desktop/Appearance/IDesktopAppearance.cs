@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
+using MeowFilm.Core;
 
 namespace MeowFilm.Desktop;
 
@@ -25,8 +26,8 @@ public interface IDesktopDataManagement
 {
     bool IsBusy { get; }
     Task<bool> ExportAsync(FrameworkElement owner);
-    Task<bool> ImportAsync(FrameworkElement owner);
+    Task<SettingsTransferReceipt?> ImportAsync(FrameworkElement owner);
     Task ExportToFileAsync(string path, CancellationToken cancellationToken = default);
-    Task ImportFromFileAsync(string path, CancellationToken cancellationToken = default);
-    Task ImportFromUrlAsync(string url, CancellationToken cancellationToken = default);
+    Task<SettingsTransferReceipt> ImportFromFileAsync(string path, CancellationToken cancellationToken = default);
+    Task<SettingsTransferReceipt> ImportFromUrlAsync(string url, CancellationToken cancellationToken = default);
 }

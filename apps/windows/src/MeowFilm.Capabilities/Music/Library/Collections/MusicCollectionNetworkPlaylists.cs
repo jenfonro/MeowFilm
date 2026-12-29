@@ -26,7 +26,7 @@ public sealed partial class MusicCollectionService
 
     public Task<MusicNetworkPlaylistMutationResult> SaveNetworkPlaylistAsync(string platform, string id, string name,
         string? cover = null, long? count = null, CancellationToken cancellationToken = default) =>
-        MutateNetworkPlaylistAsync(doc =>
+        MutateNetworkPlaylistAsync(platform, doc =>
         {
             MusicRules.Require(platform.Length > 0 && id.Length > 0 && name.Length > 0);
             if (count is { } c) MusicRules.Require(c is >= 0 and <= int.MaxValue);
@@ -50,7 +50,7 @@ public sealed partial class MusicCollectionService
         }, cancellationToken);
 
     public Task<MusicNetworkPlaylistMutationResult> RemoveNetworkPlaylistAsync(string platform, string id,
-        CancellationToken cancellationToken = default) => MutateNetworkPlaylistAsync(doc =>
+        CancellationToken cancellationToken = default) => MutateNetworkPlaylistAsync(platform, doc =>
     {
         var library = LibraryState(doc);
         var references = library.NetworkPlaylists.ToList();
@@ -62,7 +62,7 @@ public sealed partial class MusicCollectionService
         return ApplyNetworkPlaylistMutation(doc, library, references, existingIndex, before, selected, false, platform);
     }, cancellationToken);
 
-    private static ((MusicNetworkPlaylistRecord Selected, bool Synchronize) Result, bool Mutate) ApplyNetworkPlaylistMutation(
+    private static (MusicNetworkPlaylistRecord Result, bool Mutate) ApplyNetworkPlaylistMutation(
         DatabaseSession doc,
         MusicLibraryAreaRecord library,
         List<MusicNetworkPlaylistRecord> references,
@@ -73,21 +73,23 @@ public sealed partial class MusicCollectionService
         string platform)
     {
         var syncState = LibrarySync(doc);
-        var platformSettings = SyncPlatforms.Contains(platform) && syncState.Platforms.TryGetValue(platform, out var ps) ? ps : null;
-        bool enabled = platformSettings is { Playlists: true };
-        string accountId = platformSettings?.AccountId ?? "";
-        bool presenceChanged = added || before!.Present != selected.Present;
-        if (accountId.Length > 0 && (presenceChanged || selected.SubPresent is { } subPresent && subPresent != selected.Present))
-            selected = selected with { IntentAccountId = accountId, IntentPresent = selected.Present };
+        string? intentAccount = null;
+        if (SyncPlatforms.Contains(platform))
+        {
+            if (selected.Present && selected.SubPresent != true && library.Accounts.GetValueOrDefault(platform) is { Length: > 0 } account)
+                intentAccount = account;
+            if (!selected.Present && selected.SubPresent == true && selected.SubAccountId is { Length: > 0 } subscribed)
+                intentAccount = subscribed;
+        }
+        selected = selected with { IntentAccountId = intentAccount, IntentPresent = intentAccount is null ? null : selected.Present };
 
         bool changed = before != selected;
         if (changed)
         {
             if (!added) selected = selected with { Revision = checked(selected.Revision + 1) };
             bool fenced = syncState.Pending is { } fence && fence.CollectionId == selected.PlaylistId;
-            bool hasSub = selected.SubAccountId is not null;
             bool hasIntent = selected.IntentAccountId is not null;
-            if (!selected.Present && !hasSub && !hasIntent && !fenced)
+            if (!selected.Present && !hasIntent && !fenced)
             {
                 if (existingIndex >= 0) references.RemoveAt(existingIndex);
             }
@@ -108,14 +110,16 @@ public sealed partial class MusicCollectionService
                 NetworkPlaylists = references.ToArray()
             });
         }
-        return ((selected, enabled), changed);
+        return (selected, changed);
     }
 
     private async Task<MusicNetworkPlaylistMutationResult> MutateNetworkPlaylistAsync(
-        Func<DatabaseSession, ((MusicNetworkPlaylistRecord Selected, bool Synchronize) Result, bool Mutate)> write,
+        string platform,
+        Func<DatabaseSession, (MusicNetworkPlaylistRecord Result, bool Mutate)> write,
         CancellationToken token)
     {
-        var (selected, _) = await WriteAsync(write, token).ConfigureAwait(false);
+        var selected = await WriteAsync(write, token,
+            new MusicSyncTriggerScope.SubscriptionsOnly(SyncPlatforms.Contains(platform) ? [platform] : [])).ConfigureAwait(false);
         var sync = new MusicNetworkPlaylistSyncStatus(true, State: "local-only");
         return new MusicNetworkPlaylistMutationResult(
             MusicCollectionSummaryRecord.FromNetworkPlaylist(selected),

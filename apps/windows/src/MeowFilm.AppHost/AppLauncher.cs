@@ -40,6 +40,7 @@ public static class AppLauncher
         DebugDiagnostics? debugDiagnostics = null;
         DebugControlHttpServer? debugServer = null;
         ShellWindow? activeShell = null;
+        IDebugShellHost? activeDebugHost = null;
         AppRuntimeClient? activeRuntime = null;
         IDebugStorageQueryHost? activeDataStore = null;
         IDebugStorageQueryHost? activeCacheStore = null;
@@ -61,7 +62,7 @@ public static class AppLauncher
                     debugServer = new DebugControlHttpServer(
                         debugSession,
                         debugDiagnostics,
-                        () => Volatile.Read(ref activeShell)?.DebugHost,
+                        () => Volatile.Read(ref activeDebugHost),
                         () => Volatile.Read(ref activeRuntime),
                         dbName => string.Equals(dbName, "cache", StringComparison.Ordinal)
                             ? Volatile.Read(ref activeCacheStore)
@@ -115,7 +116,7 @@ public static class AppLauncher
         finally
         {
             startupCancellation.Dispose();
-            if (ownedLifecycle is null || ownedLifecycle.IsReleased) userData?.Dispose();
+            if (ownedLifecycle is null || ownedLifecycle.IsReleased || ownedLifecycle.PhysicallyReleased) userData?.Dispose();
             if (debugServer is not null)
             {
                 try { debugServer.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
@@ -174,9 +175,15 @@ public static class AppLauncher
                 surface.ShowStarting();
                 if (startupTask is null || startupTask.IsCompletedSuccessfully && startupTask.Result == StartupOutcome.RetryableFailure)
                     startupTask = StartCoreAsync(startupCancellation.Token);
+                if (startupTask is null || startupTask.IsCompletedSuccessfully && startupTask.Result == StartupOutcome.Isolated)
+                    startupTask = StartCoreAsync(startupCancellation.Token);
                 var outcome = await startupTask;
                 if (exitRequested) return;
-                if (outcome == StartupOutcome.RetryableFailure)
+                if (outcome == StartupOutcome.Isolated)
+                {
+                    if (quietDebug) launchWindow.Hide();
+                }
+                else if (outcome == StartupOutcome.RetryableFailure)
                 {
                     surface.ShowRetryableFailure(startupErrorCode);
                     if (quietDebug) launchWindow.ShowBackgroundInactive();
@@ -229,8 +236,6 @@ public static class AppLauncher
             IAsyncDisposable? windowAttachment = null;
             ShellWindow? shell = null;
             AppShutdown? shutdown = null;
-            string? storageErrorCode = null;
-            bool permanentDatabaseFailed = false;
             var shellClosed = false;
             var replacing = false;
             Task? exiting = null;
@@ -249,11 +254,11 @@ public static class AppLauncher
                         artworkDebugRegistration = null;
                         return artwork?.DisposeAsync() ?? ValueTask.CompletedTask;
                     }),
-                    new(() => artworkDiskStore?.DisposeAsync() ?? ValueTask.CompletedTask),
+                    new(() => artworkDiskStore?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true),
                     new(() => disposeResources?.Invoke() ?? ValueTask.CompletedTask),
-                    new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask),
-                    new(() => cacheStore?.DisposeAsync() ?? ValueTask.CompletedTask),
-                    new(() => dataStore?.DisposeAsync() ?? ValueTask.CompletedTask)
+                    new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true),
+                    new(() => cacheStore?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true),
+                    new(() => dataStore?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true)
                 ], sharedParticipants: new IAsyncDisposable?[] { mediaControls, appearance, closePreferences, dataManagement as IAsyncDisposable, cachePreferences, searchHistory }
                     .OfType<IAsyncDisposable>());
             }
@@ -272,17 +277,32 @@ public static class AppLauncher
                 Directory.CreateDirectory(paths.Documents);
                 await Task.Run(paths.SweepTempDirectory, cancellationToken);
                 var dataDb = NativeDatabase.OpenData(paths.Documents);
-                dataStore = dataDb;
-                Volatile.Write(ref activeDataStore, new DebugStorageQueryHost(dataDb));
                 var cacheDb = NativeDatabase.OpenCache(paths.Documents);
-                cacheStore = cacheDb;
-                Volatile.Write(ref activeCacheStore, new DebugStorageQueryHost(cacheDb));
-                try { await Task.WhenAll(dataStore.Ready, cacheStore.Ready); }
-                catch (StorageException error)
+                Exception? dataFailure = null, cacheFailure = null;
+                try { await dataDb.Ready; } catch (Exception error) { dataFailure = error; }
+                try { await cacheDb.Ready; } catch (Exception error) { cacheFailure = error; }
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    storageErrorCode = ClassifyStartupErrorCode(error);
-                    permanentDatabaseFailed = dataStore.Ready.IsFaulted;
+                    try { await dataDb.DisposeAsync(); } catch { }
+                    try { await cacheDb.DisposeAsync(); } catch { }
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
+                if (dataFailure is not null || cacheFailure is not null)
+                {
+                    try { await dataDb.DisposeAsync(); } catch { }
+                    try { await cacheDb.DisposeAsync(); } catch { }
+                    Volatile.Write(ref activeDataStore, null);
+                    Volatile.Write(ref activeCacheStore, null);
+                    Volatile.Write(ref activeRuntime, null);
+                    var diagnosis = new StorageStartupDiagnosis(paths.Documents, ToStorageFault(dataFailure), ToStorageFault(cacheFailure));
+                    DebugLog.Error(DebugCategories.Lifecycle, "storage", "storage.isolated",
+                        new { dataError = diagnosis.Data.ErrorCode, cacheError = diagnosis.Cache.ErrorCode }, error: dataFailure ?? cacheFailure);
+                    return await ShowMaintenanceAsync(diagnosis, cancellationToken);
+                }
+                dataStore = dataDb;
+                cacheStore = cacheDb;
+                Volatile.Write(ref activeDataStore, new DebugStorageQueryHost(dataDb));
+                Volatile.Write(ref activeCacheStore, new DebugStorageQueryHost(cacheDb));
                 DebugLog.Info(DebugCategories.Lifecycle, "storage", "database.ready",
                     new
                     {
@@ -317,12 +337,13 @@ public static class AppLauncher
                 dataManagement = createDataManagement?.Invoke(appearance, closePreferences, mediaControls, cachePreferences, modules);
                 cachePreferences.AttachStores(artworkDiskStore, artwork);
                 // The shared runtime starts with the App; starting it executes no script.
-                var runtimeStartTask = permanentDatabaseFailed ? Task.CompletedTask : runtime.StartAsync(cancellationToken);
+                var runtimeStartTask = runtime.StartAsync(cancellationToken);
                 await Task.WhenAll(prepareTask, runtimeStartTask);
                 var lifecycle = Lifecycle();
                 Task? resetTask = null;
                 bool resetRequested = false, resetReleased = false, resetCleared = false;
                 bool resetStarted = false, lifecycleClosing = false;
+                bool resetDrainEntered = false;
                 Task ResetAsync()
                 {
                     if (resetTask is null || resetTask.IsFaulted || resetTask.IsCanceled) resetTask = RunResetAsync();
@@ -334,9 +355,33 @@ public static class AppLauncher
                     resetStarted = true;
                     try
                     {
-                        if (!resetRequested) { await Task.Run(userData.RequestReset); resetRequested = true; }
-                        if (!resetReleased) { await lifecycle.CloseAsync(); resetReleased = true; }
-                        if (!resetCleared) { await Task.Run(userData.Clear); resetCleared = true; }
+                        if (!resetRequested)
+                        {
+                            try { await Task.Run(userData.RequestReset); resetRequested = true; }
+                            catch (Exception error) { throw new UserDataResetFailureException("无法创建数据重置标记，请重试。", true, error); }
+                        }
+                        if (!resetReleased)
+                        {
+                            resetDrainEntered = true;
+                            try { await lifecycle.CloseAsync(); resetReleased = true; }
+                            catch (ShutdownFailedException error)
+                            {
+                                cleanDrain = false;
+                                if (!error.Retryable) lastFatalError ??= error.ToString();
+                                throw new UserDataResetFailureException(error.Retryable ? "部分资源未能释放，可点击重试继续清除。" : "清除未能在本进程完成，请点击退出并重新打开应用以完成清除。", error.Retryable, error);
+                            }
+                            catch (Exception error)
+                            {
+                                cleanDrain = false; lastFatalError ??= error.ToString();
+                                throw new UserDataResetFailureException("清除未能在本进程完成，请点击退出并重新打开应用以完成清除。", false, error);
+                            }
+                        }
+                        if (!resetCleared)
+                        {
+                            if (!lifecycle.IsReleased) throw new InvalidOperationException("SHUTDOWN_FAILED");
+                            try { await Task.Run(userData.Clear); resetCleared = true; }
+                            catch (Exception error) { throw new UserDataResetFailureException("未能清空数据目录，请检查文件占用后重试。", true, error); }
+                        }
                         await ReopenAsync();
                     }
                     finally
@@ -347,6 +392,13 @@ public static class AppLauncher
                 shell = new ShellWindow(modules, createPages?.Invoke(modules) ?? [],
                     () =>
                     {
+                        if (resetDrainEntered && !lifecycle.IsReleased)
+                        {
+                            cleanDrain = false;
+                            lastFatalError ??= lifecycle.LastFailure?.ToString();
+                            if (lifecycle.RequiresColdRestart) return Task.CompletedTask;
+                            return lifecycle.CloseAsync();
+                        }
                         if (replacing || resetStarted || lifecycleClosing) return lifecycle.CloseAsync();
                         lifecycleClosing = true;
                         return exiting ??= CloseProcessAsync();
@@ -355,6 +407,7 @@ public static class AppLauncher
                     resetUserData: ResetAsync, dataManagement: dataManagement,
                     cachePreferences: cachePreferences, artwork: artwork, searchHistory: searchHistory) { Title = AppIdentity.Name };
                 Volatile.Write(ref activeShell, shell);
+                activeDebugHost = shell.DebugHost;
                 if (DebugLog.IsEnabled)
                 {
                     var globalArtwork = artwork;
@@ -396,8 +449,6 @@ public static class AppLauncher
                     if (shell.Root.IsLoaded) NoticeOutlet.Post(shell.Root, "运行器启动失败，本地功能仍可使用");
                     else shell.Root.Loaded += ShowRuntimeFailure;
                 }
-                if (storageErrorCode is not null)
-                    NoticeOutlet.PostPersistent(shell.Root, $"数据存储无法读取（{storageErrorCode}）。可前往「设置 → 通用 → 数据管理」清除全部数据。");
                 shell.Root.Loaded += LoadSearchHistoryAfterPaint;
                 async void LoadSearchHistoryAfterPaint(object sender, RoutedEventArgs args)
                 {
@@ -460,9 +511,95 @@ public static class AppLauncher
                     try { await load(cancellationToken); }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
-                        if (error is StorageException) storageErrorCode ??= ClassifyStartupErrorCode(error);
                         DebugLog.Warn(DebugCategories.Storage, "settings", "load.failed", error: error);
                     }
+                }
+
+                async Task<StartupOutcome> ShowMaintenanceAsync(StorageStartupDiagnosis diagnosis, CancellationToken token)
+                {
+                    var maintenance = new StorageMaintenanceSurface(diagnosis);
+                    var maintenanceWindow = new DesktopWindow { Title = "数据库维护", Content = maintenance };
+                    maintenanceWindow.AttachRoot();
+                    maintenanceWindow.Resize(860, 620);
+                    bool replacingMaintenance = false;
+                    StorageRepairService repair = new(paths.Documents);
+                    async Task RestartAsync()
+                    {
+                        if (exitRequested) { application.Exit(); return; }
+                        replacingMaintenance = true;
+                        activeDebugHost = null;
+                        maintenanceWindow.Close();
+                        switched = false;
+                        if (startupTask is not null) await startupTask;
+                        startupCancellation.Dispose(); startupCancellation = new CancellationTokenSource(); startupTask = null;
+                        if (!quietDebug) launchWindow.Activate();
+                        await StartAsync();
+                    }
+                    maintenance.PreviewRequested += async () =>
+                    {
+                        maintenance.SetBusy("previewing");
+                        try { maintenance.SetPreview(await repair.PreparePreviewAsync(diagnosis, token)); }
+                        catch (Exception error) { maintenance.SetError(error); }
+                    };
+                    maintenance.CancelRequested += () =>
+                    {
+                        if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
+                        maintenance.SetBusy("idle");
+                    };
+                    maintenance.ConfirmRequested += async () =>
+                    {
+                        if (maintenance.Preview is not { } preview || maintenance.Stage != "preview_ready")
+                            throw new InvalidOperationException("INVALID_STATE");
+                        maintenance.SetBusy("applying");
+                        try { await repair.CommitPreparedRepairAsync(preview.RepairId, token); await RestartAsync(); }
+                        catch (Exception error) { maintenance.SetError(error); }
+                    };
+                    maintenance.RetryRequested += RestartAsync;
+                    maintenance.ResetRequested += async () =>
+                    {
+                        maintenance.SetBusy("resetting");
+                        try { await Task.Run(userData.RequestReset, token); await Task.Run(userData.Clear, token); await RestartAsync(); }
+                        catch (Exception error) { maintenance.SetError(error); }
+                    };
+                    maintenance.QuitRequested += () =>
+                    {
+                        replacingMaintenance = true;
+                        if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
+                        maintenanceWindow.Close(); application.Exit();
+                    };
+                    maintenanceWindow.Closed += (_, _) =>
+                    {
+                        if (!replacingMaintenance)
+                        {
+                            if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
+                            userData?.Dispose(); application.Exit();
+                        }
+                    };
+                    activeDebugHost = new StorageMaintenanceDebugHost(maintenance, maintenanceWindow,
+                        async (action, parameters, ct) =>
+                        {
+                            if (action == "dialog.action")
+                            {
+                                string button = DebugParams.GetString(parameters, "action") ?? "dismiss";
+                                return await maintenance.DebugDialogActionAsync(button);
+                            }
+                            if (action == "maintenance.repair.preview") { await maintenance.RequestPreviewAsync(); return new { stage = maintenance.Stage }; }
+                            if (action == "maintenance.repair.confirm")
+                            {
+                                if (maintenance.Preview is not { } prepared || DebugParams.GetString(parameters, "repairId") != prepared.RepairId || maintenance.Stage != "preview_ready")
+                                    throw DebugApiException.InvalidState("The repair preview is no longer current.");
+                                await maintenance.RequestConfirmAsync(); return new { stage = maintenance.Stage };
+                            }
+                            if (action == "maintenance.repair.cancel") { maintenance.RequestCancel(); return new { stage = maintenance.Stage }; }
+                            if (action == "maintenance.retry") { await RestartAsync(); return new { stage = "restarting" }; }
+                            if (action == "maintenance.reset_all") throw DebugApiException.InvalidState("Reset must be confirmed through the visible dialog.");
+                            if (action is "app.quit" or "window.close_request") { maintenance.RequestQuit(); return new { quitting = true }; }
+                            throw DebugApiException.InvalidState("Action is unavailable in isolation mode.");
+                        });
+                    if (quietDebug) maintenanceWindow.ShowBackgroundInactive(); else maintenanceWindow.Activate();
+                    switched = true;
+                    launchWindow.Hide();
+                    return StartupOutcome.Isolated;
                 }
 
                 async Task ReopenAsync()
@@ -470,6 +607,7 @@ public static class AppLauncher
                     // Closing this retired shell must not shut down the dispatcher.
                     replacing = true;
                     Volatile.Write(ref activeShell, null);
+                    activeDebugHost = null;
                     Volatile.Write(ref activeRuntime, null);
                     Volatile.Write(ref activeDataStore, null);
                     Volatile.Write(ref activeCacheStore, null);
@@ -494,6 +632,7 @@ public static class AppLauncher
             {
                 startupErrorCode ??= ClassifyStartupErrorCode(ex);
                 Volatile.Write(ref activeShell, null);
+                activeDebugHost = null;
                 Volatile.Write(ref activeRuntime, null);
                 Volatile.Write(ref activeDataStore, null);
                 Volatile.Write(ref activeCacheStore, null);
@@ -538,11 +677,17 @@ public static class AppLauncher
             StorageError.UnsupportedVersion => "STORAGE_SCHEMA_MISMATCH",
             StorageError.Busy => "STORAGE_BUSY",
             StorageError.Full => "STORAGE_FULL",
-            StorageError.ReadOnly => "STORAGE_READ_ONLY",
+            StorageError.ReadOnly => "STORAGE_READONLY",
             _ => "STORAGE_" + se.Error.ToString().ToUpperInvariant()
         },
+        UnauthorizedAccessException => "STORAGE_READONLY",
+        IOException => "STORAGE_IO",
         _ => "STARTUP_FAILED"
     };
+
+    private static StorageStartupFault ToStorageFault(Exception? error) => error is null
+        ? new(null, null)
+        : new(ClassifyStartupErrorCode(error), error.Message);
 
     internal static async Task PrepareModulesAsync(IReadOnlyList<IDesktopModule> modules,
         CancellationToken cancellationToken = default)
@@ -576,4 +721,4 @@ public static class AppLauncher
 
 }
 
-internal enum StartupOutcome { Started, RetryableFailure, CleanupFailed, Cancelled }
+internal enum StartupOutcome { Started, Isolated, RetryableFailure, CleanupFailed, Cancelled }

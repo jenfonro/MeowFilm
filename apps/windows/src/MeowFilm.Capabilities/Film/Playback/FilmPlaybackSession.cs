@@ -585,16 +585,17 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private Task Track(Task task, bool notifyError = true)
     {
         operations.Add(task);
-        _ = SettleAsync(task, notifyError);
+        _ = SettleAsync(task, notifyError, sessionOwner);
         return task;
     }
-    private async Task SettleAsync(Task task, bool notifyError)
+    private async Task SettleAsync(Task task, bool notifyError, SessionRequest? owner)
     {
         try { await task; }
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
             string code = Code(error);
+            if (IsInactiveOwner(owner) && IsStaleOrCancelled(code)) return;
             if (notifyError && !FilmPlaybackError.IsCancelled(code)) OperationFailed?.Invoke(this, code);
         }
         finally { operations.Remove(task); UpdateDebugSnapshot(); }
@@ -608,6 +609,10 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         OperationCanceledException => "CANCELLED",
         _ => "FAILED"
     };
+
+    private bool IsInactiveOwner(SessionRequest? owner) =>
+        !ReferenceEquals(owner, sessionOwner) || closing is not null || !presenting;
+    private static bool IsStaleOrCancelled(string code) => code is "STALE_SESSION" or "CANCELLED" or "MEDIA_CANCELLED";
 
     internal static bool IsLocalPlaybackFailure(string code) => code is
         PlaybackError.CommandFailed or PlaybackError.FilmRenderFailed or PlaybackError.FilmDeviceLost or
@@ -683,9 +688,13 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private async Task BrowseCommandAsync(Transport client, RuntimeConnection activeConnection,
         Guid sessionId, SessionRequest? owner, IReadOnlyDictionary<string, object?>? requestIdentity, string action, object? parameters)
     {
-        var value = await client.CommandAsync(sessionId, action, parameters, activeConnection.Revoked);
-        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest)) return;
-        Apply(new FilmPlaybackSnapshot(value));
+        try
+        {
+            var value = await client.CommandAsync(sessionId, action, parameters, activeConnection.Revoked);
+            if (IsInactiveOwner(owner) || !ReferenceEquals(requestIdentity, playbackRequest)) return;
+            Apply(new FilmPlaybackSnapshot(value));
+        }
+        catch (Exception error) when (IsInactiveOwner(owner) && IsStaleOrCancelled(Code(error))) { }
     }
 
     private async Task StopAsync(Guid sessionId)
@@ -758,26 +767,35 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     internal Task<FilmMediaTracks> ReadTracksAsync() =>
         ControlMediaResultAsync(input => media.ReadTracksAsync(input.OccurrenceId));
 
-    internal Task<IReadOnlyList<FilmMediaChapter>> ReadChaptersAsync() =>
-        ControlMediaResultAsync(async input =>
+    internal Task<IReadOnlyList<FilmMediaChapter>> ReadChaptersAsync()
+    {
+        var owner = sessionOwner;
+        return ControlMediaResultAsync(async input =>
         {
             var chapters = await media.ReadChaptersAsync(input.OccurrenceId);
+            if (IsInactiveOwner(owner)) throw new FilmPlaybackException("STALE_SESSION");
             input.Chapters = chapters;
             if (snapshot is { } state && rpc is { } client && connection is { Revoked.IsCancellationRequested: false } active)
             {
                 var segments = await client.RecognizeChaptersAsync(state.SessionId, input.OccurrenceId, chapters, active.Revoked);
+                if (IsInactiveOwner(owner)) throw new FilmPlaybackException("STALE_SESSION");
                 ApplyChapterSegments(segments);
             }
             return chapters;
         });
+    }
 
-    internal Task<MpvDiagnostics> ReadDiagnosticsAsync() =>
-        ControlMediaResultAsync(async input =>
+    internal Task<MpvDiagnostics> ReadDiagnosticsAsync()
+    {
+        var owner = sessionOwner;
+        return ControlMediaResultAsync(async input =>
         {
             var diagnostics = await media.ReadDiagnosticsAsync(input.OccurrenceId);
+            if (IsInactiveOwner(owner)) throw new FilmPlaybackException("STALE_SESSION");
             ApplyDiagnostics(diagnostics);
             return diagnostics;
         });
+    }
 
     internal Task SelectVideoTrackAsync(int index) => Track(ControlMediaAsync(async input =>
     {
@@ -803,7 +821,13 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         {
             if (!ReferenceEquals(owner, sessionOwner) || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
                 throw new FilmPlaybackException("STALE_SESSION");
-            return await operation(input);
+            var result = await operation(input);
+            if (IsInactiveOwner(owner)) throw new OperationCanceledException("The playback page is no longer active.");
+            return result;
+        }
+        catch (Exception error) when (IsInactiveOwner(owner) && IsStaleOrCancelled(Code(error)))
+        {
+            throw new OperationCanceledException("The playback page is no longer active.", error);
         }
         finally { control.Release(); }
     }
@@ -1019,7 +1043,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             NotifyMedia();
         }
 
-        bool IsActive() => ReferenceEquals(owner, sessionOwner) &&
+        bool IsActive() => ReferenceEquals(owner, sessionOwner) && presenting && closing is null &&
             ReferenceEquals(requestIdentity, playbackRequest) && IsCurrentPage(targetPage) &&
             !publication.IsCancellationRequested;
     }
@@ -1156,7 +1180,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         try
         {
             await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
-                position, duration, paused, activeConnection.Revoked);
+                position, duration, paused, activeConnection.Revoked, ended: !failed);
             if (targetPage is null || !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
                 !IsCurrentPage(targetPage) || !ReferenceEquals(current, input)) return;
             if (failed && duringUserSeek)
@@ -1683,11 +1707,16 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
 
         internal Task<JsonElement> ReportProgressAsync(Guid sessionId, string occurrenceId,
-            double position, double duration, bool paused, CancellationToken token = default) =>
-            CallAsync("play.progress", new
+            double position, double duration, bool paused, CancellationToken token = default, bool ended = false)
+        {
+            var parameters = new Dictionary<string, object?>
             {
-                sessionId = sessionId.ToString(), occurrenceId, position, duration, paused
-            }, token);
+                ["sessionId"] = sessionId.ToString(), ["occurrenceId"] = occurrenceId,
+                ["position"] = position, ["duration"] = duration, ["paused"] = paused
+            };
+            if (ended) parameters["ended"] = true;
+            return CallAsync("play.progress", parameters, token);
+        }
 
         internal Task<JsonElement> BlockSourceAsync(Guid sessionId, string occurrenceId,
             bool wholeItem, CancellationToken token = default) =>

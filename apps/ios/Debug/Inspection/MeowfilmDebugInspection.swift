@@ -60,11 +60,6 @@ extension MeowfilmDebugHost {
                 ]))
             }
         }
-        if assembly?.startupFailed == true {
-            notices.append(.object([ "id": .string("app.startupFailed"), "level": .string("error"),
-                "message": .string("本地数据不可用")
-            ]))
-        }
         if let shutdownErr = assembly?.shutdownError {
             notices.append(.object([ "id": .string("app.shutdownError"), "level": .string("error"),
                 "message": .string(shutdownErr)
@@ -206,6 +201,7 @@ extension MeowfilmDebugHost {
             throw DebugAPIError.invalidArgument("route wait condition requires 'target' or 'route'")
         }
         if condition == "playback_state" {
+            guard !isIsolatedMode else { throw DebugAPIError.invalidState("Playback unavailable in isolated maintenance mode") }
             if let rawDomain = params["domain"] {
                 guard let str = rawDomain.stringValue, str == "music" || str == "film" else {
                     throw DebugAPIError.invalidArgument("playback_state 'domain' must be 'music' or 'film'")
@@ -307,7 +303,7 @@ extension MeowfilmDebugHost {
         case "playback_state":
             let domain = params["domain"]?.stringValue ?? "music"
             let wantState = params["state"]?.stringValue ?? "playing"
-            let pb = debugPlaybackState()
+            let pb = playbackSnapshot()
             let actual = pb[domain]?["state"]?.stringValue
             guard actual == wantState else { return nil }
             return .object(["matched": .bool(true), "condition": .string("playback_state"), "playback": pb])
@@ -521,7 +517,7 @@ private final class UIWaitBox {
             "condition": .string(condition), "state": navigator?.debugUIState() ?? .null
         ]
         if condition == "playback_state", let navigator {
-            details["playback"] = navigator.debugPlaybackState()
+            details["playback"] = navigator.playbackSnapshot()
         }
         finish(.failure(DebugAPIError.timeout(
             "ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'", details: .object(details)

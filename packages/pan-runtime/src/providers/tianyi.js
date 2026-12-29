@@ -193,6 +193,22 @@ async function mediaURL(ctx, value) {
   return response.url;
 }
 
+function encodePlayId({ fileId, shareCode, shareId, accessCode, name }) {
+  return `${Buffer.from(JSON.stringify({ f: fileId, c: shareCode, s: shareId, a: accessCode, n: name }), 'utf8').toString('base64url')}***${name}`;
+}
+function decodePlayId(id) {
+  const marker = id.indexOf('***');
+  requireValue(marker > 0, 'INVALID_REQUEST');
+  const prefix = id.slice(0, marker), tail = id.slice(marker + 3);
+  requireValue(/^[A-Za-z0-9_-]+$/.test(prefix), 'INVALID_REQUEST');
+  let value;
+  try { value = JSON.parse(Buffer.from(prefix, 'base64url').toString('utf8')); } catch { throw new PanError('INVALID_REQUEST'); }
+  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value) && typeof value.f === 'string' && value.f && typeof value.c === 'string' && value.c &&
+    typeof value.s === 'string' && value.s && typeof value.a === 'string' && typeof value.n === 'string' && value.n && tail === value.n,
+  'INVALID_REQUEST');
+  return { fileId: value.f, shareCode: value.c, shareId: value.s, accessCode: value.a, name: value.n };
+}
+
 export const tianyi = {
   id: 'tianyi',
   credentialFields: { cookie: 'string', username: 'string', password: 'string' },
@@ -282,7 +298,7 @@ export const tianyi = {
       files.push({
         ...videoMetadata(item),
         name: item.name, rawName: item.name, path,
-        playId: `${fileId}*${parsed.id}*${shareId}*${parsed.password}***${item.name}`,
+        playId: encodePlayId({ fileId, shareCode: parsed.id, shareId, accessCode: parsed.password, name: item.name }),
         ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
       });
     };
@@ -381,11 +397,7 @@ export const tianyi = {
   },
 
   async play({ id }, ctx) {
-    const marker = id.indexOf('***');
-    const name = marker < 0 ? '' : id.slice(marker + 3);
-    const parts = (marker < 0 ? id : id.slice(0, marker)).split('*');
-    requireValue(parts.length === 4 && parts[0] && parts[1] && parts[2] && name, 'INVALID_REQUEST');
-    const [fileId, shareCode, shareId, accessCode] = parts;
+    const { fileId, shareCode, shareId, accessCode } = decodePlayId(id);
     for (const dt of ['1', '3']) {
       const { value, tooLarge } = await api(ctx, '/api/portal/getNewVlcVideoPlayUrl.action', {
         shareId, fileId, dt, type: '4', ...(accessCode ? { accessCode } : {}),

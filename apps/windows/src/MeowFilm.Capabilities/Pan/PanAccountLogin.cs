@@ -264,10 +264,14 @@ public sealed partial class PanAccounts
             {
                 await before;
                 if (!current() || !ReferenceEquals(login, session)) return;
-                var account = await settings.SaveAsync(session.Row.Provider, credentials, request.Token);
+                var outcome = await settings.SaveAsync(session.Row.Provider, credentials, request.Token);
                 credentials.Clear();
                 if (!current() || !ReferenceEquals(login, session)) return;
-                session.Row.Publish(account);
+                session.Row.Publish(outcome.Account);
+                if (outcome.Delivery is RuntimeSettingsDelivery.Failed)
+                    Notify("凭据已保存本地，运行器暂未生效");
+                else Notify("网盘凭据已保存");
+                _ = CloseLoginAsync();
             }
             finally
             {
@@ -275,49 +279,6 @@ public sealed partial class PanAccounts
                 if (ReferenceEquals(login, session)) LoginChanged();
             }
         });
-    }
-
-    private async Task ValidateSavedCredentialsAsync(PanLoginSession session, CancellationTokenSource request, Func<bool> current)
-    {
-        var row = session.Row;
-        try
-        {
-            var reply = await Call("refresh", new { provider = row.Provider }, request.Token);
-            if (!reply.GetProperty("refreshed").GetBoolean()) throw new BridgeException("INVALID_RESPONSE");
-            var reported = PanAccountSnapshot.Read(reply.GetProperty("account"));
-            var saved = await settings.ReadAsync(row.Provider, request.Token);
-            if (!current() || !ReferenceEquals(login, session)) return;
-            ValidateOnlineAccount(row.Provider, reported, saved);
-            var signedIn = saved with { Status = reported.Status };
-            settings.SetVerified(signedIn);
-            row.Publish(signedIn);
-            Notify("网盘登录成功");
-            _ = CloseLoginAsync();
-        }
-        catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
-        catch (PanAccountException error) when (error.Code is "AUTH_REQUIRED" or "AUTH_FAILED")
-        {
-            var saved = await settings.ReadAsync(row.Provider, request.Token);
-            if (!current() || !ReferenceEquals(login, session)) return;
-            var expired = saved with { Status = "expired" };
-            settings.SetVerified(expired);
-            row.Publish(expired);
-            session.Status = "凭据已失效，请重新登录";
-            if (ReferenceEquals(login, session)) LoginChanged();
-            Notify(Error(error));
-        }
-        catch (Exception error) when (error is PanAccountException
-            { Code: "NETWORK_ERROR" or "TIMEOUT" or "UPSTREAM_HTTP" or "UPSTREAM_ERROR" } or
-            BridgeException { Code: "DISCONNECTED" or "TIMEOUT" or "CLOSED" })
-        {
-            if (!current() || !ReferenceEquals(login, session)) return;
-            DebugLog.Warn(DebugCategories.Storage, "pan.accounts", "save.verify.failed",
-                new { provider = row.Provider }, error: error);
-            if (row.Revision is { } revision) verificationAttempts[row.Provider] = revision;
-            session.Status = "已保存，稍后可在列表刷新验证";
-            LoginChanged();
-            Notify("凭据已保存，稍后可在列表刷新验证");
-        }
     }
 
     public Task CloseLoginAsync()

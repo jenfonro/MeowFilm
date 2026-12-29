@@ -12,11 +12,11 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
     private readonly AppSystemPlayback source;
     private readonly SystemMediaWindowAttachment session;
 
-    internal AppSystemMediaAttachment(DesktopWindow window, NativeAudioPlayback music, FilmPlayback video, FilmCapability film,
+    internal AppSystemMediaAttachment(DesktopWindow window, NativeAudioPlayback music, MusicPlaybackCoordinator musicPlayback, FilmPlayback video, FilmCapability film,
         AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, OwnerDispatcher dispatcher, Func<Task> stopMusic, bool enabled = true)
     {
         var backend = new WindowsSystemMediaBackend(window);
-        source = new(new AudioSource(music, stopMusic), video, film, coordinator);
+        source = new(new AudioSource(music, musicPlayback, stopMusic), video, film, coordinator);
         try { source.Attach(); }
         catch { source.Dispose(); backend.Dispose(); throw; }
         try { session = new(window, source, backend, owners, dispatcher, enabled); }
@@ -83,11 +83,13 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
     private sealed class AudioSource : ISystemPlayback, IDisposable
     {
         private readonly NativeAudioPlayback native;
+        private readonly MusicPlaybackCoordinator playback;
         private readonly Func<Task> stopMusic;
 
-        internal AudioSource(NativeAudioPlayback native, Func<Task> stopMusic)
+        internal AudioSource(NativeAudioPlayback native, MusicPlaybackCoordinator playback, Func<Task> stopMusic)
         {
             this.native = native;
+            this.playback = playback;
             this.stopMusic = stopMusic;
             native.StateChanged += OnNativeStateChanged;
         }
@@ -101,8 +103,8 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         private void OnNativeStateChanged(object? sender, EventArgs args) =>
             PropertyChanged?.Invoke(this, new(nameof(State)));
 
-        public Task PlayAsync() => native.ResumeAsync();
-        public Task PauseAsync() => native.PauseAsync();
+        public Task PlayAsync() => playback.ResumePlaybackAsync();
+        public Task PauseAsync() => playback.PausePlaybackAsync();
         public Task StopAsync() => stopMusic();
         public Task SeekAsync(double seconds) => native.SeekAsync(seconds);
         public void Dispose() => native.StateChanged -= OnNativeStateChanged;

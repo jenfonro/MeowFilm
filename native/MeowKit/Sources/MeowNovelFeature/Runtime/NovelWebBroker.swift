@@ -4,12 +4,13 @@ import MeowRuntime
 public struct NovelWebRequest: Equatable, Sendable {
     public var id: String
     public var installationId: String
+    public var callId: String?
     public var mode: String
     public var request: RuntimeValue
     static func parse(_ value: RuntimeValue) throws -> NovelWebRequest {
         guard let id = value["id"].string, let installation = value["installationId"].string,
               let mode = value["mode"].string else { throw NovelError.invalidResponse }
-        return .init(id: id, installationId: installation, mode: mode, request: value["request"])
+        return .init(id: id, installationId: installation, callId: value["callId"].string, mode: mode, request: value["request"])
     }
 }
 
@@ -17,6 +18,7 @@ public struct NovelWebRequest: Equatable, Sendable {
 /// a source operation can require a native Web interaction.
 @MainActor
 public final class NovelWebBroker {
+    @TaskLocal public static var currentOwner: UUID?
     public var present: ((NovelWebRequest) async throws -> RuntimeValue)?
     public var onError: ((String) -> Void)?
     public private(set) var isPresenting = false
@@ -26,11 +28,13 @@ public final class NovelWebBroker {
     private let sessionID = UUID()
     private var interaction: Task<Void, Never>?
     private var current: String?
-    private var valid: Set<String> = []
+    private var latestRequests: [(request: NovelWebRequest, owner: UUID?)] = []
+    private var cancellingIDs = Set<String>()
+    private var answeredIDs = Set<String>()
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var started = false
-    private var owners: [UUID: Set<String>] = [:]
+    private var owners = Set<UUID>()
     private var unscopedOwners = Set<UUID>()
     private let legacyOwner = UUID()
     public init(runtime: NovelRuntime) { self.runtime = runtime }
@@ -60,43 +64,65 @@ public final class NovelWebBroker {
                 for try await result in stream {
                     try Task.checkCancellation()
                     guard let values = result["requests"].array else { throw NovelError.invalidResponse }
-                    let requests = try values.map(NovelWebRequest.parse)
-                    let activeInstallations = Set(owners.values.flatMap { $0 })
-                    let acceptsAllInstallations = !unscopedOwners.isEmpty
-                    let accepted = requests.filter { acceptsAllInstallations || activeInstallations.contains($0.installationId) }
-                    valid = Set(accepted.map(\.id))
-                    if let current, !valid.contains(current) { interaction?.cancel() }
-                    if current == nil, let next = accepted.first {
-                        if let present { begin(next, using: present) }
-                        else { cancelPending(next) }
+                    var requests: [(NovelWebRequest, UUID?)] = []
+                    for request in try values.map(NovelWebRequest.parse) {
+                        let owner: UUID?
+                        if let callId = request.callId { owner = await runtime.ownerID(forCallId: callId) }
+                        else { owner = nil }
+                        requests.append((request, owner))
                     }
+                    try Task.checkCancellation()
+                    latestRequests = requests
+                    answeredIDs.formIntersection(requests.map { $0.0.id })
+                    scheduleNext()
                 }
-                valid.removeAll(); interaction?.cancel()
+                latestRequests.removeAll(); interaction?.cancel()
             } catch is CancellationError { }
             catch {
                 if !closed, !Task.isCancelled {
-                    valid.removeAll(); interaction?.cancel(); onError?(error.localizedDescription)
+                    latestRequests.removeAll(); interaction?.cancel(); onError?(error.localizedDescription)
                     if !owners.isEmpty || !unscopedOwners.isEmpty { Task { [weak self, runtime] in if await runtime.hasActiveCalls() { self?.activate() } } }
                 }
             }
             if let events { await events.cancel(); self.events = nil }
         }
     }
-    private func cancelPending(_ request: NovelWebRequest) {
-        let taskID = UUID(); current = request.id
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                running[taskID] = nil
-                if current == request.id { current = nil }
-            }
-            let fields: RuntimeObject = ["id": .string(request.id), "cancelled": .bool(true)]
-            let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
-            if case .failure(let error) = receipt, !(error is CancellationError),
-               !closed, valid.contains(request.id),
-               (error as? RuntimeHTTPError) != .remote("STALE_SOURCE") { onError?(error.localizedDescription) }
+    private func accepts(_ entry: (request: NovelWebRequest, owner: UUID?)) -> Bool {
+        if let owner = entry.owner { return owners.contains(owner) }
+        return entry.request.callId == nil && !unscopedOwners.isEmpty
+    }
+    private func scheduleNext() {
+        guard !closed else { return }
+        if let current, !latestRequests.contains(where: { $0.request.id == current && accepts($0) }) {
+            interaction?.cancel()
         }
-        running[taskID] = task
+        for entry in latestRequests {
+            let request = entry.request
+            guard request.id != current, !answeredIDs.contains(request.id), !cancellingIDs.contains(request.id) else { continue }
+            if !accepts(entry) || present == nil {
+                cancelStaleInBackground(request)
+            } else if current == nil, let present {
+                begin(request, using: present)
+            }
+        }
+    }
+    private func cancelStaleInBackground(_ request: NovelWebRequest) {
+        guard cancellingIDs.insert(request.id).inserted else { return }
+        let taskID = UUID()
+        running[taskID] = Task { [weak self] in
+            guard let self else { return }
+            defer { running[taskID] = nil; cancellingIDs.remove(request.id) }
+            await respond(request, fields: ["id": .string(request.id), "cancelled": .bool(true)])
+        }
+    }
+    private func respond(_ request: NovelWebRequest, fields: RuntimeObject) async {
+        let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
+        guard latestRequests.contains(where: { $0.request.id == request.id }) else { return }
+        answeredIDs.insert(request.id)
+        if case .failure(let error) = receipt, !(error is CancellationError), !closed,
+           ![RuntimeHTTPError.remote("STALE_SOURCE"), .remote("STALE_SESSION")].contains(error as? RuntimeHTTPError ?? .invalidResponse) {
+            onError?(error.localizedDescription)
+        }
     }
     private func begin(_ request: NovelWebRequest, using present: @escaping (NovelWebRequest) async throws -> RuntimeValue) {
         let taskID = UUID(); current = request.id
@@ -105,6 +131,7 @@ public final class NovelWebBroker {
             defer {
                 running[taskID] = nil
                 if current == request.id { current = nil; interaction = nil }
+                scheduleNext()
             }
             let fields: RuntimeObject
             do {
@@ -112,9 +139,9 @@ public final class NovelWebBroker {
                 defer { isPresenting = false }
                 let value = try await present(request)
                 try Task.checkCancellation()
-                guard !closed, valid.contains(request.id), await runtime.hasActiveCalls() else { return }
-                try Task.checkCancellation()
-                guard !closed, valid.contains(request.id) else { return }
+                guard !closed, latestRequests.contains(where: { $0.request.id == request.id && accepts($0) }) else {
+                    throw CancellationError()
+                }
                 fields = ["id": .string(request.id), "result": value]
             } catch {
                 // Cancellation never returns a Cookie-bearing result.
@@ -123,26 +150,24 @@ public final class NovelWebBroker {
             }
             // A UI task may already be cancelled. The accepted cancellation
             // response still has to reach the runtime owner and finish.
-            let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
-            if case .failure(let error) = receipt, !(error is CancellationError),
-               !closed, valid.contains(request.id),
-               (error as? RuntimeHTTPError) != .remote("STALE_SOURCE") { onError?(error.localizedDescription) }
+            await respond(request, fields: fields)
         }
         running[taskID] = interaction
     }
     public func setActive(_ active: Bool, owner: UUID, installationIDs: Set<String>? = nil) {
         if active {
-            if let installationIDs { owners[owner] = installationIDs; unscopedOwners.remove(owner) }
-            else { owners.removeValue(forKey: owner); unscopedOwners.insert(owner) }
-        } else { owners.removeValue(forKey: owner); unscopedOwners.remove(owner) }
+            owners.insert(owner)
+            if installationIDs == nil { unscopedOwners.insert(owner) } else { unscopedOwners.remove(owner) }
+        } else { owners.remove(owner); unscopedOwners.remove(owner) }
         guard !closed else { return }
-        if owners.isEmpty && unscopedOwners.isEmpty { stopObservation() }
+        scheduleNext()
+        if owners.isEmpty { stopObservation() }
         else if observation == nil { activate() }
     }
     public func suspend() { setActive(false, owner: legacyOwner) }
     public func resume() { setActive(true, owner: legacyOwner) }
     private func stopObservation() {
-        observation?.cancel(); interaction?.cancel(); valid.removeAll()
+        observation?.cancel(); interaction?.cancel(); latestRequests.removeAll()
     }
     public func close() async {
         guard !closed else { return }; closed = true

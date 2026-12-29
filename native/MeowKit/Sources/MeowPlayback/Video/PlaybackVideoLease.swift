@@ -81,7 +81,18 @@ public final class PlaybackVideoLease {
 
     public func promoteWarmSlot(_ slot: PlaybackVideoLease.WarmSlot, paused: Bool = false, retainCurrentAsWarmSlot: Bool = true) async throws -> (attempt: PlayAttempt, retainedPrevious: PlaybackVideoLease.WarmSlot?) {
         guard warmSlots.removeValue(forKey: ObjectIdentifier(slot)) != nil else { throw PlaybackVideoError.staleAttempt }
-        let result = try await coordinator.commitWarmSlot(slot.session, lease: self, paused: paused, retainCurrent: retainCurrentAsWarmSlot)
+        #if os(iOS)
+        onStageOutput?(slot.session.output)
+        #endif
+        let result: (attempt: PlayAttempt, retained: OutputSession?)
+        do {
+            result = try await coordinator.commitWarmSlot(slot.session, lease: self, paused: paused, retainCurrent: retainCurrentAsWarmSlot)
+        } catch {
+            #if os(iOS)
+            onRemoveOutput?(slot.session.output)
+            #endif
+            throw error
+        }
         var retained: PlaybackVideoLease.WarmSlot?
         if let session = result.retained {
             try? session.kernel.setRate(0); session.output.volume = 0
@@ -517,7 +528,8 @@ public final class PlaybackVideoLease {
     ) {
         let sample = snapshot ?? (attempt == nil
             ? PlaybackSnapshot(owner: owner, resourceID: transport.media.resourceID,
-                               phase: error == nil ? .preparing : .failed)
+                               phase: error == nil ? .preparing : .failed,
+                               duration: transport.kernel.duration)
             : coordinator.snapshot)
         let pip = active === transport
             ? (kind == .started ? transport.pictureInPictureState : pictureInPictureState) : .unavailable

@@ -144,7 +144,7 @@ class PortableSourceSession {
     if (signal.aborted) abort();
     else signal.addEventListener('abort', abort, { once: true });
     this.adapters.add(controller);
-    const enrichedScope = { ...scope, protocol: this.revision.protocol, requestId: scopeId || null };
+    const enrichedScope = { ...scope, protocol: this.revision.protocol, requestId: scopeId || null, callId: this.calls.get(scopeId)?.callId ?? null };
     const task = Promise.resolve().then(async () => {
       if (controller.signal.aborted) throw controller.signal.reason;
       const result = await this.capabilitiesClient.call(name, input, {
@@ -169,7 +169,7 @@ class PortableSourceSession {
       effectiveTimeout <= this.limits.requestTimeoutMs);
     const scope = ++this.nextScope;
     const controller = new AbortController();
-    this.calls.set(scope, controller);
+    this.calls.set(scope, { controller, callId: request.callId ?? null });
     try {
       if (controller.signal.aborted) throw controller.signal.reason ?? fault('CANCELLED');
       const pending = this.engine.call('invoke', [
@@ -205,8 +205,8 @@ class PortableSourceSession {
     this.activated = false;
     this.stopRequested = true;
     this.lifecycle.abort(reason);
-    for (const [scope, controller] of this.calls) {
-      controller.abort(reason);
+    for (const [scope, entry] of this.calls) {
+      entry.controller.abort(reason);
       this.engine?.call('cancel', [scope, reason.code]).catch(() => {});
     }
     for (const controller of this.adapters) controller.abort(reason);

@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { compareCandidates } from './policy.js';
+import { compareCandidates, isItemBlocked, isLineBlocked } from './policy.js';
 import { providerFamily, qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
-import { historyPosition, manualIdentity, replaceLine, samePlayIntent } from './session-helpers.js';
-import { mapWithConcurrency } from './concurrency.js';
+import { historyPosition, manualIdentity, raceBudget, replaceLine, samePlayIntent } from './session-helpers.js';
 
-const STAGE3_SEARCH_CONCURRENCY = 5;
 const PLAYBACK_SEARCH_TIMEOUT_MS = 15_000;
 const TRANSIENT_STAGES = new Set(['cached', 'searching', 'history', 'manual', 'resolving']);
 
@@ -32,7 +30,15 @@ function isUnexpandedHostedShare(candidate) {
 export function createSessionSelection({ runtime, metadata, candidates, browsing }) {
   const { data, library, streamCleaner, debug } = runtime;
 
-  async function expandResultLines(session, result, detail, token, preferredLineId = null) {
+  async function expandResultLines(session, result, detail, token, preferredLineId = null,
+    { canSchedule, deadline, onExpanded } = {}) {
+    const active = () => canSchedule ? canSchedule() : runtime.isActive(session, 'playback', token);
+    const withinDeadline = () => deadline === undefined || Date.now() < deadline;
+    const budgeted = async work => {
+      if (!withinDeadline()) return { timedOut: true, closed: false };
+      const remainingMs = deadline === undefined ? PLAYBACK_SEARCH_TIMEOUT_MS : Math.max(1, deadline - Date.now());
+      return deadline === undefined ? { value: await work } : raceBudget(work, remainingMs, runtime.closeSignal);
+    };
     const panOrder = runtime.preferences().panOrder;
     const panRank = line => {
       const family = providerFamily(line?.provider);
@@ -50,39 +56,35 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       return rank || a - b;
     });
     for (const index of indices) {
-      if (!runtime.isActive(session, 'playback', token)) return false;
+      if (!active() || !withinDeadline()) return false;
       const line = result.baseDetail?.lines[index] ?? detail.lines[index];
       if (!line) continue;
-      if (session.playback.playIntent.sourceFilter?.lineId !== undefined && line.id !== session.playback.playIntent.sourceFilter.lineId) {
-        continue;
-      }
-      // Pre-filter blocked lines BEFORE issuing pan-list expand I/O!
-      if (candidates.isLineBlocked(session, result.source.key, result.source.detailId, line.id)) {
-        continue;
-      }
+      if (session.playback.playIntent.sourceFilter?.lineId !== undefined && line.id !== session.playback.playIntent.sourceFilter.lineId) continue;
+      if (candidates.isLineBlocked(session, result.source.key, result.source.detailId, line.id)) continue;
       if (session.playback.constraint.action === 'pan' && providerFamily(line.provider) &&
-          providerFamily(line.provider) !== providerFamily(session.playback.constraint.provider)) {
-        continue;
-      }
-      if (line.expanded || !line.episodes.some(item =>
-        item.share && parseShare(item.playId) !== null)) {
-        continue;
-      }
+          providerFamily(line.provider) !== providerFamily(session.playback.constraint.provider)) continue;
+      if (line.expanded || !line.episodes.some(item => item.share && parseShare(item.playId) !== null)) continue;
       try {
-        const expanded = await runtime.runIO(session, token, result.source, {
+        const expandedResult = await budgeted(runtime.runIO(session, token, result.source, {
           accountProviders: line.episodes.map(item => item.share?.provider ?? item.provider ?? line.provider),
-        }, () => data.expand(result.source, line, { canSchedule: () => runtime.isActive(session, 'playback', token) }));
-        if (!runtime.isActive(session, 'playback', token)) return false;
+        }, () => data.expand(result.source, line, { canSchedule: active,
+          ...(deadline === undefined ? {} : { timeoutMs: Math.max(1, deadline - Date.now()) }) })));
+        if (expandedResult.timedOut || !active() || !withinDeadline()) return false;
+        const expanded = expandedResult.value;
         const currentIndex = detail.lines.findIndex(value => value.id === line.id);
         if (currentIndex < 0) continue;
         detail = replaceLine(result, detail, currentIndex, expanded);
-        await candidates.ensureRecognized(session, result, 'playback');
-        if (!runtime.isActive(session, 'playback', token)) return false;
-        runtime.publish(session);
-        if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return true;
+        const recognizedResult = await budgeted(candidates.ensureRecognized(session, result, 'playback'));
+        if (recognizedResult.timedOut || !active()) return false;
+        if (onExpanded) {
+          if (active()) onExpanded();
+        } else {
+          runtime.publish(session);
+          if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return true;
+        }
       } catch (error) {
-        if (runtime.isActive(session, 'playback', token)) {
-      result.error = session.playback.selectionError = codeOf(error);
+        if (active()) {
+          result.error = session.playback.selectionError = codeOf(error);
           runtime.publish(session);
         }
       }
@@ -119,8 +121,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const previous = session.playback.current;
     if (previous) {
       await runtime.onReplacingCurrent(session, previous);
-      previous.release?.();
-      if (!runtime.isActive(session, 'playback', token)) { cleaned.release?.(); return false; }
+      await previous.release?.();
+      if (!runtime.isActive(session, 'playback', token)) { await cleaned.release?.(); return false; }
     }
     const occurrenceId = randomUUID();
     session.playback.current = {
@@ -130,6 +132,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       descriptor,
       play,
       token,
+      hasProgress: false,
       prewarm: Boolean(token.prewarm && paused),
       cleanerLastError: cleaned.lastError,
       release: cleaned.release,
@@ -157,6 +160,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         session.browsing.sourceId = matched.id;
         session.browsing.lineId = candidate.lineId ?? null;
         session.browsing.loading = false;
+        session.browsing.error = null;
       }
     }
     debug?.emit({
@@ -594,42 +598,105 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         }
       }
 
-      const searchToken = {};
       let resolved = false;
-      let consuming = Promise.resolve();
-      const resolveSite = siteResults => {
-        const work = consuming.then(async () => {
-          if (resolved || !runtime.isActive(session, 'playback', token)) return false;
-          const found = await trySortedResults(siteResults);
-          if (found) resolved = true;
-          return found;
+      let resolveHit;
+      const hitDeferred = new Promise(resolve => { resolveHit = resolve; });
+      const siteAdmitted = () => runtime.isActive(session, 'playback', token) && !resolved;
+      let consumerWork = Promise.resolve();
+      let consumerQueued = false;
+      let consumerRequested = false;
+      const scheduleTryCandidate = () => {
+        if (!siteAdmitted()) return consumerWork;
+        consumerRequested = true;
+        if (consumerQueued) return consumerWork;
+        consumerQueued = true;
+        consumerWork = consumerWork.then(async () => {
+          try {
+            let found = false;
+            while (consumerRequested && siteAdmitted()) {
+              consumerRequested = false;
+              found = await tryCandidate(session, token, { refresh: session.playback.refreshResolution });
+              if (found && siteAdmitted()) {
+                resolved = true;
+                resolveHit(true);
+                break;
+              }
+            }
+            return found;
+          } finally {
+            consumerQueued = false;
+          }
         });
-        consuming = work.catch(() => {});
-        return work;
+        runtime.tracked(consumerWork).catch(error => {
+          if (siteAdmitted()) {
+            session.playback.selectionError = codeOf(error);
+            runtime.publish(session);
+          }
+        });
+        return consumerWork;
       };
       const searchSources = session.candidates.sources.filter(source =>
         (!session.playback.playIntent.sourceFilter || source.key === session.playback.playIntent.sourceFilter.sourceKey) &&
         runtime.smartSourceAllowed(session, source));
-      await mapWithConcurrency(searchSources, STAGE3_SEARCH_CONCURRENCY, async source => {
+      const runSiteProducer = async source => {
         const state = session.candidates.search.get(source.key);
-        while (runtime.isActive(session, 'playback', token) && !resolved && state && !state.completed && !state.error) {
-          const ok = await runtime.runIO(session, token, source, null, () => candidates.searchPage(
-            session, source, searchToken, { timeoutMs: PLAYBACK_SEARCH_TIMEOUT_MS }));
-          if (!ok || !runtime.isActive(session, 'playback', token)) break;
-          // Refresh Smart List / source menu if no metadata was mounted and >=2 results arrived!
-          if (session.metadata.sources.length === 0 && session.browsing.sourceId === null && browsing.hasSmartList(session)) {
-            session.browsing.sourceId = 'smart';
-            runtime.publish(session);
-          } else if (session.metadata.sources.length === 0 && session.browsing.sourceId === null && session.candidates.results.length > 0) {
-            session.browsing.sourceId = session.candidates.results[0].id;
+        const deadline = Date.now() + PLAYBACK_SEARCH_TIMEOUT_MS;
+        while (siteAdmitted() && state && !state.completed && !state.error &&
+            state.page < 3 && Date.now() < deadline) {
+          const remainingMs = deadline - Date.now();
+          const pageWork = runtime.runIO(session, token, source, null, () => candidates.searchPage(
+            session, source, { canSchedule: siteAdmitted, timeoutMs: Math.max(1, remainingMs), maxPages: 3 }));
+          const pageResult = await raceBudget(pageWork, remainingMs, runtime.closeSignal);
+          if (pageResult.timedOut || !pageResult.value || !siteAdmitted()) return;
+          if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
+            const smart = browsing.hasSmartList(session);
+            const site = smart ? null : browsing.initialSite(session);
+            if (smart || site) {
+              session.browsing.sourceId = smart ? 'smart' : site.result.id;
+              session.browsing.lineId = site?.line?.id ?? null;
+              session.browsing.error = null;
+              runtime.publish(session);
+            }
+          }
+          const siteResults = candidates.sortResultsForSmartSearch(session,
+            session.candidates.results.filter(r => r.source.key === source.key), targetSeason, targetEpisode);
+          for (const result of siteResults) {
+            if (!siteAdmitted() || Date.now() >= deadline) return;
+            if (visited.has(result.id)) continue;
+            if (!runtime.smartSourceAllowed(session, result.source)) continue;
+            const eligible = await candidates.smartResultEligible(session, result, targetSeason);
+            if (!siteAdmitted() || Date.now() >= deadline) return;
+            if (!eligible) continue;
+            visited.add(result.id);
+            const detailRemaining = deadline - Date.now();
+            if (detailRemaining <= 0) return;
+            const detailWork = candidates.loadDetail(session, result, token, false, false, { canSchedule: siteAdmitted });
+            const detailResult = await raceBudget(detailWork, detailRemaining, runtime.closeSignal);
+            if (detailResult.timedOut || !siteAdmitted()) return;
+            if (!detailResult.value) continue;
+            scheduleTryCandidate();
+            await expandResultLines(session, result, detailResult.value, token, null, {
+              canSchedule: siteAdmitted, deadline, onExpanded: scheduleTryCandidate,
+            });
+            if (!siteAdmitted()) return;
+          }
+        }
+      };
+      const producerJobs = searchSources.map(source => {
+        const work = Promise.resolve().then(() => runSiteProducer(source));
+        runtime.tracked(work).catch(error => {
+          if (siteAdmitted()) {
+            session.playback.selectionError = codeOf(error);
             runtime.publish(session);
           }
-          const siteResults = session.candidates.results.filter(r => r.source.key === source.key);
-          if (await resolveSite(siteResults)) return;
-        }
-      }, { shouldContinue: () => runtime.isActive(session, 'playback', token) && !resolved });
+        });
+        return work.catch(() => {});
+      });
+      const allProducersSettled = Promise.all(producerJobs);
+      const first = await Promise.race([hitDeferred, allProducersSettled.then(() => false)]);
+      if (first || resolved) return;
+      await consumerWork;
       if (resolved) return;
-
       if (!runtime.isActive(session, 'playback', token)) return;
       session.candidates.discoveryComplete = true;
       // Relax early-stop quality/pan gate once all sources have been searched & inspected.
@@ -646,7 +713,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         session.playback.preserveCurrentOnFailure = false;
       }
       if (session.playback.current && !samePlayIntent(session.playback.current.intent, session.playback.playIntent)) {
-        session.playback.current.release?.();
+        await session.playback.current.release?.();
         session.playback.current = null;
       }
       runtime.publish(session);
@@ -664,7 +731,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         session.playback.stage = 'error';
         session.playback.error = runtime.selectionError(session, codeOf(error));
         if (session.playback.current && !samePlayIntent(session.playback.current.intent, session.playback.playIntent)) {
-          session.playback.current.release?.();
+          await session.playback.current.release?.();
           session.playback.current = null;
         }
         runtime.publish(session);
@@ -697,7 +764,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       return Promise.resolve();
     }
     const requestKey = identity(session.playback.playIntent, constraint, explicitCandidateId, paused, prewarm, refresh);
-    if (session.playback.resolutionWork?.key === requestKey && runtime.isActive(session, 'playback', session.playback.activeResolution)) return session.playback.resolutionWork.promise;
+    const existingWork = session.playback.resolutionWork;
+    if (existingWork?.key === requestKey && existingWork.token === session.playback.activeResolution &&
+        runtime.isActive(session, 'playback', existingWork.token)) return existingWork.promise;
     const token = { prewarm };
     session.playback.activeResolution = token;
     session.playback.explicitCandidateId = explicitCandidateId;
@@ -714,7 +783,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.stage = session.candidates.noSources ? 'unavailable' : 'cached';
     if (session.candidates.noSources) session.playback.error = 'NO_VIDEO_SOURCES';
     if (promoteEntry) {
-      const promoted = { ...promoteEntry, token, intent: clone(session.playback.playIntent), position: 0, paused: Boolean(paused) };
+      const promoted = { ...promoteEntry, hasProgress: false, token, intent: clone(session.playback.playIntent), position: 0, paused: Boolean(paused) };
       session.playback.current = promoted;
       session.playback.activePlayIntent = clone(session.playback.playIntent);
       session.playback.lastFailed = null;
@@ -733,7 +802,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     if (session.candidates.noSources) return Promise.resolve();
 
     const work = runtime.tracked(run(session, token));
-    session.playback.resolutionWork = { key: requestKey, promise: work };
+    session.playback.resolutionWork = { key: requestKey, token, promise: work, waiters: new Set() };
     void work.finally(() => { if (session.playback.resolutionWork?.promise === work) session.playback.resolutionWork = null; }).catch(error => {
       debug?.emit({ level: 'error', cat: 'film-playback', sub: 'film.playback', event: 'playback.resolution-failed', data: { error: codeOf(error) } });
     });
@@ -823,6 +892,17 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     return filtered[0] ? { candidate: filtered[0], intent: next.intent } : null;
   }
 
+  function isNeighborCandidateValid(session, entry) {
+    const candidate = entry?.candidate;
+    if (!entry || !candidate || entry.cleanerLastError?.() || !runtime.currentSource(session, candidate.source)) return false;
+    const detailId = candidate.detailId ?? candidate.source.detailId;
+    const blocks = library.read().blocks;
+    if (isItemBlocked(blocks, session.identity.targetId, candidate.source.key, detailId) ||
+        isLineBlocked(blocks, session.identity.targetId, candidate.source.key, detailId, candidate.lineId)) return false;
+    return !session.candidates.excluded.has(candidate.id) &&
+      !(candidate.fileIdentity && session.candidates.excluded.has(candidate.fileIdentity));
+  }
+
   async function pruneShortVideoNeighbors(session) {
     const neighbors = session.playback.shortVideoNeighbors;
     if (!neighbors) return;
@@ -839,11 +919,16 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     }
   }
 
-  function neighborEntryForIntent(session, intent) {
+  async function neighborEntryForIntent(session, intent) {
     for (const entry of session.playback.shortVideoNeighbors?.values() ?? []) {
       if (samePlayIntent(entry.intent, intent) ||
           entry.intent?.season === intent?.season && entry.intent?.episode === intent?.episode &&
-          entry.candidate?.id === intent?.candidateId) return entry;
+          entry.candidate?.id === intent?.candidateId) {
+        if (isNeighborCandidateValid(session, entry)) return entry;
+        session.playback.shortVideoNeighbors.delete(entry.neighborKey);
+        await entry.release?.();
+        return null;
+      }
     }
     return null;
   }
@@ -892,9 +977,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     if (!target) return unavailable;
     const { candidate, intent } = target;
     const neighborKey = neighborKeyFor({ intent, candidate });
-    const existing = session.playback.shortVideoNeighbors?.get(neighborKey) ?? neighborEntryForIntent(session, intent);
-    if (existing && !existing.cleanerLastError?.()) {
+    const existing = session.playback.shortVideoNeighbors?.get(neighborKey) ?? await neighborEntryForIntent(session, intent);
+    if (existing && isNeighborCandidateValid(session, existing)) {
       return buildPrefetchReceipt(session, input.sessionId, direction, existing);
+    }
+    if (existing) {
+      session.playback.shortVideoNeighbors?.delete(existing.neighborKey);
+      await existing.release?.();
     }
     const inflight = session.playback.shortVideoPrefetchInFlight ??= new Map();
     let shared = inflight.get(neighborKey);
@@ -905,7 +994,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         });
         const cleaned = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
         if (runtime.isClosed() || session.playback.released || !session.playback.shortVideo ||
-            samePlayIntent(intent, session.playback.playIntent)) {
+            samePlayIntent(intent, session.playback.playIntent) ||
+            !isNeighborCandidateValid(session, { candidate, cleanerLastError: cleaned.lastError })) {
           await cleaned.release?.();
           return null;
         }
@@ -923,7 +1013,10 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         };
         neighbors.set(neighborKey, entry);
         while (neighbors.size > 2) {
-          const [key, oldest] = neighbors.entries().next().value;
+          const removable = [...neighbors.entries()].find(([, value]) =>
+            value.occurrenceId !== session.playback.current?.occurrenceId);
+          if (!removable) break;
+          const [key, oldest] = removable;
           neighbors.delete(key);
           await oldest.release?.();
         }
@@ -1106,10 +1199,15 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       await session.entry.initialization;
       requireValue(!signal?.aborted && !runtime.isClosed() && !session.playback.released, 'CANCELLED');
       session.playback.stopped = false;
-      const holder = { token: session.playback.activeResolution };
+      const waiter = {};
+      const holder = { token: session.playback.activeResolution, work: session.playback.resolutionWork };
+      if (holder.work) holder.work.waiters.add(waiter);
       const onAbort = () => {
-        if (!holder.token || session.playback.activeResolution !== holder.token) return;
+        holder.work?.waiters.delete(waiter);
+        if (!holder.token || session.playback.activeResolution !== holder.token ||
+            holder.work?.waiters.size || session.playback.current?.token === holder.token) return;
         session.playback.activeResolution = null;
+        if (session.playback.resolutionWork?.token === holder.token) session.playback.resolutionWork = null;
         if (TRANSIENT_STAGES.has(session.playback.stage)) {
           session.playback.stage = 'idle';
           session.playback.resolvingCandidate = null;
@@ -1131,7 +1229,11 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const invokeStart = options => {
           const promise = start(session, { ...options, prewarm: input.prewarm, promoteEntry: promotedEntry });
           resolutionToken = session.playback.activeResolution;
+          holder.work?.waiters.delete(waiter);
           holder.token = resolutionToken;
+          holder.work = session.playback.resolutionWork?.token === resolutionToken
+            ? session.playback.resolutionWork : null;
+          holder.work?.waiters.add(waiter);
           if (signal?.aborted) onAbort();
           return promise;
         };
@@ -1316,12 +1418,12 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           if (isTargetSwitch) {
             const shortSwitch = session.playback.shortVideo && !input.refresh && input.failedCandidateId === undefined &&
               adjacentTarget;
-            promotedEntry = shortSwitch && targetIntent ? neighborEntryForIntent(session, targetIntent) : null;
-            await retireCurrentForSwitch(session, { preserveLease: shortSwitch });
+            promotedEntry = shortSwitch && targetIntent ? await neighborEntryForIntent(session, targetIntent) : null;
             if (promotedEntry) {
               const neighbors = session.playback.shortVideoNeighbors;
               neighbors?.delete(promotedEntry.neighborKey ?? neighborKeyFor(promotedEntry));
             }
+            await retireCurrentForSwitch(session, { preserveLease: shortSwitch });
           }
           if (action === 'reset_skip') session.candidates.excluded.clear();
           if ((action === 'switch' || action === 'pan' || action === 'quality') && input.failedCandidateId === undefined) {
@@ -1463,6 +1565,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           resumePosition: selected.position,
         };
       } finally {
+        holder.work?.waiters.delete(waiter);
         signal?.removeEventListener('abort', onAbort);
       }
     },

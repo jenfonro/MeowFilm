@@ -15,7 +15,7 @@ import MeowMusicPlatform
     private var periodic: Task<Void, Never>?
     private var authorization: MusicQueueAuthorization?
     private var active = false
-    private var pendingMutation = false
+    private var pendingMutation = false // Scope is derived from the durable ledger by the service.
 
     public init(service: MusicLibrarySyncService, onLibraryChanged: @escaping @MainActor () async -> Void) {
         self.service = service; refresh = onLibraryChanged
@@ -52,6 +52,7 @@ import MeowMusicPlatform
     }
     public func close() async {
         active = false
+        let activeEvents = events, activeTimer = periodic
         periodic?.cancel(); periodic = nil
         events?.cancel(); events = nil
         pendingMutation = false
@@ -60,11 +61,14 @@ import MeowMusicPlatform
         run = nil
         activeRun?.cancel()
         await activeRun?.value
+        await activeEvents?.value
+        await activeTimer?.value
     }
     private func start(_ reason: MusicAutomaticLibrarySyncRequest.Reason) {
         guard active, run == nil else { return }
         let permission = MusicQueueAuthorization(), service = service
         authorization = permission
+        if reason == .foreground { pendingMutation = false }
         run = Task { [weak self] in
             do {
                 _ = try await service.synchronizeAutomaticLibrary(.init(reason: reason, authorization: permission))
@@ -73,7 +77,7 @@ import MeowMusicPlatform
                     DebugRuntime.logError(.musicLibrary, sub: "autoSync", event: "round.failed", error: error)
                 }
             }
-            defer { permission.revoke() }
+            permission.revoke()
             guard let self, self.authorization === permission else { return }
             self.run = nil; self.authorization = nil
             guard !Task.isCancelled, self.active else { return }

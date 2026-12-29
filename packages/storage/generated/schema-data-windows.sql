@@ -774,7 +774,7 @@ CREATE TABLE novel_rules (
     scope TEXT NOT NULL DEFAULT '',
     exclude_scope TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
-    timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK (timeout_ms > 0)
+    timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK (timeout_ms > 0 AND timeout_ms <= 3000)
 ) STRICT;
 
 CREATE INDEX idx_novel_rules_order ON novel_rules(position, rule_id);
@@ -923,6 +923,7 @@ CREATE TABLE music_collections (
     manual_order INTEGER NOT NULL DEFAULT 0 CHECK (manual_order IN (0, 1)),
     deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
     locally_created INTEGER NOT NULL DEFAULT 0 CHECK (locally_created IN (0, 1)),
+    rename_conflict INTEGER NOT NULL DEFAULT 0 CHECK (rename_conflict IN (0, 1)),
     PRIMARY KEY (scope, collection_id)
 ) STRICT;
 
@@ -949,6 +950,7 @@ CREATE TABLE music_collection_bindings (
     remote_id TEXT NOT NULL,
     writable INTEGER NOT NULL DEFAULT 0 CHECK (writable IN (0, 1)),
     name TEXT,
+    system_default INTEGER NOT NULL DEFAULT 0 CHECK (system_default IN (0, 1)),
     PRIMARY KEY (scope, collection_id, binding_index),
     FOREIGN KEY (scope, collection_id) REFERENCES music_collections(scope, collection_id) ON DELETE CASCADE
 ) STRICT;
@@ -997,6 +999,14 @@ CREATE TABLE music_collection_intent_acks (
     PRIMARY KEY (scope, collection_id, intent_key, position),
     FOREIGN KEY (scope, collection_id, intent_key)
         REFERENCES music_collection_intents(scope, collection_id, intent_key) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE music_sync_suppressed_remote_collections (
+    scope TEXT NOT NULL REFERENCES music_library_state(scope) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
+    account_id TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    PRIMARY KEY (scope, platform, account_id, remote_id)
 ) STRICT;
 
 -- module: data/music/33_music_queue_history.sql
@@ -1365,27 +1375,31 @@ CREATE TABLE windows_music_sync_state (
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991),
     pending_platform TEXT,
     pending_account_id TEXT,
+    pending_account_scope TEXT,
     pending_collection_id TEXT,
     pending_remote_id TEXT,
     pending_operation TEXT,
     pending_before_present INTEGER CHECK (pending_before_present IS NULL OR pending_before_present IN (0, 1)),
     pending_desired_present INTEGER CHECK (pending_desired_present IS NULL OR pending_desired_present IN (0, 1)),
     pending_name TEXT,
+    pending_acknowledged_id TEXT,
+    pending_acknowledged_name TEXT,
+    pending_system_default INTEGER CHECK (pending_system_default IS NULL OR pending_system_default IN (0, 1)),
+    pending_from_overwrite INTEGER CHECK (pending_from_overwrite IS NULL OR pending_from_overwrite IN (0, 1)),
     pending_locator_list_id TEXT,
     pending_locator_creator_id TEXT,
     pending_locator_creator_list_id TEXT,
     confirmation_token TEXT,
     confirmation_code TEXT,
     confirmation_count INTEGER CHECK (confirmation_count IS NULL OR confirmation_count >= 0),
-    approved_token TEXT,
-    approved_code TEXT,
-    approved_count INTEGER CHECK (approved_count IS NULL OR approved_count >= 0),
+    confirmation_platform TEXT,
+    confirmation_account_id TEXT,
+    confirmation_account_scope TEXT,
     status_phase TEXT,
     status_at_ms INTEGER,
     status_code TEXT,
-    CHECK ((pending_platform IS NULL AND pending_account_id IS NULL AND pending_collection_id IS NULL AND pending_remote_id IS NULL AND pending_operation IS NULL AND pending_before_present IS NULL AND pending_desired_present IS NULL AND pending_name IS NULL AND pending_locator_list_id IS NULL AND pending_locator_creator_id IS NULL AND pending_locator_creator_list_id IS NULL) OR (pending_platform IS NOT NULL AND pending_account_id IS NOT NULL AND pending_collection_id IS NOT NULL AND pending_remote_id IS NOT NULL AND pending_operation IS NOT NULL)),
-    CHECK ((confirmation_token IS NULL AND confirmation_code IS NULL AND confirmation_count IS NULL) OR (confirmation_token IS NOT NULL AND confirmation_code IS NOT NULL AND confirmation_count IS NOT NULL AND confirmation_count >= 0)),
-    CHECK ((approved_token IS NULL AND approved_code IS NULL AND approved_count IS NULL) OR (approved_token IS NOT NULL AND approved_code IS NOT NULL AND approved_count IS NOT NULL AND approved_count >= 0)),
+    CHECK ((pending_platform IS NULL AND pending_account_id IS NULL AND pending_account_scope IS NULL AND pending_collection_id IS NULL AND pending_remote_id IS NULL AND pending_operation IS NULL AND pending_before_present IS NULL AND pending_desired_present IS NULL AND pending_name IS NULL AND pending_acknowledged_id IS NULL AND pending_acknowledged_name IS NULL AND pending_system_default IS NULL AND pending_from_overwrite IS NULL AND pending_locator_list_id IS NULL AND pending_locator_creator_id IS NULL AND pending_locator_creator_list_id IS NULL) OR (pending_platform IS NOT NULL AND pending_account_id IS NOT NULL AND pending_account_scope IS NOT NULL AND pending_collection_id IS NOT NULL AND pending_remote_id IS NOT NULL AND pending_operation IS NOT NULL)),
+    CHECK ((confirmation_token IS NULL AND confirmation_code IS NULL AND confirmation_count IS NULL AND confirmation_platform IS NULL AND confirmation_account_id IS NULL AND confirmation_account_scope IS NULL) OR (confirmation_token IS NOT NULL AND confirmation_code IS NOT NULL AND confirmation_count IS NOT NULL AND confirmation_count >= 0 AND confirmation_platform IS NOT NULL AND confirmation_account_id IS NOT NULL AND confirmation_account_scope IS NOT NULL)),
     CHECK ((status_phase IS NULL AND status_at_ms IS NULL AND status_code IS NULL) OR (status_phase IS NOT NULL AND status_at_ms IS NOT NULL AND status_at_ms >= 0))
 ) STRICT;
 
@@ -1395,8 +1409,10 @@ CREATE TABLE windows_music_sync_platforms (
     favorites INTEGER NOT NULL CHECK (favorites IN (0, 1)),
     playlists INTEGER NOT NULL CHECK (playlists IN (0, 1)),
     account_id TEXT,
-    overwrite_favorites INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_favorites IN (0, 1)),
-    overwrite_playlists INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_playlists IN (0, 1)),
+    account_scope TEXT,
+    approved_confirmation_token TEXT,
+    overwrite_favorites_digest TEXT,
+    overwrite_playlists_digest TEXT,
     PRIMARY KEY (scope, platform)
 ) STRICT;
 

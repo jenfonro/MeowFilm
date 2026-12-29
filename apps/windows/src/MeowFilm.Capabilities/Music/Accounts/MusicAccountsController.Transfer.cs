@@ -50,10 +50,7 @@ public sealed partial class MusicAccountsController
                         var policy = plan.Conflicts.Count == 0 ? MusicAccountTransferPolicy.Overwrite :
                             await ChooseTransferPolicy(plan.Conflicts, token);
                         token.ThrowIfCancellationRequested();
-                        if (policy == MusicAccountTransferPolicy.Cancel) return;
                         var summary = await accounts.ImportAccountTransferAsync(plan, policy, token);
-                        if (summary.Items.FirstOrDefault(item => item.Status == "failed") is { } failure)
-                            throw new MusicOperationException(failure.Code!);
                         // Use the normal safe account read after settlement; never publish a stale candidate profile.
                         if (!stopping && !token.IsCancellationRequested) await ReadAccountsAsync();
                         if (!stopping && !token.IsCancellationRequested)

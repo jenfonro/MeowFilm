@@ -45,12 +45,8 @@ public final class FilmCategoryModel: ObservableObject {
     private var offset: Int
     private var closed = false
     private var hasLoadedInitial = false
-    private struct LoadKey: Hashable {
-        let filterKey: String
-        let replacing: Bool
-        let refresh: Bool
-    }
-    private var loads: [LoadKey: Task<Void, Never>] = [:]
+    private enum LoadKind: Equatable { case replace(refresh: Bool), append }
+    private var activeRequest: (id: UUID, filters: [String: String], kind: LoadKind, task: Task<Void, Never>)?
 
     public init(category: FilmCategory, source: DoubanFilmSource) {
         self.category = category
@@ -68,7 +64,9 @@ public final class FilmCategoryModel: ObservableObject {
 
     @discardableResult
     public func loadIfNeeded() -> Task<Void, Never>? {
-        guard !closed, !hasLoadedInitial, error == nil else { return nil }
+        guard !closed else { return nil }
+        if let activeRequest { return activeRequest.task }
+        guard !hasLoadedInitial, error == nil else { return nil }
         return loadPage(offset: source.firstOffset, replacing: true, refresh: false)
     }
 
@@ -94,6 +92,7 @@ public final class FilmCategoryModel: ObservableObject {
     @discardableResult
     public func loadMore() -> Task<Void, Never>? {
         guard !closed, hasMore else { return nil }
+        if let activeRequest { return activeRequest.task }
         return loadPage(offset: offset, replacing: false, refresh: false)
     }
 
@@ -101,9 +100,9 @@ public final class FilmCategoryModel: ObservableObject {
         error = nil
         isLoading = true
         let currentFilters = filters
-        let key = LoadKey(filterKey: currentFilters.keys.sorted().compactMap { key in currentFilters[key].map { "\(key)=\($0)" } }.joined(separator: "&"),
-                          replacing: replacing, refresh: refresh)
-        if let task = loads[key] { return task }
+        if replacing, let activeRequest, activeRequest.kind == .replace(refresh: refresh),
+           activeRequest.filters == currentFilters { return activeRequest.task }
+        let requestID = UUID()
         let source = source, id = id, filters = currentFilters
         DebugRuntime.log(.filmCatalog, sub: "category", event: "load.start", level: .debug, data: .object([
             "category": .string(id),
@@ -112,7 +111,9 @@ public final class FilmCategoryModel: ObservableObject {
             "refresh": .bool(refresh)
         ]))
         let task = Task { [weak self] in
-            defer { self?.loads[key] = nil }
+            defer {
+                if self?.activeRequest?.id == requestID { self?.activeRequest = nil }
+            }
             do {
                 let page: FilmCategoryPage
                 switch source {
@@ -121,7 +122,7 @@ public final class FilmCategoryModel: ObservableObject {
                 case .cat(let descriptor, let provider):
                     page = try await provider.loadCategory(descriptor, filters: filters, page: offset)
                 }
-                guard let self, !self.closed, self.filters == filters else { return }
+                guard let self, !self.closed, self.activeRequest?.id == requestID, self.filters == filters else { return }
                 if let next = page.nextOffset, next <= offset { throw FilmHomeError.invalidResponse }
                 var seen = Set<FilmItemIdentity>()
                 let items = page.items.filter { seen.insert($0.identity).inserted }
@@ -134,7 +135,7 @@ public final class FilmCategoryModel: ObservableObject {
                 }
                 self.hasMore = page.nextOffset != nil
                 self.offset = page.nextOffset ?? offset
-                if replacing && !refresh { self.hasLoadedInitial = true }
+                if replacing { self.hasLoadedInitial = true }
                 self.error = cacheError
                 DebugRuntime.log(.filmCatalog, sub: "category", event: "load.ok", level: .debug, data: .object([
                     "category": .string(id),
@@ -143,7 +144,7 @@ public final class FilmCategoryModel: ObservableObject {
                 ]))
                 self.isLoading = false
             } catch {
-                guard let self, !self.closed, self.filters == filters else { return }
+                guard let self, !self.closed, self.activeRequest?.id == requestID, self.filters == filters else { return }
                 if !(error is CancellationError) && !Task.isCancelled && (error as? URLError)?.code != .cancelled {
                     self.error = FilmHomeError.from(error)
                     DebugRuntime.logError(.filmCatalog, sub: "category", event: "load.error", error: error, data: .object([
@@ -154,7 +155,7 @@ public final class FilmCategoryModel: ObservableObject {
                 self.isLoading = false
             }
         }
-        loads[key] = task
+        activeRequest = (requestID, currentFilters, replacing ? .replace(refresh: refresh) : .append, task)
         return task
     }
 

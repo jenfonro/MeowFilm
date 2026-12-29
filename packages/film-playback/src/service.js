@@ -28,6 +28,7 @@ export function createPlaybackService({
   const jobs = new Set();
   const episodeMaps = new WeakMap();
   let closed = false, closing;
+  const closeController = new AbortController();
   let onReplacingCurrent = () => {};
   requireValue(rules && typeof rules.snapshot === 'function' && sourceRegistry);
 
@@ -62,10 +63,7 @@ export function createPlaybackService({
   }
 
   async function runIO(session, token, source, candidate, operation) {
-    const activity = { token, source, candidate };
-    session.playback.runActivity = activity;
-    try { return await operation(); }
-    finally { if (session.playback.runActivity === activity) session.playback.runActivity = null; }
+    return operation();
   }
 
   function currentSource(session, source) {
@@ -103,8 +101,18 @@ export function createPlaybackService({
   const runtime = Object.freeze({
     data, library, streamCleaner, rules, sourceRegistry, catalog, debug,
     sessions, sessionsByKey, episodeMaps,
-    isClosed: () => closed, preferences, get, tracked,
-    publish(session) { if (session.playback.released) return; session.sse.sequence++; for (const listener of [...session.sse.listeners]) listener(); },
+    isClosed: () => closed, closeSignal: closeController.signal, preferences, get, tracked,
+    publish(session) {
+      if (session.playback.released) return;
+      browsing.reconcileSource(session);
+      session.sse.sequence++;
+      for (const listener of [...session.sse.listeners]) listener();
+    },
+    recognized(session) {
+      if (session.browsing.sourceId !== 'smart') return;
+      if (browsing.reconcileSource(session)) runtime.publish(session);
+      else session.browsing.activeBrowse?.onRecognized?.();
+    },
     detached(session, work) { tracked(work).catch(error => { if (!session.playback.released && !closed && !cancelled(error)) { session.playback.error = codeOf(error); runtime.publish(session); } }); },
     isActive(session, domain, token) {
       if (closed || session.playback.released) return false;
@@ -126,7 +134,7 @@ export function createPlaybackService({
   const snapshot = createSessionSnapshot({ runtime, metadata, browsing, selection });
   const lifecycle = createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot });
   onReplacingCurrent = (session, previous) => {
-    if (previous.prewarm) return;
+    if (!previous || !previous.hasProgress) return;
     lifecycle.report(session, 'stopped', previous, true);
     return lifecycle.saveHistory(session, previous);
   };
@@ -250,6 +258,7 @@ export function createPlaybackService({
     close() {
       return closing ??= (async () => {
         closed = true;
+        closeController.abort(fail('CLOSED'));
         const results = await Promise.allSettled([...sessions.values()].map(session =>
           lifecycle.destroySession(session)));
         await Promise.allSettled([...jobs]);

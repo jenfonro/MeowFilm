@@ -61,7 +61,8 @@ internal sealed record PanAccountSnapshot(string Provider,
             throw new BridgeException("INVALID_RESPONSE");
         if (value.TryGetProperty("errorCode", out var errVal))
         {
-            return errVal.GetString() == "CORRUPT_STORAGE" ? Corrupt(provider) : throw new BridgeException("INVALID_RESPONSE");
+            return errVal.GetString() is "CORRUPT_STORAGE" or "STORAGE_ERROR" or "CLOSED"
+                ? new(provider, null, null, null, null, errVal.GetString()) : throw new BridgeException("INVALID_RESPONSE");
         }
         if (!value.TryGetProperty("revision", out var revisionValue) || !revisionValue.TryGetInt64(out long revision) ||
             !value.TryGetProperty("configured", out var configuredValue) ||
@@ -100,7 +101,7 @@ public sealed class PanAccountRow : INotifyPropertyChanged
     public bool Configured => snapshot?.Configured == true;
     public string? Status => verifying ? "verifying" : snapshot?.Status;
     public string? ErrorCode => snapshot?.ErrorCode;
-    public string StatusText => ErrorCode == "CORRUPT_STORAGE" ? "凭据损坏" :
+    public string StatusText => ErrorCode is "CORRUPT_STORAGE" or "STORAGE_ERROR" or "CLOSED" ? "凭据不可用" :
         Status switch
         {
             "signedIn" => "已登录",
@@ -110,7 +111,7 @@ public sealed class PanAccountRow : INotifyPropertyChanged
             "signedOut" => "未登录",
             _ => ""
         };
-    public ManagementStatusTone StatusTone => ErrorCode == "CORRUPT_STORAGE" ? ManagementStatusTone.Failure :
+    public ManagementStatusTone StatusTone => ErrorCode is "CORRUPT_STORAGE" or "STORAGE_ERROR" or "CLOSED" ? ManagementStatusTone.Failure :
         Status switch
         {
             "signedIn" => ManagementStatusTone.Success,

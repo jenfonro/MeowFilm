@@ -29,6 +29,11 @@ final class FilmPlaybackSessionOwner {
 
     var activeModels: [FilmPlaybackModel] { models.filter { !$0.canLeave || $0.hasSystemOwner } }
 
+    func model(forSessionID sessionID: UUID) -> FilmPlaybackModel? {
+        if media?.currentModel?.sessionID == sessionID { return media?.currentModel }
+        return models.first { $0.sessionID == sessionID }
+    }
+
     func setMedia(_ media: FilmPlaybackMedia) {
         self.media = media
         media.restoreUI = restoreUIHandler

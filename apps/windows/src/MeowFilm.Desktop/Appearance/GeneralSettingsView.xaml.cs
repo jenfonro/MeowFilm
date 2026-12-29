@@ -345,13 +345,13 @@ public partial class GeneralSettingsView : UserControl
         _ = RunDataTransferAsync(ImportSettingsButton,
             async () =>
             {
-                bool completed = await dataManagement.ImportAsync(this);
-                if (completed && IsLoaded)
+                var receipt = await dataManagement.ImportAsync(this);
+                if (receipt is not null && IsLoaded)
                 {
                     ThemeSelection.RestoreSelection();
                     if (closePreferences is not null) RestoreCloseBehavior();
                     if (cachePreferences is not null) RestoreImageCacheLimit();
-                    NoticeOutlet.Post(this, "已导入全部设置数据");
+                    NoticeOutlet.Post(this, receipt.SummaryText());
                 }
             },
             "导入失败，请检查 JSON 文件格式后重试");
@@ -366,14 +366,14 @@ public partial class GeneralSettingsView : UserControl
             bool imported = false;
             await RunDataTransferAsync(ImportUrlSettingsButton, async () =>
             {
-                await dataManagement.ImportFromUrlAsync(input.Text);
+                var receipt = await dataManagement.ImportFromUrlAsync(input.Text);
                 imported = true;
                 if (IsLoaded)
                 {
                     ThemeSelection.RestoreSelection();
                     if (closePreferences is not null) RestoreCloseBehavior();
                     if (cachePreferences is not null) RestoreImageCacheLimit();
-                    NoticeOutlet.Post(this, "已导入全部设置数据");
+                    NoticeOutlet.Post(this, receipt.SummaryText());
                 }
             }, "导入失败，请检查 URL 后重试");
             return imported;
@@ -403,13 +403,9 @@ public partial class GeneralSettingsView : UserControl
     {
         try { await action(); }
         catch (OperationCanceledException) { }
-        catch (Exception error) when (errorMessage.StartsWith("导入失败", StringComparison.Ordinal) && error is (JsonException or InvalidDataException))
-        {
-            if (IsLoaded) NoticeOutlet.Post(this, errorMessage, level: "error");
-        }
         catch
         {
-            if (IsLoaded) NoticeOutlet.Post(this, errorMessage.StartsWith("导入失败", StringComparison.Ordinal) ? "导入失败，请重试" : errorMessage, level: "error");
+            if (IsLoaded) NoticeOutlet.Post(this, errorMessage, level: "error");
         }
         finally
         {

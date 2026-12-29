@@ -123,6 +123,7 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
     private async Task<MusicQueueStateRecord> MutateAsync(Func<DatabaseSession, MusicQueueStateRecord, MusicQueueStateRecord> mutate,
         long? expectedVersion, CancellationToken token, bool clearRecommendation = false)
     {
+        var cleared = clearRecommendation ? new Dictionary<string, MusicRecommendationCheckpointRecord>(StringComparer.Ordinal) : null;
         var saved = await database.WriteAsync(db =>
         {
             Load(db);
@@ -134,14 +135,19 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
                 var candidate = mutate(db, current);
                 var next = candidate with { Revision = checked(current.Revision + 1), Serial = Math.Max(current.Serial, candidate.Serial) };
                 Validate(next);
-                Persist(db, next, clearRecommendation ? null : recommendationSession, checkpoints);
+                Persist(db, next, clearRecommendation ? null : recommendationSession, cleared ?? checkpoints);
                 pendingQueue = next;
                 return next;
             }
             catch { RollbackAdoptions(); throw; }
         }, token, commit: commit =>
         {
-            try { commit(); if (clearRecommendation) recommendationSession = null; queue = pendingQueue; pendingQueue = null; transactionRollbacks.Clear(); history.CommitArchive(); }
+            try
+            {
+                commit();
+                if (cleared is not null) { recommendationSession = null; checkpoints = cleared; }
+                queue = pendingQueue; pendingQueue = null; transactionRollbacks.Clear(); history.CommitArchive();
+            }
             catch { RollbackAdoptions(); throw; }
         }).ConfigureAwait(false);
         QueueChanged?.Invoke(saved);
@@ -175,8 +181,9 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
     }
     public async Task SaveRecommendationSessionAsync(MusicRecommendationSessionRecord? session, CancellationToken token = default)
     {
-        await database.WriteAsync(db => { Load(db); Persist(db, queue!, session, checkpoints); return true; }, token,
-            commit: commit => { commit(); recommendationSession = session; }).ConfigureAwait(false);
+        var cleared = session is null ? new Dictionary<string, MusicRecommendationCheckpointRecord>(StringComparer.Ordinal) : null;
+        await database.WriteAsync(db => { Load(db); Persist(db, queue!, session, cleared ?? checkpoints); return true; }, token,
+            commit: commit => { commit(); recommendationSession = session; if (cleared is not null) checkpoints = cleared; }).ConfigureAwait(false);
     }
 
     public Task<int> GetPlaybackModeAsync(CancellationToken token = default) =>
@@ -211,6 +218,8 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             foreach (var mutation in checkpoints)
                 if (mutation.Next is { } value) nextCheckpoints[mutation.CheckpointId] = value;
                 else nextCheckpoints.Remove(mutation.CheckpointId);
+            foreach (var id in nextCheckpoints.Keys.Where(id => id != session?.CheckpointId).ToArray())
+                nextCheckpoints.Remove(id);
             updated = nextCheckpoints;
             transactionRollbacks = [];
             try

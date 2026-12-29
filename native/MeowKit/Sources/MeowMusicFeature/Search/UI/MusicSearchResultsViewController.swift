@@ -236,12 +236,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         _ = results.syncAccess()
         runPageTask { [preferences] in await preferences.reload() }
     }
-    public override func searchTargetDidChange(from previousTargetID: String) {
-        guard !syncingSearchTarget else { return }
-        let target = additionalCategories.first { $0.target.id == searchTargetID }
-        let next = target.map { Kind.additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs)
-        if selected != next { select(next, animated: false) }
-    }
     public override func pageDidBecomeVisible() {
         updateVisiblePlayback()
         activateSelectedContent()
@@ -252,6 +246,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         isPagingDragging = false
         isAnimatingPager = false
         results.disappear()
+        for content in additionalContents.values { content.setPresentationVisible(false) }
         setPlaylistVisibility(false)
         updateVisiblePlayback()
     }
@@ -312,9 +307,12 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         select(additionalCategories.first { $0.target.id == searchTargetID }.map { .additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs), animated: false)
     }
     private func activateSelectedContent() {
-        guard isViewLoaded, isPageVisible else { return }
         let previous = selected
         if !kinds.contains(selected) { selected = .songs }
+        for (id, content) in additionalContents {
+            content.setPresentationVisible(isPageVisible && selected == .additional(id))
+        }
+        guard isViewLoaded, isPageVisible else { return }
         if previous != selected, let index = allKinds.firstIndex(of: selected) { pager.select(index, animated: false) }
         // Keep short first-page requests alive when moving between tabs; their
         // completed snapshots are reused by the selected tab in O(1).
@@ -593,13 +591,14 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     @discardableResult
     func perform(_ operation: @escaping @MainActor () async throws -> Void) -> Task<Void, Never>? {
         guard isPageVisible, !playback.isClosed else { return nil }
+        actionTask?.cancel()
         let request = results.query
         let access = accounts.snapshots
         results.holdPagination()
         let work = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.actionTask = nil
+                if !Task.isCancelled { self.actionTask = nil }
                 self.updateVisibleSongs()
             }
             do {
@@ -634,6 +633,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 self.updateVisiblePlayback()
             }
             let tracks = try await self.catalog.collectionTracks(collection)
+            guard !Task.isCancelled, self.actionTask?.isCancelled == false else { throw MusicServiceError.cancelled }
             try await self.queue.playRemoteSongs(tracks, title: collection.title,
                 reference: .init(platform: collection.platform, remoteID: collection.nativeID), index: 0,
                 sourceType: collection.kind == .album ? "album" : "playlist")

@@ -19,7 +19,8 @@ public final class NovelCategoryModel: ObservableObject {
     private var page = 0
     private var hasLoadedInitial = false
     private var closed = false
-    private let webOwner = UUID()
+    private var webOwner: UUID?
+    private var active = false
     private var task: Task<Void, Never>?
     private var running: [UUID: Task<Void, Never>] = [:]
     private var currentTarget: LoadTarget?
@@ -54,12 +55,19 @@ public final class NovelCategoryModel: ObservableObject {
     }
 
     public func setWebActive(_ active: Bool) {
-        feature.web.setActive(active, owner: webOwner, installationIDs: active ? [source.id] : nil)
+        self.active = active
+        if !active { releaseWebOwner() }
+    }
+
+    private func releaseWebOwner() {
+        if let webOwner { feature.web.setActive(false, owner: webOwner) }
+        webOwner = nil
     }
 
     @discardableResult
     public func loadIfNeeded() -> Task<Void, Never>? {
         guard !closed else { return nil }
+        setWebActive(true)
         if let task { return task }
         guard !hasLoadedInitial, error == nil else { return nil }
         return loadPage(targetPage: 1, replacing: true)
@@ -94,9 +102,10 @@ public final class NovelCategoryModel: ObservableObject {
 
     public func close() async {
         closed = true
-        feature.web.setActive(false, owner: webOwner)
+        setWebActive(false)
         sourceObservation = nil
-        task = nil
+        task = nil; currentTarget = nil
+        for load in Array(running.values) { await load.value }
     }
 
     private func acceptsSource() -> Bool {
@@ -111,6 +120,7 @@ public final class NovelCategoryModel: ObservableObject {
             $0.id == source.id && $0.revision == source.revision && NovelDiscoverySession.canExplore($0)
         }
         if !stillValid {
+            releaseWebOwner()
             currentTarget = nil
             task = nil
             isLoading = false
@@ -120,9 +130,9 @@ public final class NovelCategoryModel: ObservableObject {
     }
 
     private func loadPage(targetPage: Int, replacing: Bool) -> Task<Void, Never>? {
-        setWebActive(true)
+        guard active else { return nil }
         guard acceptsSource(), let option = selectedOption else {
-            setWebActive(false)
+            releaseWebOwner()
             hasMore = false
             error = NovelError.noSource.localizedDescription
             return nil
@@ -134,14 +144,21 @@ public final class NovelCategoryModel: ObservableObject {
         let url = option.url
         let target = LoadTarget(sourceID: source.id, revision: source.revision, sectionID: sectionID, url: url, page: targetPage)
         if let task, currentTarget == target { return task }
+        releaseWebOwner()
+        webOwner = taskID
+        feature.web.setActive(true, owner: taskID, installationIDs: [source.id])
         let loadTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.running[taskID] = nil
+                if self.webOwner == taskID { self.releaseWebOwner() }
                 if self.currentTarget == target { self.task = nil; self.currentTarget = nil; self.isLoading = false }
             }
             do {
-                let incoming = try await self.feature.sourcesClient.explore(source, url: url, page: targetPage)
+                guard self.active, self.webOwner == taskID, self.acceptsSource() else { return }
+                let incoming = try await NovelWebBroker.$currentOwner.withValue(taskID) {
+                    try await self.feature.sourcesClient.explore(source, url: url, page: targetPage)
+                }
                 guard !self.closed, self.currentTarget == target, self.acceptsSource(), self.source.id == target.sourceID, self.source.revision == target.revision,
                       self.sectionID == target.sectionID, self.selectedOption?.url == target.url else { return }
                 var seen = Set<String>()

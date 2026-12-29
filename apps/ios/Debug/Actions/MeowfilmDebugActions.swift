@@ -39,7 +39,12 @@ extension MeowfilmDebugHost {
               !action.isEmpty else {
             throw DebugAPIError.invalidArgument("Missing required string field 'action'")
         }
-        if action == "app.quit" { return await performDebugQuit() }
+        if action == "app.quit" { return try await performDebugQuit() }
+        if isIsolatedMode {
+            guard MeowfilmMaintenanceViewController.debugActions.contains(action) else {
+                throw DebugAPIError.invalidState("Action unavailable in isolated maintenance mode")
+            }
+        }
         let params = body["params"]?.objectValue ?? [:]
         let waitIdle = body["waitIdle"]?.boolValue ?? false
         let timeoutMs = body["timeoutMs"]?.intValue ?? 15000
@@ -358,14 +363,15 @@ extension MeowfilmDebugHost {
             }
             if domain == "general" && cmd == "import_settings" {
                 guard assembly.resources != nil else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
+                let receipt: SettingsTransferReceipt
                 if let address = params["url"]?.stringValue {
-                    try await assembly.settingsTransfer.importFromURL(address)
+                    receipt = try await assembly.settingsTransfer.importFromURL(address)
                 } else if let path = params["path"]?.stringValue, !path.isEmpty {
-                    try await assembly.settingsTransfer.importFromFile(path: path)
+                    receipt = try await assembly.settingsTransfer.importFromFile(path: path)
                 } else {
                     throw DebugAPIError.invalidArgument("import_settings requires 'path' or 'url'")
                 }
-                return .object(["executed": .bool(true), "command": .string(cmd)])
+                return .object(["executed": .bool(true), "command": .string(cmd), "receipt": receipt.toDebugJSONValue()])
             }
             if domain == "novel" && cmd == "refresh_sources" {
                 guard let novel = assembly.novel else { throw DebugAPIError.invalidState("Novel feature unavailable") }
@@ -446,11 +452,20 @@ extension MeowfilmDebugHost {
                             credObj[field] = .string(s)
                         }
                     }
-                    let saved = try await panService.replace(provider, credentials: .object(credObj))
+                    let receipt = try await panService.replace(provider, credentials: .object(credObj))
+                    let saved = receipt.account
+                    let delivery: String
+                    switch receipt.runtimeDelivery {
+                    case .delivered: delivery = "delivered"
+                    case .runtimeNotStarted: delivery = "runtimeNotStarted"
+                    case .failed: delivery = "failed"
+                    }
                     assembly.filmSettings?.pan.reload()
                     return .object([ "executed": .bool(true), "command": .string(cmd),
                         "provider": .string(provider.rawValue), "configured": .bool(saved.configured == true),
-                        "revision": .optional(saved.revision.map(Int.init))
+                        "revision": .optional(saved.revision.map(Int.init)),
+                        "runtimeSynced": .bool(delivery == "delivered" || delivery == "runtimeNotStarted"),
+                        "runtimeDelivery": .string(delivery)
                     ])
                 case "metadata.save":
                     let provider = (params["provider"]?.stringValue ?? "").lowercased()
@@ -519,17 +534,19 @@ extension MeowfilmDebugHost {
                 try await assembly.clearAllImageCaches()
                 return .object(["executed": .bool(true), "command": .string(cmd)])
             }
-            if domain == "general" && cmd == "rebuild_cache_storage" {
-                try await assembly.rebuildFaultedCacheStorage()
-                return .object(["executed": .bool(true), "command": .string(cmd)])
-            }
         }
         return nil
     }
 
     // MARK: - Playback & Novel Direct Control
 
-    func debugPlaybackState() -> DebugJSONValue {
+    func debugPlaybackState() throws -> DebugJSONValue {
+        guard !isIsolatedMode else { throw DebugAPIError.invalidState("Playback unavailable in isolated maintenance mode") }
+        return playbackSnapshot()
+    }
+
+    func playbackSnapshot() -> DebugJSONValue {
+        if isIsolatedMode { return .null }
         let playback = assembly?.musicPlayback
         let musicJSON = assembly?.music?.playback.debugPlaybackState ?? .null
         let filmModel = assembly?.filmMediaPlayback
@@ -547,6 +564,7 @@ extension MeowfilmDebugHost {
     }
 
     func debugPlaybackCommand(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+        if isIsolatedMode { throw DebugAPIError.invalidState("Playback unavailable in isolated maintenance mode") }
         guard let domain = body["domain"]?.stringValue,
               let command = body["command"]?.stringValue else {
             throw DebugAPIError.invalidArgument("playback/command requires 'domain' and 'command'")
@@ -564,7 +582,7 @@ extension MeowfilmDebugHost {
                 guard let panel = params["panel"]?.stringValue, ["settings", "info", "pan", "quality", "rate", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
                 guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
-                return .object(["domain": .string("film"), "command": .string("panel"), "state": debugPlaybackState()["film"] ?? .null])
+                return .object(["domain": .string("film"), "command": .string("panel"), "state": playbackSnapshot()["film"] ?? .null])
             }
             guard let film = assembly?.filmMediaPlayback else {
                 throw DebugAPIError.invalidState("No active film playback model")
@@ -577,6 +595,7 @@ extension MeowfilmDebugHost {
     }
 
     func debugNovelCommand(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+        if isIsolatedMode { throw DebugAPIError.invalidState("Novel unavailable in isolated maintenance mode") }
         guard let command = body["command"]?.stringValue else {
             throw DebugAPIError.invalidArgument("novel/command requires 'command'")
         }

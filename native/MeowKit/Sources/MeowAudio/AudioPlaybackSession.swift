@@ -206,7 +206,12 @@ public actor AudioPlaybackSession {
         }
         activeSeekTask = task
         do {
-            let result = try await task.value
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+                decoder.interrupt()
+            }
             if activeSeekTask == task { activeSeekTask = nil }
             return result
         } catch {
@@ -216,8 +221,6 @@ public actor AudioPlaybackSession {
     }
 
     private func performSeek(to target: Double) async throws -> Double {
-        let activeRate = seekResumeRate ?? (rate > 0 ? rate : 1.0)
-        let shouldResume = seekResumeRate != nil
         let previousPosition = confirmedPosition
         isPlaying = false
         ring.setPlaybackActive(false)
@@ -238,7 +241,7 @@ public actor AudioPlaybackSession {
             }
             confirmedPosition = anchorPosition
             progressContinuation.yield(confirmedPosition)
-            if shouldResume {
+            if let activeRate = seekResumeRate {
                 if ring.isEOF && ring.availableReadFrames() == 0 {
                     finishAtEnd()
                 } else {

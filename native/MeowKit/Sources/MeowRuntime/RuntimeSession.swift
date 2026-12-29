@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowDebug
 
 /// App-owned, single-launch runtime shared by independent business modules.
@@ -6,8 +7,9 @@ public actor RuntimeSession {
     private let launcher: RuntimeEmbeddedLauncher
     private var launch: Task<Void, Never>?
     private var outcome: Result<RuntimeHTTPClient, Error>?
+    private var launchFailure: Error?
     private var waiters: [UUID: CheckedContinuation<RuntimeHTTPClient, Error>] = [:]
-    private var stopping: Task<Void, Never>?
+    private var stopping: Task<Void, Error>?
     private var healthCheck: Task<Void, Never>?
     private var hasStartedOnce = false
     private var closed = false
@@ -128,6 +130,7 @@ public actor RuntimeSession {
     private func startLaunchIfNeeded(forceRebind: Bool) {
         guard launch == nil else { return }
         hasStartedOnce = true
+        launchFailure = nil
         launch = Task {
             let result: Result<RuntimeHTTPClient, Error>
             do { result = .success(try await launcher.connect(forceRebind: forceRebind)) }
@@ -166,11 +169,38 @@ public actor RuntimeSession {
     }
 
     public func notifySettingsChanged(_ change: RuntimeSettingsChange) async {
-        guard !closed, let startup = launch else { return }
+        if case .failed(let errorCode) = await notifySettingsChangedWithStatus(change) {
+            DebugRuntime.log(.runtimeBridge, sub: "runtime.session", event: "settingsChanged.failed", data: .object(["code": .string(errorCode)]))
+        }
+    }
+
+    public func notifySettingsChangedWithStatus(_ change: RuntimeSettingsChange) async -> RuntimeSettingsDelivery {
+        guard !closed else { return .failed(Self.settingsDeliveryErrorCode(RuntimeHTTPError.closed)) }
+        guard let startup = launch else { return .runtimeNotStarted }
         await startup.value
-        guard !closed, case .success(let client)? = outcome, !client.isClosed else { return }
-        do { try await client.settingsChanged(change) }
-        catch { DebugRuntime.logError(.runtimeBridge, sub: "runtime.session", event: "settingsChanged", error: error) }
+        guard !closed else { return .failed(Self.settingsDeliveryErrorCode(RuntimeHTTPError.closed)) }
+        guard case .success(let client)? = outcome, !client.isClosed else {
+            return .failed(Self.settingsDeliveryErrorCode(launchFailure ?? RuntimeHTTPError.closed))
+        }
+        do {
+            try await client.settingsChanged(change)
+            return .delivered
+        } catch {
+            return .failed(Self.settingsDeliveryErrorCode(error))
+        }
+    }
+
+    private static func settingsDeliveryErrorCode(_ error: Error) -> String {
+        guard let error = error as? RuntimeHTTPError else { return "RUNTIME_NOTIFICATION_FAILED" }
+        switch error {
+        case .cancelled: return "CANCELLED"
+        case .timeout: return "TIMEOUT"
+        case .closed: return "RUNTIME_CLOSED"
+        case .connectionFailed: return "CONNECTION_FAILED"
+        case .invalidRequest: return "INVALID_REQUEST"
+        case .invalidResponse: return "INVALID_RESPONSE"
+        case .remote(let code): return code
+        }
     }
 
     /// Observation may borrow an existing startup, but can never initiate one.
@@ -202,8 +232,8 @@ public actor RuntimeSession {
 
     /// All callers wait for the same physical executor exit, even if a caller
     /// is cancelled or startup returns after shutdown has begun.
-    public func close() async {
-        if let stopping { await stopping.value; return }
+    public func close() async throws {
+        if let stopping { try await stopping.value; return }
         closed = true
         DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
         let pendingHealthCheck = healthCheck
@@ -224,14 +254,14 @@ public actor RuntimeSession {
             // settlement; cancelling a waiter alone cannot stop its producer.
             async let executor: Void = launcher.close()
             if case .success(let client)? = outcome { await client.close() }
-            await executor
             await pendingHealthCheck?.value
             await launch?.value
             await launcher.waitForExit()
             for notification in notifications { await notification.value }
+            try await executor
         }
         self.stopping = stopping
-        await stopping.value
+        try await stopping.value
     }
 
     private func cancel(_ id: UUID) {
@@ -262,6 +292,7 @@ public actor RuntimeSession {
             launch = nil
             DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
             if case .failure(let error) = result {
+                launchFailure = error
                 DebugRuntime.logError(.runtimeBridge, sub: "session", event: "connect.failed", error: error)
             }
         }

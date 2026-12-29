@@ -52,4 +52,10 @@ API 缓存复制使用公共 `@meowfilm/runtime-bridge/json`；HTTP 请求中的
 
 ## 同步与诊断边界
 
+酷狗 `personalPlaylists` 将本人系统「我喜欢」识别为 `favorites`，将默认收藏作为可写 `playlist`，以 `systemDefault` 标识并统一显示「酷狗默认收藏」。目录、完整读取与同步目标保留该标识和名称。`sync.write` 对系统默认歌单的删除先完整读取成员，分批清空歌曲并失效缓存，不删除歌单本体；网络退订是独立的关系操作。
+
+网易云、QQ 音乐、酷狗的 `personalPlaylists` 与 `playlist.complete` 按真实分页进度、上游续页信号与可信总量判断完整性。仍有后续却无进展、满页终止与可信总量矛盾等截断不能视为完成；短末页不单凭估计总量拒绝。`sync.read` 对目录标记截断、仍有后续却无 continuation、完整集合未完成或仍有后续的结果报 `INCOMPLETE_PAGE`，不把不完整集合交付为删除依据。
+
 Debug 日志对 credential、Cookie、token 与认证头进行脱敏，不记录可恢复秘密。`sync.read` 受明确请求期限约束并按账号／平台限定并发，超时以 `TIMEOUT` 结束，不重放读取。`songs[hash]` 与同步成员按同一 hash occurrence 顺序对齐，重复 hash 保持重复位置，不按对象键顺序重排。限流响应的 `retryAfterSeconds` 仅表示上游给出的等待秒数；调用方决定后续动作，运行器不自动重试。
+
+同步分批读取、网易详情分块与搜索发现并发读取均等待同批已发请求全部结束，再按输入顺序报告首个失败。单个请求失败不代表整批完成；换号和关闭仍须等待其余请求物理排空。

@@ -8,10 +8,10 @@ import MeowUI
 class NovelManagementPage: ManagementPageViewController {
     let feature: NovelFeature
     let tempRoot: URL
-    private let webOwner = UUID()
+    private var webOwner = UUID()
     init(feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) { self.feature = feature; self.tempRoot = tempRoot; super.init(themeProvider: themeProvider) }
     override func pageDidBecomeVisible() { feature.web.setActive(true, owner: webOwner, installationIDs: Set(feature.sources.map(\.id))) }
-    override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(feature) else { return }; feature.web.setActive(false, owner: webOwner) }
+    override func pageDidBecomeHidden() { guard !isCoveredByOwnedNovelWeb(feature) else { return }; feature.web.setActive(false, owner: webOwner); webOwner = UUID() }
     override func viewDidLoad() {
         super.viewDidLoad()
         observeDistinct(feature.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -20,10 +20,11 @@ class NovelManagementPage: ManagementPageViewController {
     func render() {}
     func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !hasActivePageTask(key: "action"), isPageActive else { return }
+        let owner = webOwner
         runPageTask(key: "action", onFinally: { [weak self] in
             self?.render()
         }) {
-            try await operation()
+            try await NovelWebBroker.$currentOwner.withValue(owner, operation: operation)
         }
     }
     func action(_ title: String, destructive: Bool = false, selected: Bool = false, body: @escaping @MainActor () -> Void) -> PageMenuItem {

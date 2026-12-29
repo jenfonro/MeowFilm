@@ -173,7 +173,12 @@ public sealed class FilmSearchService : IAsyncDisposable
             session.Connection!.Revoked.ThrowIfCancellationRequested();
             var snapshot = await session.Client!.CallAsync("search.snapshot", new { sessionId = session.Id }, session.Connection.Revoked);
             if (!CanResume()) return;
-            if (FilmJson.Bool(snapshot, "invalidated")) { Invalidate(session); return; }
+            if (FilmJson.Bool(snapshot, "invalidated"))
+            {
+                session.ResetBinding(reopen: true);
+                await OpenAsync(session);
+                return;
+            }
             await session.Control.WaitAsync();
             try
             {

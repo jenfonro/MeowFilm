@@ -136,7 +136,7 @@ export function createSourceRuntimeModule({
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
   };
-  const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
+  const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web, debug,
     fail: code => new Failure(code), errorCode, guard, lifetime });
 
   function method(parametersUsed, body) {
@@ -194,7 +194,7 @@ export function createSourceRuntimeModule({
   const libraryParameters = {
     'library.exportCookies': [],
     'library.replaceCookies': ['items'],
-    'library.invoke': ['installationId', 'revision', 'action', 'payload'],
+    'library.invoke': ['installationId', 'revision', 'action', 'payload', 'callId'],
     'library.image': ['installationId', 'revision', 'url', 'bookUrl', 'kind'],
     'library.releaseImage': ['reference'],
   };
@@ -205,7 +205,7 @@ export function createSourceRuntimeModule({
       if (name === 'library.replaceCookies') {
         requireValue(Array.isArray(params.items));
       }
-      if (name === 'library.invoke') { identifier(params.action); requireValue(object(params.payload)); }
+      if (name === 'library.invoke') { identifier(params.action); requireValue(object(params.payload)); if (params.callId !== undefined) identifier(params.callId); }
       if (name === 'library.image') {
         requireValue(typeof params.url === 'string' && typeof params.bookUrl === 'string' &&
           ['cover', 'content'].includes(params.kind));

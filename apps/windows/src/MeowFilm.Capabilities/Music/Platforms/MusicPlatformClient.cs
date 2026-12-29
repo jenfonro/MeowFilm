@@ -6,7 +6,7 @@ using MeowFilm.Core.Runtime;
 namespace MeowFilm.Capabilities.Platforms;
 
 /// <summary>Borrows the App runtime. Native leases authorize publication; Node owns protocols and physical reads.</summary>
-internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDisposable
+internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDisposable, IRuntimeRecoveryScope
 {
     private sealed class Scope
     {
@@ -15,17 +15,35 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         internal Task Reset = Task.CompletedTask;
         internal MusicPlatformSession? Published;
         internal bool Initialized;
+        internal RuntimeConnection? PublishedConnection;
         internal Exception? PublicationFailure;
     }
     private static readonly JsonSerializerOptions Json = new()
     { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly object gate = new();
     private readonly Dictionary<string, Scope> scopes = new(StringComparer.Ordinal);
-    private readonly HashSet<Task> active = [];
+    private readonly Dictionary<Task, Scope?> active = [];
     private IMusicPlatformSessionSource? sessions;
     private bool closed;
     private Task? disposal;
     internal void BindSessions(IMusicPlatformSessionSource source) => sessions = source;
+    public Task PrepareRuntimeRecoveryAsync(CancellationToken token)
+    {
+        // The previous transport has already retired. Never publish into recovery.
+        lock (gate)
+        {
+            foreach (var scope in scopes.Values)
+            {
+                scope.Initialized = false;
+                scope.PublishedConnection = null;
+                scope.Published = null;
+                scope.PublicationFailure = null;
+            }
+        }
+        return Task.CompletedTask;
+    }
+    public void ResumeAfterRuntimeRecovery() { }
+
     private Scope State(string platform)
     {
         lock (gate)
@@ -59,13 +77,13 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         return reply.GetProperty("value").Clone();
     }
     private async Task<JsonElement> Call(string method, object parameters, CancellationToken token, TimeSpan? timeout = null,
-        bool smsSend = false)
+        bool smsSend = false, IRuntimeClient? client = null)
     {
         try
         {
             return Value(await (timeout is { } deadline
-                ? runtime.CallAsync(method, parameters, deadline, token)
-                : runtime.CallAsync(method, parameters, token)).ConfigureAwait(false));
+                ? (client ?? runtime).CallAsync(method, parameters, deadline, token)
+                : (client ?? runtime).CallAsync(method, parameters, token)).ConfigureAwait(false));
         }
         catch (MusicPlatformException) { throw; } // A received Node error is a definite protocol result.
         catch (Exception) when (smsSend) { throw new MusicPlatformException("SMS_SEND_UNCONFIRMED"); }
@@ -80,11 +98,11 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         if (!receipt.TryGetProperty("published", out var published) || published.ValueKind != JsonValueKind.True)
             throw new MusicPlatformException("COMMIT_UNKNOWN");
     }
-    private async Task<JsonElement> CallWrite(object parameters)
+    private async Task<JsonElement> CallWrite(object parameters, IRuntimeClient client)
     {
         try
         {
-            var reply = await runtime.CallAsync("music.platform.request", parameters, CancellationToken.None).ConfigureAwait(false);
+            var reply = await client.CallAsync("music.platform.request", parameters, CancellationToken.None).ConfigureAwait(false);
             // Node's write operations return a receipt once dispatched. An envelope
             // rejection is therefore before that boundary, unlike a lost exchange.
             if (reply.GetProperty("ok").GetBoolean()) return reply.GetProperty("value").Clone();
@@ -97,37 +115,51 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException)
         { return WriteFailure("unknown", "INVALID_RESPONSE"); }
     }
-    private async Task Publish(string platform, Scope scope, MusicPlatformSession? session, CancellationToken token)
+    private async Task<IRuntimeClient> Publish(string platform, Scope scope, MusicPlatformSession? session, CancellationToken token)
     {
         await scope.Publication.WaitAsync(token).ConfigureAwait(false);
         try
         {
             token.ThrowIfCancellationRequested();
             Current(session);
-            if (scope.Initialized && Same(scope.Published, session)) return;
+            var connection = runtime is IRuntimeConnectionSource source
+                ? await source.CaptureConnectionAsync(token).ConfigureAwait(false) : null;
+            var client = connection?.Client ?? runtime;
+            lock (gate)
+            {
+                connection?.Revoked.ThrowIfCancellationRequested();
+                if (scope.Initialized && scope.PublishedConnection == connection && Same(scope.Published, session))
+                    return client;
+                scope.Initialized = false;
+            }
+            Current(session);
+            token.ThrowIfCancellationRequested();
             var receipt = await Call("music.platform.session.update", new
             { platform, session = session is null ? null : new
                 { scope = session.Scope, userId = session.UserId, cookie = session.Cookie }
-            }, token).ConfigureAwait(false);
+            }, token, client: client).ConfigureAwait(false);
             Published(receipt);
             Current(session);
             lock (gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (closed) throw new MusicPlatformException("CLOSED");
-                scope.Published = session; scope.Initialized = true; scope.PublicationFailure = null;
+                connection?.Revoked.ThrowIfCancellationRequested();
+                scope.Published = session; scope.Initialized = true; scope.PublishedConnection = connection; scope.PublicationFailure = null;
             }
+            return client;
         }
+        catch (BridgeException error) { throw new MusicPlatformException(error.Code); }
         finally { scope.Publication.Release(); }
     }
-    private Task<JsonElement> Start(Func<Task<JsonElement>> action)
+    private Task<JsonElement> Start(Func<Task<JsonElement>> action, Scope? scope = null)
     {
         Task<JsonElement> work;
         lock (gate)
         {
             if (closed) throw new MusicPlatformException("CLOSED");
             async Task<JsonElement> Run() { await Task.Yield(); return await action().ConfigureAwait(false); }
-            work = Run(); active.Add(work);
+            work = Run(); active.Add(work, scope);
         }
         _ = work.ContinueWith(done =>
         { _ = done.Exception; lock (gate) active.Remove(work); }, CancellationToken.None,
@@ -166,11 +198,12 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         return Start(async () =>
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, revoked);
+            IRuntimeClient client;
             try
             {
                 linked.Token.ThrowIfCancellationRequested(); authority?.Invoke();
                 await reset.WaitAsync(linked.Token).ConfigureAwait(false);
-                await Publish(platform, scope, account, linked.Token).ConfigureAwait(false);
+                client = await Publish(platform, scope, account, linked.Token).ConfigureAwait(false);
                 Current(account); authority?.Invoke(); linked.Token.ThrowIfCancellationRequested();
             }
             catch (Exception error) when (write)
@@ -185,15 +218,15 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             }
             var input = parameters();
             var envelope = new { platform, operation, @params = input };
-            if (write) return await CallWrite(envelope).ConfigureAwait(false);
+            if (write) return await CallWrite(envelope, client).ConfigureAwait(false);
             // The existing token worker owns a 45s budget. Only its preparation
             // request borrows the original 60s transport deadline.
             TimeSpan? timeout = platform == "wy" && operation == "sync.prepare" ? TimeSpan.FromSeconds(65) :
                 operation == "sync.read" ? TimeSpan.FromSeconds(120) : null;
-            var value = await Call("music.platform.request", envelope, linked.Token, timeout).ConfigureAwait(false);
+            var value = await Call("music.platform.request", envelope, linked.Token, timeout, client: client).ConfigureAwait(false);
             Current(account); authority?.Invoke();
             return value;
-        });
+        }, scope);
     }
     internal Task<JsonElement> CandidateAsync(string platform, string operation, object parameters,
         string? cookie, string userId, CancellationToken token)
@@ -228,46 +261,60 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             { platform, operation, @params = input, candidate = cookie is null ? null : new { cookie, userId }
             }, operation == "sms.send" ? CancellationToken.None : linked.Token,
                 smsSend: operation == "sms.send").ConfigureAwait(false);
-        });
+        }, scope);
     }
+    internal async Task RevokePlatformAsync(string platform, CancellationToken token = default)
+    {
+        await ResetPlatform(platform, State(platform)).WaitAsync(token).ConfigureAwait(false);
+    }
+
     internal void Invalidate(string? platform = null)
     {
-        string[] targets;
-        lock (gate) targets = platform is null ? scopes.Keys.ToArray() : [platform];
-        foreach (var target in targets)
+        KeyValuePair<string, Scope>[] targets;
+        lock (gate) targets = scopes.Where(pair => platform is null || pair.Key == platform).ToArray();
+        foreach (var (target, scope) in targets) _ = ResetPlatform(target, scope);
+    }
+
+    private Task ResetPlatform(string platform, Scope scope)
+    {
+        CancellationTokenSource previousReads;
+        Task reset;
+        lock (gate)
         {
-            CancellationTokenSource? previousReads = null;
-            lock (gate)
+            if (closed) return disposal ?? Task.CompletedTask;
+            previousReads = scope.Reads;
+            scope.Reads = new();
+            scope.Initialized = false;
+            scope.Published = null;
+            scope.PublishedConnection = null;
+            var previousReset = scope.Reset;
+            var retiring = active.Where(pair => pair.Value == scope).Select(pair => pair.Key).ToArray();
+            reset = Start(async () =>
             {
-                if (closed) return;
-                if (!scopes.TryGetValue(target, out var scope)) continue;
-                previousReads = scope.Reads;
-                scope.Reads = new();
-                scope.Initialized = false; scope.Published = null;
-                var previousReset = scope.Reset;
-                scope.Reset = Start(async () =>
+                await previousReset.ConfigureAwait(false);
+                try
                 {
-                    try
-                    {
-                        await previousReset.ConfigureAwait(false);
-                        await Publish(target, scope, null, CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch (MusicPlatformException error) when (error.Code is "STALE_SESSION" or "CLOSED")
-                    { /* A newer publication or final close owns the physical reset. */ }
-                    catch (Exception error)
-                    {
-                        lock (gate) scope.PublicationFailure = error;
-                    }
-                    return JsonSerializer.SerializeToElement(new { invalidated = true });
-                });
-            }
-            if (previousReads is not null)
-            {
-                try { previousReads.Cancel(); }
-                catch (AggregateException) { }
-                finally { previousReads.Dispose(); }
-            }
+                    // Node acknowledges session removal only after this platform has drained.
+                    await Publish(platform, scope, null, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    lock (gate) scope.PublicationFailure = error;
+                    throw;
+                }
+                finally
+                {
+                    // Callers own individual errors. Revocation also waits for already-dispatched writes.
+                    await Task.WhenAll(retiring).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+                return default;
+            });
+            scope.Reset = reset.ContinueWith(done => { _ = done.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
+        try { previousReads.Cancel(); }
+        finally { previousReads.Dispose(); }
+        return reset;
     }
     internal Task<JsonElement> ClearAsync(string? platform, CancellationToken token) =>
         Start(() => Call("music.platform.cache.clear", new { platform }, token));
@@ -284,7 +331,7 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
     {
         while (true)
         {
-            Task[] work; lock (gate) work = active.ToArray();
+            Task[] work; lock (gate) work = active.Keys.ToArray();
             if (work.Length == 0)
             {
                 Exception? failure;

@@ -7,6 +7,7 @@ import { txProvider } from '../providers/tx.mjs';
 import { kgProvider } from '../providers/kg.mjs';
 
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider };
+async function allSettledOrThrow(promises) { const settled = await Promise.allSettled(promises); const failed = settled.find(item => item.status === 'rejected'); if (failed) throw failed.reason; return settled.map(item => item.value); }
 /** The callback marks the actual send, not an optimistic owner admission. */
 export async function settleWrite(c, action) {
   let status = 'notSent';
@@ -27,7 +28,7 @@ async function directory(c) {
     const result = await provider.personalPlaylists(c, { kind: 'all', page, limit: c.platform === 'kg' ? 30 : 100, continuation });
     for (const row of result.items) required(row.id);
     items.push(...result.items);
-    if (result.more && !result.continuation) fail('INVALID_RESPONSE');
+    if (result.truncated || result.more && !result.continuation) fail('INCOMPLETE_PAGE');
     continuation = result.continuation;
     if (continuation) {
       const next = continuation.page ?? page + 1;
@@ -43,7 +44,7 @@ function subscription(row) {
 }
 async function readEntry(c, row) {
   const result = await providers[c.platform]['playlist.complete'](c, { id: row.id, personal: row.locator, refresh: true });
-  if (!result.complete || result.more || result.continuation) fail('INVALID_RESPONSE');
+  if (!result.complete || result.more || result.continuation) fail('INCOMPLETE_PAGE');
   const info = song => song?.sources.find(source => source.source === c.platform)?.musicInfo;
   const known = new Map();
   for (const song of result.items) {
@@ -67,7 +68,8 @@ async function readEntry(c, row) {
       song: song ?? minimalSong(c.platform, recordingId, '', '', '', null, ''),
       sort: result.memberSorts?.[at] ?? null, hasMetadata: song != null };
   });
-  return { id: row.id, name: result.name || row.name, kind: row.kind ?? 'playlist', writable: row.writable || row.kind === 'favorites',
+  return { id: row.id, name: row.locator?.systemDefault ? row.name : (result.name || row.name), kind: row.kind ?? 'playlist', writable: row.writable || row.kind === 'favorites',
+    systemDefault: Boolean(row.locator?.systemDefault),
     owner: row.ownerId ?? c.account.userId, members,
     locator: { ...row.locator, ...(result.version ? { version: result.version } : {}) } };
 }
@@ -75,7 +77,7 @@ async function mapBounded(items, limit, action) {
   const results = new Array(items.length);
   for (let offset = 0; offset < items.length; offset += limit) {
     const chunk = items.slice(offset, offset + limit);
-    results.splice(offset, chunk.length, ...await Promise.all(chunk.map((item, index) => action(item, offset + index))));
+    results.splice(offset, chunk.length, ...await allSettledOrThrow(chunk.map((item, index) => action(item, offset + index))));
   }
   return results;
 }
@@ -88,7 +90,7 @@ export function createSyncReadOperations() { return {  async 'sync.read'(c, { ki
     const items = await directory(c);
     const directoryFacts = items.map(row => ({ id: row.id, name: row.name, kind: row.kind ?? 'playlist',
       owned: Boolean(row.owned), writable: Boolean(row.writable), ownerId: row.ownerId ?? '',
-      count: row.count == null ? null : number(row.count), locator: row.locator ?? {} }));
+      count: row.count == null ? null : number(row.count), systemDefault: Boolean(row.locator?.systemDefault), locator: row.locator ?? {} }));
     const subscriptions = items.filter(row => !row.owned).map(subscription);
     if (subscriptionsOnly) return { accountId: c.account.userId, directory: directoryFacts, collections: [], subscriptions };
     const collections = [];

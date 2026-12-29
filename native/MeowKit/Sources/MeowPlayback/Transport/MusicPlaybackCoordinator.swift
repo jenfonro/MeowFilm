@@ -294,9 +294,12 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         replacement.cancel()
     }
 
-    public func commitReplacement(_ prepared: PlaybackPreparedReplacement) throws -> PlayAttempt {
+    public func commitReplacement(_ prepared: PlaybackPreparedReplacement, autoplay: Bool) throws -> PlayAttempt {
         preparedReplacements.removeValue(forKey: ObjectIdentifier(prepared))
         try prepared.check()
+        if let deadline = prepared.synchronizationDeadline, ContinuousClock.now >= deadline {
+            throw NativePlaybackError.seekTimedOut
+        }
         guard !prepared.committed, acceptsReplacement(prepared),
               prepared.media.isReady, let session = prepared.media.session else {
             throw NativePlaybackError.preparationFailed
@@ -310,9 +313,6 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             id: prepared.resource.id, url: prepared.resource.url, title: prepared.resource.title,
             headers: prepared.resource.headers, byteSource: prepared.resource.byteSource
         )
-        let autoplay = prepared.replacing == nil
-            ? prepared.autoplay
-            : (core.state.snapshot.phase == .failed ? failedReplacementAutoplay : core.state.wantsPlayback)
         replacementAdmission = UUID()
         replacementOwner = nil; failedReplacementAutoplay = false
 

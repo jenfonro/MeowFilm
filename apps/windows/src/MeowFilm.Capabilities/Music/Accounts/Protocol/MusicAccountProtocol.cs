@@ -49,10 +49,10 @@ internal sealed class MusicAccountProtocol(MusicPlatformClient platform) : IAsyn
         result.GetProperty("profile").Deserialize<MusicAccountProfile>(Json) ?? throw new MusicAccountException("INVALID_RESPONSE"),
         result.GetProperty("profileFetchedAt").GetInt64(),
         result.GetProperty("entitlements").Deserialize<MusicAccountEntitlements>(Json) ?? throw new MusicAccountException("INVALID_RESPONSE")));
-    public async Task<MusicAccountVerifiedCredential> ValidateAsync(string source, string cookie,
+    public async Task<MusicAccountVerifiedCredential> ValidateAsync(string source, string cookie, string? expectedUserId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await Call(source, "account.verify", new { }, cookie, "", cancellationToken).ConfigureAwait(false);
+        var result = await Call(source, "account.verify", expectedUserId is null ? new { } : new { expectedUserId }, cookie, expectedUserId ?? "", cancellationToken).ConfigureAwait(false);
         return Decode(() => new MusicAccountVerifiedCredential(result.GetProperty("cookie").GetString()!, Observation(result)));
     }
     public async Task<MusicAccountDetailsObservation> ReadAccountDetailsAsync(MusicPlatformSession account,

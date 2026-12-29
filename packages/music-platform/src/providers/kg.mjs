@@ -58,9 +58,15 @@ async function playlist(c, p) {
       listid, userid: uid, type: 0, page: current, pagesize: Math.min(30, limit), area_code: 1, allplatform: 1, show_cover: 1, token });
     const data = record(raw?.data ?? raw), info = record(data.list_info), values = first(data.info, data.songs, raw?.info);
     const source = array(values), total = optionalNumber(first(data.count, data.total, info.count, raw?.count, raw?.total));
-    return page('kg', source.map(kgSong), { page: current, limit: Math.min(30, limit) },
-      { id, name: text(first(info.name, p.personal?.name)), cover: images(info.cover, info.imgurl),
-        total, more: hasMoreFlag(data.has_more, current * Math.min(30, limit) < total),
+    const pageSize = Math.min(30, limit), rawMore = data.has_more != null ? hasMoreFlag(data.has_more) : null;
+    const pageFull = source.length >= pageSize;
+    const more = rawMore ?? ((total != null ? current * pageSize < total : true) && pageFull);
+    const truncated = (rawMore === true && source.length === 0) ||
+      (rawMore === false && total != null && current * pageSize < total && pageFull) ||
+      (rawMore === null && !more && (total == null || current * pageSize < total));
+    return page('kg', source.map(kgSong), { page: current, limit: pageSize },
+      { id, name: p.personal?.systemDefault ? '酷狗默认收藏' : text(first(info.name, p.personal?.name)), cover: images(info.cover, info.imgurl),
+        total, more, truncated,
         consumed: source.length, memberIds: source.map(row => scalar(row?.fileid)),
         memberSorts: source.map(row => optionalNumber(row?.sort)), version: scalar(first(info.list_ver, data.list_ver)), source: 'kg', engine: 'Kugou' });
   }
@@ -101,11 +107,13 @@ export const kgProvider = {
   },
   async 'playlist.complete'(c, p) {
     const id = input(p.id);
-    let result, current = 1, offset = 0;
+    const pageSize = p.personal?.kind === 'kugou-owned' || id.startsWith('0:') ? 30 : 100;
+    let result, current = 1, offset = 0, lastConsumed = 0;
     const items = [], members = [], sorts = [];
     do {
-      result = await playlist(c, { ...p, id, page: current, offset, limit: p.personal?.kind === 'kugou-owned' || id.startsWith('0:') ? 30 : 100 });
+      result = await playlist(c, { ...p, id, page: current, offset, limit: pageSize });
       items.push(...result.items); members.push(...result.memberIds ?? []); sorts.push(...result.memberSorts ?? []);
+      lastConsumed = result.consumed;
       if (!result.consumed) break;
       offset += result.consumed; current++;
     } while (result.more);
@@ -114,10 +122,12 @@ export const kgProvider = {
       const order = items.map((_, index) => index).sort((a, b) => sorts[a] - sorts[b]);
       return { ...result, items: order.map(index => items[index]), memberIds: order.map(index => members[index]),
         memberSorts: order.map(index => sorts[index]),
-        count: items.length, continuation: null, complete: !result.more };
+        count: items.length, continuation: null, complete: !result.more && !result.truncated &&
+          !(result.total != null && items.length < result.total && lastConsumed >= pageSize) };
     }
     return { ...result, items, memberIds: members, memberSorts: sorts,
-      count: items.length, continuation: null, complete: !result.more };
+      count: items.length, continuation: null, complete: !result.more && !result.truncated &&
+        !(result.total != null && items.length < result.total && lastConsumed >= pageSize) };
   },
   async personalPlaylists(c, { page: current = 1, limit = 30 }) {
     c.accountRequired();
@@ -128,8 +138,8 @@ export const kgProvider = {
     const data = record(raw?.data ?? raw), values = first(data.info, data.songs, raw?.info);
     const source = array(values).map(record);
     const total = optionalNumber(first(data.count, data.total, raw?.count, raw?.total)) ??
-      (['list_count', 'collect_count', 'album_count'].some(key => data[key] != null) ?
-        ['list_count', 'collect_count', 'album_count'].reduce((sum, key) => sum + (optionalNumber(data[key]) ?? 0), 0) : null);
+      (['list_count', 'collect_count'].some(key => data[key] != null) ?
+        ['list_count', 'collect_count'].reduce((sum, key) => sum + (optionalNumber(data[key]) ?? 0), 0) : null);
     const items = source.map(row => {
       const listId = scalar(row.listid), type = optionalNumber(row.type), owner = scalar(row.list_create_userid);
       const own = type === 0 && owner === uid && optionalNumber(row.source) !== 2;
@@ -138,16 +148,24 @@ export const kgProvider = {
       const id = listId && type !== null ? type + ':' + listId : '', locator = { kind: own ? 'kugou-owned' : 'public', listId, name,
         totalVersion: scalar(first(data.total_ver, raw?.total_ver, row.total_ver)),
         creatorId: owner, creatorListId: scalar(row.list_create_listid) };
+      const isFavorites = own && special && ['我喜欢', '我喜欢的音乐'].includes(name);
+      const isDefaultCollection = own && !isFavorites && (name === '默认收藏' || (special && listId === '2'));
+      if (isDefaultCollection) Object.assign(locator, { systemDefault: true, rawName: name });
       for (const key of ['sort', 'tags', 'intro', 'pic']) if (row[key] != null) locator[key] = row[key];
-      return { id, name, cover: images(row.cover, row.imgurl), count: optionalNumber(row.count),
+      return { id, name: isDefaultCollection ? '酷狗默认收藏' : name, cover: images(row.cover, row.imgurl), count: optionalNumber(row.count),
         source: 'kg', engine: 'Kugou', ownerId: owner, owned: own, relationship: own ? 'owned' : 'subscribed',
-        kind: own && (special && ['我喜欢', '我喜欢的音乐'].includes(name) || name === '默认收藏') ? 'favorites' : 'playlist',
-        writable: own && !special, locator,
+        kind: isFavorites ? 'favorites' : 'playlist',
+        writable: own && (isFavorites || isDefaultCollection || !special), locator,
         action: { type: own || global ? 'playlist' : 'unsupported', id: own ? id : global, locator: own ? locator : null },
         available: own || Boolean(global) };
     });
-    const more = hasMoreFlag(data.has_more, total == null ? source.length > 0 : current * limit < total);
-    return { ...page('kg', items, { page: current, limit }, { total, more, accountId: uid }),
+    const rawMore = data.has_more != null ? hasMoreFlag(data.has_more) : null;
+    const pageFull = source.length >= limit;
+    const more = rawMore ?? ((total != null ? current * limit < total : true) && pageFull);
+    const truncated = (rawMore === true && source.length === 0) ||
+      (rawMore === false && total != null && current * limit < total && pageFull) ||
+      (rawMore === null && !more && (total == null || current * limit < total));
+    return { ...page('kg', items, { page: current, limit }, { total, more, truncated, accountId: uid }),
       continuation: more && source.length ? { page: current + 1 } : null };
   },
   async recommendations(c, { kind }) {

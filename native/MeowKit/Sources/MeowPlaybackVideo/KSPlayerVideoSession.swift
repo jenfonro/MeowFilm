@@ -369,7 +369,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     public func renderFirstVideoFrame() async throws {
         try check()
-        guard let player, player.isReadyToPlay else { throw PlaybackVideoError.cancelled }
+        guard let player else { throw PlaybackVideoError.outputFailed }
+        guard player.isReadyToPlay else { throw PlaybackVideoError.outputFailed }
         if hasPresentedFirstFrame { return }
         do {
             try await player.waitForFirstVideoFrame()
@@ -380,8 +381,10 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         } catch let frameError as FrameOutputError {
             switch frameError {
             case .cancelled: throw PlaybackVideoError.cancelled
+            case .finished: throw PlaybackVideoError.inputFailed
+            case .failed: throw PlaybackVideoError.outputFailed
             case .timedOut: throw PlaybackVideoError.timedOut
-            default: throw PlaybackVideoError.outputFailed
+            case .presentationUnavailable: throw PlaybackVideoError.outputFailed
             }
         }
     }

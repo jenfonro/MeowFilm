@@ -4,7 +4,7 @@ import { manualIdentity } from './session-helpers.js';
 import { normalizeDoubanImageURL } from './douban-image.js';
 import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requireValue, text, fail, workTargetId } from './identity.js';
 
-const OWNER = 'film.playback.library';
+const OWNER = 'film.playback.session';
 const parseURL = value => { try { return new URL(value); } catch { return null; } };
 const optional = value => value ?? null;
 const detailKind = value => typeof value === 'number' ? 'integer' : value == null ? null : 'text';

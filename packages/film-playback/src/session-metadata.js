@@ -124,6 +124,7 @@ export function createSessionMetadata({ runtime }) {
     if (provider === 'douban') session.metadata.doubanSlot = { kind, id: String(metadataIdValue) };
     const preferred = session.metadata.sources.find(item => item.provider === 'tmdb') ?? session.metadata.sources[0];
     session.metadata.playbackSourceId = preferred?.id ?? null;
+    if (session.browsing.sourceId === 'smart') runtime.publish(session);
     return row;
   }
 

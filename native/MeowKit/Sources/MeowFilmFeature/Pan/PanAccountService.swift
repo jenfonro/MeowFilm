@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowDebug
 import MeowRuntime
 
@@ -65,13 +66,25 @@ public struct PanLoginReceipt: Sendable {
     }
 }
 
+public struct PanAccountMutationReceipt: Sendable {
+    public let account: PanAccount
+    public let runtimeDelivery: RuntimeSettingsDelivery
+    public init(account: PanAccount, runtimeDelivery: RuntimeSettingsDelivery) {
+        self.account = account; self.runtimeDelivery = runtimeDelivery
+    }
+}
+
 /// Local settings never borrow the runtime. Only upstream operations use its
 /// HTTP connection; newly acquired credentials return through the native CAS.
 public struct PanAccountService: Sendable {
     private let request: @Sendable (String, RuntimeValue, RuntimeCallTimeout) async throws -> RuntimeValue
     private let settings: PanSettingsStore
-    public init(settingsRepository: FilmSettingsRepository, connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
+    private let notifySettingsChanged: @Sendable (RuntimeSettingsChange) async -> RuntimeSettingsDelivery
+    public init(settingsRepository: FilmSettingsRepository,
+                connection: @escaping @Sendable () async throws -> RuntimeHTTPClient,
+                notifySettingsChanged: @escaping @Sendable (RuntimeSettingsChange) async -> RuntimeSettingsDelivery = { _ in .runtimeNotStarted }) {
         settings = PanSettingsStore(repository: settingsRepository)
+        self.notifySettingsChanged = notifySettingsChanged
         request = { operation, parameters, timeout in
             let client = try await connection()
             return try await client.call(module: .pan, operation: operation, parameters: parameters, timeout: timeout)
@@ -82,11 +95,15 @@ public struct PanAccountService: Sendable {
     }
     public func providers() -> [PanProvider] { PanProvider.all }
     public func accounts() async throws -> [PanAccount] { try await settings.accounts() }
-    public func replace(_ provider: PanProviderID, credentials: RuntimeValue) async throws -> PanAccount {
-        try await settings.replace(provider, credentials: credentials)
+    public func replace(_ provider: PanProviderID, credentials: RuntimeValue) async throws -> PanAccountMutationReceipt {
+        let account = try await settings.replace(provider, credentials: credentials)
+        let delivery = await notifySettingsChanged(.panAccounts(providers: [provider.rawValue]))
+        return PanAccountMutationReceipt(account: account, runtimeDelivery: delivery)
     }
-    public func clear(_ provider: PanProviderID) async throws -> PanAccount {
-        try await settings.replace(provider, credentials: .object([:]))
+    public func clear(_ provider: PanProviderID) async throws -> PanAccountMutationReceipt {
+        let account = try await settings.replace(provider, credentials: .object([:]))
+        let delivery = await notifySettingsChanged(.panAccounts(providers: [provider.rawValue]))
+        return PanAccountMutationReceipt(account: account, runtimeDelivery: delivery)
     }
     public func refresh(_ provider: PanProviderID) async throws -> PanAccount {
         let before = try await settings.signature(provider)

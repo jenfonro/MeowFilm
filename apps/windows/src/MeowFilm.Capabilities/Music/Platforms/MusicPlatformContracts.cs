@@ -16,7 +16,7 @@ public interface IMusicPlatformSessionSource
 [DebuggerDisplay("MusicPlatformSession (redacted)")]
 public sealed class MusicPlatformSession
 {
-    public MusicPlatformSession(string platform, string scope, long generation, string userId, string cookie)
+    public MusicPlatformSession(string platform, string scope, long generation, string userId, string cookie, bool isValidated = true)
     {
         bool guest = userId == "0" && scope == "public:" + platform;
         if (platform is not ("wy" or "tx" or "kg") || string.IsNullOrEmpty(scope) ||
@@ -27,7 +27,9 @@ public sealed class MusicPlatformSession
         Generation = generation;
         UserId = userId;
         Cookie = cookie;
+        IsValidated = isValidated;
     }
+    [JsonIgnore] public bool IsValidated { get; }
     [JsonIgnore] public string Platform { get; }
     [JsonIgnore] public string Scope { get; }
     [JsonIgnore] public long Generation { get; }

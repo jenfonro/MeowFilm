@@ -49,7 +49,6 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
 
     internal MusicLibrarySyncViewModel(
         MusicLibrarySyncService service,
-        Func<string, CancellationToken, Task<bool>>? confirmResetAccount = null,
         Func<bool>? isClosed = null, DispatcherQueue? dispatcher = null)
     {
         this.service = service ?? throw new ArgumentNullException(nameof(service));
@@ -81,20 +80,27 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
 
     public Task RefreshStatusAsync() => ExecuteWorkAsync(
         token => isClosed() ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED")) : service.GetStateAsync(token),
-        clearRebind: false,
-        matchesReadback: null,
-        rebindPlatformCandidate: null,
-        retryAfterRebind: null,
-        runAfterSave: false);
+        clearRebind: false);
 
-    public Task<bool> RequiresEnableSyncChoiceAsync(string kind, CancellationToken cancellationToken = default) => service.RequiresEnableSyncChoiceAsync(kind, cancellationToken);
+    public Task<bool> RequiresEnableSyncChoiceAsync(string platform, string kind) =>
+        service.RequiresEnableSyncChoiceAsync(platform, kind);
+
+    public Task<MusicSyncConfirmationPreview> PrepareOverwritePreviewAsync(string platform, string kind) =>
+        service.PrepareOverwritePreviewAsync(platform, kind);
+
+    public Task<MusicSyncConfirmationPreview> LoadConfirmationPreviewAsync() =>
+        service.LoadConfirmationPreviewAsync();
+
+    public Task ApproveAndEnableOverwriteAsync(MusicSyncConfirmationPreview preview) =>
+        ExecuteWorkAsync(token => service.ApproveAndEnableOverwriteAsync(preview, preview.Revision, token),
+            clearRebind: true, rebindPlatformCandidate: preview.Platform);
 
     public Task<MusicLibrarySyncResult> DownloadPlatformPlaylistsAsync(string platform, CancellationToken cancellationToken = default) =>
         service.DownloadPlatformPlaylistsAsync(platform, cancellationToken);
 
-    public Task SetAsync(MusicLibrarySyncPlatformRow row, string kind, bool enabled, bool confirmed, MusicSyncEnableMode mode = MusicSyncEnableMode.Merge)
+    public Task SetAsync(MusicLibrarySyncPlatformRow row, string kind, bool enabled)
     {
-        if (!confirmed || !CanEdit || !Platforms.Contains(row) || kind is not ("favorites" or "playlists"))
+        if (!CanEdit || !Platforms.Contains(row) || kind is not ("favorites" or "playlists"))
             return Task.CompletedTask;
         bool favorites = kind == "favorites" ? enabled : row.Favorites;
         bool playlists = kind == "playlists" ? enabled : row.Playlists;
@@ -103,28 +109,15 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         return ExecuteWorkAsync(
             token => isClosed()
                 ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
-                : service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token, mode),
+                : service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token),
             clearRebind: true,
-            matchesReadback: () => row.Favorites == favorites && row.Playlists == playlists,
             rebindPlatformCandidate: platform,
-                retryAfterRebind: token => service.SetPlatformAsync(platform, favorites, playlists, revision ?? 0, confirm: true, token, mode),
             runAfterSave: true);
     }
 
-    public Task ConfirmAsync(bool confirmed)
-    {
-        if (!confirmed || !CanEdit || !HasConfirmation) return Task.CompletedTask;
-        string tokenToConfirm = confirmationToken;
-        return ExecuteWorkAsync(
-            token => isClosed()
-                ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
-                : service.ConfirmAsync(tokenToConfirm, revision ?? 0, confirm: true, token),
-            clearRebind: true,
-            matchesReadback: null,
-            rebindPlatformCandidate: null,
-            retryAfterRebind: null,
-            runAfterSave: true);
-    }
+    public Task ConfirmAsync(MusicSyncConfirmationPreview preview) =>
+        ExecuteWorkAsync(token => service.ConfirmAsync(preview.PlanDigest, preview.Revision, true, token),
+            clearRebind: true, runAfterSave: true);
 
     public Task ResetAccountAsync(string platform, bool confirmed)
     {
@@ -136,45 +129,39 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
                 ? Task.FromResult(MusicLibrarySyncResult.Failed("CLOSED"))
                 : service.ResetAccountAsync(platform, revision ?? 0, confirm: true, token),
             clearRebind: true,
-            matchesReadback: () => !row.Favorites && !row.Playlists,
             rebindPlatformCandidate: null,
-            retryAfterRebind: null,
             runAfterSave: false);
     }
 
     private async Task ExecuteWorkAsync(
         Func<CancellationToken, Task<MusicLibrarySyncResult>> action,
         bool clearRebind,
-        Func<bool>? matchesReadback,
-        string? rebindPlatformCandidate,
-        Func<CancellationToken, Task<MusicLibrarySyncResult>>? retryAfterRebind,
-        bool runAfterSave)
+        string? rebindPlatformCandidate = null,
+        bool runAfterSave = false)
     {
         if (!CanEdit) return;
         busy = true; Changed(nameof(CanEdit));
         try
         {
             var result = await action(CancellationToken.None);
-            Apply(result);
-            if (result.Code == "REVISION_CONFLICT")
+            if (result.Ok && runAfterSave)
             {
-                var latest = await service.GetStateAsync(CancellationToken.None);
-                Apply(latest);
-                throw new MusicOperationException("REVISION_CONFLICT");
+                Apply(result);
+                result = await service.RunAsync(CancellationToken.None);
             }
-            if (!result.Ok)
+            if (result.Ok && clearRebind) SetRebindPlatform("");
+            if (result.Ok) Apply(result);
+            else
             {
+                if (clearRebind)
+                {
+                    var latest = await service.GetStateAsync(CancellationToken.None);
+                    if (!latest.Ok) throw new MusicOperationException(latest.Code);
+                    Apply(latest);
+                }
                 if (result.Code == "ACCOUNT_REBIND_REQUIRED" && rebindPlatformCandidate is not null)
                     SetRebindPlatform(rebindPlatformCandidate);
-                throw new MusicOperationException(result.Code);
-            }
-            if (clearRebind) SetRebindPlatform("");
-            if (runAfterSave && IsActive)
-            {
-                _ = service.RunAsync(CancellationToken.None).ContinueWith(task =>
-                {
-                    if (task.IsCompletedSuccessfully) dispatcher?.TryEnqueue(() => Apply(task.Result));
-                }, TaskScheduler.Default);
+                if (result.Code != "CONFIRMATION_REQUIRED") throw new MusicOperationException(result.Code);
             }
         }
         finally { busy = false; Changed(nameof(CanEdit)); }
@@ -197,9 +184,9 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
             confirmationToken = confirm.Token;
             Confirmation = confirm.Code switch
             {
-                "DELETE_REMOTE_PLAYLIST" => $"删除远端歌单（{confirm.Count} 首）？",
                 "EMPTY_REMOTE" => $"确认远端为空并同步删除（{confirm.Count} 项）？",
-                _ => $"确认同步删除 {confirm.Count} 项？"
+                "BULK_REMOTE_DELETE" => $"确认同步删除 {confirm.Count} 项？",
+                _ => throw new MusicOperationException(confirm.Code)
             };
         }
         Changed(nameof(HasConfirmation));
@@ -228,6 +215,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         Status = code switch
         {
             "CONFIRMATION_REQUIRED" => "等待确认",
+            "CONFIRMATION_EXPIRED" or "INCOMPLETE_PAGE" or "VERIFICATION_REQUIRED" => MusicErrors.ErrorText(code),
             "AUTH_REQUIRED" => "未登录",
             "ACCOUNT_REPLACED" or "ACCOUNT_REBIND_REQUIRED" => "账号已更换",
             "STALE_SESSION" or "SYNC_SUPERSEDED" => "同步已失效",
@@ -277,7 +265,8 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
     {
         void Refresh()
         {
-            if (!IsActive || busy || disposed) { revision = null; return; }
+            if (!IsActive || disposed) { revision = null; return; }
+            if (busy) return;
             _ = RefreshObservedAsync();
         }
         if (dispatcher is null) Refresh();

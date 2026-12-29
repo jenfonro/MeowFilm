@@ -9,7 +9,7 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
     let launch: MeowfilmLaunchController
     private let debugConfig: DebugLaunchConfiguration?
     private(set) var debugHost: MeowfilmDebugHost?
-    private(set) var assembly: MeowfilmAssembly?
+    var assembly: MeowfilmAssembly? { launch.activeAssembly }
 
     override init() {
         let parsed: DebugLaunchConfiguration?
@@ -22,7 +22,7 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
         }
         self.debugConfig = parsed
         if let dataRootOverride = parsed?.dataRootOverride {
-            self.launch = MeowfilmLaunchController(factory: {
+            self.launch = MeowfilmLaunchController(dataRootOverride: dataRootOverride, factory: {
                 try MeowfilmUserDataReset.isolated(dataRoot: dataRootOverride)
             })
         } else {
@@ -60,24 +60,12 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
         debugHost?.shutdown(code: 0, clean: true)
     }
 
-    func readyAssembly() -> MeowfilmAssembly? {
-        guard launch.phase == .ready else { return nil }
-        if let assembly { return assembly }
-        let value = MeowfilmAssembly(dataRootOverride: debugConfig?.dataRootOverride)
-        assembly = value
-        value.start()
-        return value
-    }
-
     func requestUserDataReset() async throws {
-        try await launch.requestReset { [self] in
-            if await assembly?.shutdown() != nil { throw MeowfilmUserDataReset.Failure.shutdown }
-            assembly = nil
-        }
+        try await launch.requestReset()
     }
 
     func drainForDebugQuit() async -> String? {
-        await assembly?.shutdown()
+        await launch.drainForDebugQuit()
     }
 
     func application(
@@ -109,9 +97,10 @@ final class MeowfilmSceneDelegate: UIResponder, UIWindowSceneDelegate {
               let app = UIApplication.shared.delegate as? MeowfilmAppDelegate else { return }
         let window = UIWindow(windowScene: windowScene)
         self.window = window
-        launchObservation = app.launch.$phase.receive(on: RunLoop.main).sink { [weak self, weak app] phase in
+        launchObservation = app.launch.$phase.sink { [weak self, weak app] phase in
             guard let self, let app else { return }
-            if phase == .ready, let assembly = app.readyAssembly() {
+            switch phase {
+            case .ready(let assembly):
                 guard self.coordinator?.assembly !== assembly else { return }
                 self.coordinator?.detach()
                 let coordinator = MeowfilmCoordinator(window: window, assembly: assembly,
@@ -121,8 +110,15 @@ final class MeowfilmSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     })
                 self.coordinator = coordinator
                 coordinator.start()
-                app.debugHost?.attach(window: window, coordinator: coordinator)
-            } else {
+                app.debugHost?.attach(window: window, coordinator: coordinator, maintenance: nil)
+            case .isolated(let diagnosis):
+                self.coordinator?.detach()
+                self.coordinator = nil
+                let maintenance = MeowfilmMaintenanceViewController(diagnosis: diagnosis, launch: app.launch)
+                window.rootViewController = maintenance
+                window.makeKeyAndVisible()
+                app.debugHost?.attach(window: window, coordinator: nil, maintenance: maintenance)
+            case .loading, .failed:
                 self.coordinator?.detach()
                 self.coordinator = nil
                 window.rootViewController?.dismiss(animated: false)
@@ -130,7 +126,7 @@ final class MeowfilmSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     app?.launch.start()
                 })
                 window.makeKeyAndVisible()
-                app.debugHost?.attach(window: window, coordinator: nil)
+                app.debugHost?.attach(window: window, coordinator: nil, maintenance: nil)
             }
         }
     }

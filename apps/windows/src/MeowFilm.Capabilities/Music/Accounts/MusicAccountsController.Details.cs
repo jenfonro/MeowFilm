@@ -33,12 +33,12 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
     private static readonly string[] AllProperties =
     [
         nameof(IsLoggedIn), nameof(ShowLogin), nameof(CanLogin), nameof(CanEditFeedback),
-        nameof(CanEditSync), nameof(ShowActionDash), nameof(DisplayName), nameof(Membership),
+        nameof(CanDownloadPlaylists), nameof(CanToggleFavoritesSync), nameof(CanTogglePlaylistsSync), nameof(ShowActionDash), nameof(DisplayName), nameof(Membership),
         nameof(Avatar), nameof(CanRefresh), nameof(CanLogout), nameof(IsRefreshing), nameof(DetailsStatus),
         nameof(FeedbackEnabled), nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled)
     ];
     private static readonly string[] FeedbackProperties = [nameof(FeedbackEnabled), nameof(CanEditFeedback)];
-    private static readonly string[] SyncProperties = [nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled), nameof(CanEditSync)];
+    private static readonly string[] SyncProperties = [nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled), nameof(CanDownloadPlaylists), nameof(CanToggleFavoritesSync), nameof(CanTogglePlaylistsSync)];
     private bool refreshing;
 
     public string Platform { get; }
@@ -48,7 +48,9 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
     public bool ShowLogin => Account.State is "none" or "revoked";
     public bool CanLogin => ShowLogin && owner.CanEdit && !owner.AccountBusy;
     public bool CanEditFeedback => IsLoggedIn && owner.CanEditFeedback;
-    public bool CanEditSync => IsLoggedIn && owner.LibrarySync.CanEdit;
+    public bool CanDownloadPlaylists => Account.State == "verified" && owner.LibrarySync.CanEdit;
+    public bool CanToggleFavoritesSync => owner.LibrarySync.CanEdit && (Account.State == "verified" || Account.State == "saved" && sync.Favorites);
+    public bool CanTogglePlaylistsSync => owner.LibrarySync.CanEdit && (Account.State == "verified" || Account.State == "saved" && sync.Playlists);
     public bool ShowActionDash => !IsLoggedIn && !ShowLogin;
     public string DisplayName => !IsLoggedIn ? Account.StateText :
         details.DisplayName is { Length: > 0 } detailName ? detailName :
@@ -110,7 +112,7 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
         }
         if (ReferenceEquals(sender, feedback)) { Notify(FeedbackProperties); return; }
         if (ReferenceEquals(sender, sync)) { Notify(SyncProperties); return; }
-        if (ReferenceEquals(sender, owner.LibrarySync)) Changed(nameof(CanEditSync));
+        if (ReferenceEquals(sender, owner.LibrarySync)) Notify(SyncProperties);
     }
     private void Notify(string[] properties)
     {

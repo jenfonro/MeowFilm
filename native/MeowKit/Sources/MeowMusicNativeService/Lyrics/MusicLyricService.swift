@@ -37,47 +37,47 @@ public actor MusicLyricService {
         if let task = pending[key] { result = try await task.value }
         else {
             let song = try songs.readSongSync(songID)
-            guard let source = song.sources.first(where: { $0.sourceKey == sourceKey }) else { throw MusicServiceError.sourceRequired }
+            guard song.sources.contains(where: { $0.sourceKey == sourceKey }) else { throw MusicServiceError.sourceRequired }
+            let lyricPreferences = try preferences.metadataPreferencesSync()
+            let orderedSources = lyricPreferences.platforms.filter { lyricPreferences.enabledPlatforms.contains($0) }
+                .flatMap { platform in song.sources.filter { $0.platform == platform.rawValue } }
             let catalog = platformCatalog
             let scripts = scripts
             let cache = presentationCache
             let task = Task {
-                var raw = MusicLyricsResult(sourceKey: sourceKey)
+                var matchedSourceKey: String?
                 var lines: [MusicLyricLine] = []
-                do {
-                    raw = try await catalog.lyrics(source)
-                    lines = try MusicLyricParser.parse(raw, duration: song.durationSeconds)
-                } catch {
-                    let failure = MusicServiceError.sanitized(error)
-                    guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) else { throw error }
-                    DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "official.failed", error: error)
-                }
-                if lines.isEmpty {
-                    // A recording may have several platform sources. Try the
-                    // remaining official sources before consulting script rules,
-                    // so an empty primary response does not pin the lyric cache.
-                    for candidate in song.sources where candidate.sourceKey != sourceKey {
-                        do {
-                            let alternate = try await catalog.lyrics(candidate)
-                            let parsed = try MusicLyricParser.parse(alternate, duration: song.durationSeconds)
-                            if !parsed.isEmpty { raw = alternate; lines = parsed; break }
-                        } catch {
-                            DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "alternate.failed", error: error)
-                        }
+                for candidate in orderedSources {
+                    do {
+                        let value = try await catalog.lyrics(candidate)
+                        let parsed = try MusicLyricParser.parse(value, duration: song.durationSeconds)
+                        if !parsed.isEmpty { lines = parsed; matchedSourceKey = candidate.sourceKey; break }
+                    } catch {
+                        let failure = MusicServiceError.sanitized(error)
+                        guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) else { throw error }
+                        DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "official.failed", error: error)
                     }
                 }
                 if lines.isEmpty {
                     let declarations: [MusicScriptDeclaration]
                     do { declarations = try await scripts.sources() } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "scripts.failed", error: error); declarations = [] }
-                    for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) && declaration.capabilities.contains(where: {
-                        $0.siteID == source.platform && $0.actions.contains("lyric")
-                    }) {
-                        do { raw = try await scripts.lyrics(source: declaration, songSource: source); lines = try MusicLyricParser.parse(raw, duration: song.durationSeconds) } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "script.failed", error: error); continue }
+                    for candidate in orderedSources {
+                        for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) && declaration.capabilities.contains(where: {
+                            $0.siteID == candidate.platform && $0.actions.contains("lyric")
+                        }) {
+                            do {
+                                let value = try await scripts.lyrics(source: declaration, songSource: candidate)
+                                let parsed = try MusicLyricParser.parse(value, duration: song.durationSeconds)
+                                if !parsed.isEmpty { lines = parsed; matchedSourceKey = candidate.sourceKey; break }
+                            } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "script.failed", error: error); continue }
+                        }
                         if !lines.isEmpty { break }
                     }
                 }
-                try await cache.storeLyrics(lines, sourceKey: sourceKey, songID: songID, authorization: authorization)
-                return MusicLyricsResult(songID: songID, sourceKey: sourceKey, state: lines.isEmpty ? .none : .ready, lines: lines)
+                if !lines.isEmpty, let matchedSourceKey {
+                    try await cache.storeLyrics(lines, sourceKey: matchedSourceKey, songID: songID, authorization: authorization)
+                }
+                return MusicLyricsResult(songID: songID, sourceKey: matchedSourceKey ?? sourceKey, state: lines.isEmpty ? .none : .ready, lines: lines)
             }
             pending[key] = task
             defer { pending.removeValue(forKey: key) }

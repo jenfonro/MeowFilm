@@ -2,6 +2,7 @@ import Foundation
 import MeowJSON
 import Combine
 import MeowStorage
+import MeowContracts
 
 @MainActor
 final class AppCachePreferencesStore: ObservableObject {
@@ -86,11 +87,13 @@ final class AppCachePreferencesStore: ObservableObject {
 }
 
 extension AppCachePreferencesStore {
-    func importTransferFields(_ fields: JSONObject.Fields) async throws {
-        guard fields["imageCacheLimitMb"] != nil else { return }
+    func importTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        guard fields["imageCacheLimitMb"] != nil else { return SettingsTransferGroupResult(domain: "general", group: "cache", touched: false) }
         guard let limit = fields.int("imageCacheLimitMb"), (0...Self.maximumLimitMegabytes).contains(limit) else {
-            throw SQLiteStorageError.invalidValue
+            return SettingsTransferGroupResult(domain: "general", group: "cache", unadopted: 1)
         }
+        guard limit != imageCacheLimitMb else { return SettingsTransferGroupResult(domain: "general", group: "cache", unchanged: 1) }
         try await saveImageCacheLimitMb(limit)
+        return SettingsTransferGroupResult(domain: "general", group: "cache", applied: 1, touched: true)
     }
 }

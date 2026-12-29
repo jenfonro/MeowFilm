@@ -88,6 +88,8 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 ## SSE 快照流
 
+`text/event-stream` 响应在进入流管线前立即写出 HTTP 200 响应头并调用 `flushHeaders()`；非 SSE 二进制流仍保留原有延迟写头语义。连接复用时只检查已连接 socket 的远端地址，不叠加 DNS `lookup` 监听；重定向失败路径在校验下一跳前关闭当前响应流，清理失败由 bridge 会话 `close()` 暴露。
+
 `@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由由 `film` 会话快照与 `source` Web 交互快照提供。`GET /v1/source/events/{sessionId}` 的快照包含 `sessionId`、`sequence` 与当前 `requests`，请求字段和响应方法见[Web 交互契约](source-library.md#web-待办与购章)。原生以事件驱动呈现，离页、切源或客户端断开立即关闭流，不保留后台轮询。
 
 ## 完整源码候选
@@ -128,7 +130,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 ## 错误
 
-普通 JSON 业务已受理后的成功和失败均为 HTTP 200；上传保留路由声明的状态（如源码超限 413）。原始流路由例外：成功为 HTTP 200，受理后且未提交响应头的失败为 HTTP 502，提交后失败只断流，详见上文。未进入业务的坏格式 400、已关闭 403、未知路由 404、不支持 Content-Type 415、源码超限 413。公共错误 contract 为 `runtime.http.v1`，code 限 `INVALID_REQUEST/METHOD_NOT_FOUND/PERMISSION_DENIED/CLOSED/CANCELLED/TIMEOUT/INVALID_RESPONSE`；业务安全码见各模块契约。未知业务错误映射为模块未分类失败，不输出底层异常、源码、凭据或供应方正文。
+普通 JSON 业务已受理后的成功和失败均为 HTTP 200；上传保留路由声明的状态（如源码超限 413）。原始流路由例外：成功为 HTTP 200，受理后且未提交响应头的失败为 HTTP 502，提交后失败只断流，详见上文。未进入业务的坏格式 400、已关闭 403、未知路由 404、不支持 Content-Type 415、请求正文读取超限 413（`PAYLOAD_TOO_LARGE`）。公共错误 contract 为 `runtime.http.v1`，code 限 `INVALID_REQUEST/METHOD_NOT_FOUND/PERMISSION_DENIED/CLOSED/CANCELLED/TIMEOUT/INVALID_RESPONSE/PAYLOAD_TOO_LARGE`；业务安全码见各模块契约。未知业务错误映射为模块未分类失败，不输出底层异常、源码、凭据或供应方正文。
 
 模块路由与流路由的异常统一经同一映射：安全码原样保留，否则使用模块未分类失败码；`retryAfterSeconds` 为正安全整数时透传。`/v1/settings/changed` 无模块，仅保留公共安全码，其余为 `INVALID_RESPONSE`。
 
@@ -139,3 +141,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 ## 请求边界
 
 JSON 业务值深度上限为 64；HTTP request body 上限为 4 MiB，上游 manifest 与解压后响应分别受 8 MiB 与 16 MiB 预算约束，普通聚合上游响应上限为 64 MiB。Cookie header 解析只保留合法 cookie-pair，过滤非法名称、控制字符和分号值；Set-Cookie 同样拒绝不合法值，CookieJar 仍按既有域、路径与安全属性选取。
+
+桥接关闭会话时保留清理失败状态，并在 `close()` 以 `INVALID_RESPONSE` 暴露；请求结束不清除此会话级失败。
+
+关闭运行器与模块时保留首个真实关闭错误并继续完成资源排空。iOS supervisor 的 `close` 操作在失败时返回 `closed: false` 与错误码；Windows 关闭失败输出 `WINDOWS_RUNTIME_CLOSE_FAILED`、序列化调试错误并设置非零退出码。

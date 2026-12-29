@@ -8,7 +8,8 @@ internal sealed class NovelHistoryProvider : HistoryProviderBase
         Func<FilmCardItem, Task> openFilmAsync,
         Func<NovelEntry, Task> openNovelAsync,
         Action<string> reportError,
-        Action onModeChanged)
-        : base("novel", film, novel, openFilmAsync, openNovelAsync, reportError, onModeChanged) { }
+        Action onModeChanged,
+        Func<CancellationToken> getVisibilityToken)
+        : base("novel", film, novel, openFilmAsync, openNovelAsync, reportError, onModeChanged, getVisibilityToken) { }
 }
 

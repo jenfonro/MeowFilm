@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Native implementation derived from the fixed iWebPlus b900c259 collection behavior.
-using System.Text.Json;
+using MeowFilm.Capabilities.Accounts;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
 using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities.Sync;
 
-internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owner, MusicSongService songService, MusicExclusionService exclusions, IMusicPlatformSessionSource sessions,
+internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owner, MusicSongService songService, MusicExclusionService exclusions, MusicAccountOwner sessions,
     MusicPlatformClient client, Action roundGuard, CancellationToken token)
 {
     private MusicCollectionSyncSnapshot snapshot = null!;
@@ -32,16 +32,8 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
     private bool Enabled(string platform, string kind) =>
         state.Platforms.TryGetValue(platform, out var p) && (kind == "favorites" ? p.Favorites : p.Playlists);
 
-    internal bool IsOverwrite(string platform, string kind) => state.Platforms.TryGetValue(platform, out var p) &&
-        (kind == "favorites" ? p.OverwriteFavorites : p.OverwritePlaylists);
-
-    private string[] Kinds(string platform) => PullKinds(platform);
-
-    private string[] PullKinds(string platform) => state.Platforms.TryGetValue(platform, out var p)
-        ? (p.Playlists ? new[] { "favorites", "playlist" } : p.Favorites ? ["favorites"] : []) : [];
-
-    private bool PushEnabled(string platform, string kind) => state.Platforms.TryGetValue(platform, out var p) &&
-        (kind == "favorites" ? p.Favorites : p.Playlists);
+    private string[] Kinds(string platform) => state.Platforms.TryGetValue(platform, out var p)
+        ? (p.Playlists ? ["favorites", "playlist"] : p.Favorites ? ["favorites"] : []) : [];
 
     private void GuardLeases()
     {
@@ -127,261 +119,276 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
     private static bool Fatal(Exception e) => Error(e) is "CANCELLED" or "STALE_SESSION" or "CLOSED" or "SYNC_SUPERSEDED" or
         "STORAGE_CONFLICT" or "PENDING_WRITE" or "AUTH_REQUIRED" or "FORBIDDEN" or "CONFIRMATION_REQUIRED";
 
-    internal async Task<MusicLibrarySyncResult> RunAsync(string? networkPlatform = null, bool downloadOnly = false)
+    private readonly Dictionary<string, SyncDirectory> pulls = [];
+    private OverwriteExecutionPlan? overwrite;
+
+    private async Task Initialize(CancellationToken readToken)
     {
-        snapshot = await owner.ReadLibrarySyncAsync(token).ConfigureAwait(false);
+        snapshot = await owner.ReadLibrarySyncAsync(readToken).ConfigureAwait(false);
         library = snapshot.Library;
         state = snapshot.State;
+    }
+
+    private void SetPlatform(string platform, MusicSyncPlatformRecord row) =>
+        state = state with { Platforms = new Dictionary<string, MusicSyncPlatformRecord>(state.Platforms) { [platform] = row } };
+
+    private async Task<MusicSyncAdapter> Acquire(string platform, bool requireSelection = true)
+    {
+        if (adapters.TryGetValue(platform, out var existing)) return existing;
+        roundGuard();
+        var lease = await sessions.AcquireSettledAsync(platform, token).ConfigureAwait(false);
+        MusicRules.Require(lease is not null && sessions.IsCurrent(lease) && lease.Platform == platform, "AUTH_REQUIRED");
+        MusicRules.Require(lease.IsValidated, "VERIFICATION_REQUIRED");
+        MusicRules.Require(!library.Accounts.TryGetValue(platform, out var bound) || bound == lease.UserId, "ACCOUNT_REBIND_REQUIRED");
+        if (requireSelection)
+        {
+            var row = state.Platforms[platform];
+            MusicRules.Require(row.AccountId == lease.UserId && row.AccountScope == lease.Scope, "ACCOUNT_REPLACED");
+        }
+        leases[platform] = lease;
+        return adapters[platform] = new(lease, client, Guard, GuardLeases, token);
+    }
+
+    internal async Task<MusicLibrarySyncResult> RunAsync(MusicSyncTriggerScope? trigger = null, string? download = null)
+    {
+        // A durable overwrite may need revocation even if cancellation wins before the first read.
+        await Initialize(CancellationToken.None);
         try
         {
-            if (networkPlatform is not null)
-                MusicRules.Require(state.Confirmation is null, "CONFIRMATION_REQUIRED");
-            foreach (string platform in MusicCollectionService.SyncPlatforms.Where(p => networkPlatform is null
-                ? Kinds(p).Length > 0 : p == networkPlatform && Enabled(p, "playlist")))
+            if (download is not null) return await Download(await Acquire(download, false));
+            if (state.Pending is { } pending)
             {
-                roundGuard();
-                var lease = await sessions.AcquireAsync(platform, token).ConfigureAwait(false);
-                MusicRules.Require(lease is not null && sessions.IsCurrent(lease) && lease.Platform == platform, "AUTH_REQUIRED");
-                string expectedAcc = state.Platforms.TryGetValue(platform, out var ps) ? ps.AccountId : "";
-                MusicRules.Require(expectedAcc == lease.UserId, "ACCOUNT_REPLACED");
-                string previous = library.Accounts.TryGetValue(platform, out var prev) ? prev : "";
-                MusicRules.Require(previous.Length == 0 || previous == lease.UserId, "ACCOUNT_REBIND_REQUIRED");
-                leases[platform] = lease;
-                adapters[platform] = new(lease, client, Guard, GuardLeases, token);
-            }
-            if (adapters.Count == 0)
-                return networkPlatform is null
-                    ? MusicLibrarySyncResult.FromSnapshot(snapshot)
-                    : MusicLibrarySyncResult.FromSnapshot(snapshot) with { LocalOnly = true };
-            DebugLog.Info(DebugCategories.MusicLibrary, "sync", "sync_round_start",
-                new { networkPlatform, platforms = adapters.Keys.ToArray() });
-            await Guard();
-            if (state.Pending is { } pen)
-            {
-                MusicRules.Require(adapters.ContainsKey(pen.Platform), "PENDING_TARGET_DISABLED");
-                MusicRules.Require(networkPlatform is null || pen.Operation is "subscribe" or "unsubscribe", "PENDING_WRITE");
+                MusicRules.Require(Enabled(pending.Platform, PendingKind(pending)), "PENDING_TARGET_DISABLED");
+                await Acquire(pending.Platform);
                 await RecoverPending();
+                if (pending.FromOverwrite)
+                    return MusicLibrarySyncResult.FromSnapshot(snapshot) with { Ok = false };
+                trigger = new MusicSyncTriggerScope.Full();
             }
-            var pulls = new Dictionary<string, SyncDirectory>();
-            // Explicit deterministic platform order; the round owns cancellation and complete snapshots.
-            foreach (var (platform, adapter) in adapters)
+            var authorization = state.Platforms.FirstOrDefault(p =>
+                p.Value.OverwriteFavoritesDigest is not null || p.Value.OverwritePlaylistsDigest is not null);
+            if (authorization.Value is not null)
+                await ExecuteOverwrite(await Acquire(authorization.Key), authorization.Value);
+            else if (trigger is MusicSyncTriggerScope.OrderOnly order)
             {
-                var pull = downloadOnly ? await adapter.ReadAsync(["favorites", "playlist"]) : networkPlatform is null ? await adapter.ReadAsync(Kinds(platform)) :
-                    await ReadSubscriptions(adapter);
-                if (networkPlatform is null) Validate(pull, adapter);
-                pulls[platform] = pull;
-            }
-            await Guard();
-            if (networkPlatform is null || downloadOnly)
-            {
-                exclusionSnapshot = await exclusions.ReadSyncExclusionSnapshotAsync(token).ConfigureAwait(false);
-                await ProtectPull(pulls);
-                await AdoptMembers(pulls.Values.SelectMany(pull => pull.Collections).SelectMany(remote => remote.Members));
-                await Merge(pulls);
-                DebugLog.Info(DebugCategories.MusicLibrary, "sync", "sync_merge_done",
-                    new { collections = library.Collections.Length, issues = issues.Count });
-            }
-            if (!downloadOnly) { MergeSubscriptions(pulls); Status("pushing"); await Save(); }
-            foreach (string cid in !downloadOnly && networkPlatform is null ? library.Collections.Select(c => c.CollectionId).ToArray() : [])
-                foreach (var (platform, adapter) in adapters)
+                try { await OrderOnly(order.CollectionId); }
+                catch (Exception error) when (Error(error) == "REMOTE_CHANGED" && state.Pending is null)
                 {
-                    if (!PushEnabled(platform, Collection(cid).Kind)) continue;
-                    try { await Push(cid, adapter, pulls[platform]); }
-                    catch (Exception e) when (!Fatal(e))
-                    {
-                        Issue(platform, cid, Error(e));
-                        if (state.Pending is not null || state.Confirmation is not null) throw;
-                    }
+                    pulls.Clear();
+                    await Synchronize(null);
                 }
-            if (!downloadOnly) foreach (var (platform, adapter) in adapters)
-                if (Enabled(platform, "playlist")) await PushSubscriptions(adapter);
-            if (!downloadOnly)
-            {
-                var cleared = new Dictionary<string, MusicSyncPlatformRecord>(state.Platforms, StringComparer.Ordinal);
-                foreach (var platform in adapters.Keys) if (!issues.Any(issue => issue.Platform == platform) && cleared.TryGetValue(platform, out var p)) cleared[platform] = p with { OverwriteFavorites = false, OverwritePlaylists = false };
-                state = state with { Platforms = cleared };
             }
-            if (networkPlatform is null && !downloadOnly)
-            {
-                Acknowledge();
-                state = state with { Approved = null, Confirmation = null };
-            }
-            string finalPhase = issues.Count == 0 ? "synced" : "partial";
-            Status(finalPhase); await Save();
+            else await Synchronize((trigger as MusicSyncTriggerScope.SubscriptionsOnly)?.Platforms);
+
+            if (adapters.Count == 0) return MusicLibrarySyncResult.FromSnapshot(snapshot) with { LocalOnly = true };
+            Status(issues.Count == 0 ? "synced" : "partial");
+            await Save();
             DebugLog.Info(DebugCategories.MusicLibrary, "sync", "sync_round_done",
-                new { phase = finalPhase, issues = issues.Count });
+                new { phase = state.StatusPhase, issues = issues.Count });
             return MusicLibrarySyncResult.FromSnapshot(snapshot);
         }
-        catch (Exception e)
+        catch (Exception error)
         {
-            string code = Error(e);
-            string phase = code is "SYNC_SUPERSEDED" or "STALE_SESSION" or "CANCELLED" ? "superseded" : "blocked";
-            if (code != "CONFIRMATION_REQUIRED")
-                try { Status(phase, code); await Save(); }
-                catch (Exception saveError)
-                {
-                    // A stale plan/unknown CAS must not overwrite the current owner's status.
-                    DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_status_save_skipped",
-                        new { code, phase, saveError = Error(saveError) });
-                }
-            DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_round_failed",
-                new { phase, code });
-            return MusicLibrarySyncResult.Failed(code, phase, state.Confirmation);
+            string code = Error(error);
+            bool hasOverwrite = snapshot.State.Platforms.Values.Any(p => p.OverwriteFavoritesDigest != null || p.OverwritePlaylistsDigest != null);
+            string phase = !hasOverwrite && code is ("SYNC_SUPERSEDED" or "STALE_SESSION" or "CANCELLED") ? "superseded" : "blocked";
+            if (download is null && code != "CONFIRMATION_REQUIRED")
+            {
+                // Never persist partially merged data or an in-memory, uncommitted fence on failure.
+                state = snapshot.State;
+                foreach (var (platform, row) in state.Platforms)
+                    if (row.OverwriteFavoritesDigest != null || row.OverwritePlaylistsDigest != null)
+                        SetPlatform(platform, RevokeOverwrite(platform, row, state.Pending));
+                Status(phase, code);
+                state = await owner.SaveSyncLedgerAsync(snapshot.State.Revision, _ => state);
+                snapshot = snapshot with { State = state };
+            }
+            DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_round_failed", new { phase, code });
+            return MusicLibrarySyncResult.FromSnapshot(snapshot) with { Ok = false, Code = code, Phase = phase };
         }
+    }
+
+    private static string PendingKind(MusicSyncPendingRecord pending) =>
+        pending.CollectionId == "favorites" ? "favorites" : "playlist";
+
+    internal static MusicSyncPlatformRecord RevokeOverwrite(string platform, MusicSyncPlatformRecord row, MusicSyncPendingRecord? pending)
+    {
+        bool fenced = pending is { FromOverwrite: true } && pending.Platform == platform;
+        return row with
+        {
+            Favorites = row.Favorites && (row.OverwriteFavoritesDigest is null || fenced && PendingKind(pending!) == "favorites"),
+            Playlists = row.Playlists && (row.OverwritePlaylistsDigest is null || fenced && PendingKind(pending!) == "playlist"),
+            OverwriteFavoritesDigest = null, OverwritePlaylistsDigest = null
+        };
+    }
+
+    private async Task Synchronize(string[]? subscriptions)
+    {
+        foreach (string platform in MusicCollectionService.SyncPlatforms)
+        {
+            if (subscriptions is null ? Kinds(platform).Length == 0 : !subscriptions.Contains(platform) || !Enabled(platform, "playlist")) continue;
+            var adapter = await Acquire(platform);
+            var pull = subscriptions is null ? await adapter.ReadAsync(Kinds(platform)) : await ReadSubscriptions(adapter);
+            if (subscriptions is null) Validate(pull, adapter);
+            pulls[platform] = pull;
+        }
+        if (pulls.Count == 0) return;
+        DebugLog.Info(DebugCategories.MusicLibrary, "sync", "sync_round_start", new { platforms = pulls.Keys.ToArray() });
+        await Guard();
+        if (subscriptions is null)
+        {
+            await ProtectPull();
+            exclusionSnapshot = await exclusions.ReadSyncExclusionSnapshotAsync(token);
+            await AdoptMembers(pulls.SelectMany(p => p.Value.Collections.Where(r => !Suppressed(p.Key, p.Value.AccountId, r.Id))).SelectMany(r => r.Members));
+            await Merge(pulls);
+            foreach (string platform in pulls.Keys)
+                SetPlatform(platform, state.Platforms[platform] with { ApprovedConfirmationToken = null });
+            state = state with { Confirmation = null };
+            Acknowledge();
+        }
+        MergeSubscriptions(pulls);
+        Status("pushing");
+        await Save();
+        foreach (var platform in pulls.Keys.ToArray())
+        {
+            var adapter = adapters[platform];
+            if (subscriptions is null)
+                foreach (var collection in library.Collections)
+                {
+                    if (!Enabled(platform, collection.Kind)) continue;
+                    try { await Push(collection.CollectionId, adapter); }
+                    catch (Exception error) when (!Fatal(error))
+                    {
+                        Issue(platform, collection.CollectionId, Error(error));
+                        if (state.Pending is not null) throw;
+                    }
+                }
+            if (Enabled(platform, "playlist")) await PushSubscriptions(adapter);
+        }
+        if (subscriptions is null) Acknowledge();
+    }
+
+    private async Task ExecuteOverwrite(MusicSyncAdapter adapter, MusicSyncPlatformRecord row)
+    {
+        string platform = adapter.Platform;
+        string kind = row.OverwriteFavoritesDigest != null ? "favorites" : "playlists";
+        var kinds = OverwriteKinds(kind);
+        var raw = await adapter.ReadAsync(kinds);
+        Validate(raw, adapter, kinds: kinds);
+        var plan = await BuildOverwritePlanReadOnly(adapter, raw, kind);
+        MusicRules.Require(plan.Preview.PlanDigest == (row.OverwriteFavoritesDigest ?? row.OverwritePlaylistsDigest), "CONFIRMATION_EXPIRED");
+        await Guard();
+        overwrite = plan;
+        pulls[platform] = raw;
+        var retained = raw.Collections.Where(r => r.Kind == "favorites" ? kind == "favorites" || !row.Favorites :
+            plan.Collections.Any(t => t.Remote == r && !t.Delete)).ToArray();
+        await AdoptMembers(retained.SelectMany(r => r.Members));
+        await Merge(new() { [platform] = raw with { Collections = retained } });
+        if (kind == "playlists") MergeOverwriteSubscriptions(adapter, raw);
+        Status("pushing");
+        await Save();
+        foreach (var target in plan.Collections)
+        {
+            if (target.Delete)
+                await Perform(target.CollectionId, adapter, target.Remote!, "delete", [], []);
+            else await PushTarget(adapter, target);
+        }
+        foreach (var target in plan.Subscriptions)
+            await DispatchSubscription(adapter, target.Remote, target.Subscribe);
+        MusicRules.Require(state.Pending is null, "PENDING_WRITE");
+        SetPlatform(platform, row with { OverwriteFavoritesDigest = null, OverwritePlaylistsDigest = null });
+        Acknowledge();
+    }
+
+    private async Task OrderOnly(string cid)
+    {
+        var c = Collection(cid);
+        if (c.Deleted || c.Bindings.Length == 0) return;
+        foreach (var b in c.Bindings.Where(b => b.Writable && b.Platform != "tx" && Enabled(b.Platform, c.Kind)))
+        {
+            var adapter = await Acquire(b.Platform);
+            var data = await adapter.ReadCollectionAsync(b.RemoteId);
+            Validate(data, adapter, b.RemoteId);
+            var remote = data.Collections.SingleOrDefault();
+            MusicRules.Require(remote is not null && b.Baseline.SequenceEqual(remote.Keys) && b.Name == remote.Name, "REMOTE_CHANGED");
+            pulls[b.Platform] = data;
+            var bySong = remote.Members.GroupBy(m => b.Map[m.Key]).ToDictionary(g => g.Key, g => g.Select(m => m.Id));
+            if (bySong.Keys.Any(id => !c.Order.Contains(id))) throw new MusicLibraryException("REMOTE_CHANGED");
+            var desired = c.Order.Where(bySong.ContainsKey).SelectMany(id => bySong[id]).ToArray();
+            if (!remote.Ids.SequenceEqual(desired))
+                await Perform(cid, adapter, remote, "order", [], desired);
+        }
+    }
+
+    private bool Suppressed(string platform, string account, string id) =>
+        library.SuppressedRemoteCollections.Contains(new(platform, account, id));
+
+    private async Task<MusicLibrarySyncResult> Download(MusicSyncAdapter adapter)
+    {
+        string platform = adapter.Platform;
+        string[] kinds = ["favorites", "playlist"];
+        var pull = await adapter.ReadAsync(kinds);
+        Validate(pull, adapter, kinds: kinds);
+        await Guard();
+        var result = await owner.ImportDownloadAsync(snapshot, adopt =>
+        {
+            GuardLeases();
+            SetAccount(platform, adapter.AccountId);
+            library = library with { SuppressedRemoteCollections = library.SuppressedRemoteCollections
+                .Where(x => x.Platform != platform || x.AccountId != adapter.AccountId).ToArray() };
+            foreach (var remote in pull.Collections)
+            {
+                var key = BindingKey(platform, adapter.AccountId, remote.Id);
+                var c = remote.Kind == "favorites" ? Collection("favorites") :
+                    library.Collections.SingleOrDefault(c => c.Bindings.Any(b => BindingKey(b) == key)) ?? NewCollection(remote.Name);
+                var map = remote.Members.ToDictionary(m => m.Key, m => adopt(m.Song, m.HasMetadata));
+                var binding = NewBinding(adapter, remote) with
+                {
+                    Map = map, Baseline = remote.Keys, Writable = Enabled(platform, remote.Kind)
+                };
+                var intents = new Dictionary<string, MusicCollectionIntentRecord>(c.Intents);
+                foreach (string id in map.Values)
+                    if (intents.GetValueOrDefault(id)?.Present == false) intents.Remove(id);
+                ReplaceCollection(c with
+                {
+                    Deleted = false, Order = c.Order.Union(map.Values).ToArray(), Revision = checked(c.Revision + 1),
+                    Intents = intents, Bindings = [.. c.Bindings.Where(b => b.Platform != platform), binding]
+                });
+            }
+            ImportSubscriptions(adapter, pull.Subscriptions);
+            GuardLeases();
+            return library;
+        }, token);
+        return MusicLibrarySyncResult.FromSnapshot(result) with { Code = "" };
     }
 
     internal static bool CanRunScheduled(MusicCollectionSyncSnapshot snapshot)
     {
         var s = snapshot.State;
         if (s.Pending is not null || s.Confirmation is not null) return false;
-        if (s.StatusPhase is not ("idle" or "synced" or "partial")) return false;
+        if (s.StatusPhase is not ("idle" or "synced" or "partial" or "superseded")) return false;
         return MusicCollectionService.SyncPlatforms.Any(platform =>
             s.Platforms.TryGetValue(platform, out var p) && (p.Favorites || p.Playlists));
     }
 
-    private void Validate(SyncDirectory directory, MusicSyncAdapter adapter)
+    private void Validate(SyncDirectory directory, MusicSyncAdapter adapter, string? target = null, string[]? kinds = null)
     {
         MusicRules.Require(directory.AccountId == adapter.AccountId, "IDENTITY_MISMATCH");
+        kinds ??= Kinds(adapter.Platform);
         var ids = new HashSet<string>();
         foreach (var r in directory.Collections)
         {
-            MusicRules.Require(ids.Add(r.Id) && Kinds(adapter.Platform).Contains(r.Kind) &&
-                r.Writable && r.Owner == adapter.AccountId, "INCOMPLETE_PAGE");
+            MusicRules.Require(ids.Add(r.Id) && (target is null ? kinds.Contains(r.Kind) : target == r.Id) &&
+                r.Writable && r.Owner == adapter.AccountId && directory.Directory.Any(d => d.Owned && d.Id == r.Id), "INCOMPLETE_PAGE");
             MusicRules.Require(r.Keys.Distinct().Count() == r.Keys.Length, "INVALID_RESPONSE");
         }
-        MusicRules.Require(!Kinds(adapter.Platform).Contains("favorites") ||
+        MusicRules.Require(target is not null || !kinds.Contains("favorites") ||
             directory.Collections.Count(r => r.Kind == "favorites") == 1, "FAVORITES_UNCONFIRMED");
-    }
-
-    private async Task Confirm(string code, int count, Action<Utf8JsonWriter> writeEvidence)
-    {
-        string digest = MusicNodeSongCodec.HashJsonObject(w =>
-        {
-            w.WriteString("code", code);
-            w.WritePropertyName("evidence");
-            writeEvidence(w);
-            w.WritePropertyName("platforms");
-            w.WriteStartObject();
-            foreach (string plat in MusicCollectionService.SyncPlatforms)
-            {
-                var p = state.Platforms.TryGetValue(plat, out var found) ? found : new MusicSyncPlatformRecord(false, false, "");
-                w.WritePropertyName(plat);
-                w.WriteStartObject();
-                w.WriteBoolean("favorites", p.Favorites);
-                w.WriteBoolean("playlists", p.Playlists);
-                w.WriteString("accountId", p.AccountId);
-                w.WriteEndObject();
-            }
-            w.WriteEndObject();
-            w.WritePropertyName("local");
-            w.WriteStartArray();
-            foreach (var c in library.Collections)
-            {
-                w.WriteStartObject();
-                w.WriteString("id", c.CollectionId);
-                w.WriteNumber("revision", c.Revision);
-                MusicNodeSongCodec.WriteStringArray(w, "order", c.Order);
-                if (c.Deleted) w.WriteBoolean("deleted", true);
-                w.WriteEndObject();
-            }
-            w.WriteEndArray();
-        });
-        if (state.Approved?.Token == digest) return;
-        DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_confirmation_required",
-            new { code, count });
-        state = state with { Approved = null, Confirmation = new MusicSyncConfirmationRecord(digest, code, count) };
-        Status("blocked", "CONFIRMATION_REQUIRED");
-        await Save();
-        throw new MusicLibraryException("CONFIRMATION_REQUIRED");
-    }
-
-    private async Task ProtectPull(Dictionary<string, SyncDirectory> pulls)
-    {
-        var changeWriters = new List<Action<Utf8JsonWriter>>();
-        int count = 0; bool empty = false;
-        foreach (var (platform, pull) in pulls)
-        {
-            var known = library.Collections.Where(c => !c.Deleted)
-                .SelectMany(c => c.Bindings.Where(b => b.Platform == platform && b.AccountId == pull.AccountId && Enabled(platform, c.Kind) && !IsOverwrite(platform, c.Kind)))
-                .ToArray();
-            var missing = known.Where(b => !pull.Collections.Any(r => r.Id == b.RemoteId)).ToArray();
-            if (missing.Length > 0 && missing.Length == known.Length || missing.Length >= 20)
-            {
-                empty |= missing.Length == known.Length;
-                count += missing.Length;
-                string plat = platform;
-                string[] missingIds = missing.Select(b => b.RemoteId).Order(StringComparer.Ordinal).ToArray();
-                changeWriters.Add(w =>
-                {
-                    w.WriteStartObject();
-                    w.WriteString("platform", plat);
-                    MusicNodeSongCodec.WriteStringArray(w, "missing", missingIds);
-                    w.WriteEndObject();
-                });
-            }
-            foreach (var b in known)
-            {
-                var remote = pull.Collections.FirstOrDefault(r => r.Id == b.RemoteId); if (remote is null) continue;
-                var actualSongs = new HashSet<string>(StringComparer.Ordinal);
-                var actualOccurrences = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var member in remote.Members)
-                {
-                    actualOccurrences.Add(member.Key);
-                    string sourceKey = NativeMusicSong.SourceKey(member.Song);
-                    if (sourceKey.Length > 0 && await songService.FindSourceSongIdAsync(sourceKey, token) is { Length: > 0 } songId)
-                        actualSongs.Add(songId);
-                    else if (b.Map.TryGetValue(member.Key, out var mapped) && mapped.Length > 0)
-                        actualSongs.Add(mapped);
-                }
-                var removedSongs = new HashSet<string>(StringComparer.Ordinal);
-                int unmappedRemoved = 0;
-                foreach (string occurrence in b.Baseline)
-                {
-                    if (b.Map.TryGetValue(occurrence, out var songId) && songId.Length > 0)
-                    {
-                        if (!actualSongs.Contains(songId))
-                            removedSongs.Add(songId);
-                    }
-                    else if (!actualOccurrences.Contains(occurrence))
-                    {
-                        unmappedRemoved++;
-                    }
-                }
-                int removed = removedSongs.Count + unmappedRemoved;
-                if (b.Baseline.Length > 0 && remote.Members.Count == 0 || removed >= 20)
-                {
-                    empty |= remote.Members.Count == 0;
-                    count += removed;
-                    string plat = platform;
-                    string rid = remote.Id;
-                    string[] keys = remote.Keys;
-                    string sig = remote.Signature;
-                    changeWriters.Add(w =>
-                    {
-                        w.WriteStartObject();
-                        w.WriteString("platform", plat);
-                        w.WriteString("id", rid);
-                        MusicNodeSongCodec.WriteStringArray(w, "keys", keys);
-                        w.WriteString("signature", sig);
-                        w.WriteEndObject();
-                    });
-                }
-            }
-        }
-        if (changeWriters.Count > 0)
-        {
-            await Confirm(empty ? "EMPTY_REMOTE" : "BULK_REMOTE_DELETE", count, w =>
-            {
-                w.WriteStartArray();
-                foreach (var write in changeWriters) write(w);
-                w.WriteEndArray();
-            });
-        }
     }
 
     private static MusicCollectionBindingRecord NewBinding(MusicSyncAdapter adapter, SyncRemote r) =>
         new(adapter.Platform, adapter.AccountId, r.Id, r.Writable, r.Name, [],
-            new Dictionary<string, string>(StringComparer.Ordinal));
+            new Dictionary<string, string>(StringComparer.Ordinal), r.SystemDefault);
 
     private MusicCollectionRecord NewCollection(string name)
     {
@@ -411,17 +418,22 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
         foreach (var (platform, pull) in pulls)
         {
             SetAccount(platform, pull.AccountId);
+            var directoryIds = pull.Directory.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var c in library.Collections.ToArray())
             {
-                if (c.Kind == "playlist" && Enabled(platform, "playlist") &&
-                    c.Bindings.Any(b => b.Platform == platform && b.AccountId == pull.AccountId && !pull.Collections.Any(r => r.Id == b.RemoteId)))
-                {
-                    var remaining = c.Bindings.Where(b => !(b.Platform == platform && b.AccountId == pull.AccountId && !pull.Collections.Any(r => r.Id == b.RemoteId))).ToArray();
-                    ReplaceCollection(c with { Bindings = remaining, Deleted = remaining.Length == 0, Revision = checked(c.Revision + 1) });
-                }
+                if (c.Kind != "playlist" || !Enabled(platform, "playlist") || overwrite?.Preview.Kind == "favorites") continue;
+                bool Missing(MusicCollectionBindingRecord b) => b.Platform == platform && b.AccountId == pull.AccountId &&
+                    !directoryIds.Contains(b.RemoteId);
+                var remaining = c.Bindings.Where(b => !Missing(b)).ToArray();
+                if (remaining.Length != c.Bindings.Length)
+                    ReplaceCollection(c with { Bindings = remaining, Deleted = c.Deleted || overwrite is null && remaining.Length == 0,
+                        Revision = checked(c.Revision + 1) });
+                foreach (var b in remaining.Where(b => b.Platform == platform && !pull.Collections.Any(r => r.Id == b.RemoteId)))
+                    if (!c.Deleted) Issue(platform, c.CollectionId, "READ_ONLY");
             }
             foreach (var r in pull.Collections)
             {
+                if (Suppressed(platform, pull.AccountId, r.Id)) continue;
                 string key = BindingKey(platform, pull.AccountId, r.Id);
                 var c = library.Collections.FirstOrDefault(col => col.Bindings.Any(b => BindingKey(b) == key));
                 if (c is null)
@@ -429,10 +441,8 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                     c = r.Kind == "favorites"
                         ? Collection("favorites")
                         : null;
-                    if (c is null && r.Kind == "playlist" && IsOverwrite(platform, "playlist"))
-                        c = NewCollection(r.Name) with { Deleted = true };
                     c ??= NewCollection(r.Name);
-                    ReplaceCollection(c with { Bindings = [.. c.Bindings, NewBinding(adapters[platform], r)] });
+                    ReplaceCollection(c with { Bindings = [.. c.Bindings.Where(b => b.Platform != platform), NewBinding(adapters[platform], r)] });
                     firstBindings.Add(key);
                 }
             }
@@ -456,43 +466,32 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                 var b = updatedBindings[bi];
                 string platform = b.Platform;
                 string key = BindingKey(b);
-                bool known = !firstBindings.Contains(key);
-                if (known && c.Kind == "playlist" && b.Name != c.Name)
-                    anyKnownLocalRename = true;
-                if (!pulls.TryGetValue(platform, out var pull) || !PullKinds(platform).Contains(c.Kind)) continue;
-                if (c.Kind == "favorites" && !PushEnabled(platform, "favorites"))
+                if (!pulls.TryGetValue(platform, out var pull)) continue;
+                var r = pull.Collections.SingleOrDefault(rem => rem.Id == b.RemoteId);
+                if (r is null) continue;
+                bool writable = Enabled(platform, c.Kind);
+                bool known = !firstBindings.Contains(key) && b.Writable;
+                var map = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
+                if (!writable || overwrite is not null || c.Deleted)
                 {
-                    var favRemote = pull.Collections.FirstOrDefault(rem => rem.Id == b.RemoteId);
-                    if (favRemote is null) continue;
-                    var favMap = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
-                    var favSeq = new List<string>();
-                    var favSeen = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var member in favRemote.Members)
+                    var ids = new List<string>();
+                    foreach (var member in r.Members)
                     {
                         string id = await MergeMember(member);
-                        favMap[member.Key] = id;
-                        if (favSeen.Add(id)) favSeq.Add(id);
+                        map[member.Key] = id;
+                        ids.Add(id);
                     }
-                    updatedBindings[bi] = b with
+                    updatedBindings[bi] = b with { Name = r.Name, Writable = writable, Baseline = r.Keys, Map = map, SystemDefault = r.SystemDefault };
+                    if (!writable && !c.Deleted)
                     {
-                        Name = favRemote.Name,
-                        Writable = favRemote.Writable,
-                        Baseline = favRemote.Keys,
-                        Map = favMap
-                    };
-                    sequences.Add(favSeq.ToArray());
+                        sequences.Add(ids.Distinct().ToArray());
+                        if (firstBindings.Contains(key)) firstImported.UnionWith(ids);
+                    }
                     continue;
                 }
-                var r = pull.Collections.FirstOrDefault(rem => rem.Id == b.RemoteId); if (r is null) continue;
-                var map = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
-                if (IsOverwrite(platform, c.Kind))
-                {
-                    foreach (var member in r.Members) map[member.Key] = await MergeMember(member);
-                    updatedBindings[bi] = b with { Name = r.Name, Writable = r.Writable, Baseline = r.Keys, Map = map };
-                    continue;
-                }
-                var oldKeys = b.Baseline;
-                if (known && c.Kind == "playlist" && b.Name == c.Name && r.Name.Length > 0 && r.Name != b.Name)
+                if (known && c.Kind == "playlist" && b.Name != c.Name) anyKnownLocalRename = true;
+                string[] oldKeys = known ? b.Baseline : [];
+                if (known && c.Kind == "playlist" && r.Name.Length > 0 && r.Name != b.Name)
                     remoteRenames.Add(r.Name);
                 bool Observable(string id) => !intents.TryGetValue(id, out var intent) || !intent.Pending || intent.Origin != "local" ||
                     (intent.Acknowledged?.Contains(key, StringComparer.Ordinal) == true);
@@ -519,22 +518,26 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                     if (!oldKeySet.Contains(native) && known && Observable(id)) added.Add(id);
                     map[native] = id;
                 }
-                if (firstBindings.Contains(key)) firstImported.UnionWith(fresh.Values);
-                updatedBindings[bi] = b with { Name = r.Name, Writable = r.Writable, Baseline = r.Keys, Map = map };
+                if (!known) firstImported.UnionWith(fresh.Values);
+                updatedBindings[bi] = b with { Name = r.Name, Writable = r.Writable, Baseline = r.Keys, Map = map, SystemDefault = r.SystemDefault };
                 sequences.Add(sequence.ToArray());
             }
 
-            if (c.Kind == "playlist" && !anyKnownLocalRename && remoteRenames.Count > 0 &&
-                remoteRenames.Distinct(StringComparer.Ordinal).Count() == 1)
-                nextName = remoteRenames[0];
+            bool conflict = c.RenameConflict;
+            if (!conflict && remoteRenames.Count > 0)
+            {
+                if (anyKnownLocalRename) remoteRenames.Add(c.Name);
+                conflict = remoteRenames.Distinct(StringComparer.Ordinal).Count() > 1;
+                if (!conflict) nextName = remoteRenames[0];
+            }
 
             foreach (string id in removed.Union(added))
-                intents[id] = new MusicCollectionIntentRecord(!removed.Contains(id), true, "remote", null);
+                intents[id] = new MusicCollectionIntentRecord(!removed.Contains(id), true, "remote", []);
             // Only a newly bound collection can bring back an older cancellation.
             // Apply after every existing binding's delta so traversal order cannot change the union.
             foreach (string id in firstImported)
                 if (intents.TryGetValue(id, out var intent) && !intent.Present)
-                    intents[id] = new MusicCollectionIntentRecord(true, true, "remote", null);
+                    intents[id] = new MusicCollectionIntentRecord(true, true, "remote", []);
 
             var order = before;
             if (!c.ManualOrder && sequences.Count > 0) order = MergeOrder(sequences.Aggregate(Array.Empty<string>(), MergeOrder), order);
@@ -543,9 +546,9 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                 .Concat(intents.Where(p => p.Value.Present).Select(p => p.Key))
                 .Distinct(StringComparer.Ordinal).ToArray();
 
-            long rev = before.SequenceEqual(order, StringComparer.Ordinal) && nextName == c.Name
+            long rev = before.SequenceEqual(order, StringComparer.Ordinal) && nextName == c.Name && conflict == c.RenameConflict
                 ? c.Revision : checked(c.Revision + 1);
-            ReplaceCollection(c with { Name = nextName, Revision = rev, Order = order, Bindings = updatedBindings, Intents = intents });
+            ReplaceCollection(c with { Name = nextName, RenameConflict = conflict, Revision = rev, Order = order, Bindings = updatedBindings, Intents = intents });
         }
     }
 
@@ -573,7 +576,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
     {
         foreach (var c in library.Collections.ToArray())
         {
-            var targets = c.Bindings.Where(b => Enabled(b.Platform, c.Kind)).ToArray();
+            var targets = c.Bindings.Where(b => b.Writable && Enabled(b.Platform, c.Kind)).ToArray();
             var bindingPresent = targets.Select(b => b.Baseline
                 .Select(k => b.Map.TryGetValue(k, out var mapped) ? mapped : "")
                 .Where(songId => songId.Length > 0)
@@ -581,23 +584,11 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
             var intents = new Dictionary<string, MusicCollectionIntentRecord>(c.Intents, StringComparer.Ordinal);
             foreach (var (id, intent) in c.Intents)
             {
-                var ack = (intent.Acknowledged ?? []).ToHashSet(StringComparer.Ordinal);
-                bool want = intent.Present;
-                int confirmedCount = 0;
+                var ack = new List<string>();
                 for (int i = 0; i < targets.Length; i++)
-                {
-                    if (bindingPresent[i].Contains(id) == want)
-                    {
-                        ack.Add(BindingKey(targets[i]));
-                        confirmedCount++;
-                    }
-                }
-                bool stillPending = targets.Length > 0 && confirmedCount != targets.Length && intent.Pending;
-                intents[id] = intent with
-                {
-                    Pending = stillPending,
-                    Acknowledged = ack.Order(StringComparer.Ordinal).ToArray()
-                };
+                    if (bindingPresent[i].Contains(id) == intent.Present) ack.Add(BindingKey(targets[i]));
+                if (c.Deleted || targets.Length > 0 && ack.Count == targets.Length) intents.Remove(id);
+                else intents[id] = intent with { Acknowledged = ack.Order(StringComparer.Ordinal).ToArray() };
             }
             ReplaceCollection(c with { Intents = intents });
         }

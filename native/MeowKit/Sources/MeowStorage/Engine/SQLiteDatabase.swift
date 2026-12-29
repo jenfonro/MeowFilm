@@ -421,8 +421,7 @@ public final class SQLiteConnection {
         return nextRevision
     }
 
-    /// Table/column identifiers are repository constants, never external input.
-    private static func identifier(_ value: String) -> String {
+    static func identifier(_ value: String) -> String {
         "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
@@ -476,9 +475,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var writeConnection: SQLiteConnection?
     private var readConnection: SQLiteConnection?
     private var commits = 0
-    private var latchedOpenError: SQLiteStorageError?
-    public var openError: SQLiteStorageError? { admission.withLock { latchedOpenError } }
-    public var isAvailable: Bool { openError == nil }
+    public var isAvailable: Bool { admission.withLock { !closing && writeConnection != nil && readConnection != nil } }
 
     public static func openData(dataRoot: URL) throws -> SQLiteDatabase {
         try SQLiteDatabase(dataRoot: dataRoot, role: .data)
@@ -486,29 +483,6 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
     public static func openCache(dataRoot: URL) throws -> SQLiteDatabase {
         try SQLiteDatabase(dataRoot: dataRoot, role: .cache)
-    }
-
-    public static func openDataAllowingFault(dataRoot: URL) -> SQLiteDatabase {
-        do { return try SQLiteDatabase(dataRoot: dataRoot, role: .data) }
-        catch let error as SQLiteStorageError { return SQLiteDatabase(faultedAt: dataRoot, role: .data, error: error) }
-        catch { return SQLiteDatabase(faultedAt: dataRoot, role: .data, error: .io) }
-    }
-
-    public static func openCacheAllowingFault(dataRoot: URL) -> SQLiteDatabase {
-        do { return try SQLiteDatabase(dataRoot: dataRoot, role: .cache) }
-        catch let error as SQLiteStorageError { return SQLiteDatabase(faultedAt: dataRoot, role: .cache, error: error) }
-        catch { return SQLiteDatabase(faultedAt: dataRoot, role: .cache, error: .io) }
-    }
-
-    private init(faultedAt dataRoot: URL, role: SQLiteDatabaseRole, error: SQLiteStorageError) {
-        self.role = role
-        self.dataRoot = dataRoot
-        self.url = dataRoot.appendingPathComponent("storage-v1", isDirectory: true).appendingPathComponent(role.fileName)
-        self.writeQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).write", qos: .utility)
-        self.readQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).read", qos: .utility)
-        self.latchedOpenError = error
-        writeQueue.setSpecific(key: writeQueueKey, value: 1)
-        readQueue.setSpecific(key: readQueueKey, value: 1)
     }
 
     public convenience init(dataRoot: URL, role: SQLiteDatabaseRole = .data) throws {
@@ -533,7 +507,6 @@ public final class SQLiteDatabase: @unchecked Sendable {
         self.role = role
         self.url = url
         self.dataRoot = dataRoot ?? url.deletingLastPathComponent()
-        self.latchedOpenError = nil
         self.writeQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).write", qos: .utility)
         self.readQueue = DispatchQueue(label: "meowfilm.storage.sqlite.\(role.rawValue).read", qos: .utility)
         writeQueue.setSpecific(key: writeQueueKey, value: 1)
@@ -542,14 +515,48 @@ public final class SQLiteDatabase: @unchecked Sendable {
         try writeQueue.sync { try open() }
     }
 
+    enum WALStatus { case absentOrEmpty, valid, invalid }
+
+    static func walStatus(at url: URL) throws -> WALStatus {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .absentOrEmpty }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let header = try file.read(upToCount: 32), !header.isEmpty else { return .absentOrEmpty }
+        guard header.count == 32 else { return .invalid }
+        func bigEndian(_ offset: Int) -> UInt32 {
+            header[offset..<(offset + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        }
+        let magic = bigEndian(0)
+        let page = bigEndian(8)
+        guard magic == 0x377F0682 || magic == 0x377F0683,
+              bigEndian(4) == 3_007_000, (512...65536).contains(page),
+              page & (page - 1) == 0 else { return .invalid }
+        func word(_ offset: Int) -> UInt32 {
+            let value = bigEndian(offset)
+            return magic == 0x377F0682 ? value.byteSwapped : value
+        }
+        var first: UInt32 = 0, second: UInt32 = 0
+        for offset in stride(from: 0, to: 24, by: 8) {
+            first = first &+ word(offset) &+ second
+            second = second &+ word(offset + 4) &+ first
+        }
+        return first == bigEndian(24) && second == bigEndian(28) ? .valid : .invalid
+    }
+
     private func open() throws {
         let definition = try SQLiteSchema.load(role: role)
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let existed = FileManager.default.fileExists(atPath: url.path)
-        if existed,
-           let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let size = attrs[.size] as? NSNumber, size.int64Value == 0 {
+        if existed {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard (attributes[.size] as? NSNumber)?.int64Value != 0,
+                  try Self.walStatus(at: URL(fileURLWithPath: url.path + "-wal")) != .invalid else {
+                throw SQLiteStorageError.corrupt
+            }
+        } else if ["-wal", "-shm", "-journal"].contains(where: {
+            FileManager.default.fileExists(atPath: url.path + $0)
+        }) {
             throw SQLiteStorageError.corrupt
         }
         var committedSchema = false
@@ -586,8 +593,12 @@ public final class SQLiteDatabase: @unchecked Sendable {
                     throw SQLiteStorageError.invalidSchema
                 }
                 try Self.runPragma(writeDB, "PRAGMA auto_vacuum=INCREMENTAL")
-            } else if identity != role.applicationID || version != Self.schemaVersion {
-                throw SQLiteStorageError.invalidSchema
+            } else {
+                guard identity == role.applicationID, version == Self.schemaVersion else {
+                    throw SQLiteStorageError.invalidSchema
+                }
+                // A rejected existing database must not be converted to WAL.
+                try SQLiteSchema.verifyStructure(of: writeDB, against: definition)
             }
             try Self.runPragma(writeDB, "PRAGMA busy_timeout=5000")
             guard try Self.pragmaText(writeDB, "PRAGMA journal_mode=WAL") == "wal" else {
@@ -599,16 +610,11 @@ public final class SQLiteDatabase: @unchecked Sendable {
             try Self.runPragma(writeDB, "PRAGMA cache_size=-16384")
             if empty {
                 try Self.transaction(writeDB) { db in
-                    guard sqlite3_exec(writeHandle, definition.sql, nil, nil, nil) == SQLITE_OK else {
-                        throw SQLiteConnection.failure(sqlite3_extended_errcode(writeHandle))
-                    }
-                    try db.execute("INSERT INTO storage_identity(singleton,schema_hash) VALUES(1,?)", [.text(definition.hash)])
-                    try Self.runPragma(db, "PRAGMA application_id=\(role.applicationID)")
-                    try Self.runPragma(db, "PRAGMA user_version=\(Self.schemaVersion)")
+                    try SQLiteSchema.install(definition, in: db)
                 }
                 committedSchema = true
+                try SQLiteSchema.verifyStructure(of: writeDB, against: definition)
             }
-            try SQLiteSchema.verifyStructure(of: writeDB, against: definition)
 
             let readStatus = sqlite3_open_v2(url.path, &readHandle,
                 SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
@@ -663,13 +669,11 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
     private func requireOpen() throws {
         try admission.withLock {
-            if let latchedOpenError { throw latchedOpenError }
             guard !closing else { throw SQLiteStorageError.closed }
         }
     }
 
     private func borrowRead<T>(_ action: (SQLiteConnection) throws -> T) throws -> T {
-        if let openError { throw openError }
         guard let connection = readConnection else { throw SQLiteStorageError.closed }
         let debugEnabled = DebugRuntime.isEnabled
         let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
@@ -686,7 +690,6 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     private func borrowWrite<T>(_ action: (SQLiteConnection) throws -> T) throws -> T {
-        if let openError { throw openError }
         guard let connection = writeConnection else { throw SQLiteStorageError.closed }
         defer { scheduleMaintenance() }
         let changes = sqlite3_total_changes64(connection.handle)
@@ -811,64 +814,6 @@ public final class SQLiteDatabase: @unchecked Sendable {
         guard isAvailable else { return }
         try await write { _ in () }
         try await read { _ in () }
-    }
-
-    public func rebuildFaultedCache() async throws {
-        guard role == .cache else { throw SQLiteStorageError.invalidValue }
-        guard !admission.withLock({ closing }) else { throw SQLiteStorageError.closed }
-        await withCheckedContinuation { continuation in
-            readQueue.async {
-                if let db = self.readConnection {
-                    db.releaseStatements()
-                    _ = sqlite3_close_v2(db.handle)
-                    self.readConnection = nil
-                }
-                continuation.resume()
-            }
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            writeQueue.async {
-                do {
-                    guard !self.admission.withLock({ self.closing }) else {
-                        throw SQLiteStorageError.closed
-                    }
-                    if let db = self.writeConnection {
-                        db.releaseStatements()
-                        _ = sqlite3_close_v2(db.handle)
-                        self.writeConnection = nil
-                    }
-                    if let db = self.readConnection {
-                        db.releaseStatements()
-                        _ = sqlite3_close_v2(db.handle)
-                        self.readConnection = nil
-                    }
-                    let fm = FileManager.default
-                    for suffix in ["", "-wal", "-shm", "-journal"] {
-                        let target = self.url.path + suffix
-                        if fm.fileExists(atPath: target) {
-                            try fm.removeItem(atPath: target)
-                        }
-                    }
-                    let resourcesRoot = self.dataRoot.standardizedFileURL.appendingPathComponent("resources-v1", isDirectory: true)
-                    for namespace in ["artwork", "music-audio"] {
-                        let dir = resourcesRoot.appendingPathComponent(namespace, isDirectory: true)
-                        if fm.fileExists(atPath: dir.path) {
-                            for name in try fm.contentsOfDirectory(atPath: dir.path) {
-                                try fm.removeItem(at: dir.appendingPathComponent(name, isDirectory: false))
-                            }
-                        }
-                    }
-                    self.commits = 0
-                    try self.open()
-                    self.admission.withLock { self.latchedOpenError = nil }
-                    continuation.resume()
-                } catch {
-                    let storageError = (error as? SQLiteStorageError) ?? .io
-                    self.admission.withLock { self.latchedOpenError = storageError }
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
     }
 
     private func scheduleMaintenance() {

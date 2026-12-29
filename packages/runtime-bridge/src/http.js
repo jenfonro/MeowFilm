@@ -82,6 +82,7 @@ async function streamResponse(reply, response, { signal, requestId, contract, on
         response.writeHead(200, { ...headers, 'x-meow-request-id': requestId });
       }
     };
+    if (headers['content-type'].toLowerCase().startsWith('text/event-stream')) { start(); response.flushHeaders(); }
     // The sink keeps pre-header source failures available for a JSON error.
     // ServerResponse write callbacks retain real downstream backpressure.
     const destination = new Writable({
@@ -128,7 +129,7 @@ function readBody(stream, { signal, maximum = MAX_REQUEST_BODY_BYTES } = {}) {
     }
     const data = bytes => {
       length += bytes.length;
-      if (length > maximum) { finish(new BridgeError('INVALID_REQUEST')); return; }
+      if (length > maximum) { finish(new BridgeError('PAYLOAD_TOO_LARGE')); return; }
       chunks.push(bytes);
     };
     const end = () => finish();
@@ -150,7 +151,7 @@ export function createHttpServer({ sessionId = randomUUID(), sessionToken, resol
   if (typeof resolveRoute !== 'function' || onClose !== undefined && typeof onClose !== 'function') invalid();
   const active = new Map(), sockets = new Set();
   let baseUrl, starting, rebinding, closing, closed = false, sequence = 0;
-  const cleanupFailures = new Set();
+  let cleanupFailed = false;
   const closingListeners = new Set();
   const handleRequest = (request, response) => {
     const rawRequestId = request.headers['x-meow-request-id'];
@@ -217,7 +218,7 @@ export function createHttpServer({ sessionId = randomUUID(), sessionToken, resol
             if (route.responseType === 'stream') {
               await streamResponse(result, response, { signal: controller.signal, requestId,
                 contract: route.contract,
-                onCleanupFailure: () => { cleanupFailures.add(requestId); } }, send);
+                onCleanupFailure: () => { cleanupFailed = true; } }, send);
               return;
             }
             if (controller.signal.aborted) return;
@@ -225,7 +226,7 @@ export function createHttpServer({ sessionId = randomUUID(), sessionToken, resol
             send(route.status?.(result) ?? 200, result);
           } catch (error) {
             if (controller.signal.aborted) return;
-            send(!admitted && error?.code === 'INVALID_REQUEST' ? 400 : route.responseType === 'stream' ? 502 : 200,
+            send(!admitted && error?.code === 'PAYLOAD_TOO_LARGE' ? 413 : !admitted && error?.code === 'INVALID_REQUEST' ? 400 : route.responseType === 'stream' ? 502 : 200,
               failed(admitted && error?.code === 'INVALID_REQUEST' ? 'INVALID_RESPONSE'
                 : error instanceof BridgeError ? error.code : 'INVALID_RESPONSE'));
           } finally {
@@ -237,7 +238,6 @@ export function createHttpServer({ sessionId = randomUUID(), sessionToken, resol
               response.once('finish', finish); response.once('close', finish);
             });
             owner.current = false;
-            cleanupFailures.delete(requestId);
             active.delete(requestId);
           }
         })();
@@ -326,7 +326,7 @@ export function createHttpServer({ sessionId = randomUUID(), sessionToken, resol
         const results = await Promise.allSettled([stopped, ...closingListeners, ...drained]);
         try { await onClose?.(); }
         finally {
-          if (cleanupFailures.size || results.some(result => result.status === 'rejected')) {
+          if (cleanupFailed || results.some(result => result.status === 'rejected')) {
             throw new BridgeError('INVALID_RESPONSE');
           }
         }

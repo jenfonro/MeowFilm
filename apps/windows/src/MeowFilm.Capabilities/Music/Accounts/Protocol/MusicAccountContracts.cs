@@ -110,14 +110,13 @@ public sealed record MusicAccountDetails(
     IReadOnlyList<string> AudioLevels,
     bool VerificationDeferred = false,
     string? ErrorCode = null,
-    long RetryAt = 0,
     MusicAccountDetailsFreshness ProfileFreshness = MusicAccountDetailsFreshness.Missing,
     MusicAccountDetailsFreshness MembershipFreshness = MusicAccountDetailsFreshness.Missing);
 
 public sealed record MusicAccountEntitlements(
     MusicAccountMembership Membership, long CheckedAt, long RecheckAt,
     IReadOnlyList<string> AudioLevels, bool VerificationDeferred = false,
-    string? ErrorCode = null, long RetryAt = 0);
+    string? ErrorCode = null);
 
 public sealed record MusicAccountDetailsObservation(
     MusicAccountProfile Profile, long ProfileFetchedAt, MusicAccountEntitlements Entitlements);

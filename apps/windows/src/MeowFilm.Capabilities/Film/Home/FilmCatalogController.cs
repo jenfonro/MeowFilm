@@ -49,7 +49,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     public ObservableCollection<FilmHomeSection> Sections { get; } = new(FilmSectionDefinition.Home.Select(d => new FilmHomeSection(d)));
     public ObservableCollection<FilmDataSection> DataSections { get; } = new(FilmSectionDefinition.Home.Select(d => new FilmDataSection(d)));
     public FilmDataSection ActiveData { get; private set; }
-    public bool IsHome { get; private set; } = true;
+    public bool IsHome { get; private set; }
     public bool IsData { get; private set; }
     public CatalogCardMetrics CardMetrics => CatalogCardMetrics.Portrait;
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -97,6 +97,34 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             homeLoading = false;
             Changed(nameof(SelectedSourceKey)); Changed("BrowseSections"); Changed(nameof(HasSections));
             Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(ShowHomeLoading)); Changed(nameof(CanRetryHome));
+            return;
+        }
+        if (!IsHome)
+        {
+            bool sourceChanged = SelectedSourceKey != selected.Key;
+            if (sourceChanged)
+            {
+                SelectedSourceKey = selected.Key;
+                Changed(nameof(SelectedSourceKey));
+            }
+            if (!sourceChanged && selected.IsBuiltin && Sections.Count > 0)
+            {
+                Changed(nameof(HasSections));
+                return;
+            }
+            if (selected.IsBuiltin)
+            {
+                Sections.Clear(); DataSections.Clear();
+                foreach (var section in doubanSections) Sections.Add(section);
+                foreach (var section in doubanDataSections) DataSections.Add(section);
+                ActiveData = DataSections[0];
+            }
+            else
+            {
+                Sections.Clear(); DataSections.Clear();
+                ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+            }
+            Changed(nameof(HasSections)); Changed("BrowseSections"); Changed(nameof(BrowseActiveData));
             return;
         }
         if (IsHome && !stopping && !disposed && (SelectedSourceKey != selected.Key || !selected.IsBuiltin && !catSnapshots.ContainsKey(selected.Key)))
@@ -186,8 +214,13 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         Changed(nameof(IsHome)); Changed(nameof(IsData));
         if (home)
         {
-            foreach (var section in Sections.Where(s => s.State != CatalogSectionState.Ready && !requests.ContainsKey(s)))
-                _ = StartSectionLoad(section);
+            if (SelectedSourceKey is { } key &&
+                !sources.Videos.Any(video => video.Key == key && video.IsBuiltin) &&
+                (Sections.Count == 0 || !catSnapshots.ContainsKey(key)))
+                _ = SelectSourceAsync(key);
+            else
+                foreach (var section in Sections.Where(s => s.State != CatalogSectionState.Ready && !requests.ContainsKey(s)))
+                    _ = StartSectionLoad(section);
         }
         else
         {
@@ -197,6 +230,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         }
         return Task.CompletedTask;
     }
+    internal void SetInactive() { IsHome = IsData = false; }
     internal Task OpenDataAsync(FilmHomeSection? section = null)
     {
         section ??= Sections.FirstOrDefault();

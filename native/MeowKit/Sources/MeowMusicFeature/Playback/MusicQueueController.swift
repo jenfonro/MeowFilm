@@ -351,15 +351,24 @@ public final class MusicQueueController: ObservableObject {
     public func advance(_ direction: MusicDirection, automatic: Bool = false,
                         onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws {
         if direction == .next, isAtRecommendationTail(queueState) {
-            _ = try await services.recommendations.advanceTailIfNeeded()
+            let expectedRevision = queueState.revision
+            let expectedCurrentID = queueState.currentID
+            let outcome = try await services.recommendations.consumeBufferedCandidates(expectedRevision: expectedRevision)
+            if !outcome.consumed { await services.recommendations.prefetchTail() }
             try await refreshRecommendations()
+            guard queueState.revision == outcome.revision,
+                  queueState.currentID == expectedCurrentID else { throw MusicServiceError.staleRevision }
         }
+        let selectionRevision = queueState.revision
+        let selectionCurrentID = queueState.currentID
         let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: direction, automatic: automatic, random: { $0.randomElement()?.id })
         guard let selected else { throw MusicServiceError.notFound }
         try await change(startPlayback: true, preservingRecommendations: true, automatic: automatic, onCommitted: { value in
             if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
         }) { revision, _ in
             var value = try await self.services.queue.state()
+            guard revision == selectionRevision, value.revision == selectionRevision,
+                  value.currentID == selectionCurrentID else { throw MusicServiceError.staleRevision }
             let previous = value.currentID
             if direction == .previous, self.preferences.mode == .shuffle {
                 while let last = value.history.popLast() {
@@ -385,24 +394,31 @@ public final class MusicQueueController: ObservableObject {
         guard !closed else { throw MusicServiceError.closed }
         for _ in 0..<6 {
             try Task.checkCancellation()
+            let revision = queueState.revision
+            let currentID = queueState.currentID
             if let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: .next,
                                              automatic: false, restricted: restrictedIDs,
                                              random: { $0.randomElement()?.id }) {
                 try await change(startPlayback: true, preservingRecommendations: true, automatic: true, onCommitted: { value in
                     if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
-                }) { revision, _ in
+                }) { expectedRevision, _ in
                     var value = try await self.services.queue.state()
+                    guard expectedRevision == revision, value.revision == revision,
+                          value.currentID == currentID else { throw MusicServiceError.staleRevision }
                     if let old = value.currentID, old != selected { value.history.append(old) }
                     value.currentID = selected
                     value.priority.removeAll { $0 == selected }
-                    return try await self.services.queue.updateState(value, expectedRevision: revision)
+                    return try await self.services.queue.updateState(value, expectedRevision: expectedRevision)
                 }
                 return queueState.entries.first { $0.id == selected }
             }
             guard isRecommendationActive, canExtendRecommendationTail else { return nil }
-            let extended = try await services.recommendations.advanceTailIfNeeded(allowBeforeTail: true)
+            let expectedCurrentID = queueState.currentID
+            let outcome = try await services.recommendations.consumeBufferedCandidates(expectedRevision: revision)
             try await refreshRecommendations()
-            guard extended else { return nil }
+            guard queueState.revision == outcome.revision,
+                  queueState.currentID == expectedCurrentID else { throw MusicServiceError.staleRevision }
+            guard outcome.consumed else { return nil }
         }
         return nil
     }
@@ -538,7 +554,8 @@ public final class MusicQueueController: ObservableObject {
         try await recommendation { try await self.services.recommendations.startSimilarMode(start) }
     }
     public func enterSimilarMode() async throws {
-        try await recommendation { try await self.services.recommendations.enterSimilarMode() }
+        let expectedRevision = queueState.revision
+        try await recommendation { try await self.services.recommendations.enterSimilarMode(expectedRevision: expectedRevision) }
     }
     public func exitSimilarMode() async throws {
         try await recommendation { try await self.services.recommendations.exitSimilarMode() }

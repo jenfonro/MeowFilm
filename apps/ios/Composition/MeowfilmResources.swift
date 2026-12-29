@@ -13,6 +13,22 @@ import MeowUI
 
 /// Filesystem preparation is off MainActor. Music and Cat borrow the App's
 /// script session; their installations and private data belong to Node.
+public struct ValidatedStorageBundle: Sendable {
+    public let dataRoot: URL
+    public let tempDirectory: AppTempDirectory
+    public let database: SQLiteDatabase
+    public let cacheDatabase: SQLiteDatabase
+    public func close() async {
+        await Self.close(database)
+        await Self.close(cacheDatabase)
+    }
+
+    static func close(_ database: SQLiteDatabase) async {
+        do { try await database.close() }
+        catch { DebugRuntime.logError(.lifecycle, sub: "storage", event: "close.failed", error: error) }
+    }
+}
+
 struct MeowfilmResources: Sendable {
     let dataRoot: URL
     let tempDirectory: AppTempDirectory
@@ -38,26 +54,13 @@ struct MeowfilmResources: Sendable {
     let novelRules: NovelRuleProcessor
     let novelRuntime: NovelRuntime
 
-    init(dataRootOverride: URL? = nil, debugHandshake: DebugNodeHandshake? = nil) throws {
-        // A sideloading host may rewrite the installed bundle identifier while
-        // signing. Product storage identities are stable and never signer-derived.
+    init(validatedBundle: ValidatedStorageBundle, debugHandshake: DebugNodeHandshake? = nil) throws {
         try Task.checkCancellation()
-        let root: URL
-        if let dataRootOverride {
-            let normalized = dataRootOverride.standardizedFileURL
-            try FileManager.default.createDirectory(at: normalized, withIntermediateDirectories: true)
-            root = try SQLiteDatabase.canonicalSystemBaseURL(normalized)
-        } else {
-            root = try SQLiteDatabase.canonicalSystemBaseURL(FileManager.default.url(
-                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
-                .appendingPathComponent("meowfilm", isDirectory: true)
-        }
-        DebugRuntime.current?.session.updateDataRoot(root)
+        let root = validatedBundle.dataRoot
         self.dataRoot = root
-        let tempDirectory = try AppTempDirectory(dataRoot: root)
-        self.tempDirectory = tempDirectory
-        let database = SQLiteDatabase.openDataAllowingFault(dataRoot: root)
-        let cacheDatabase = SQLiteDatabase.openCacheAllowingFault(dataRoot: root)
+        self.tempDirectory = validatedBundle.tempDirectory
+        let database = validatedBundle.database
+        let cacheDatabase = validatedBundle.cacheDatabase
         self.database = database
         self.cacheDatabase = cacheDatabase
         var resources = root.appendingPathComponent("resources-v1", isDirectory: true)
@@ -67,13 +70,13 @@ struct MeowfilmResources: Sendable {
         backupValues.isExcludedFromBackup = true
         try resources.setResourceValues(backupValues)
         #endif
-        let initialImageCacheLimitMb = (try? database.readSync { db in
+        let initialImageCacheLimitMb = try database.readSync { db in
             try db.queryOne(
                 "SELECT image_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
                 [],
                 map: { Int(try $0.int64(0)) }
             ) ?? 0
-        }) ?? 0
+        }
         artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialImageCacheLimitMb)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)
         musicAudioCache = NativeMusicAudioFileCache(database: cacheDatabase,
@@ -84,11 +87,10 @@ struct MeowfilmResources: Sendable {
         ))
         self.scriptSession = scriptSession
         let filmSettings = FilmSettingsRepository(database: database) { [scriptSession] change in
-            await scriptSession.notifySettingsChanged(change)
+            await scriptSession.notifySettingsChangedWithStatus(change)
         }
         self.filmSettings = filmSettings
         let connection: @Sendable () async throws -> RuntimeHTTPClient = {
-            if let error = database.openError { throw error }
             return try await scriptSession.connection()
         }
         novelSources = NovelSourceConfiguration(database: database, notifySettingsChanged: { [scriptSession] change in
@@ -102,14 +104,15 @@ struct MeowfilmResources: Sendable {
         filmMetadata = FilmTMDBService(settingsRepository: filmSettings, connection: connection)
         filmDoubanSettings = FilmDoubanSettingsService(settingsRepository: filmSettings)
         filmRules = FilmRuleService(settingsRepository: filmSettings, connection: connection)
-        let panAccountService = PanAccountService(settingsRepository: filmSettings, connection: connection)
+        let panAccountService = PanAccountService(settingsRepository: filmSettings, connection: connection,
+            notifySettingsChanged: { [scriptSession] change in await scriptSession.notifySettingsChangedWithStatus(change) })
         self.panAccountService = panAccountService
         filmSourceSettings = FilmSourceService(transport: CatScriptTransport(connectionProvider: connection),
             database: database,
             settingsRepository: filmSettings,
             runtimeSourceRoot: root.appendingPathComponent("cat"),
             observeConnection: { await scriptSession.connectionIfStarted() },
-            notifySettingsChanged: { [scriptSession] change in await scriptSession.notifySettingsChanged(change) })
+            notifySettingsChanged: { [scriptSession] change in await scriptSession.notifySettingsChangedWithStatus(change) })
         let accountSessions = MusicAccountSessionService(database: database, cacheDatabase: cacheDatabase, platformClient: musicPlatform)
         self.accountSessions = accountSessions
         let accountTransfers = MusicAccountTransferService(sessions: accountSessions)
@@ -117,6 +120,43 @@ struct MeowfilmResources: Sendable {
         music = MusicNativeApplication(dataDatabase: database, cacheDatabase: cacheDatabase, connection: connection,
             accountSessions: accountSessions, accountTransfers: accountTransfers,
             audioFileCache: musicAudioCache, presentationCache: musicPresentationCache)
+    }
+
+    static func openValidatedDatabases(dataRootOverride: URL? = nil) async -> Result<ValidatedStorageBundle, StorageStartupDiagnosis> {
+        let requested = dataRootOverride?.standardizedFileURL
+            ?? URL.applicationSupportDirectory.appendingPathComponent("meowfilm", isDirectory: true)
+        let root: URL
+        let temp: AppTempDirectory
+        do {
+            try FileManager.default.createDirectory(at: requested, withIntermediateDirectories: true)
+            root = try SQLiteDatabase.canonicalSystemBaseURL(requested)
+            DebugRuntime.current?.session.updateDataRoot(root)
+            temp = try AppTempDirectory(dataRoot: root)
+        } catch {
+            // Filesystem preparation is not evidence that the permanent database is damaged.
+            return .failure(StorageStartupDiagnosis(dataRoot: requested,
+                cacheErrorCode: (error as? SQLiteStorageError)?.code ?? "STORAGE_IO",
+                cacheErrorDetail: String(describing: error)))
+        }
+
+        var data: SQLiteDatabase?
+        var cache: SQLiteDatabase?
+        var dataError: Error?
+        var cacheError: Error?
+        do { data = try SQLiteDatabase.openData(dataRoot: root) } catch { dataError = error }
+        do { cache = try SQLiteDatabase.openCache(dataRoot: root) } catch { cacheError = error }
+        if let data, let cache {
+            return .success(ValidatedStorageBundle(dataRoot: root, tempDirectory: temp,
+                                                   database: data, cacheDatabase: cache))
+        }
+        if let data { await ValidatedStorageBundle.close(data) }
+        if let cache { await ValidatedStorageBundle.close(cache) }
+        func code(_ error: Error) -> String { (error as? SQLiteStorageError)?.code ?? "STORAGE_IO" }
+        return .failure(StorageStartupDiagnosis(
+            dataRoot: root,
+            dataErrorCode: dataError.map(code), dataErrorDetail: dataError.map { String(describing: $0) },
+            cacheErrorCode: cacheError.map(code), cacheErrorDetail: cacheError.map { String(describing: $0) }
+        ))
     }
 
     /// Business/UI owners drain before these shared low-level handles close.
@@ -138,7 +178,7 @@ struct MeowfilmResources: Sendable {
         await filmRules.close()
         await filmSourceSettings.close()
         await perform { try await musicPlatform.close() }
-        await scriptSession.close()
+        await perform { try await scriptSession.close() }
         await perform { try await musicAudioCache?.close() }
         await musicPresentationCache.close()
         await artworkByteCache.close()

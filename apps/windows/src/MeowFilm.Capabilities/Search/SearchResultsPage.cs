@@ -252,12 +252,12 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         var operation = presentation = new SearchPresentation(query, tab);
         RefreshTabs();
         view.Present();
-        if (target == "film") { session = film.Search.Start(query, token); PublishFilm(); }
+        if (target == "film") { Music.Search.Deactivate(); session = film.Search.Start(query, token); PublishFilm(); }
         else
         {
             _ = film.Search.StopAsync();
             if (!IsCurrent(operation, token)) return;
-            if (target == "novel") await PresentNovelAsync(operation, query, BeginNovel(token));
+            if (target == "novel") { Music.Search.Deactivate(); await PresentNovelAsync(operation, query, BeginNovel(token)); }
             else await PresentMusicAsync(operation, query, "overview", submit: true, token);
         }
         if (IsCurrent(operation, token)) { view.Present(); RestoreScroll(); }
@@ -269,6 +269,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         RememberScroll();
         bool leavingFilm = tab == "film" && next != "film";
         if (tab == "novel" && next != "novel") DeactivateNovel();
+        if (tab is not "film" and not "novel" && next is "film" or "novel") Music.Search.Deactivate();
         tab = next;
         var operation = presentation = new SearchPresentation(word, next);
         RefreshTabs();

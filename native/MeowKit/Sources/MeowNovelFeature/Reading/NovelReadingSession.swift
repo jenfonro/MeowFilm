@@ -32,7 +32,7 @@ public final class NovelReadingSession: ObservableObject {
     }
     public let id = UUID()
     public let feature: NovelFeature
-    private let webOwner = UUID()
+    private var webOwner: UUID?
     @Published public private(set) var book: NovelBook
     @Published public private(set) var chapters: [NovelChapter] = []
     @Published public private(set) var content: NovelContent?
@@ -90,10 +90,12 @@ public final class NovelReadingSession: ObservableObject {
     private var closeTask: Task<Void, Never>?
     private var imageAdmissionOpen = true
 #if os(iOS)
+    private var imageKeys = Set<NovelImageStore.Key>()
     private var imageCache: [NovelImageStore.Key: UIImage] = [:]
 #endif
     private var lastDisplayedAnchor: NovelAnchor?
     private var positionDirty = false
+    private var positionSave: Task<Bool, Never>?
     var contentSource: NovelSource? { activeSource }
     var needsPositioning: Bool { content != nil && lastDisplayedAnchor == nil }
     init(feature: NovelFeature, book: NovelBook) {
@@ -103,10 +105,13 @@ public final class NovelReadingSession: ObservableObject {
         guard !closed else { return }
         initialLoad = .start
         run(kind: .start) { session in
-            do { try await session.open(session.book) }
+            let identity = try await session.feature.rules.identity(session.book)
+            try session.check()
+            var hasHistory = NovelLibrary.find(in: session.feature.local.entries, book: session.book, identity: identity)?.anchor != nil
+            do { try await session.open(session.book, hasHistory: &hasHistory) }
             catch {
                 try session.check()
-                guard session.feature.preferences.autoSwitchSource else { throw error }
+                guard !hasHistory, session.feature.preferences.autoSwitchSource else { throw error }
                 guard Self.isSwitchableSourceFailure(error) else { throw error }
                 let initialFailure = error
                 let alternatives = try await session.sourceCandidates()
@@ -114,7 +119,7 @@ public final class NovelReadingSession: ObservableObject {
                 for candidate in alternatives where candidate.installationId != session.book.installationId {
                     try session.check()
                     do {
-                        try await session.open(candidate, alternative: true)
+                        try await session.open(candidate, hasHistory: &hasHistory, alternative: true)
                         return
                     } catch is CancellationError { throw CancellationError() }
                     catch {
@@ -146,10 +151,11 @@ public final class NovelReadingSession: ObservableObject {
         if let error = search.error { throw NovelError.invalidInput(error) }
         return try await search.candidates(for: book)
     }
-    private func open(_ candidate: NovelBook, alternative: Bool = false) async throws {
+    private func open(_ candidate: NovelBook, hasHistory: inout Bool, alternative: Bool = false) async throws {
         let source = try feature.source(for: candidate)
         activeLoadingSource = source
-        var enriched = try await feature.sourcesClient.detail(candidate, source: source)
+        var enriched = candidate.withoutTransientTocHTML()
+        if source.actions.contains("bookInfo") { enriched = try await feature.sourcesClient.detail(candidate, source: source) }
         try check(source: source)
         if alternative {
             let matches = try await feature.rules.sourceCandidatesBatch([enriched], for: book)
@@ -165,25 +171,31 @@ public final class NovelReadingSession: ObservableObject {
         let existing = NovelLibrary.find(in: feature.local.entries, book: catalog.book, identity: identity)
         var target = catalog.book
         if let existing {
+            hasHistory = hasHistory || existing.anchor != nil
             target.id = existing.id
             if target.variable == .null { target.variable = existing.book.variable }
         }
         else if UUID(uuidString: target.id) == nil { target.id = UUID().uuidString.lowercased() }
         guard let restored = existing?.anchor else {
-            showIntro(target, source: source, chapters: catalog.chapters, identity: identity)
+            try await showIntro(target, source: source, chapters: catalog.chapters, identity: identity)
             return
         }
         let matched = try await feature.rules.match(catalog.chapters, anchor: restored)
         try check(source: source)
         guard let matched else {
-            showIntro(target, source: source, chapters: catalog.chapters, identity: identity)
+            try await showIntro(target, source: source, chapters: catalog.chapters, identity: identity)
             anchor = restored; sourceSelection = (target, catalog.chapters, source)
             return
         }
         try await load(matched, book: target, identity: identity, source: source, chapters: catalog.chapters, restore: restored)
     }
-    private func showIntro(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], identity: String) {
-        pauseAutomatic()
+    private func showIntro(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], identity: String) async throws {
+        automatic = false
+        try await finishPositionSave()
+        try check(source: source)
+        #if os(iOS)
+        retainImages(for: nil, book: target, source: source)
+        #endif
         initialLoad = nil; original = nil; content = nil; chapterIndex = -1
         activeSource = source; bookIdentity = identity; book = target; self.chapters = chapters
         placement = .start; anchor = nil; lastDisplayedAnchor = nil
@@ -196,8 +208,9 @@ public final class NovelReadingSession: ObservableObject {
         ]))
         guard let identity = bookIdentity else { return }
         if index == -1, let source = activeSource {
-            operationTarget = nil; pending = nil; loading = false
-            showIntro(book, source: source, chapters: chapters, identity: identity)
+            run(kind: .chapter, chapterURL: "") { session in
+                try await session.showIntro(session.book, source: source, chapters: session.chapters, identity: identity)
+            }
             return
         }
         guard chapters.indices.contains(index) else { return }
@@ -233,7 +246,8 @@ public final class NovelReadingSession: ObservableObject {
         let raw = response.content
         try check(source: source)
         var updated = chapters, target = readingBook
-        updated[index] = response.chapter
+        let resolvedChapter = response.chapter
+        updated[index] = resolvedChapter
         if response.chapter.variable != .null { target.variable = response.chapter.variable }
         if var paid = acceptedPurchase(for: target, source: source) {
             paid.book = target
@@ -241,14 +255,13 @@ public final class NovelReadingSession: ObservableObject {
             else if response.chapter.variable != .null { paid.chapter.variable = response.chapter.variable }
             paidContext = paid
         }
-        await flush()
-        try check(source: source)
         let result = try await transformLatest(raw, book: target, source: source)
-        savePosition()
+        try await finishPositionSave()
         let processed = result.content
         let input: ProcessingInput? = result.input
         try check(source: source)
-        let previous = activeSource?.id == source.id && anchor?.chapterUrl == chapter.chapterUrl ? content : nil
+        let sameChapter = anchor?.chapterUrl == chapter.chapterUrl || anchor?.chapterUrl == resolvedChapter.chapterUrl
+        let previous = activeSource?.id == source.id && sameChapter ? content : nil
         if let paid = acceptedPurchase(for: target, source: source),
            paid.matches(chapterUrl: response.chapter.chapterUrl) || paid.matches(chapterUrl: chapter.chapterUrl),
            input != nil {
@@ -261,16 +274,19 @@ public final class NovelReadingSession: ObservableObject {
         }
         bookIdentity = identity; book = target
         self.chapters = updated; chapterIndex = index
+        #if os(iOS)
+        retainImages(for: processed, book: target, source: source)
+        #endif
         activeSource = source; original = raw; content = processed
         appliedInput = input
-        var resolved = restore ?? .init(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: index)
+        var resolved = restore ?? .init(chapterUrl: resolvedChapter.chapterUrl, chapterTitle: resolvedChapter.name, chapterIndex: index)
         // A shortened catalog must finish restoring against the actual chapter.
-        if resolved.chapterUrl != chapter.chapterUrl {
+        if resolved.chapterUrl != chapter.chapterUrl && resolved.chapterUrl != resolvedChapter.chapterUrl {
             resolved.blockIndex = -1; resolved.utf16Offset = 0
         }
         let resolution = NovelAnchorResolver.resolveWithStrategy(resolved, previous: previous, next: processed)
         resolved = resolution?.anchor ?? resolved
-        resolved.chapterUrl = chapter.chapterUrl; resolved.chapterTitle = chapter.name; resolved.chapterIndex = index
+        resolved.chapterUrl = resolvedChapter.chapterUrl; resolved.chapterTitle = resolvedChapter.name; resolved.chapterIndex = index
         DebugRuntime.log(.novel, sub: "reader", event: "anchor.resolve", level: .debug, data: .object([
             "context": .string("load"),
             "strategy": .string(resolution?.strategy ?? "none"),
@@ -297,10 +313,28 @@ public final class NovelReadingSession: ObservableObject {
     }
     func savePosition() {
         saveDelay?.cancel(); saveDelay = nil
-        guard positionDirty, let anchor, let bookIdentity else { return }
-        positionDirty = false
-        let savedID = feature.recordProgressInMemoryAndEnqueueSave(book, identity: bookIdentity, anchor: anchor)
-        if book.id != savedID { book.id = savedID }
+        guard positionSave == nil, positionDirty, let anchor, let bookIdentity else { return }
+        let book = self.book
+        let write = feature.enqueueProgressSave(book, identity: bookIdentity, anchor: anchor)
+        positionSave = Task { [weak self] in
+            let result = await write.result
+            guard let self else { return false }
+            positionSave = nil
+            switch result {
+            case .success(let id):
+                if self.book.id != id { self.book.id = id }
+                if self.anchor == anchor { positionDirty = false }
+                else if saveDelay == nil { savePosition() }
+                return true
+            case .failure:
+                // The anchor remains dirty unless shared history was explicitly cleared.
+                return false
+            }
+        }
+    }
+    private func finishPositionSave() async throws {
+        await flush()
+        if positionDirty { throw NovelError.invalidInput("阅读进度保存失败") }
     }
     public func refreshCatalog() {
         initialLoad = nil
@@ -312,7 +346,7 @@ public final class NovelReadingSession: ObservableObject {
                 let refreshed = try await session.refreshPurchaseCatalog(paid)
                 catalog = refreshed.catalog
             } else {
-                catalog = try await session.feature.sourcesClient.chapters(session.book, source: source)
+                catalog = try await session.feature.sourcesClient.chapters(session.book.withoutTransientTocHTML(), source: source)
             }
             let chapters = catalog.chapters
             try session.check(source: source)
@@ -326,7 +360,7 @@ public final class NovelReadingSession: ObservableObject {
             } else {
                 let identity = try await session.feature.rules.identity(catalog.book)
                 try session.check(source: source)
-                session.showIntro(catalog.book, source: source, chapters: chapters, identity: identity)
+                try await session.showIntro(catalog.book, source: source, chapters: chapters, identity: identity)
                 return
             }
             let identity = try await session.feature.rules.identity(catalog.book)
@@ -374,7 +408,7 @@ public final class NovelReadingSession: ObservableObject {
             guard let current = session.anchor else {
                 let identity = try await session.feature.rules.identity(target)
                 try session.check(source: source)
-                session.showIntro(target, source: source, chapters: chapters, identity: identity)
+                try await session.showIntro(target, source: source, chapters: chapters, identity: identity)
                 return
             }
             let matchedIndex = try await session.feature.rules.match(chapters, anchor: current)
@@ -412,10 +446,18 @@ public final class NovelReadingSession: ObservableObject {
         if chapterIndex == -1 { anchor = nil }
     }
     #if os(iOS)
+    private func retainImages(for content: NovelContent?, book: NovelBook, source: NovelSource) {
+        imageKeys = Set((content?.blocks ?? []).compactMap { block in
+            guard block.type == "image", let url = block.src else { return nil }
+            return NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: url, kind: "content")
+        })
+        imageCache = imageCache.filter { imageKeys.contains($0.key) }
+        for (identity, task) in taskState.imageTasks where !imageKeys.contains(identity.key) { task.cancel() }
+    }
     func image(for key: NovelImageStore.Key) -> UIImage? { imageCache[key] }
     func requestImage(identity: NovelReaderImageIdentity, source: NovelSource, book: NovelBook, url: String,
                       completion: @escaping @MainActor (NovelReaderImageIdentity, UIImage?, Error?) -> Void) {
-        guard !closed, imageAdmissionOpen, feature.accepts(source), imageCache[identity.key] == nil,
+        guard !closed, imageAdmissionOpen, feature.accepts(source), imageKeys.contains(identity.key), imageCache[identity.key] == nil,
               taskState.imageTasks[identity] == nil else { return }
         let imageStore = feature.images
         let sourceValue = source
@@ -426,7 +468,7 @@ public final class NovelReadingSession: ObservableObject {
                 let image = try await imageStore.read(source: sourceValue, book: bookValue, url: resourceURL, kind: identity.key.kind)
                 await MainActor.run {
                     self?.taskState.imageTasks[identity] = nil
-                    guard let self, !self.closed else { return }
+                    guard let self, !self.closed, self.imageKeys.contains(identity.key) else { return }
                     self.imageCache[identity.key] = image
                     completion(identity, image, nil)
                 }
@@ -535,7 +577,7 @@ public final class NovelReadingSession: ObservableObject {
                        chapters: catalog.chapters, restore: restore)
     }
     private func refreshPurchaseCatalog(_ paid: PaidContext) async throws -> (catalog: NovelCatalog, index: Int) {
-        let catalog = try await feature.sourcesClient.chapters(paid.book, source: paid.source)
+        let catalog = try await feature.sourcesClient.chapters(paid.book.withoutTransientTocHTML(), source: paid.source)
         var updated = catalog.chapters
         try check(source: paid.source)
         let index: Int
@@ -613,12 +655,18 @@ public final class NovelReadingSession: ObservableObject {
         }
         if (source != nil && !feature.accepts(source!)) || initialStartInvalidated {
             initialLoad = nil
-            operationTarget = nil; pending = nil; loading = false; feature.web.setActive(false, owner: webOwner); automatic = false; error = "当前书源已更新或停用，请重新载入"
+            operationTarget = nil; pending = nil; loading = false; releaseWebOwner(); automatic = false; error = "当前书源已更新或停用，请重新载入"
         }
     }
-    public func flush() async { savePosition() }
+    public func flush() async {
+        savePosition()
+        if let task = positionSave { await task.value }
+    }
     public func pauseAutomatic() { automatic = false; savePosition() }
-    public func suspend() { suspended = true; pauseAutomatic(); feature.web.setActive(false, owner: webOwner) }
+    public func suspend() {
+        suspended = true; pauseAutomatic(); releaseWebOwner()
+        operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil
+    }
     public func resume() {
         guard !closed else { return }
         suspended = false
@@ -639,16 +687,19 @@ public final class NovelReadingSession: ObservableObject {
         let target = OperationTarget(kind: kind, bookURL: targetBook.bookUrl, sourceID: targetBook.installationId,
             revision: source?.revision ?? 0, chapterURL: chapterURL ?? anchor?.chapterUrl ?? "")
         if pending != nil, operationTarget == target { return }
+        releaseWebOwner()
         operationTarget = target
         pauseAutomatic(); suspended = false
-        feature.web.setActive(true, owner: webOwner, installationIDs: [targetBook.installationId])
         let taskID = UUID(); loading = true
+        webOwner = taskID
+        feature.web.setActive(true, owner: taskID, installationIDs: [targetBook.installationId])
         pending = Task { [weak self] in
             guard let self else { return }
             var succeeded = false
             defer {
                 running[taskID] = nil
-                if operationTarget == target {
+                if webOwner == taskID {
+                    releaseWebOwner()
                     operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; automatic = resumeAutomatic && succeeded
                     // Confirmation, ambiguity or a failed source operation may
                     // leave the old body retained while settings have changed.
@@ -656,22 +707,24 @@ public final class NovelReadingSession: ObservableObject {
                 }
             }
             do {
-                try await Self.$executingTarget.withValue(target) {
-                    try self.check()
-                    try await operation(self)
-                    try self.check()
+                try await NovelWebBroker.$currentOwner.withValue(taskID) {
+                    try await Self.$executingTarget.withValue(target) {
+                        try self.check()
+                        try await operation(self)
+                        try self.check()
+                    }
                 }
                 succeeded = true
             }
             catch is CancellationError { }
             catch is SourceInvalidationError {
-                if !closed, operationTarget == target, !Task.isCancelled {
+                if !closed, webOwner == taskID, !Task.isCancelled {
                     initialLoad = nil
                     self.error = "当前书源已更新或停用，请重新载入"
                 }
             }
             catch {
-                if !closed, operationTarget == target, !Task.isCancelled {
+                if !closed, webOwner == taskID, !Task.isCancelled {
                     initialLoad = nil
                     self.error = error.localizedDescription
                 }
@@ -681,17 +734,21 @@ public final class NovelReadingSession: ObservableObject {
     }
     private func check(source: NovelSource? = nil) throws {
         try Task.checkCancellation()
-        guard !closed, !suspended, Self.executingTarget == operationTarget else { throw CancellationError() }
+        guard !closed, !suspended, NovelWebBroker.currentOwner == webOwner, Self.executingTarget == operationTarget else { throw CancellationError() }
         if let source, !feature.accepts(source) { throw SourceInvalidationError.invalidated }
+    }
+    private func releaseWebOwner() {
+        if let webOwner { feature.web.setActive(false, owner: webOwner) }
+        webOwner = nil
     }
     private func cancel() {
         operationTarget = nil; pending = nil
         for task in running.values { task.cancel() }
-        feature.web.setActive(false, owner: webOwner)
+        releaseWebOwner()
     }
     public func leave() async {
-        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; feature.web.setActive(false, owner: webOwner)
-        savePosition()
+        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; releaseWebOwner()
+        await flush()
         let runningTasks = Array(running.values)
         for task in runningTasks { task.cancel() }
         saveDelay?.cancel(); saveDelay = nil
@@ -714,6 +771,7 @@ public final class NovelReadingSession: ObservableObject {
     public func close() async {
         if let closeTask { await closeTask.value; return }
         suspend(); closed = true; imageAdmissionOpen = false; initialLoad = nil; cancel()
+        await flush()
         await flushSettings()
         var tasks = Array(running.values)
 #if os(iOS)

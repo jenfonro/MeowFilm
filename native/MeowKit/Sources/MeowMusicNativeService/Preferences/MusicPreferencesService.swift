@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowMusicPlatform
 import MeowStorage
@@ -485,20 +486,53 @@ public final class MusicPreferencesService: Sendable {
             "officialEnabled": value.officialSources.map(\.rawValue)], ["lyricsEnabled": value.lyricsEnabled])
     }
 
-    public func importPlaybackTransferFields(_ fields: JSONObject.Fields, online: JSONObject.Fields?) async throws -> Bool {
+    public func importPlaybackTransferFields(_ fields: JSONObject.Fields, online: JSONObject.Fields?) async throws -> SettingsTransferGroupResult {
         let current = try await playbackPreferences()
         let mode = fields.int("mode").flatMap(MusicPlaybackMode.init(rawValue:))
         let order = fields.stringArray("qualityOrder").map { JSONObject.normalizeSubset($0, allowed: MusicQualityPolicy.groups, appendMissing: true) }
         let spatial = fields.stringArray("spatialOrder").map { JSONObject.normalizeSubset($0, allowed: MusicQualityPolicy.spatialTypes, appendMissing: true) }
-        _ = try await updatePlaybackPreferences(.init(ifRevision: current.revision, mode: mode,
+        let requestQuality = fields.string("qualityRequest").flatMap { (MusicQualityPolicy.qualities + ["auto"]).contains($0) ? $0 : nil }
+        var invalid = 0
+        for key in ["mode"] where fields[key] != nil && mode == nil { invalid += 1 }
+        for key in ["qualityOrder", "qualityEnabled", "spatialOrder", "spatialEnabled", "officialPlatforms", "officialEnabled"] where fields[key] != nil && fields.stringArray(key) == nil { invalid += 1 }
+        if let values = fields.stringArray("qualityOrder"), values.contains(where: { !MusicQualityPolicy.groups.contains($0) }) { invalid += 1 }
+        if let values = fields.stringArray("qualityEnabled"), values.contains(where: { !MusicQualityPolicy.groups.contains($0) }) { invalid += 1 }
+        if let values = fields.stringArray("spatialOrder"), values.contains(where: { !MusicQualityPolicy.spatialTypes.contains($0) }) { invalid += 1 }
+        if let values = fields.stringArray("spatialEnabled"), values.contains(where: { !MusicQualityPolicy.spatialTypes.contains($0) }) { invalid += 1 }
+        if let raw = online?["lyricsEnabled"], JSONObject.bool(raw) == nil { invalid += 1 }
+        if let raw = fields["showTranslation"], JSONObject.bool(raw) == nil { invalid += 1 }
+        if fields["qualityRequest"] != nil && requestQuality == nil { invalid += 1 }
+        var desired = current
+        if let mode { desired.mode = mode }
+        if let order { desired.qualityOrder = order }
+        if let values = fields.stringArray("qualityEnabled") { desired.qualityEnabled = JSONObject.normalizeSubset(values, allowed: order ?? current.qualityOrder, appendMissing: false) }
+        if let spatial { desired.spatialOrder = spatial }
+        if let values = fields.stringArray("spatialEnabled") { desired.spatialEnabled = JSONObject.normalizeSubset(values, allowed: spatial ?? current.spatialOrder, appendMissing: false) }
+        if let enabled = online?.bool("lyricsEnabled") { desired.lyricsEnabled = enabled }
+        if let translated = fields.bool("showTranslation") { desired.showTranslation = translated }
+        if let values = fields.stringArray("officialEnabled") {
+            desired.officialSources = JSONObject.normalizeSubset(values, allowed: MusicAccountPlatform.allCases.map(\.rawValue), appendMissing: false).compactMap(MusicAccountPlatform.init(rawValue:))
+            if values.contains(where: { MusicAccountPlatform(rawValue: $0) == nil }) { invalid += 1 }
+        }
+        if let requestQuality { desired.requestQuality = requestQuality }
+        let businessChanged = desired.mode != current.mode || desired.requestQuality != current.requestQuality ||
+            desired.qualityOrder != current.qualityOrder || desired.qualityEnabled != current.qualityEnabled ||
+            desired.spatialOrder != current.spatialOrder || desired.spatialEnabled != current.spatialEnabled ||
+            desired.lyricsEnabled != current.lyricsEnabled || desired.showTranslation != current.showTranslation ||
+            desired.officialSources != current.officialSources
+        if businessChanged {
+            _ = try await updatePlaybackPreferences(.init(ifRevision: current.revision, mode: mode,
             qualityEnabled: fields.stringArray("qualityEnabled").map { JSONObject.normalizeSubset($0, allowed: order ?? current.qualityOrder, appendMissing: false) }, qualityOrder: order,
             spatialEnabled: fields.stringArray("spatialEnabled").map { JSONObject.normalizeSubset($0, allowed: spatial ?? current.spatialOrder, appendMissing: false) }, spatialOrder: spatial,
             lyricsEnabled: online?.bool("lyricsEnabled"), showTranslation: fields.bool("showTranslation"),
             officialSources: fields.stringArray("officialEnabled").map {
                 JSONObject.normalizeSubset($0, allowed: MusicAccountPlatform.allCases.map(\.rawValue), appendMissing: false).compactMap(MusicAccountPlatform.init(rawValue:))
             },
-            requestQuality: fields.string("qualityRequest").flatMap { (MusicQualityPolicy.qualities + ["auto"]).contains($0) ? $0 : nil }))
-        return mode != nil
+            requestQuality: requestQuality))
+        }
+        let after = try await playbackPreferences()
+        return SettingsTransferGroupResult(domain: "music", group: "playback", applied: after != current ? 1 : 0,
+            unchanged: after == current && invalid == 0 ? 1 : 0, unadopted: invalid, touched: after != current)
     }
 
     public func exportMetadataTransferFields() async throws -> [String: Any] {
@@ -506,13 +540,25 @@ public final class MusicPreferencesService: Sendable {
         return ["metadataPlatforms": value.platforms.map(\.rawValue), "metadataEnabled": value.platforms.filter(value.enabledPlatforms.contains).map(\.rawValue)]
     }
 
-    public func importMetadataTransferFields(_ fields: JSONObject.Fields) async throws {
+    public func importMetadataTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
         let current = try await metadataPreferences()
+        var invalid = 0
+        for key in ["metadataPlatforms", "metadataEnabled"] where fields[key] != nil && fields.stringArray(key) == nil { invalid += 1 }
         let order = fields.stringArray("metadataPlatforms").map {
             JSONObject.normalizeSubset($0, allowed: MusicPlatformID.allCases.map(\.rawValue), appendMissing: true).compactMap(MusicPlatformID.init(rawValue:))
         }
-        _ = try await updateMetadataPreferences(.init(ifRevision: current.revision, platforms: order,
-            enabledPlatforms: fields.stringArray("metadataEnabled").map { Set($0.compactMap(MusicPlatformID.init(rawValue:))) }))
+        let enabled = fields.stringArray("metadataEnabled").map { Set($0.compactMap(MusicPlatformID.init(rawValue:))) }
+        if let values = fields.stringArray("metadataPlatforms"), values.contains(where: { MusicPlatformID(rawValue: $0) == nil }) { invalid += 1 }
+        if let values = fields.stringArray("metadataEnabled"), values.contains(where: { MusicPlatformID(rawValue: $0) == nil }) { invalid += 1 }
+        let platformsAfter = order ?? current.platforms
+        let enabledAfter = enabled ?? current.enabledPlatforms
+        let businessChanged = platformsAfter != current.platforms || enabledAfter != current.enabledPlatforms
+        if businessChanged {
+            _ = try await updateMetadataPreferences(.init(ifRevision: current.revision, platforms: order, enabledPlatforms: enabled))
+        }
+        let after = try await metadataPreferences()
+        return SettingsTransferGroupResult(domain: "music", group: "metadata", applied: after != current ? 1 : 0,
+            unchanged: after == current && invalid == 0 ? 1 : 0, unadopted: invalid, touched: after != current)
     }
 
     public func exportSearchTransferFields() async throws -> (search: [String: Any], searchPlaylists: Bool) {
@@ -524,10 +570,20 @@ public final class MusicPreferencesService: Sendable {
         return (["songs": kind(value.songs), "playlists": kind(value.playlists)], value.searchPlaylists)
     }
 
-    public func importSearchTransferFields(_ fields: JSONObject.Fields, searchPlaylists: Bool?) async throws {
+    public func importSearchTransferFields(_ fields: JSONObject.Fields, searchPlaylists: Bool?) async throws -> SettingsTransferGroupResult {
         let current = try await searchPreferences()
+        var unadopted = 0
         func kind(_ name: String, current: MusicSearchPreferences.Kind) -> MusicSearchPreferences.Kind {
-            guard let fields = JSONObject.dict(fields[name]) else { return current }
+            guard let raw = fields[name] else { return current }
+            guard let fields = JSONObject.dict(raw) else { unadopted += 1; return current }
+            for key in ["order", "enabled"] where fields[key] != nil {
+                guard let values = fields.stringArray(key) else { unadopted += 1; continue }
+                if values.contains(where: { MusicPlatformID(rawValue: $0) == nil }) { unadopted += 1 }
+            }
+            let bounds: [(String, (Int) -> Bool)] = [("pages", { $0 >= 1 }), ("concurrency", { $0 >= 1 }), ("cacheMinutes", { (1...1440).contains($0) })]
+            for (key, valid) in bounds {
+                if fields[key] != nil && fields.int(key).map(valid) != true { unadopted += 1 }
+            }
             let importedOrder: [MusicPlatformID]? = fields.stringArray("order").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
             let importedEnabled: [MusicPlatformID]? = fields.stringArray("enabled").map { $0.compactMap(MusicPlatformID.init(rawValue:)) }
             let platforms = importedEnabled ?? current.platforms
@@ -545,6 +601,10 @@ public final class MusicPreferencesService: Sendable {
         }
         _ = try await updateSearchPreferences(.init(searchPlaylists: searchPlaylists ?? current.preferences.searchPlaylists,
             songs: kind("songs", current: current.preferences.songs), playlists: kind("playlists", current: current.preferences.playlists)), expectedRevision: current.revision)
+        let after = try await searchPreferences()
+        let changed = after.preferences != current.preferences
+        return SettingsTransferGroupResult(domain: "music", group: "search", applied: changed ? 1 : 0,
+            unchanged: changed || unadopted > 0 ? 0 : 1, unadopted: unadopted, touched: changed)
     }
 
     public func exportFeedbackTransferFields() async throws -> [String: Any] {
@@ -552,19 +612,31 @@ public final class MusicPreferencesService: Sendable {
         return ["enabled": MusicAccountPlatform.allCases.filter { value.platforms[$0]?.enabled == true }.map(\.rawValue)]
     }
 
-    public func importFeedbackTransferFields(_ fields: JSONObject.Fields) async throws {
-        guard let enabled = fields.stringArray("enabled") else { return }
+    public func importFeedbackTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        guard let enabled = fields.stringArray("enabled") else {
+            return SettingsTransferGroupResult(domain: "music", group: "feedback", unadopted: fields["enabled"] == nil ? 0 : 1)
+        }
+        var changed = false
         for platform in MusicAccountPlatform.allCases {
             let current = try await playbackFeedbackSettings()
             if current.platforms[platform]?.enabled != enabled.contains(platform.rawValue) {
                 _ = try await setPlaybackFeedback(platform: platform, enabled: enabled.contains(platform.rawValue), expectedRevision: current.revision)
+                changed = true
             }
         }
+        return SettingsTransferGroupResult(domain: "music", group: "feedback", applied: changed ? 1 : 0,
+            unchanged: changed ? 0 : 1, touched: changed)
     }
 
-    public func importHomeTransferField(_ raw: String) async throws {
-        guard let platform = MusicPlatformID(rawValue: raw), platform.supportsHome else { return }
+    public func importHomeTransferField(_ raw: String) async throws -> SettingsTransferGroupResult {
+        guard let platform = MusicPlatformID(rawValue: raw), platform.supportsHome else {
+            return SettingsTransferGroupResult(domain: "music", group: "homeSource", unadopted: 1)
+        }
         let current = try await homeSourceSelection()
+        guard current.selected != platform else {
+            return SettingsTransferGroupResult(domain: "music", group: "homeSource", unchanged: 1)
+        }
         _ = try await selectHomeSource(platform, ifRevision: current.revision)
+        return SettingsTransferGroupResult(domain: "music", group: "homeSource", applied: 1, touched: true)
     }
 }

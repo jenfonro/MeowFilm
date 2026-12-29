@@ -187,12 +187,13 @@ public sealed record MusicCollectionBindingRecord(
     bool Writable,
     string Name,
     string[] Baseline,
-    IReadOnlyDictionary<string, string> Map)
+    IReadOnlyDictionary<string, string> Map,
+    bool SystemDefault = false)
 {
     internal bool ContentEquals(MusicCollectionBindingRecord? other)
     {
         if (other is null || Platform != other.Platform || AccountId != other.AccountId ||
-            RemoteId != other.RemoteId || Writable != other.Writable || Name != other.Name ||
+            RemoteId != other.RemoteId || SystemDefault != other.SystemDefault || Writable != other.Writable || Name != other.Name ||
             !Baseline.SequenceEqual(other.Baseline, StringComparer.Ordinal) ||
             Map.Count != other.Map.Count)
             return false;
@@ -214,9 +215,7 @@ public sealed record MusicCollectionIntentRecord(
         Present == other.Present &&
         Pending == other.Pending &&
         Origin == other.Origin &&
-        (Acknowledged is null
-            ? other.Acknowledged is null
-            : other.Acknowledged is not null && Acknowledged.SequenceEqual(other.Acknowledged, StringComparer.Ordinal));
+        (Acknowledged ?? []).SequenceEqual(other.Acknowledged ?? [], StringComparer.Ordinal);
 }
 
 public sealed record MusicCollectionRecord(
@@ -229,7 +228,8 @@ public sealed record MusicCollectionRecord(
     bool LocallyCreated,
     string[] Order,
     MusicCollectionBindingRecord[] Bindings,
-    IReadOnlyDictionary<string, MusicCollectionIntentRecord> Intents)
+    IReadOnlyDictionary<string, MusicCollectionIntentRecord> Intents,
+    bool RenameConflict = false)
 {
     internal bool HeaderEquals(MusicCollectionRecord other) =>
         CollectionId == other.CollectionId &&
@@ -237,7 +237,7 @@ public sealed record MusicCollectionRecord(
         Kind == other.Kind &&
         Revision == other.Revision &&
         ManualOrder == other.ManualOrder &&
-        Deleted == other.Deleted &&
+        RenameConflict == other.RenameConflict && Deleted == other.Deleted &&
         LocallyCreated == other.LocallyCreated;
 
     internal bool BindingsEqual(MusicCollectionRecord other)
@@ -281,7 +281,10 @@ public sealed record MusicLibraryAreaRecord(
     long NextId,
     IReadOnlyDictionary<string, string> Accounts,
     MusicCollectionRecord[] Collections,
-    MusicNetworkPlaylistRecord[] NetworkPlaylists);
+    MusicNetworkPlaylistRecord[] NetworkPlaylists,
+    MusicSyncSuppressedCollectionRecord[] SuppressedRemoteCollections);
+
+public sealed record MusicSyncSuppressedCollectionRecord(string Platform, string AccountId, string RemoteId);
 
 public sealed record MusicHistoryPlaylistSummaryRecord(
     string PlaylistId,
@@ -418,8 +421,10 @@ public sealed record MusicSyncPlatformRecord(
     bool Favorites,
     bool Playlists,
     string AccountId,
-    bool OverwriteFavorites = false,
-    bool OverwritePlaylists = false);
+    string AccountScope = "",
+    string? OverwriteFavoritesDigest = null,
+    string? OverwritePlaylistsDigest = null,
+    string? ApprovedConfirmationToken = null);
 
 public sealed record MusicSyncPendingRecord(
     string Platform,
@@ -436,12 +441,20 @@ public sealed record MusicSyncPendingRecord(
     string[] Before,
     string[] Desired,
     string[] Ids,
-    string[] Directory);
+    string[] Directory,
+    string AccountScope,
+    string? AcknowledgedId,
+    string? AcknowledgedName,
+    bool SystemDefault,
+    bool FromOverwrite);
 
 public sealed record MusicSyncConfirmationRecord(
     string Token,
     string Code,
-    long Count);
+    long Count,
+    string Platform,
+    string AccountId,
+    string AccountScope);
 
 public sealed record MusicSyncIssueRecord(
     string Platform,
@@ -483,7 +496,6 @@ public sealed record MusicLibrarySyncStateRecord(
     IReadOnlyDictionary<string, MusicSyncPlatformRecord> Platforms,
     MusicSyncPendingRecord? Pending,
     MusicSyncConfirmationRecord? Confirmation,
-    MusicSyncConfirmationRecord? Approved,
     string StatusPhase,
     long StatusAtMs,
     string StatusCode,

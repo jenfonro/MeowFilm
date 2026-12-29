@@ -26,7 +26,7 @@
 
 原生提交后发送 `POST /v1/settings/changed { block: "novel.sources", sections?, sources? }`，其中可选字段只描述变化范围，不传配置正文。Node 重读共享目录并按实际差异更新：未变来源复用实例，修改、停用或删除的来源撤销旧执行、Web 和图片并等待实际资源清理；删除源同时清除其运行器私有关系。未启动时不为通知启动运行器，后续调用直接读取最终关系。字段契约以[设置变更通知](runtime-bridge.md#设置变更通知)为准。
 
-运行器按最近最少使用（LRU）策略最多保留 16 个无在途调用、网络请求或适配器任务的空闲 `ScriptHost` 书源实例，休眠时保留已持久化的源私有 Cookie、KV、Reader 状态及会话内未撤销的图片引用，再次调用同一 revision 的书源时自动重新初始化并恢复私有状态。
+运行器不设固定数量槽位上限；无在途调用、网络请求或适配器任务的空闲 `ScriptHost` 书源实例在 60 秒空闲超时后休眠，显式内存清理也可触发休眠。休眠时保留已持久化的源私有 Cookie、KV、Reader 状态及会话内未撤销的图片引用，再次调用同一 revision 的书源时自动重新初始化并恢复私有状态。
 
 目录读取不解码全部定义。首次执行所选来源时，运行器在同一读取快照核对单源 revision、读取定义节点、归一协议并初始化；禁用源不执行，未消费的坏定义不封锁健康兄弟。单源坏定义或协议无法识别以 `CORRUPT_STORAGE` 关闭该源准入，来源脚本或远端依赖初始化失败保留实际执行／网络错误码，旧 revision 返回 `STALE_SOURCE`，实际存储 I/O 失败返回 `STORAGE_ERROR`；不写空树、不恢复旧定义，不凭私有 Cookie 或 KV 恢复已删除配置。
 
@@ -117,3 +117,11 @@ QYSG 已知调用保留方法名与原 arguments；登录 fallback 的 `[loginUr
 pending 的真实调用取消／超时、源退休、禁用／删除和关闭会立即撤销待办；迟到 respond 返回 `STALE_SOURCE`，不能重建 Cookie。用户关闭交互应 respond cancelled，取消不会执行购章。
 
 只有来源声明 `ruleContent.payAction` 或 QYSG `pay` 时 actions 才含 `payAction`。平台先展示并确认书籍／章节对象，用户明确确认后才调用 `library.invoke action:"payAction"`；普通 content 或 Web 呈现不会调用它。payload 必须提供 bookUrl 和 chapterUrl／chapter.chapterUrl。Legado URL 动作在该显式调用中进入受控 browser；脚本动作返回来源结果。成功后平台重新调用 content；取消保持当前阅读状态。此契约不绕过登录、验证码或支付确认。
+
+## 空闲实例、Cookie 导入与 Web 关联
+
+书源执行实例没有固定数量槽位上限。无在途调用的实例在空闲超时后休眠，显式内存清理也可触发休眠；关闭会等待实例与相关操作排空，并保留持久 Cookie、KV 与阅读状态。
+
+`library.replaceCookies` 区分显式空、全坏、完整有效（D2）及混合有效／无效（D3）：显式空清除 Cookie 但保留 KV；非空全坏零写库；完整有效精确替换可转移 Cookie；混合输入只更新有效命中的来源并保留其他来源。回执返回采用、清除、未变更与跳过计数。
+
+`library.invoke` 可携带不透明 `callId`，该值透传至 SSE 待办以关联原生请求；不得暴露内部 scope 或 generation。替换规则按当前书籍命中后评估，未命中或单条无效规则隔离跳过；`tocHtml` 只在首次消费后保留必要的书籍变量并从后续回执移除。书源纯排序调整不递增单源 `revision`。

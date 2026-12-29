@@ -146,7 +146,8 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     {
         await Task.Yield();
         var result = await application.LookupAsync(request.Song.Record, request.Source);
-        if (closed || !ReferenceEquals(selected, request) || !ReferenceEquals(playback.CurrentSong, request.Song)) return;
+        if (closed || !ReferenceEquals(selected, request) || !ReferenceEquals(playback.CurrentSong, request.Song) ||
+            !LyricsEnabled || result.State == "disabled") return;
         hasLocal = result.State == "local";
         var rows = result.Lines.Select(line => new MusicLyricRow(line.TimeSec, line.Text, line.Translation ?? "", line.Romanization ?? "",
             line.Words.Select(word => new MusicLyricWord(word.Text, word.TimeSec, word.DurationSec)).ToArray())).ToArray();

@@ -27,12 +27,13 @@ public sealed class HistoryTab : INotifyPropertyChanged
 
 internal sealed record HistoryNovelCardItem(
     NovelEntry Entry,
+    long SourceRevision,
     string BadgeText,
     string SubtitleText) : ICatalogCardDisplay
 {
     public string Id => Entry.BookId;
     public string Title => Entry.Book.Name;
-    public string Poster => NovelSourceService.BuildCoverAddress(Entry.Book.InstallationId, Entry.Book.CoverUrl, Entry.Book.BookUrl);
+    public string Poster => NovelSourceService.BuildCoverAddress(Entry.Book.InstallationId, SourceRevision, Entry.Book.CoverUrl, Entry.Book.BookUrl);
     public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
         MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, Id);
     public string Score => "";
@@ -46,6 +47,7 @@ internal sealed record HistoryNovelCardItem(
     public bool HasSameDisplay(ICatalogCardDisplay other) =>
         other is HistoryNovelCardItem card &&
         Entry.BookId == card.Entry.BookId &&
+        SourceRevision == card.SourceRevision &&
         BadgeText == card.BadgeText &&
         SubtitleText == card.SubtitleText &&
         Entry.Book.ContentEquals(card.Entry.Book);

@@ -549,6 +549,7 @@ export class ScriptHost {
       return await record.session.invoke({
         siteId: target.siteId, operation: target.operation,
         payload: target.payload ?? {},
+        ...(target.callId !== undefined ? { callId: target.callId } : {}),
       }, { signal, timeoutMs });
     } finally { release(); }
   }

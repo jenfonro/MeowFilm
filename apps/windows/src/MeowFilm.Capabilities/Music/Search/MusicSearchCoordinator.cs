@@ -40,8 +40,6 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
     private readonly Dictionary<MusicSearchKind, Query> active = [];
     private readonly Dictionary<PageKey, CachedPage> cache = [];
     private readonly Dictionary<PageKey, Task<MusicSearchPage>> flights = [];
-    private readonly Dictionary<string, DateTimeOffset> rateLimitedUntil = new(StringComparer.Ordinal);
-    private static readonly TimeSpan RateLimitCooldown = TimeSpan.FromSeconds(60);
     private bool stopping, closed;
     internal MusicSearchCoordinator(MusicPlatformCatalog catalog, MusicSongService songs, IMusicPlatformSessionSource sessions) =>
         (this.catalog, this.songs, this.sessions) = (catalog, new(songs), sessions);
@@ -61,6 +59,7 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(closed || stopping, this);
             foreach (var old in queries.Values.Where(query => query.Retired && query.Work.IsCompleted && query.Accessed.AddMinutes(query.CacheMinutes) < DateTimeOffset.UtcNow).ToArray()) queries.Remove(old.Id);
+            PruneExpired();
             string identity = signature + "/" + string.Join(",", platforms) + "/" + pages + "/" + concurrency;
             if (!refresh && active.TryGetValue(kind, out var current) && !current.Retired && current.Word == word && current.Signature == identity)
                 return Task.FromResult(Snapshot(current));
@@ -92,12 +91,6 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
             query.Loading = true; query.Round++;
             foreach (var provider in query.Providers)
             {
-                if (IsRateLimited(provider.Platform))
-                {
-                    provider.More = false;
-                    if (provider.Items.Count == 0 && provider.Error.Length == 0) provider.Error = "RATE_LIMITED";
-                    continue;
-                }
                 provider.Error = "";
             }
         }
@@ -165,11 +158,6 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
             lock (gate)
             {
                 provider.Error = code;
-                if (code == "RATE_LIMITED")
-                {
-                    rateLimitedUntil[provider.Platform] = DateTimeOffset.UtcNow.Add(RateLimitCooldown);
-                    provider.More = false;
-                }
             }
         }
         finally { lock (gate) provider.Loading = false; }
@@ -188,6 +176,11 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         }
         return (page, await task.ConfigureAwait(false));
     }
+    private void PruneExpired()
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var key in cache.Where(item => item.Value.Expires <= now).Select(item => item.Key).ToArray()) cache.Remove(key);
+    }
     private async Task<MusicSearchPage> FetchAsync(PageKey key, int cacheMinutes, bool refresh, MusicPlatformSession? session)
     {
         await Task.Yield();
@@ -197,7 +190,11 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
             if (key.Kind == MusicSearchKind.Songs) reply = await songs.AdoptAsync(reply, MusicPlatformSongShape.Page).ConfigureAwait(false);
             var page = MusicSearchPage.Read(reply, key.Platform, key.Kind, key.Page);
             lock (gate)
-                if (!closed && (session is null || sessions.IsCurrent(session))) cache[key] = new(page, DateTimeOffset.UtcNow.AddMinutes(cacheMinutes));
+                if (!closed && (session is null || sessions.IsCurrent(session)))
+                {
+                    PruneExpired();
+                    cache[key] = new(page, DateTimeOffset.UtcNow.AddMinutes(cacheMinutes));
+                }
             return page;
         }
         finally { lock (gate) flights.Remove(key); }
@@ -213,13 +210,6 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
             allFailed ? query.Providers.First(provider => provider.Error.Length > 0).Error : "", query.Retired,
             query.Providers.Select(provider => new MusicSearchPlatformSnapshot(provider.Platform, provider.Page - 1, provider.Items.Count,
                 provider.More, provider.Loading, provider.Error)).ToArray(), query.Observations.ToArray());
-    }
-    private bool IsRateLimited(string platform)
-    {
-        if (!rateLimitedUntil.TryGetValue(platform, out var until)) return false;
-        if (until > DateTimeOffset.UtcNow) return true;
-        rateLimitedUntil.Remove(platform);
-        return false;
     }
     private void Publish(Query query)
     {
@@ -237,5 +227,5 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         }
     }
     internal void ClearMemoryCache() { lock (gate) cache.Clear(); }
-    internal object GetCacheStats() { lock (gate) return new { entryCount = cache.Count, activeQueries = active.Count, closed }; }
+    internal object GetCacheStats() { lock (gate) { PruneExpired(); return new { entryCount = cache.Count, activeQueries = active.Count, closed }; } }
 }

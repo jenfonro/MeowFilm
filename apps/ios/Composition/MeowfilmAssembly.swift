@@ -17,7 +17,6 @@ import MeowNovelFeature
 
 @MainActor
 final class MeowfilmAssembly: ObservableObject {
-    let dataRootOverride: URL?
     let playerPreferences = FilmPlayerPreferencesStore()
     let volumeStore = PlaybackVolumeStore()
     private var initializedOwnership: PlaybackOwnershipCoordinator?
@@ -131,13 +130,9 @@ final class MeowfilmAssembly: ObservableObject {
     private(set) var filmSearch: FilmSearchService?
     @Published private(set) var novel: NovelFeature?
     private var closeNovel: (@MainActor @Sendable () async -> Void)?
-    @Published private(set) var startupFailed = false
     private(set) var shutdownError: String?
     @Published private(set) var runtimeStartupError: String?
-    @Published private(set) var dataStorageError: String?
-    @Published private(set) var cacheStorageError: String?
     private(set) var resources: MeowfilmResources?
-    var resourcesDidOpen: (@MainActor () -> Void)?
     var coordinatorErrorHandler: (@MainActor (String) -> Void)?
     private var startup: Task<Void, Never>?
     var scriptStartup: Task<Void, Never>?
@@ -149,6 +144,9 @@ final class MeowfilmAssembly: ObservableObject {
     private var cachePreferencesErrorObservation: AnyCancellable?
     var foreground = UIApplication.shared.applicationState == .active
     var filmMediaPlayback: FilmPlaybackModel? { filmSessionOwner.currentModel }
+    func filmPlaybackModel(forSessionID sessionID: UUID) -> FilmPlaybackModel? {
+        filmSessionOwner.model(forSessionID: sessionID)
+    }
     var filmMediaForDiagnostics: FilmPlaybackMedia? { filmSessionOwner.media }
     var filmModels: [FilmPlaybackModel] { filmSessionOwner.models }
     var activeFilmModels: [FilmPlaybackModel] { filmSessionOwner.activeModels }
@@ -169,10 +167,10 @@ final class MeowfilmAssembly: ObservableObject {
         endFilmBackgroundTask()
     }
 
-    init(dataRootOverride: URL? = nil) {
+    init(resources: MeowfilmResources) {
         self.filmSessionOwner = FilmPlaybackSessionOwner()
         self.musicSystemBinding = MusicSystemBindingCoordinator()
-        self.dataRootOverride = dataRootOverride
+        self.resources = resources
         pageAppearance.applySnapshot(
             palette: appearance.effectivePalette,
             colorMode: pageAppearance.colorMode,
@@ -253,47 +251,20 @@ final class MeowfilmAssembly: ObservableObject {
     }
 
     func start() {
-        guard startup == nil, resources == nil, !closed else { return }
-        let dataRootOverride = self.dataRootOverride
-        let handshake = DebugRuntime.current?.session.nodeHandshake()
-        DebugRuntime.log(.lifecycle, sub: "assembly", event: "start", data: .object([
-            "dataRootOverride": .optional(dataRootOverride?.path)
-        ]))
-        startup = Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                let resources = try MeowfilmResources(dataRootOverride: dataRootOverride, debugHandshake: handshake)
-                guard !Task.isCancelled, let self else {
-                    _ = await resources.close()
-                    return
-                }
-                await self.install(resources)
-            } catch {
-                DebugRuntime.logError(.lifecycle, sub: "assembly", event: "resources.failed", error: error)
-                await self?.failedStartup()
-            }
+        guard startup == nil, !closed else { return }
+        startup = Task { [weak self] in
+            guard let self, let resources = self.resources else { return }
+            await self.install(resources)
         }
-    }
-
-    func failedStartup() {
-        guard !closed, !Task.isCancelled else { return }
-        DebugRuntime.log(.lifecycle, sub: "assembly", event: "startup.failed", level: .error)
-        startupFailed = true
     }
 
     private func install(_ resources: MeowfilmResources) async {
-        guard !closed, !Task.isCancelled, self.resources == nil else {
-            _ = await resources.close()
-            return
-        }
-        self.resources = resources
+        guard !closed, !Task.isCancelled else { return }
         initializedFilmHome?.attach(sourceService: resources.filmSourceSettings, connection: { try await resources.scriptSession.connection() })
-        resourcesDidOpen?()
-        dataStorageError = resources.database.openError?.code
-        cacheStorageError = resources.cacheDatabase.openError?.code
         cachePreferencesErrorObservation = cachePreferences.$persistenceError.compactMap { $0 }.sink { [weak self] message in
             self?.coordinatorErrorHandler?("图片缓存设置失败：\(message)")
         }
-        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession, storageError: resources.database.openError)
+        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         do { try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase) }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.bind.failed", error: error) }
         do { try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache) }
@@ -306,9 +277,6 @@ final class MeowfilmAssembly: ObservableObject {
         volumeStore.onPersistenceError = { [weak self] message in
             self?.coordinatorErrorHandler?("本地音量设置保存失败：\(message)")
         }
-        DebugRuntime.log(.lifecycle, sub: "assembly", event: "install.ready", data: .object([
-            "dataRoot": .string(resources.database.dataRoot.path)
-        ]))
         guard !closed, !Task.isCancelled else { return }
         runtimeAvailability = Task { [weak self] in
             for await _ in await resources.scriptSession.connections() {
@@ -324,6 +292,7 @@ final class MeowfilmAssembly: ObservableObject {
         novel.images.setByteCache(resources.artworkByteCache)
         filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }
+        self.novel = novel
         async let novelPreload: Void = novel.preloadLocal()
         let playbackSettings = FilmPlaybackSettingsModel(transport: FilmPlaybackTransport(connectionProvider: {
             try await resources.scriptSession.connection()
@@ -337,6 +306,7 @@ final class MeowfilmAssembly: ObservableObject {
                                              onTMDBChanged: { [weak filmSearch = self.filmSearch] in filmSearch?.metadataSettingsChanged() },
                                              pan: pan, playback: playbackSettings,
                                              player: playerPreferences)
+        self.filmSettings = filmSettings
         async let filmPreload: Void = filmSettings.preloadLocal()
         self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport(connectionProvider: {
             try await resources.scriptSession.connection()
@@ -345,9 +315,7 @@ final class MeowfilmAssembly: ObservableObject {
             let model = MusicFeature(services: resources.music, transport: musicPlayback,
                 appearance: appearance, artworkImages: musicImages)
             self.musicImages.configure(byteCache: resources.artworkByteCache, sourceResolution: resources.music.songs)
-            if resources.database.openError == nil {
-                await model.preloadLocalSettings()
-            }
+            await model.preloadLocalSettings()
             return model
         })
         _ = await (novelPreload, filmPreload)
@@ -356,17 +324,13 @@ final class MeowfilmAssembly: ObservableObject {
             catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "close.failed", error: error) }
             return
         }
-        self.novel = novel
-        self.filmSettings = filmSettings
         filmSettings.start()
         guard !closed, !Task.isCancelled else { return }
-        if dataStorageError == nil {
-            await resources.music.scripts.start()
-            guard !closed, !Task.isCancelled else { return }
-            scriptStartup = Task {
-                do { try await resources.filmSourceSettings.start() }
-                catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.start.error", error: error) }
-            }
+        await resources.music.scripts.start()
+        guard !closed, !Task.isCancelled else { return }
+        scriptStartup = Task {
+            do { try await resources.filmSourceSettings.start() }
+            catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.start.error", error: error) }
         }
         novel.start()
         Task { @MainActor [weak self] in await self?.networkAccess.ensureInitialPermissionSettled() }
@@ -374,17 +338,17 @@ final class MeowfilmAssembly: ObservableObject {
         music = model
         refreshCommands()
         refreshAutomaticSync()
-        if dataStorageError == nil {
-            loading = Task {
-                do { try await model.load() }
-                catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "load.failed", error: error) }
-            }
+        loading = Task {
+            do { try await model.load() }
+            catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "load.failed", error: error) }
         }
         runtimeStartupError = await runtimeError
+        DebugRuntime.log(.lifecycle, sub: "assembly", event: "install.ready", data: .object([
+            "dataRoot": .string(resources.database.dataRoot.path)
+        ]))
     }
 
-    private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession, storageError: SQLiteStorageError?) async -> String? {
-        if let storageError { return storageError.code }
+    private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession) async -> String? {
         do {
             _ = try await session.connection()
             return nil
@@ -394,23 +358,8 @@ final class MeowfilmAssembly: ObservableObject {
         }
     }
 
-    /// Rebuilds only the faulted cache database in place without touching durable user data.
-    func rebuildFaultedCacheStorage() async throws {
-        guard let resources else { throw MusicServiceError.unavailable }
-        try await resources.cacheDatabase.rebuildFaultedCache()
-        URLCache.shared.removeAllCachedResponses()
-        initializedFilmImages?.debugClearMemoryCache()
-        musicImages.debugClearMemoryCache()
-        novel?.images.debugClearMemoryCache()
-        await music?.debugClearMemoryCaches()
-        cacheStorageError = nil
-    }
-
     /// Unified explicit clear across all persistent and in-memory artwork caches.
     func clearAllImageCaches() async throws {
-        if let resources, !resources.cacheDatabase.isAvailable {
-            try await rebuildFaultedCacheStorage()
-        }
         URLCache.shared.removeAllCachedResponses()
         initializedFilmImages?.debugClearMemoryCache()
         musicImages.debugClearMemoryCache()
@@ -423,13 +372,16 @@ final class MeowfilmAssembly: ObservableObject {
     /// Unified explicit clear across all persistent and in-memory music cache domains.
     func clearAllMusicCaches() async throws {
         guard let resources else { throw MusicServiceError.unavailable }
-        if !resources.cacheDatabase.isAvailable {
-            try await rebuildFaultedCacheStorage()
-        }
         URLCache.shared.removeAllCachedResponses()
         try await resources.clearMusicCaches()
         try await appearance.clearSongPalettes()
         await music?.debugClearMemoryCaches()
+    }
+
+    func waitUntilInstalled() async -> Bool {
+        guard let startup else { return false }
+        await startup.value
+        return !closed && !startup.isCancelled && music != nil
     }
 
     @discardableResult
@@ -628,9 +580,7 @@ extension MeowfilmAssembly {
                       makeModel: () async throws -> MusicFeature) async -> MusicFeature? {
         guard !closed, !Task.isCancelled else { return nil }
         do {
-            if resources.database.openError == nil {
-                try await resources.music.prepareStartup()
-            }
+            try await resources.music.prepareStartup()
             guard !closed, !Task.isCancelled else { return nil }
             let model = try await makeModel()
             guard !closed, !Task.isCancelled else { try await model.close(); return nil }
@@ -647,7 +597,6 @@ extension MeowfilmAssembly {
             if !Task.isCancelled {
                 DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "prepare.failed", error: error)
             }
-            failedStartup()
             return nil
         }
     }

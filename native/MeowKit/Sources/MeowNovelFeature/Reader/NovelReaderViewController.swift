@@ -13,13 +13,6 @@ private extension UIColor {
     }
 }
 
-private final class NovelReaderRasterPayload: @unchecked Sendable {
-    let page: NovelReaderPage
-    let images: [Int: CGImage]
-    let ink: CGColor
-    init(page: NovelReaderPage, images: [Int: CGImage], ink: CGColor) { self.page = page; self.images = images; self.ink = ink }
-}
-
 @MainActor
 public final class NovelReaderViewController: PageViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIColorPickerViewControllerDelegate, PHPickerViewControllerDelegate {
     public override var usesPageHeader: Bool { false }
@@ -30,13 +23,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private let scroll = UIScrollView(), backdrop = UIImageView(), dim = UIView()
     private let intro = NovelReaderIntroView(frame: .zero)
     private var prevSlot = NovelReaderTileView(), curSlot = NovelReaderTileView(), nextSlot = NovelReaderTileView()
-    private struct TileSlot {
-        let view: NovelReaderTileView
-        var configuredSliceIndex: Int?
-    }
-    private var tiles: [TileSlot] = []
-    private var rasterizedTiles: [Int: CGImage] = [:]
-    private var tileRasterGeneration = 0
+    private let tiles = NovelReaderTileRenderer()
     private struct ConfiguredFrameSignature: Equatable {
         let pageIndex: Int
         let inkHex: String
@@ -45,7 +32,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let imageBlockIndices: Set<Int>
     }
     private var configuredFrames: [ObjectIdentifier: ConfiguredFrameSignature] = [:]
-    private var tileWindow: (first: Int, size: CGSize)?
     private let overlay = NovelReaderChromeOverlayView(), autoOverlay = NovelReaderAutoReadOverlayView()
     private let positionLabel = UILabel()
     private let scrim = UIControl()
@@ -368,7 +354,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         guard let content = session.content else {
             if !pages.isEmpty {
-                invalidateTiles()
+                tiles.invalidate()
                 for frame in [prevSlot, curSlot, nextSlot] { frame.clear() }
                 pages = []; currentPage = 0
             }
@@ -432,18 +418,9 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             self.backdrop.image = decoded; self.refreshFrames()
         }
     }
-    private func invalidateTiles() {
-        tileRasterGeneration += 1
-        rasterizedTiles.removeAll()
-        tileWindow = nil
-        for slot in tiles.indices {
-            tiles[slot].configuredSliceIndex = nil
-            tiles[slot].view.clear()
-        }
-    }
     private func refreshFrames() {
         guard let key = layoutKey, !pages.isEmpty else { return }
-        invalidateTiles()
+        tiles.invalidate()
         let pageImages = images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }
         let inkHex = ink.novelHexString
         let paperHex = paper.novelHexString
@@ -464,72 +441,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             }
             frame.setPageShadowVisible(false)
         }
-        if key.scrolling { updateTiles() } else { moveFrames(0) }
-    }
-    private func updateTiles() {
-        let height = NovelReaderTileView.tileHeight
-        let firstVisible = Int(offsetY / height)
-        let start = max(0, firstVisible - 2)
-        let size = scroll.bounds.size
-        guard tileWindow?.first != start || tileWindow?.size != size else { return }
-        if let tileWindow, tileWindow.size != size { invalidateTiles() }
-        tileWindow = (start, size)
-        let lastVisible = Int((offsetY + size.height) / height)
-        let count = max(1, lastVisible - start + 3)
-        let activeIndices = Set(start..<(start + count))
-        rasterizedTiles = rasterizedTiles.filter { activeIndices.contains($0.key) }
-        while tiles.count < count {
-            let tile = NovelReaderTileView()
-            tile.isHidden = true
-            tile.isOpaque = false; tile.backgroundColor = .clear; tile.isUserInteractionEnabled = false
-            scroll.addSubview(tile); tiles.append(TileSlot(view: tile))
-        }
-        let visible = firstVisible...lastVisible
-        let generation = tileRasterGeneration
-        let page = pages[0]
-        let pageImages = images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }
-        let pageImageRefs = pageImages.compactMapValues(\.cgImage)
-        let pageInk = ink.cgColor
-        let rasterPayload = NovelReaderRasterPayload(page: page, images: pageImageRefs, ink: pageInk)
-        let rasterScale = UIScreen.main.scale
-        for index in start..<(start + count) {
-            let slot = index % count
-            let tile = tiles[slot].view, y = CGFloat(index) * height
-            if y >= pages[0].height {
-                tiles[slot].configuredSliceIndex = nil
-                tile.isHidden = true
-                continue
-            }
-            if tiles[slot].configuredSliceIndex == index, !tile.isHidden,
-               tile.bounds.width == size.width, tile.bounds.height == height { continue }
-            tile.frame = CGRect(x: 0, y: y, width: size.width, height: height)
-            tiles[slot].configuredSliceIndex = index
-            if visible.contains(index) {
-                tile.isHidden = false
-                tile.configure(page: page, originY: y, images: pageImages, ink: ink)
-            } else if let raster = rasterizedTiles[index] {
-                tile.layer.contents = raster
-                tile.layer.contentsScale = rasterScale
-                tile.isHidden = false
-            } else {
-                tile.layer.contents = nil
-                tile.isHidden = false
-                DispatchQueue.global(qos: .userInitiated).async { [weak self, weak tile] in
-                    let raster = NovelReaderTileView.rasterize(page: rasterPayload.page, originY: y, size: CGSize(width: size.width, height: height), scale: rasterScale, images: rasterPayload.images, ink: rasterPayload.ink)
-                    DispatchQueue.main.async {
-                        guard let self, let tile, self.tileRasterGeneration == generation,
-                              self.tiles.indices.contains(slot), self.tiles[slot].configuredSliceIndex == index,
-                              let raster else { return }
-                        self.rasterizedTiles[index] = raster
-                        tile.layer.contents = raster; tile.layer.contentsScale = rasterScale
-                    }
-                }
-            }
-        }
+        if key.scrolling { tiles.update(in: scroll, page: pages[0], offsetY: offsetY, images: pageImages, ink: ink) } else { moveFrames(0) }
     }
     private func updateViewport() {
         guard let key = layoutKey, pages.indices.contains(currentPage) else { return }
-        if key.scrolling { updateTiles() }
+        if key.scrolling {
+            let pageImages = images.reduce(into: [Int: UIImage]()) { $0[$1.key.blockIndex] = $1.value }
+            tiles.update(in: scroll, page: pages[0], offsetY: offsetY, images: pageImages, ink: ink)
+        }
         let ratio = key.scrolling ? offsetY / max(1, maxScrollY) : CGFloat(currentPage) / CGFloat(max(1, pages.count - 1))
         if !overlay.progress.isTracking { overlay.progress.value = Float(ratio) }
     }
@@ -586,7 +505,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 guard currentImageIdentity(for: identity.blockIndex) == identity else { return }
                 if let image {
                     images[identity] = image; imageSizes[identity] = image.size; scheduleLayout()
-                    invalidateTiles()
+                    tiles.invalidate()
                 } else if let error {
                     if (error as? NovelError) == .imageReleaseFailed { session.feature.error = error.localizedDescription }
                     imageFailures.insert(identity)
@@ -786,7 +705,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     private func stopClock() { displayLink?.invalidate(); displayLink = nil; lastTick = 0; elapsed = 0 }
     private func tick(_ link: CADisplayLink) {
-        let rawDt = lastTick == 0 ? 0 : link.timestamp - lastTick
         let dt = min(link.targetTimestamp - link.timestamp, 0.05); lastTick = link.timestamp
         guard session.automatic, isPageVisible else { stopClock(); return }
         guard !session.loading, !animating, layoutKey?.scrolling == (pageMode == .scroll) else { return }

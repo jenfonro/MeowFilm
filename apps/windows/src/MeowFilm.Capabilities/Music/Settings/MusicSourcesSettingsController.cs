@@ -1,3 +1,4 @@
+using MeowFilm.Core.Runtime;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using MeowFilm.Capabilities.Library;
@@ -7,13 +8,27 @@ using MeowFilm.Platform.Files;
 namespace MeowFilm.Capabilities;
 
 public sealed class MusicSourcesSettingsController(MusicPreferencesService preferences, MusicScriptOwner scripts,
-    Func<string, Task> revokeSource, Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource)
+    Func<string, Task> revokeSource, Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource,
+    IRuntimeRecovery? runtimeRecovery)
     : INotifyPropertyChanged
 {
     private readonly HashSet<string> selectedKeys = [];
     private bool busy;
     public event PropertyChangedEventHandler? PropertyChanged;
-    public bool CanEditScripts => !busy;
+    public bool HasRuntimeFailure { get; private set; }
+    public bool CanRecoverRuntime => HasRuntimeFailure && !busy && runtimeRecovery?.CanRetry == true;
+    public bool CanEditScripts => !busy && !HasRuntimeFailure;
+    public async Task RecoverRuntimeAsync()
+    {
+        if (!CanRecoverRuntime) return;
+        busy = true; NotifySelection();
+        try
+        {
+            await runtimeRecovery!.RetryAsync();
+            await RefreshAsync();
+        }
+        finally { busy = false; NotifySelection(); }
+    }
     public bool CanCheckSelectedSources => !busy && Items.Any(row => selectedKeys.Contains(row.Key) && !row.Checking);
     public bool CanRemoveSelectedSources => !busy && Items.Any(row => selectedKeys.Contains(row.Key) && row.IsScript);
     public void SetSelectedSources(IReadOnlyCollection<string> ids)
@@ -27,15 +42,29 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
         PropertyChanged?.Invoke(this, new(nameof(CanCheckSelectedSources)));
         PropertyChanged?.Invoke(this, new(nameof(CanRemoveSelectedSources)));
         PropertyChanged?.Invoke(this, new(nameof(CanEditScripts)));
+        PropertyChanged?.Invoke(this, new(nameof(HasRuntimeFailure)));
+        PropertyChanged?.Invoke(this, new(nameof(CanRecoverRuntime)));
     }
     private readonly Dictionary<string, MusicSourcePlatformState> officialChecks = [];
     public ObservableCollection<MusicSourceRow> Items { get; } = [];
     public async Task RefreshAsync()
     {
         var official = await preferences.GetOfficialSourcesAsync();
-        var sources = await scripts.ListSourcesAsync();
-        var next = official.Platforms.Select(p => MusicSourceRow.BuiltIn(p, official.Enabled.Contains(p), officialChecks.GetValueOrDefault(p)))
-            .Concat(sources.Items.Select(MusicSourceRow.FromScript)).ToArray();
+        Apply(official.Platforms.Select(p => MusicSourceRow.BuiltIn(p, official.Enabled.Contains(p),
+            officialChecks.GetValueOrDefault(p))).Concat(Items.Where(row => row.IsScript)).ToArray());
+        MusicScriptSourceSnapshot sources;
+        try { sources = await scripts.ListSourcesAsync(); }
+        catch (MusicLibraryException error) when (error.Code == "SCRIPT_RUNTIME_UNAVAILABLE" || runtimeRecovery?.CanRetry == true)
+        {
+            HasRuntimeFailure = true;
+            Apply(Items.Where(row => row.IsBuiltIn).ToArray());
+            return;
+        }
+        HasRuntimeFailure = false;
+        Apply(Items.Where(row => row.IsBuiltIn).Concat(sources.Items.Select(MusicSourceRow.FromScript)).ToArray());
+    }
+    private void Apply(MusicSourceRow[] next)
+    {
         for (int i = 0; i < next.Length; i++)
         {
             int index = -1;
@@ -73,6 +102,10 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
             var targets = current.Enabled.Where(p => p != row.Platform).ToList();
             if (enabled) targets.Add(row.Platform!);
             await preferences.SaveOfficialSourcesAsync(current.Revision, targets.ToArray(), CancellationToken.None);
+            Apply(Items.Select(item => item.Key == row.Key
+                ? MusicSourceRow.BuiltIn(row.Platform!, enabled, officialChecks.GetValueOrDefault(row.Platform!))
+                : item).ToArray());
+            return;
         }
         else
         {

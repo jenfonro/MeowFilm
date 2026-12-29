@@ -57,7 +57,8 @@ actor PanSettingsStore {
                 username: username,
                 password: password,
                 authorization: authorization,
-                refreshedAtMs: refreshedAtMs
+                refreshedAtMs: refreshedAtMs,
+                notify: false
             ).accounts
         } catch { throw Self.storageError(error) }
         let record = updated.first { $0.provider == provider.rawValue }

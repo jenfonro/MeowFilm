@@ -67,7 +67,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
 
     private func renderSections() {
         guard isViewLoaded else { return }
-        let canTransfer = transfer != nil && transfer?.assembly?.dataStorageError == nil && !isTransferBusy && !requestingReset
+        let canTransfer = transfer != nil && !isTransferBusy && !requestingReset
         let transferRows: [SettingsListRow] = [
             SettingsListRow(
                 id: "import",
@@ -112,7 +112,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
     }
 
     func openImportPicker() {
-        guard let transfer, transfer.assembly?.dataStorageError == nil else {
+        guard transfer != nil else {
             enqueueError("数据服务暂不可用")
             return
         }
@@ -132,17 +132,17 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
     }
 
     private func openNetworkImport() {
-        guard let transfer, transfer.assembly?.dataStorageError == nil else { enqueueError("数据服务暂不可用"); return }
+        guard let transfer else { enqueueError("数据服务暂不可用"); return }
         guard canPresentPageAlert, !isTransferBusy, !requestingReset else { return }
         let dialog = ManagementDialog.makeAddressImport(themeProvider: themeProvider) { [weak self] address in
             guard let self else { return false }
             self.activity = .importing
             self.renderSections()
             do {
-                try await transfer.runManagedURLImport(address).value
+                let receipt = try await transfer.runManagedURLImport(address).value
                 self.activity = nil
                 self.renderSections()
-                self.enqueueNotice(title: "数据管理", message: "已导入全部设置数据")
+                self.enqueueNotice(title: "数据管理", message: receipt.summaryText())
                 return true
             } catch {
                 self.activity = nil
@@ -155,7 +155,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
     }
 
     func startExport() {
-        guard let transfer, transfer.assembly?.dataStorageError == nil else {
+        guard let transfer else {
             enqueueError("数据服务暂不可用")
             return
         }
@@ -200,9 +200,9 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
                 self?.renderSections()
             }
             do {
-                try await transfer.runManagedImport(url).value
-                if let self, self.isPageActive { self.enqueueNotice(title: "数据管理", message: "已导入全部设置数据") }
-                else { host?.enqueueNotice(PageNoticeItem(key: "settings.import.done", text: "已导入全部设置数据")) }
+                let receipt = try await transfer.runManagedImport(url).value
+                if let self, self.isPageActive { self.enqueueNotice(title: "数据管理", message: receipt.summaryText()) }
+                else { host?.enqueueNotice(PageNoticeItem(key: "settings.import.done", text: receipt.summaryText())) }
             } catch {
                 if let self, self.isPageActive { self.enqueueError(error.localizedDescription) }
                 else { host?.enqueueNotice(PageNoticeItem(key: "settings.import.error", text: error.localizedDescription, persistent: true)) }
@@ -253,7 +253,7 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
         [
                 "domain": .string("general"),
                 "section": .string("data"),
-                "transferAvailable": .bool(transfer != nil && transfer?.assembly?.dataStorageError == nil),
+                "transferAvailable": .bool(transfer != nil),
                 "transferBusy": .bool(isTransferBusy),
                 "requestingReset": .bool(requestingReset),
                 "resetAvailable": .bool(resetUserData != nil),
@@ -302,9 +302,9 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
                 guard let path = request.params["path"]?.stringValue, !path.isEmpty else {
                     throw DebugAPIError.invalidArgument("import_settings requires 'path'")
                 }
-                try await transfer.importFromFile(path: path)
+                let receipt = try await transfer.importFromFile(path: path)
                 renderSections()
-                return .object(["executed": .bool(true), "command": .string(cmd)])
+                return .object(["executed": .bool(true), "command": .string(cmd), "receipt": receipt.toDebugJSONValue()])
             case "reset_user_data":
                 guard request.params["confirm"]?.stringValue == "RESET_ALL_USER_DATA" else {
                     throw DebugAPIError.invalidState("reset_user_data requires confirm == 'RESET_ALL_USER_DATA'")

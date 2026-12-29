@@ -19,49 +19,27 @@ public actor MusicLibrarySyncEngine {
         self.scope = scope
     }
 
-    public func download(_ platform: MusicAccountPlatform, authorization: MusicQueueAuthorization) async throws -> MusicLibrarySyncState {
-        try authorization.check()
-        let account = try await adapter.accountSessions.acquireSession(platform: platform)
-        guard let accountID = account.userID else { throw MusicServiceError.authRequired }
-        var snapshot = try await adapter.read(account, kinds: MusicLibrarySyncKind.allCases, authorization: authorization)
-        guard snapshot.accountID == accountID else { throw MusicServiceError.targetChanged }
-        snapshot = try await adopt(snapshot)
-        var issues: [MusicLibrarySyncIssue] = []
-        let selection = MusicLibrarySyncSelection(platform: platform, favorites: true, playlists: true)
-        _ = try await pull(snapshot, account: account, selection: selection, confirmDestructive: false, issues: &issues)
-        if let source = MusicPlatformID(rawValue: platform.rawValue) {
-            let scope = self.scope
-            let subscriptions = snapshot.subscriptions
-            try await dataDatabase.transaction { db in
-                for item in subscriptions {
-                    _ = try MusicCollectionsStore.saveNetwork(db, scope: scope, collection: .init(
-                        platform: source, nativeID: item.remoteID, title: item.name, creator: item.creator,
-                        artwork: URL(string: item.artwork), count: item.count))
-                }
-            }
-        }
-        let phase: MusicLibrarySyncState.Phase = issues.isEmpty ? .synced : .partial
-        return .init(selections: [selection], phase: phase, issues: issues)
-    }
-
     /// One-way playlist download (`OPT-13`): incrementally merges favorites,
     /// owned playlists, and subscribed network playlists in a single local
     /// transaction without deleting local rows, writing intents, or dispatching
     /// any remote sync.write mutation.
     public func downloadPlaylists(platform: MusicAccountPlatform, authorization: MusicQueueAuthorization) async throws -> MusicLibrarySyncState {
         try authorization.check()
-        let account = try await adapter.accountSessions.acquireSession(platform: platform)
-        guard let accountID = account.userID else { throw MusicServiceError.authRequired }
-        let rawSnapshot = try await adapter.read(account, kinds: [.favorites, .playlist], authorization: authorization)
-        guard rawSnapshot.accountID == accountID else { throw MusicServiceError.targetChanged }
-        let snapshot = try await adopt(rawSnapshot)
-        let scope = self.scope
+        let account = try await self.account(platform)
+        var snapshot = try await adapter.read(account, kinds: [.favorites, .playlist], authorization: authorization)
         let accountPlatform = account.platform
         let snapshotAccountID = snapshot.accountID
-        let collections = snapshot.collections
-        let subscriptions = snapshot.subscriptions
-        try await dataDatabase.transaction { db in
+        var adopted = Set<String>()
+        try dataDatabase.transactionSync { db in
+            try authorization.check()
             try MusicCollectionsStore.ensureFavorites(db, scope: scope)
+            let ledger = try MusicSyncStore.read(db, scope: scope)
+            try db.upsert("music_library_accounts", columns: ["scope","platform","account_id"], values: [.text(scope), .text(platform.rawValue), .text(snapshotAccountID)], key: ["scope","platform"])
+            try adopt(db, snapshot: &snapshot, ids: &adopted)
+            let collections = snapshot.collections
+            let subscriptions = snapshot.subscriptions
+            let enabled = ledger.automatic.selections.first { $0.platform == platform }
+            try db.execute("DELETE FROM music_sync_suppressed_remote_collections WHERE scope=? AND platform=? AND account_id=?", [.text(scope), .text(accountPlatform.rawValue), .text(snapshotAccountID)])
             for remote in collections where remote.kind == .favorites || remote.kind == .playlist {
                 var remoteIDs: [String] = []
                 var seen = Set<String>()
@@ -100,367 +78,534 @@ public actor MusicLibrarySyncEngine {
                     [.text(scope), .text(collection.id), .integer(index)]
                 ) { try $0.optionalText(0) } ?? nil
                 collection.order = Self.mergeOrder(collection.order, remoteIDs)
-                if oldName == collection.title, !remote.name.isEmpty { collection.title = remote.name }
+                for id in remoteIDs {
+                    try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=? AND intent_key=? AND present=0", [.text(scope), .text(collection.id), .text(id)])
+                }
+                collection.deleted = false
+                if !collection.renameConflict && oldName == collection.title, !remote.name.isEmpty { collection.title = remote.name }
                 if collection != previous {
                     collection.revision += 1
                     try Self.saveMergedCollection(db, scope: scope, collection: collection)
                 }
-                try Self.saveBinding(db, scope: scope, collectionID: collection.id, index: index, platform: accountPlatform, accountID: snapshotAccountID, remote: remote)
+                try Self.saveBinding(db, scope: scope, collectionID: collection.id, index: index, platform: accountPlatform, accountID: snapshotAccountID, remote: remote, writable: enabled?.pushKinds.contains(remote.kind) == true)
             }
             let platformID = MusicPlatformID(accountPlatform: accountPlatform)
             for item in subscriptions {
                 let reference = MusicNetworkPlaylistReference(platform: platformID, remoteID: item.remoteID, creator: item.creator)
                 let id = MusicCollectionsStore.networkID(reference)
                 try db.execute(
-                    "INSERT INTO ios_music_network_references(scope,ref_id,position,platform,remote_id,name,creator,artwork,song_count,revision,present,pending) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM ios_music_network_references WHERE scope=?),?,?,?,?,?,?,1,1,0) ON CONFLICT(scope,ref_id) DO UPDATE SET name=excluded.name,creator=excluded.creator,artwork=excluded.artwork,song_count=excluded.song_count,present=1,revision=revision+CASE WHEN present=0 THEN 1 ELSE 0 END",
-                    [.text(scope), .text(id), .text(scope), .text(accountPlatform.rawValue), .text(item.remoteID), .text(item.name), .text(item.creator), .text(item.artwork), .integer(item.count ?? 0)]
+                    "INSERT INTO ios_music_network_references(scope,ref_id,position,platform,remote_id,name,creator,artwork,song_count,revision,present,pending,rel_account_id,rel_baseline,rel_relation_id) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM ios_music_network_references WHERE scope=?),?,?,?,?,?,?,1,1,0,?,1,?) ON CONFLICT(scope,ref_id) DO UPDATE SET name=excluded.name,creator=excluded.creator,artwork=excluded.artwork,song_count=excluded.song_count,present=1,pending=0,intent_account_id=NULL,intent_present=NULL,rel_account_id=excluded.rel_account_id,rel_baseline=1,rel_relation_id=excluded.rel_relation_id,revision=revision+CASE WHEN present=0 THEN 1 ELSE 0 END",
+                    [.text(scope), .text(id), .text(scope), .text(accountPlatform.rawValue), .text(item.remoteID), .text(item.name), .text(item.creator), .text(item.artwork), .integer(item.count ?? 0), .text(snapshotAccountID), .text(item.relationID)]
                 )
             }
         }
+        try committed(adopted)
         let selection = MusicLibrarySyncSelection(platform: platform, favorites: true, playlists: true)
         return .init(selections: [selection], phase: .synced, issues: [])
     }
 
-    public func sync(_ request: MusicLibrarySyncRequest, authorization: MusicQueueAuthorization) async throws -> MusicLibrarySyncState {
-        try authorization.check()
-        let selections = request.selections
-        var issues: [MusicLibrarySyncIssue] = []
-        let scope = self.scope
-        let startingIntent = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).intentRevision }
-        var accounts: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
-        var snapshots: [MusicAccountPlatform: MusicSyncSnapshot] = [:]
-        try await checkpoint(selections: selections, phase: .pulling, issues: [])
-        for selection in selections {
-            try authorization.check()
-            do {
-                let account = try await adapter.accountSessions.acquireSession(platform: selection.platform)
-                guard let accountID = account.userID, let accountScope = account.scope else { throw MusicServiceError.authRequired }
-                try await bindAccount(account, accountID: accountID, accountScope: accountScope)
-                var snapshot = try await adapter.read(account, kinds: selection.pullKinds, authorization: authorization)
-                try authorization.check()
-                guard snapshot.accountID == accountID else { throw MusicServiceError.targetChanged }
-                snapshot = try await adopt(snapshot)
-                accounts[selection.platform] = account
-                snapshots[selection.platform] = snapshot
-                let platform = selection.platform
-                let fences = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).fences.filter { $0.platform == platform } }
-                for fence in fences {
-                    guard fence.accountID == accountID, fence.scope == accountScope else { throw MusicServiceError.targetChanged }
-                    if try await confirm(fence, snapshot: snapshot) { continue }
-                    issues.append(.init(platform: selection.platform, collectionID: fence.localID, code: "unconfirmed"))
-                }
-            } catch {
-                let failure = MusicServiceError.sanitized(error)
-                if failure == .cancelled || failure == .closed { throw error }
-                let code = failure.isAuthenticationFailure ? "authRequired"
-                    : failure == .targetChanged ? "accountChanged"
-                    : failure == .verificationRequired ? "verificationRequired" : "failed"
-                issues.append(.init(platform: selection.platform, code: code))
-            }
-        }
-        let readySelections = selections.filter { accounts[$0.platform] != nil && snapshots[$0.platform] != nil }
-        guard !issues.contains(where: { $0.code == "unconfirmed" }) else {
-            try await checkpoint(selections: selections, phase: .blocked, issues: issues)
-            return .init(selections: selections, phase: .blocked, pending: try await pendingCount(),
-                unresolvedFences: try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).fences.count }, issues: issues)
-        }
-        for selection in readySelections {
-            try authorization.check()
-            let account = accounts[selection.platform]!
-            let snapshot = snapshots[selection.platform]!
-            guard try await pull(snapshot, account: account, selection: selection, confirmDestructive: request.confirmDestructive, issues: &issues) else {
-                try await checkpoint(selections: selections, phase: .blocked, issues: issues)
-                return .init(selections: selections, phase: .blocked, pending: try await pendingCount(), issues: issues)
-            }
-        }
-        var acknowledgedPlatforms = Set<MusicAccountPlatform>()
-        for selection in readySelections {
-            try authorization.check()
-            let account = accounts[selection.platform]!
-            var snapshot = snapshots[selection.platform]!
-            try await checkpoint(selections: selections, phase: .pushing, issues: issues)
-            do {
-                let ids = try await dataDatabase.read { db in
-                    try db.query("SELECT collection_id FROM music_collections WHERE scope=? ORDER BY position", [.text(scope)]) { try $0.text(0) }
-                }
-                for id in ids {
-                    var actions = Set<String>()
-                    while let next = try await mutation(id: id, account: account, selection: selection, snapshot: snapshot, issues: &issues) {
-                        try authorization.check()
-                        let actionKey = MusicWireCodec.canonicalStrings([next.action.rawValue, next.collectionID ?? "", next.name ?? ""] + next.members.map(\.nativeID))
-                        guard actions.insert(actionKey).inserted else { throw MusicServiceError.upstreamFailed }
-                        let revision = try await dataDatabase.read { try MusicCollectionsStore.collection($0, scope: scope, id: id)?.revision } ?? 0
-                        let fence = try await makeFence(next, localID: id, localRevision: revision, account: account, snapshot: snapshot)
-                        let settled = try await dispatch(fence, account: account, snapshot: &snapshot, kinds: selection.pushKinds, authorization: authorization)
-                        if !settled {
-                            issues.append(.init(platform: selection.platform, collectionID: id, code: "unconfirmed"))
-                            break
-                        }
-                    }
-                    if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { break }
-                }
-                if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { continue }
-                if selection.overwritePlaylists {
-                    let platformRaw = selection.platform.rawValue
-                    let snapshotAccountID = snapshot.accountID
-                    let boundRemoteIDs = try await dataDatabase.read { db in
-                        Set(try db.query(
-                            "SELECT remote_id FROM music_collection_bindings WHERE scope=? AND platform=? AND account_id=?",
-                            [.text(scope), .text(platformRaw), .text(snapshotAccountID)]
-                        ) { try $0.text(0) })
-                    }
-                    let remoteOnly = snapshot.collections.filter {
-                        $0.kind == .playlist && $0.writable && $0.canDelete && !boundRemoteIDs.contains($0.id)
-                    }
-                    for remote in remoteOnly {
-                        try authorization.check()
-                        let deleteMutation = MusicSyncMutation(action: .delete, collectionID: remote.id, before: remote)
-                        let localID = "remote:\(remote.id)"
-                        let fence = try await makeFence(deleteMutation, localID: localID, localRevision: 0, account: account, snapshot: snapshot)
-                        let settled = try await dispatch(fence, account: account, snapshot: &snapshot, kinds: selection.pushKinds, authorization: authorization)
-                        if !settled {
-                            issues.append(.init(platform: selection.platform, collectionID: localID, code: "unconfirmed"))
-                            break
-                        }
-                    }
-                    if issues.contains(where: { $0.platform == selection.platform && $0.code == "unconfirmed" }) { continue }
-                }
-                if selection.playlists {
-                    try await syncSubscriptions(account, snapshot: &snapshot, overwritePlaylists: selection.overwritePlaylists, authorization: authorization, issues: &issues)
-                }
-                try await acknowledge(selection, snapshot: snapshot)
-                if !issues.contains(where: { $0.platform == nil || $0.platform == selection.platform }) {
-                    acknowledgedPlatforms.insert(selection.platform)
-                }
-                snapshots[selection.platform] = snapshot
-            } catch {
-                let failure = MusicServiceError.sanitized(error)
-                if failure == .cancelled || failure == .closed { throw error }
-                let code = failure.isAuthenticationFailure ? "authRequired"
-                    : failure == .targetChanged ? "accountChanged"
-                    : failure == .verificationRequired ? "verificationRequired" : "failed"
-                issues.append(.init(platform: selection.platform, code: code))
-            }
-        }
-        let unresolvedFences = try await dataDatabase.read { try MusicSyncStore.read($0, scope: scope).fences }
-        let unresolved = unresolvedFences.count
-        let unresolvedPlatforms = Set(unresolvedFences.map(\.platform))
-        let convergedPlatforms = acknowledgedPlatforms.subtracting(unresolvedPlatforms).filter { platform in
-            !issues.contains { $0.platform == nil || $0.platform == platform }
-        }
-        let settledSelections = Self.clearingSettledOverwrites(in: selections, convergedPlatforms: convergedPlatforms, executedSelections: selections)
-        let phase: MusicLibrarySyncState.Phase = unresolved > 0 ? .blocked : issues.isEmpty ? .synced : .partial
-        if phase == .synced {
-            try await dataDatabase.transaction { db in
-                try db.execute("UPDATE ios_music_sync_state SET auto_settled_intent_revision=max(auto_settled_intent_revision,?),auto_order_only=CASE WHEN auto_intent_revision=? THEN NULL ELSE auto_order_only END WHERE scope=?", [.integer(startingIntent), .integer(startingIntent), .text(scope)])
-                try db.execute("DELETE FROM ios_music_sync_relationship_platforms WHERE scope=? AND EXISTS(SELECT 1 FROM ios_music_sync_state WHERE scope=? AND auto_intent_revision=?)", [.text(scope), .text(scope), .integer(startingIntent)])
-            }
-        }
-        try await checkpoint(selections: settledSelections, phase: phase, issues: issues, convergedPlatforms: convergedPlatforms, executedSelections: selections)
-        return .init(selections: settledSelections, phase: phase, pending: try await pendingCount(), unresolvedFences: unresolved, issues: issues)
-    }
 
-    private static func clearingSettledOverwrites(in targetSelections: [MusicLibrarySyncSelection],
-                                                  convergedPlatforms: Set<MusicAccountPlatform>,
-                                                  executedSelections: [MusicLibrarySyncSelection]) -> [MusicLibrarySyncSelection] {
-        guard !convergedPlatforms.isEmpty else { return targetSelections }
-        let executedByPlatform = Dictionary(uniqueKeysWithValues: executedSelections.map { ($0.platform, $0) })
-        return targetSelections.map { item in
-            guard convergedPlatforms.contains(item.platform),
-                  let executed = executedByPlatform[item.platform] else { return item }
-            var next = item
-            if executed.favorites && executed.overwriteFavorites { next.overwriteFavorites = false }
-            if executed.playlists && executed.overwritePlaylists { next.overwritePlaylists = false }
-            return next
-        }
-    }
-
-    private func checkpoint(selections: [MusicLibrarySyncSelection], phase: MusicLibrarySyncState.Phase,
-                            issues: [MusicLibrarySyncIssue], convergedPlatforms: Set<MusicAccountPlatform> = [],
-                            executedSelections: [MusicLibrarySyncSelection] = []) async throws {
-        let scope = self.scope
-        try await dataDatabase.transaction { db in
+    func handleAccountTransition(platform: MusicAccountPlatform, reason: MusicAccountDrainReason) throws {
+        if case .closing = reason { return }
+        if case .credentialRefresh = reason { return }
+        try dataDatabase.transactionSync { db in
+            try MusicSyncStore.ensureState(db, scope: scope)
+            let key: [SQLiteValue] = [.text(scope), .text(platform.rawValue)]
+            if case let .signedIn(userID, _) = reason,
+               let bound = try db.queryOne("SELECT account_id FROM music_library_accounts WHERE scope=? AND platform=?", key, map: { try $0.text(0) }),
+               bound != userID {
+                return try MusicSyncStore.resetAccount(db, scope: scope, platform: platform)
+            }
             var ledger = try MusicSyncStore.read(db, scope: scope)
-            ledger.selections = selections
-            if !convergedPlatforms.isEmpty {
-                ledger.automatic = .init(
-                    revision: ledger.automatic.revision,
-                    selections: Self.clearingSettledOverwrites(
-                        in: ledger.automatic.selections,
-                        convergedPlatforms: convergedPlatforms,
-                        executedSelections: executedSelections
-                    )
-                )
+            ledger.revoke(platform)
+            ledger.issues.removeAll { $0.platform == platform }
+            if case let .signedIn(userID, newScope) = reason {
+                try db.execute("UPDATE ios_music_sync_fences SET fence_scope=? WHERE scope=? AND platform=? AND account_id=?", [.text(newScope)] + key + [.text(userID)])
+                ledger.update(platform) { $0.accountID = userID; $0.accountScope = newScope }
+                if ledger.automatic.selections.contains(where: { $0.platform == platform }) {
+                    ledger.bindings[platform.rawValue] = (userID, newScope)
+                }
+                ledger.scopes[platform.rawValue] = newScope
             }
+            if ledger.fences.contains(where: { $0.platform == platform }) {
+                ledger.issues.append(.init(platform: platform, code: ledger.fences.contains { $0.platform == platform && $0.mutation.action == .create } ? "createUnconfirmed" : "unconfirmed"))
+            }
+            ledger.phase = ledger.fences.isEmpty && ledger.confirmation == nil ? .idle : .blocked
+            try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+        }
+    }
+
+    private func account(_ platform: MusicAccountPlatform, selection: MusicLibrarySyncSelection? = nil) async throws -> MusicAccountSnapshot {
+        let current = try await adapter.accountSessions.acquireSession(platform: platform, requireValidated: true)
+        guard let id = current.userID, let accountScope = current.scope else { throw MusicServiceError.authRequired }
+        if let selection, selection.accountID != id || selection.accountScope != accountScope { throw MusicServiceError.confirmationExpired }
+        let bound = try dataDatabase.readSync { db in
+            if selection != nil {
+                let automatic = try db.queryOne("SELECT account_id,binding_scope FROM ios_music_sync_auto_bindings WHERE scope=? AND platform=?", [.text(scope), .text(platform.rawValue)]) { (try $0.text(0), try $0.text(1)) }
+                guard automatic?.0 == id, automatic?.1 == accountScope else { throw MusicServiceError.confirmationExpired }
+            }
+            return try db.queryOne("SELECT account_id FROM music_library_accounts WHERE scope=? AND platform=?", [.text(scope), .text(platform.rawValue)]) { try $0.text(0) }
+        }
+        guard bound == nil || bound == id else { throw MusicServiceError.accountRebindRequired }
+        return current
+    }
+
+    private func resolve(_ relationships: [MusicSyncRelationshipTarget], account: MusicAccountSnapshot,
+                         authorization: MusicQueueAuthorization) async throws -> [MusicSyncRelationshipTarget] {
+        var result = relationships
+        for i in result.indices where result[i].before == nil {
+            let row = result[i]
+            let target = try await adapter.call(account, "sync.target", ["id": .string(row.remoteID), "name": .string(row.title)], authorization: authorization)
+            guard target["id"].stringValue == row.remoteID else { throw MusicServiceError.targetChanged }
+            result[i].locator = target
+        }
+        return result
+    }
+
+    private func overwritePlan(_ account: MusicAccountSnapshot, kind: MusicLibrarySyncKind, snapshot: MusicSyncSnapshot,
+                               authorization: MusicQueueAuthorization) async throws -> OverwriteExecutionPlan {
+        let scope = self.scope
+        let platform = account.platform
+        let (collections, subscriptions) = try await dataDatabase.read { connection in
+            try SQLiteDatabase.readSnapshot(connection) { db in
+                let targets = try MusicSyncPlan.targets(db, scope: scope, platform: platform, snapshot: snapshot, kinds: [kind], overwrite: true)
+                let refs = kind == .playlist ? try MusicSyncPlan.relationships(db, scope: scope, platform: platform, snapshot: snapshot, overwrite: true) : []
+                return (targets, refs)
+            }
+        }
+        let resolved = try await resolve(subscriptions, account: account, authorization: authorization)
+        try authorization.check()
+        return try MusicSyncPlan.overwrite(platform: platform, accountScope: account.scope!, kind: kind, snapshot: snapshot, collections: collections, relationships: resolved)
+    }
+
+    func prepareOverwritePreview(platform: MusicAccountPlatform, kind: MusicLibrarySyncKind, authorization: MusicQueueAuthorization) async throws -> MusicSyncConfirmationPreview {
+        let current = try await account(platform)
+        let raw = try await adapter.read(current, kinds: kind == .favorites ? [.favorites] : [.favorites, .playlist], authorization: authorization)
+        return try await overwritePlan(current, kind: kind, snapshot: raw, authorization: authorization).preview
+    }
+
+    func prepareDestructivePreview(_ confirmation: MusicLibrarySyncConfirmation, selection: MusicLibrarySyncSelection,
+                                   authorization: MusicQueueAuthorization) async throws -> MusicSyncConfirmationPreview {
+        let current = try await account(confirmation.platform, selection: selection)
+        guard current.userID == confirmation.accountID, current.scope == confirmation.accountScope else { throw MusicServiceError.confirmationExpired }
+        let raw = try await adapter.read(current, kinds: selection.pullKinds, authorization: authorization)
+        return try dataDatabase.readSync { db in
+            guard let (rebuilt, preview) = try MusicSyncPlan.warning(db, scope: scope, selection: selection, snapshot: raw),
+                  rebuilt == confirmation else { throw MusicServiceError.confirmationExpired }
+            return preview
+        }
+    }
+
+    private struct Pull: Sendable {
+        let selection: MusicLibrarySyncSelection
+        let account: MusicAccountSnapshot
+        var snapshot: MusicSyncSnapshot
+    }
+
+    private static func issue(_ error: Error, platform: MusicAccountPlatform?) -> MusicLibrarySyncIssue {
+        let failure = MusicServiceError.sanitized(error)
+        let code: String
+        switch failure {
+        case .verificationRequired: code = "verificationRequired"
+        case .confirmationExpired: code = "confirmationExpired"
+        case .accountRebindRequired: code = "accountRebindRequired"
+        case .pendingTargetDisabled: code = "pendingTargetDisabled"
+        case .createUnconfirmed: code = "createUnconfirmed"
+        case .deleteUnconfirmed: code = "deleteUnconfirmed"
+        case .writeUnconfirmed: code = "unconfirmed"
+        case .incompletePage: code = "incompletePage"
+        case .authRequired: code = "authRequired"
+        case .sessionExpired: code = "sessionExpired"
+        case .cancelled, .staleAccess: code = "cancelled"
+        default: code = failure.rawValue
+        }
+        return .init(platform: platform, code: code)
+    }
+
+    func sync(_ request: MusicLibrarySyncRequest, trigger: MusicSyncTriggerScope, authorization: MusicQueueAuthorization) async throws -> MusicLibrarySyncState {
+        let initial = try dataDatabase.readSync { try MusicSyncStore.read($0, scope: scope) }
+        let selections = MusicAccountPlatform.allCases.compactMap { platform in initial.automatic.selections.first { $0.platform == platform } }
+        if selections.isEmpty && initial.fences.isEmpty { return try state() }
+        guard selections.count == request.selections.count, selections.allSatisfy({ row in
+            request.selections.contains { requested in
+                requested.platform == row.platform && requested.pushKinds == row.pushKinds &&
+                (requested.accountID == nil || requested.accountID == row.accountID) &&
+                (requested.accountScope == nil || requested.accountScope == row.accountScope)
+            }
+        }) else { throw MusicServiceError.staleRevision }
+        let overwrite = selections.first { $0.overwriteFavoritesDigest != nil || $0.overwritePlaylistsDigest != nil }
+        var currentPlatform = overwrite?.platform
+        var issues: [MusicLibrarySyncIssue] = []
+        do {
+            try authorization.check()
+            try checkpoint(.pulling, issues: [])
+            for fence in initial.fences {
+                currentPlatform = fence.platform
+                guard let selection = selections.first(where: { $0.platform == fence.platform }), selection.pushKinds.contains(fence.channel) else {
+                    throw MusicServiceError.pendingTargetDisabled
+                }
+                let session = try await account(fence.platform, selection: selection)
+                guard session.userID == fence.accountID, session.scope == fence.scope else { throw MusicServiceError.targetChanged }
+                let readback = try await self.readback(fence, account: session, authorization: authorization)
+                _ = try settle(fence, readback: readback, recovering: true)
+                if fence.fromOverwrite { return try state() }
+            }
+            if let overwrite {
+                currentPlatform = overwrite.platform
+                let kind: MusicLibrarySyncKind = overwrite.overwriteFavoritesDigest == nil ? .playlist : .favorites
+                let session = try await account(overwrite.platform, selection: overwrite)
+                let kinds: [MusicLibrarySyncKind] = kind == .favorites ? [.favorites] : [.favorites, .playlist]
+                let raw = try await adapter.read(session, kinds: kinds, authorization: authorization)
+                let plan = try await overwritePlan(session, kind: kind, snapshot: raw, authorization: authorization)
+                guard plan.preview.planDigest == (overwrite.overwriteFavoritesDigest ?? overwrite.overwritePlaylistsDigest) else { throw MusicServiceError.confirmationExpired }
+                var channel = overwrite
+                channel.playlists = kind == .playlist
+                channel.favorites = kind == .favorites
+                var pulls = [Pull(selection: channel, account: session, snapshot: raw)]
+                try merge(&pulls, plan: plan, readFavorites: kind == .favorites || !overwrite.favorites, issues: &issues, authorization: authorization)
+                var snapshot = pulls[0].snapshot
+                try await push(plan.collections, relationships: plan.relationships, account: session, snapshot: &snapshot, overwrite: true, authorization: authorization, issues: &issues)
+                try dataDatabase.transactionSync { db in
+                    var ledger = try MusicSyncStore.read(db, scope: scope)
+                    guard !ledger.fences.contains(where: { $0.platform == overwrite.platform }) else { throw MusicServiceError.revisionConflict }
+                    try acknowledge(db, ledger: ledger, channel: kind)
+                    ledger.update(overwrite.platform) { $0.overwriteFavoritesDigest = nil; $0.overwritePlaylistsDigest = nil }
+                    try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+                }
+            } else {
+                var round: MusicSyncTriggerScope = initial.fences.isEmpty && initial.confirmation == nil ? trigger : .full
+                if case .orderOnly(let id) = round {
+                    if try await orderOnly(id, selections: selections, authorization: authorization) {
+                        try checkpoint(.synced, issues: [], settled: initial.intentRevision)
+                        return try state()
+                    }
+                    round = .full
+                }
+                var pulls: [Pull] = []
+                for selection in selections {
+                    let subscriptionsOnly: Bool
+                    if case .subscriptionsOnly(let platforms) = round {
+                        guard selection.playlists, platforms.contains(selection.platform) else { continue }
+                        subscriptionsOnly = true
+                    } else { subscriptionsOnly = false }
+                    currentPlatform = selection.platform
+                    let session = try await account(selection.platform, selection: selection)
+                    let raw = try await adapter.read(session, kinds: selection.pullKinds, subscriptionsOnly: subscriptionsOnly, authorization: authorization)
+                    pulls.append(.init(selection: selection, account: session, snapshot: raw))
+                }
+                try authorization.check()
+                if round == .full {
+                    try merge(&pulls, plan: nil, readFavorites: true, issues: &issues, authorization: authorization)
+                    if try state().confirmation != nil { return try state() }
+                } else {
+                    try dataDatabase.transactionSync { db in
+                        for pull in pulls { try mergeSubscriptions(db, pull: pull, overwrite: false) }
+                    }
+                }
+                for pull in pulls {
+                    let platform = pull.selection.platform
+                    currentPlatform = platform
+                    var snapshot = pull.snapshot
+                    do {
+                        let (targets, refs) = try dataDatabase.readSync { db in
+                            let targets = round == .full ? try MusicSyncPlan.targets(db, scope: scope, platform: platform, snapshot: snapshot, kinds: pull.selection.pushKinds, overwrite: false) : []
+                            let refs = pull.selection.playlists ? try MusicSyncPlan.relationships(db, scope: scope, platform: platform, snapshot: snapshot, overwrite: false) : []
+                            return (targets, refs)
+                        }
+                        let resolved = try await resolve(refs, account: pull.account, authorization: authorization)
+                        try await push(targets, relationships: resolved, account: pull.account, snapshot: &snapshot, overwrite: false, authorization: authorization, issues: &issues)
+                    } catch {
+                        try authorization.check()
+                        issues.append(Self.issue(error, platform: platform))
+                    }
+                }
+                if round == .full {
+                    try dataDatabase.transactionSync { db in try acknowledge(db, ledger: MusicSyncStore.read(db, scope: scope)) }
+                }
+            }
+            let unresolved = try state().unresolvedFences > 0
+            let phase: MusicLibrarySyncState.Phase = unresolved ? .blocked : issues.isEmpty ? .synced : .partial
+            try checkpoint(phase, issues: issues, settled: overwrite == nil && phase == .synced ? initial.intentRevision : nil)
+        } catch {
+            try dataDatabase.transactionSync { db in
+                var ledger = try MusicSyncStore.read(db, scope: scope)
+                if let overwrite {
+                    ledger.abortOverwrite(overwrite.platform)
+                }
+                ledger.phase = overwrite == nil && !authorization.isActive && ledger.fences.isEmpty ? .cancelled : .blocked
+                ledger.issues = issues + [Self.issue(error, platform: currentPlatform)]
+                try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+            }
+        }
+        return try state()
+    }
+
+    private func state() throws -> MusicLibrarySyncState {
+        try dataDatabase.readSync { try MusicSyncStore.state($0, scope: scope) }
+    }
+
+    private func checkpoint(_ phase: MusicLibrarySyncState.Phase, issues: [MusicLibrarySyncIssue], settled: Int? = nil) throws {
+        try dataDatabase.transactionSync { db in
+            var ledger = try MusicSyncStore.read(db, scope: scope)
+            ledger.selections = ledger.automatic.selections
             ledger.phase = phase
             ledger.issues = issues
+            if let settled {
+                ledger.settledIntentRevision = max(ledger.settledIntentRevision, settled)
+                if ledger.intentRevision == settled {
+                    ledger.orderOnly = nil
+                    ledger.relationshipPlatforms = []
+                }
+            }
             try MusicSyncStore.save(db, scope: scope, ledger: ledger)
         }
     }
 
-    private func bindAccount(_ account: MusicAccountSnapshot, accountID: String, accountScope: String) async throws {
-        let scope = self.scope
-        let platform = account.platform.rawValue
-        try await dataDatabase.transaction { db in
-            try MusicCollectionsStore.ensureFavorites(db, scope: scope)
-            let bound = try db.queryOne("SELECT account_id FROM music_library_accounts WHERE scope=? AND platform=?", [.text(scope), .text(platform)]) { try $0.text(0) }
-            var ledger = try MusicSyncStore.read(db, scope: scope)
-            guard bound == nil || bound == accountID, ledger.scopes[platform] == nil || ledger.scopes[platform] == accountScope else { throw MusicServiceError.targetChanged }
-            try db.upsert("music_library_accounts", columns: ["scope", "platform", "account_id"], values: [.text(scope), .text(platform), .text(accountID)], key: ["scope", "platform"])
-            ledger.scopes[platform] = accountScope
-            try MusicSyncStore.save(db, scope: scope, ledger: ledger)
-        }
-    }
 
-    private func adopt(_ snapshot: MusicSyncSnapshot) async throws -> MusicSyncSnapshot {
-        let scope = self.scope
-        let metadata = try await dataDatabase.read { try MusicPreferencesService.readMetadata($0, scope: scope) }
-        let input = snapshot.collections.flatMap(\.members).compactMap(\.song)
-        let rows = try await songs.adoptSongs(input, authoritative: true, durable: true, metadataPolicy: metadata)
-        var value = snapshot
+    private func adopt(_ db: SQLiteConnection, snapshot: inout MusicSyncSnapshot, ids: inout Set<String>) throws {
+        let metadata = try MusicPreferencesService.readMetadata(db, scope: scope)
+        let members = snapshot.collections.flatMap(\.members)
+        var rows: [MusicSong] = []
+        while rows.count < members.count {
+            let authoritative = members[rows.count].hasMetadata
+            let batch = members[rows.count...].prefix { $0.hasMetadata == authoritative }
+            let input = try batch.map { member in
+                guard let song = member.song else { throw MusicServiceError.upstreamInvalid }
+                return song
+            }
+            rows += try songs.adoptInTransaction(db, songs: input, authoritative: authoritative, durable: true, metadataPolicy: metadata)
+        }
         var index = 0
-        for collection in value.collections.indices {
-            for member in value.collections[collection].members.indices where value.collections[collection].members[member].song != nil {
-                value.collections[collection].members[member].song = rows[index]
+        for i in snapshot.collections.indices {
+            for j in snapshot.collections[i].members.indices {
+                snapshot.collections[i].members[j].song = rows[index]
+                ids.insert(rows[index].songID)
                 index += 1
             }
         }
-        return value
     }
 
-    private func pendingCount() async throws -> Int {
-        let scope = self.scope
-        return try await dataDatabase.read { db in
-            let intents = try db.queryOne("SELECT count(*) FROM music_collection_intents WHERE scope=? AND pending=1", [.text(scope)]) { try $0.integer(0) }!
-            let references = try db.queryOne("SELECT count(*) FROM ios_music_network_references WHERE scope=? AND pending=1", [.text(scope)]) { try $0.integer(0) }!
-            let fences = try db.queryOne("SELECT count(*) FROM ios_music_sync_fences WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
-            return intents + references + fences
+    private func committed(_ ids: Set<String>) throws {
+        if !ids.isEmpty { try dataDatabase.writeSync { try songs.didCommit($0, ids: ids) } }
+    }
+
+    private struct Incoming {
+        let platform: MusicAccountPlatform
+        let accountID: String
+        let remote: MusicSyncCollection
+        let binding: MusicSyncBinding?
+        let writable: Bool
+        var key: String { MusicWireCodec.canonicalStrings([platform.rawValue, accountID, remote.id]) }
+        var songIDs: [String] {
+            var seen = Set<String>()
+            return remote.members.compactMap { $0.song?.songID }.filter { seen.insert($0).inserted }
         }
     }
 
-    private func pull(_ snapshot: MusicSyncSnapshot, account: MusicAccountSnapshot, selection: MusicLibrarySyncSelection,
-                      confirmDestructive: Bool, issues: inout [MusicLibrarySyncIssue]) async throws -> Bool {
-        let scope = self.scope
-        let accountPlatform = account.platform
-        let issue = try await dataDatabase.transaction { db -> MusicLibrarySyncIssue? in
-            let favoritesArePullOnly = selection.playlists && !selection.favorites
-            let isOverwrite: (MusicLibrarySyncKind) -> Bool = { kind in
-                (kind == .favorites && selection.overwriteFavorites) || (kind == .playlist && selection.overwritePlaylists)
+    private func merge(_ pulls: inout [Pull], plan: OverwriteExecutionPlan?, readFavorites: Bool,
+                       issues: inout [MusicLibrarySyncIssue], authorization: MusicQueueAuthorization) throws {
+        var adopted = Set<String>()
+        try dataDatabase.transactionSync { db in
+            try authorization.check()
+            var ledger = try MusicSyncStore.read(db, scope: scope)
+            if plan == nil {
+                for pull in pulls {
+                    let platform = pull.selection.platform
+                    guard let row = ledger.automatic.selections.first(where: { $0.platform == platform }),
+                          row.accountID == pull.account.userID, row.accountScope == pull.account.scope else { throw MusicServiceError.targetChanged }
+                    if let (warning, _) = try MusicSyncPlan.warning(db, scope: scope, selection: row, snapshot: pull.snapshot),
+                       row.approvedConfirmationToken != warning.token {
+                        ledger.update(platform) { $0.approvedConfirmationToken = nil }
+                        ledger.confirmation = warning
+                        ledger.phase = .blocked
+                        ledger.issues = [.init(platform: platform, code: warning.code)]
+                        try MusicSyncStore.save(db, scope: scope, ledger: ledger)
+                        return
+                    }
+                }
+                ledger.confirmation = nil
+                for pull in pulls { ledger.update(pull.selection.platform) { $0.approvedConfirmationToken = nil } }
             }
-            let allBindings = try db.query("SELECT collection_id,binding_index,remote_id FROM music_collection_bindings WHERE scope=? AND platform=? AND account_id=?",
-                [.text(scope), .text(accountPlatform.rawValue), .text(snapshot.accountID)]) {
-                (try $0.text(0), try $0.integer(1), try $0.text(2))
+            try MusicCollectionsStore.ensureFavorites(db, scope: scope)
+            var incoming: [String: [Incoming]] = [:]
+            var missing = Set<String>()
+            for i in pulls.indices {
+                let selection = pulls[i].selection
+                let platform = selection.platform
+                let accountID = pulls[i].snapshot.accountID
+                let bindings = try MusicSyncBinding.read(db, scope: scope, platform: platform, accountID: accountID)
+                let suppressed = Set(try db.query("SELECT remote_id FROM music_sync_suppressed_remote_collections WHERE scope=? AND platform=? AND account_id=?", [.text(scope), .text(platform.rawValue), .text(accountID)]) { try $0.text(0) })
+                let directory = Set(pulls[i].snapshot.directoryIDs)
+                let available = Set(pulls[i].snapshot.collections.map(\.id))
+                for binding in bindings {
+                    let favorites = binding.localID == "favorites"
+                    guard favorites ? readFavorites : selection.playlists else { continue }
+                    let key: [SQLiteValue] = [.text(scope), .text(binding.localID), .integer(binding.index)]
+                    if !directory.contains(binding.remoteID) {
+                        try db.execute("DELETE FROM music_collection_bindings WHERE scope=? AND collection_id=? AND binding_index=?", key)
+                        if plan == nil && !favorites { missing.insert(binding.localID) }
+                    } else if !available.contains(binding.remoteID) {
+                        try db.execute("UPDATE music_collection_bindings SET writable=0 WHERE scope=? AND collection_id=? AND binding_index=?", key)
+                        issues.append(.init(platform: platform, collectionID: binding.localID, code: "readOnly"))
+                    }
+                }
+                let retained = Set(plan?.collections.compactMap { $0.delete ? nil : $0.remote?.id } ?? [])
+                var subset = pulls[i].snapshot
+                subset.collections.removeAll { remote in
+                    if remote.kind == .favorites { return !readFavorites }
+                    return suppressed.contains(remote.id) || (plan != nil && !retained.contains(remote.id))
+                }
+                try adopt(db, snapshot: &subset, ids: &adopted)
+                for remote in subset.collections {
+                    if let index = pulls[i].snapshot.collections.firstIndex(where: { $0.id == remote.id }) {
+                        pulls[i].snapshot.collections[index] = remote
+                    }
+                    let binding = bindings.first { $0.remoteID == remote.id }
+                    let localID: String
+                    if let binding { localID = binding.localID }
+                    else if remote.kind == .favorites { localID = "favorites" }
+                    else {
+                        let next = try db.queryOne("SELECT next_id FROM music_library_state WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
+                        try db.execute("UPDATE music_library_state SET next_id=next_id+1 WHERE scope=?", [.text(scope)])
+                        localID = "playlist:\(next)"
+                        try db.execute("INSERT INTO music_collections(scope,collection_id,position,name,kind) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM music_collections WHERE scope=?),?,'playlist')",
+                                       [.text(scope), .text(localID), .text(scope), .text(remote.name)])
+                        try db.execute("UPDATE music_library_state SET library_revision=library_revision+1 WHERE scope=?", [.text(scope)])
+                    }
+                    incoming[localID, default: []].append(.init(platform: platform, accountID: accountID, remote: remote,
+                        binding: binding, writable: selection.pushKinds.contains(remote.kind) && remote.writable))
+                }
+                if selection.playlists { try mergeSubscriptions(db, pull: pulls[i], overwrite: plan != nil) }
             }
-            var bindings: [(String, Int, String)] = []
-            var bindingKinds: [String: MusicLibrarySyncKind] = [:]
-            for binding in allBindings {
-                guard let collection = try MusicCollectionsStore.collection(db, scope: scope, id: binding.0),
-                      let kind = MusicLibrarySyncKind(rawValue: collection.kind), selection.pullKinds.contains(kind) else { continue }
-                bindings.append(binding)
-                bindingKinds[binding.0] = kind
-            }
-            var missing: [(String, Int, String)] = []
-            for binding in bindings where !snapshot.collections.contains(where: { $0.id == binding.2 }) {
-                if favoritesArePullOnly, let collection = try MusicCollectionsStore.collection(db, scope: scope, id: binding.0), collection.kind == "favorites" { continue }
-                missing.append(binding)
-            }
-            let checkedBindings = bindings.filter { binding in
-                guard let kind = bindingKinds[binding.0] else { return false }
-                return !isOverwrite(kind)
-            }
-            let checkedMissing = missing.filter { binding in
-                guard let kind = bindingKinds[binding.0] else { return false }
-                return !isOverwrite(kind)
-            }
-            if !confirmDestructive, (!checkedMissing.isEmpty && checkedMissing.count == checkedBindings.count) || checkedMissing.count >= 20 {
-                return .init(platform: accountPlatform, code: checkedMissing.count == checkedBindings.count ? "emptyRemote" : "bulkRemoteDelete")
-            }
-            for binding in bindings {
-                guard let remote = snapshot.collections.first(where: { $0.id == binding.2 }) else { continue }
-                if isOverwrite(remote.kind) { continue }
-                let baseline = try db.query("SELECT m.song_id FROM music_collection_binding_baseline b JOIN music_collection_binding_map m ON m.scope=b.scope AND m.collection_id=b.collection_id AND m.binding_index=b.binding_index AND m.remote_entry_id=b.native_id WHERE b.scope=? AND b.collection_id=? AND b.binding_index=?",
-                    [.text(scope), .text(binding.0), .integer(binding.1)]) { try $0.text(0) }
-                let removed = Set(baseline).subtracting(remote.members.compactMap { $0.song?.songID })
-                if !confirmDestructive, (!baseline.isEmpty && remote.members.isEmpty) || removed.count >= 20 {
-                    return .init(platform: accountPlatform, collectionID: binding.0, code: remote.members.isEmpty ? "emptyRemote" : "bulkRemoteDelete")
+            for id in missing {
+                let key: [SQLiteValue] = [.text(scope), .text(id)]
+                let remaining = try db.queryOne("SELECT 1 FROM music_collection_bindings WHERE scope=? AND collection_id=? LIMIT 1", key) { _ in true }
+                if remaining == nil {
+                    try db.execute("UPDATE music_collections SET deleted=1,revision=revision+1 WHERE scope=? AND collection_id=? AND deleted=0", key)
+                    try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=?", key)
+                    try db.execute("UPDATE music_library_state SET library_revision=library_revision+1 WHERE scope=?", [.text(scope)])
                 }
             }
-            for binding in missing {
-                try db.execute("DELETE FROM music_collection_bindings WHERE scope=? AND collection_id=? AND binding_index=?", [.text(scope), .text(binding.0), .integer(binding.1)])
-                try db.execute("DELETE FROM music_collection_binding_baseline WHERE scope=? AND collection_id=? AND binding_index=?", [.text(scope), .text(binding.0), .integer(binding.1)])
-                try db.execute("DELETE FROM music_collection_binding_map WHERE scope=? AND collection_id=? AND binding_index=?", [.text(scope), .text(binding.0), .integer(binding.1)])
-                let remaining = try db.queryOne("SELECT count(*) FROM music_collection_bindings WHERE scope=? AND collection_id=?", [.text(scope), .text(binding.0)]) { try $0.integer(0) } ?? 0
-                if remaining == 0 {
-                    try db.execute("UPDATE music_collections SET deleted=1,revision=revision+1 WHERE scope=? AND collection_id=? AND kind!='favorites' AND deleted=0", [.text(scope), .text(binding.0)])
-                }
+            for (id, rows) in incoming {
+                try mergeCollection(db, id: id, rows: rows, overwrite: plan != nil)
             }
-            for remote in snapshot.collections where selection.pullKinds.contains(remote.kind) {
-                let overwrite = isOverwrite(remote.kind)
-                let pullOnlyFavorites = favoritesArePullOnly && remote.kind == .favorites
-                if pullOnlyFavorites && selection.overwritePlaylists { continue }
-                let binding = bindings.first { $0.2 == remote.id }
-                if binding == nil && remote.kind == .playlist && overwrite { continue }
-                var collection: MusicCollection
-                if let binding, let existing = try MusicCollectionsStore.collection(db, scope: scope, id: binding.0) {
-                    collection = existing
-                } else if remote.kind == .favorites {
-                    collection = try MusicCollectionsStore.collection(db, scope: scope, id: "favorites")!
-                } else {
-                    let next = try db.queryOne("SELECT next_id FROM music_library_state WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
-                    try db.execute("UPDATE music_library_state SET next_id=next_id+1 WHERE scope=?", [.text(scope)])
-                    collection = .init(id: "playlist:\(next)", title: remote.name)
-                    try db.execute("INSERT INTO music_collections(scope,collection_id,position,name,kind) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM music_collections WHERE scope=?),?,'playlist')",
-                        [.text(scope), .text(collection.id), .text(scope), .text(remote.name)])
-                }
-                let previous = collection
-                let index = try Self.bindingIndex(db, scope: scope, collectionID: collection.id, platform: accountPlatform, accountID: snapshot.accountID, remoteID: remote.id)
-                let baseline = try db.query("SELECT m.song_id FROM music_collection_binding_baseline b JOIN music_collection_binding_map m ON m.scope=b.scope AND m.collection_id=b.collection_id AND m.binding_index=b.binding_index AND m.remote_entry_id=b.native_id WHERE b.scope=? AND b.collection_id=? AND b.binding_index=? ORDER BY b.position",
-                    [.text(scope), .text(collection.id), .integer(index)]) { try $0.text(0) }
-                let oldName = try db.queryOne("SELECT name FROM music_collection_bindings WHERE scope=? AND collection_id=? AND binding_index=?", [.text(scope), .text(collection.id), .integer(index)]) { try $0.optionalText(0) } ?? nil
-                var remoteIDs: [String] = []
-                var seen = Set<String>()
-                for member in remote.members {
-                    guard let song = member.song else { throw MusicServiceError.upstreamInvalid }
-                    if seen.insert(song.songID).inserted { remoteIDs.append(song.songID) }
-                }
-                let pending = try db.query("SELECT intent_key,present FROM music_collection_intents WHERE scope=? AND collection_id=? AND pending=1 AND origin='local'",
-                    [.text(scope), .text(collection.id)]) { (try $0.text(0), try $0.bool(1)) }
-                let protected = Dictionary(uniqueKeysWithValues: pending)
-                let remoteRemovals = Set(try db.query("SELECT intent_key FROM music_collection_intents WHERE scope=? AND collection_id=? AND pending=1 AND present=0 AND origin='remote'",
-                    [.text(scope), .text(collection.id)]) { try $0.text(0) })
-                let actual = Set(remoteIDs)
-                if !overwrite {
-                    let removed = pullOnlyFavorites ? Set<String>() : Set(baseline).subtracting(actual).filter { protected[$0] == nil }
-                    collection.order.removeAll { removed.contains($0) || protected[$0] == false || !pullOnlyFavorites && remoteRemovals.contains($0) && protected[$0] != true }
-                    let imported = remoteIDs.filter { protected[$0] != false && (!remoteRemovals.contains($0) || protected[$0] == true) }
-                    if pullOnlyFavorites { collection.order = Self.mergeOrder(collection.order, imported) }
-                    else { collection.order = collection.manualOrder ? Self.mergeOrder(collection.order, imported) : Self.mergeOrder(imported, collection.order) }
-                    for (id, present) in pending where present && !collection.order.contains(id) { collection.order.append(id) }
-                    if oldName == collection.title, !remote.name.isEmpty { collection.title = remote.name }
-                }
-                if collection != previous {
-                    collection.revision += 1
-                    try Self.saveMergedCollection(db, scope: scope, collection: collection)
-                }
-                for id in Set(baseline).symmetricDifference(actual) where !pullOnlyFavorites && !overwrite && protected[id] == nil && !remoteRemovals.contains(id) {
-                    try db.upsert("music_collection_intents", columns: ["scope", "collection_id", "intent_key", "present", "pending", "origin"],
-                        values: [.text(scope), .text(collection.id), .text(id), .bool(actual.contains(id)), .bool(true), .text("remote")], key: ["scope", "collection_id", "intent_key"])
-                    try db.execute("DELETE FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=?", [.text(scope), .text(collection.id), .text(id)])
-                }
-                try Self.saveBinding(db, scope: scope, collectionID: collection.id, index: index, platform: accountPlatform, accountID: snapshot.accountID, remote: remote)
-            }
-            return nil
+            try authorization.check()
+            ledger.phase = .pushing
+            ledger.issues = issues
+            try MusicSyncStore.save(db, scope: scope, ledger: ledger)
         }
-        if let issue {
-            issues.append(issue)
-            return false
+        try committed(adopted)
+    }
+
+    private func mergeCollection(_ db: SQLiteConnection, id: String, rows: [Incoming], overwrite: Bool) throws {
+        guard var local = try MusicCollectionsStore.collection(db, scope: scope, id: id) else { throw MusicServiceError.corruptStorage }
+        let previous = local
+        let key: [SQLiteValue] = [.text(scope), .text(id)]
+        let merging = rows.filter { !$0.writable || !overwrite }
+        if !local.deleted && !merging.isEmpty {
+            var names = Set<String>()
+            var firstImported = Set<String>()
+            var removals: [String: Set<String>] = [:]
+            var additions: [String: Set<String>] = [:]
+            for row in merging {
+                let actual = Set(row.songIDs)
+                if row.binding == nil || (row.writable && row.binding?.writable == false) { firstImported.formUnion(actual) }
+                guard row.writable else { continue }
+                if let old = row.binding?.name, row.remote.canRename {
+                    if old != previous.title { names.insert(previous.title) }
+                    if old != row.remote.name { names.insert(row.remote.name) }
+                }
+                let baseline = Set(row.binding?.baseline.compactMap { row.binding?.map[$0] } ?? [])
+                if row.binding?.writable == true {
+                    for song in baseline.subtracting(actual) { removals[song, default: []].insert(row.key) }
+                }
+                for song in actual.subtracting(baseline) { additions[song, default: []].insert(row.key) }
+            }
+            if !local.renameConflict {
+                if names.count > 1 { local.renameConflict = true }
+                else if let name = names.first { local.title = name }
+            }
+            let intents = try db.query("SELECT intent_key,present,origin FROM music_collection_intents WHERE scope=? AND collection_id=? AND pending=1", key) {
+                (try $0.text(0), try $0.bool(1), try $0.optionalText(2))
+            }
+            var excluded = Set<String>()
+            var protected = Set<String>()
+            for (song, present, origin) in intents {
+                if !present && firstImported.contains(song) {
+                    try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=? AND intent_key=?", key + [.text(song)])
+                } else if !present { excluded.insert(song) }
+                else if origin == "local" { protected.insert(song) }
+            }
+            for song in Set(removals.keys).union(additions.keys) where !protected.contains(song) && !excluded.contains(song) {
+                let remove = removals[song] != nil && !firstImported.contains(song)
+                if remove { excluded.insert(song) }
+                let acks = remove ? removals[song] : additions[song]
+                guard let acks else { continue }
+                let intent = key + [.text(song)]
+                try db.upsert("music_collection_intents", columns: ["scope","collection_id","intent_key","present","pending","origin"],
+                              values: intent + [.bool(!remove), .bool(true), .text("remote")], key: ["scope","collection_id","intent_key"])
+                try db.execute("DELETE FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=?", intent)
+                for (position, ack) in acks.sorted().enumerated() {
+                    try db.execute("INSERT INTO music_collection_intent_acks(scope,collection_id,intent_key,position,ack_value) VALUES(?,?,?,?,?)", intent + [.integer(position), .text(ack)])
+                }
+            }
+            local.order.removeAll { excluded.contains($0) }
+            for row in merging {
+                let imported = row.songIDs.filter { !excluded.contains($0) }
+                local.order = local.manualOrder || !row.writable ? Self.mergeOrder(local.order, imported) : Self.mergeOrder(imported, local.order)
+            }
+            if previous != local {
+                local.revision += 1
+                try Self.saveMergedCollection(db, scope: scope, collection: local)
+            }
         }
-        return true
+        for row in rows {
+            let index = try Self.bindingIndex(db, scope: scope, collectionID: id, platform: row.platform, accountID: row.accountID, remoteID: row.remote.id)
+            try Self.saveBinding(db, scope: scope, collectionID: id, index: index, platform: row.platform, accountID: row.accountID, remote: row.remote, writable: row.writable)
+        }
+    }
+
+    private func mergeSubscriptions(_ db: SQLiteConnection, pull: Pull, overwrite: Bool) throws {
+        let platform = pull.selection.platform
+        let snapshot = pull.snapshot
+        guard snapshot.includesSubscriptions else { throw MusicServiceError.pendingTargetDisabled }
+        if !overwrite {
+            for remote in snapshot.subscriptions {
+                let reference = MusicNetworkPlaylistReference(platform: .init(accountPlatform: platform), remoteID: remote.remoteID)
+                try db.execute("INSERT OR IGNORE INTO ios_music_network_references(scope,ref_id,position,platform,remote_id,name,creator,artwork,song_count) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM ios_music_network_references WHERE scope=?),?,?,?,?,?,?)",
+                    [.text(scope), .text(MusicCollectionsStore.networkID(reference)), .text(scope), .text(platform.rawValue), .text(remote.remoteID), .text(remote.name), .text(remote.creator), .text(remote.artwork), .integer(remote.count ?? 0)])
+            }
+        }
+        let rows = try db.query("SELECT ref_id,remote_id,present,rel_account_id,rel_baseline,rel_relation_id,intent_account_id,intent_present FROM ios_music_network_references WHERE scope=? AND platform=?", [.text(scope), .text(platform.rawValue)]) {
+            (try $0.text(0), try $0.text(1), try $0.bool(2), try $0.optionalText(3), try $0.optionalBool(4), try $0.optionalText(5), try $0.optionalText(6), try $0.optionalBool(7))
+        }
+        for row in rows {
+            let remote = snapshot.subscriptions.first { $0.remoteID == row.1 }
+            let accountID = snapshot.accountID
+            guard row.3 == nil || row.3 == accountID, row.6 == nil || row.6 == accountID else { throw MusicServiceError.targetChanged }
+            var present = row.2
+            if !overwrite {
+                if row.6 == accountID, let intent = row.7 {
+                    present = intent
+                    if !intent, let remote, remote.relationID != row.5 { throw MusicServiceError.targetChanged }
+                } else if row.4 == true { present = remote != nil }
+                else { present = present || remote != nil }
+            }
+            let pending = (!overwrite || row.6 == accountID) && present != (remote != nil)
+            let key: [SQLiteValue] = [.text(scope), .text(row.0)]
+            if !present && remote == nil {
+                try db.execute("DELETE FROM ios_music_network_references WHERE scope=? AND ref_id=?", key)
+            } else {
+                try db.execute("UPDATE ios_music_network_references SET present=?,revision=revision+?,pending=?,intent_account_id=?,intent_present=?,rel_account_id=?,rel_baseline=?,rel_relation_id=? WHERE scope=? AND ref_id=?",
+                    [.bool(present), .integer(present == row.2 ? 0 : 1), .bool(pending), .optional(pending ? accountID : nil), pending ? .bool(present) : .null,
+                     .text(accountID), .bool(remote != nil), .optional(remote?.relationID)] + key)
+            }
+        }
     }
 
     private static func saveMergedCollection(_ db: SQLiteConnection, scope: String, collection: MusicCollection) throws {
-        try db.execute("UPDATE music_collections SET name=?,revision=?,deleted=? WHERE scope=? AND collection_id=?",
-            [.text(collection.title), .integer(collection.revision), .bool(collection.deleted), .text(scope), .text(collection.id)])
+        try db.execute("UPDATE music_collections SET name=?,revision=?,deleted=?,rename_conflict=? WHERE scope=? AND collection_id=?",
+            [.text(collection.title), .integer(collection.revision), .bool(collection.deleted), .bool(collection.renameConflict), .text(scope), .text(collection.id)])
         try db.execute("DELETE FROM music_collection_songs WHERE scope=? AND collection_id=?", [.text(scope), .text(collection.id)])
         for (position, id) in collection.order.enumerated() {
             try db.execute("INSERT INTO music_collection_songs(scope,collection_id,position,song_id) VALUES(?,?,?,?)", [.text(scope), .text(collection.id), .integer(position), .text(id)])
@@ -474,10 +619,11 @@ public actor MusicLibrarySyncEngine {
         return try db.queryOne("SELECT coalesce(max(binding_index)+1,0) FROM music_collection_bindings WHERE scope=? AND collection_id=?", [.text(scope), .text(collectionID)]) { try $0.integer(0) }!
     }
 
-    private static func saveBinding(_ db: SQLiteConnection, scope: String, collectionID: String, index: Int, platform: MusicAccountPlatform, accountID: String, remote: MusicSyncCollection) throws {
-        try db.upsert("music_collection_bindings", columns: ["scope", "collection_id", "binding_index", "platform", "account_id", "remote_id", "writable", "name"],
-            values: [.text(scope), .text(collectionID), .integer(index), .text(platform.rawValue), .text(accountID), .text(remote.id), .bool(remote.writable), .text(remote.name)], key: ["scope", "collection_id", "binding_index"])
+    private static func saveBinding(_ db: SQLiteConnection, scope: String, collectionID: String, index: Int, platform: MusicAccountPlatform, accountID: String, remote: MusicSyncCollection, writable: Bool? = nil) throws {
+        try db.upsert("music_collection_bindings", columns: ["scope", "collection_id", "binding_index", "platform", "account_id", "remote_id", "writable", "name", "system_default"],
+            values: [.text(scope), .text(collectionID), .integer(index), .text(platform.rawValue), .text(accountID), .text(remote.id), .bool(writable ?? remote.writable), .text(remote.name), .bool(remote.systemDefault)], key: ["scope", "collection_id", "binding_index"])
         try db.execute("DELETE FROM music_collection_binding_baseline WHERE scope=? AND collection_id=? AND binding_index=?", [.text(scope), .text(collectionID), .integer(index)])
+        try db.execute("DELETE FROM music_collection_binding_map WHERE scope=? AND collection_id=? AND binding_index=?", [.text(scope), .text(collectionID), .integer(index)])
         for (position, member) in remote.members.enumerated() {
             guard let song = member.song else { throw MusicServiceError.upstreamInvalid }
             try db.execute("INSERT INTO music_collection_binding_baseline(scope,collection_id,binding_index,position,native_id) VALUES(?,?,?,?,?)",
@@ -487,133 +633,154 @@ public actor MusicLibrarySyncEngine {
         }
     }
 
-    private func mutation(id: String, account: MusicAccountSnapshot, selection: MusicLibrarySyncSelection, snapshot: MusicSyncSnapshot,
-                          issues: inout [MusicLibrarySyncIssue]) async throws -> MusicSyncMutation? {
-        let scope = self.scope
-        let accountPlatform = account.platform
-        let result = try await dataDatabase.read { db -> (MusicSyncMutation?, [MusicLibrarySyncIssue]) in
-            var newIssues: [MusicLibrarySyncIssue] = []
-            guard let collection = try MusicCollectionsStore.collection(db, scope: scope, id: id),
-                  let kind = MusicLibrarySyncKind(rawValue: collection.kind), selection.pushKinds.contains(kind) else { return (nil, newIssues) }
-            let bindings = try db.query("SELECT remote_id FROM music_collection_bindings WHERE scope=? AND collection_id=? AND platform=? AND account_id=? ORDER BY binding_index",
-                [.text(scope), .text(id), .text(accountPlatform.rawValue), .text(snapshot.accountID)]) { try $0.text(0) }
-            if bindings.isEmpty {
-                return (collection.deleted || kind == .favorites ? nil : .init(action: .create, name: collection.title, directoryRevision: snapshot.revision), newIssues)
+
+    private func orderOnly(_ id: String, selections: [MusicLibrarySyncSelection], authorization: MusicQueueAuthorization) async throws -> Bool {
+        guard let local = try dataDatabase.readSync({ try MusicCollectionsStore.collection($0, scope: scope, id: id) }),
+              !local.deleted, let kind = MusicLibrarySyncKind(rawValue: local.kind) else { return false }
+        for row in selections where row.platform != .qq && row.pushKinds.contains(kind) {
+            guard let accountID = row.accountID else { throw MusicServiceError.authRequired }
+            let binding = try dataDatabase.readSync { db in
+                try MusicSyncBinding.read(db, scope: scope, platform: row.platform, accountID: accountID).first { $0.localID == id && $0.writable }
             }
-            for remoteID in bindings {
-                guard let remote = snapshot.collections.first(where: { $0.id == remoteID }) else { continue }
-                guard remote.writable else {
-                    let issue = MusicLibrarySyncIssue(platform: accountPlatform, collectionID: id, code: "readOnly")
-                    if !newIssues.contains(issue) { newIssues.append(issue) }
+            guard let binding else { continue }
+            let session = try await account(row.platform, selection: row)
+            var snapshot = try await adapter.read(session, kinds: [kind], collectionID: binding.remoteID, authorization: authorization)
+            guard let remote = snapshot.collections.first(where: { $0.id == binding.remoteID }), remote.canOrder,
+                  remote.members.map(\.occurrenceID) == binding.baseline, remote.name == binding.name else { return false }
+            let groups = Dictionary(grouping: remote.members) { binding.map[$0.occurrenceID] }
+            let desired = local.order.flatMap { groups[$0] ?? [] }
+            guard desired.count == remote.members.count else { return false }
+            if desired.map(\.occurrenceID) == binding.baseline { continue }
+            let mutation = MusicSyncMutation(action: .order, collectionID: remote.id, before: remote, members: desired)
+            _ = try await dispatch(mutation, localID: id, revision: local.revision, account: session, snapshot: &snapshot,
+                                   overwrite: false, authorization: authorization)
+        }
+        return true
+    }
+
+    private func push(_ targets: [MusicSyncCollectionTarget], relationships: [MusicSyncRelationshipTarget],
+                      account: MusicAccountSnapshot, snapshot: inout MusicSyncSnapshot, overwrite: Bool,
+                      authorization: MusicQueueAuthorization, issues: inout [MusicLibrarySyncIssue]) async throws {
+        for target in targets {
+            try authorization.check()
+            var remoteID = target.remote?.id
+            if remoteID == nil {
+                let create = MusicSyncMutation(action: .create, name: target.title, directoryRevision: snapshot.revision)
+                remoteID = try await dispatch(create, localID: target.localID, revision: target.revision, account: account,
+                                              snapshot: &snapshot, overwrite: overwrite, authorization: authorization)
+            }
+            guard let id = remoteID, var remote = snapshot.collections.first(where: { $0.id == id }) else { throw MusicServiceError.targetChanged }
+            if target.remote == nil && !remote.members.isEmpty { throw MusicServiceError.revisionConflict }
+            if target.delete {
+                _ = try await dispatch(.init(action: .delete, collectionID: id, before: remote), localID: target.localID, revision: target.revision,
+                                       account: account, snapshot: &snapshot, overwrite: overwrite, authorization: authorization)
+                continue
+            }
+            if target.rename {
+                _ = try await dispatch(.init(action: .rename, collectionID: id, name: target.title, before: remote), localID: target.localID,
+                                       revision: target.revision, account: account, snapshot: &snapshot, overwrite: overwrite, authorization: authorization)
+                guard let fresh = snapshot.collections.first(where: { $0.id == id }) else { throw MusicServiceError.targetChanged }
+                remote = fresh
+            }
+            let desired = target.desired.map(\.nativeID)
+            let wanted = Set(desired), present = Set(remote.members.map(\.nativeID))
+            let removals = Self.uniqueMembers(remote.members.filter { !wanted.contains($0.nativeID) })
+            let additions = Self.uniqueMembers(target.desired.filter { !present.contains($0.nativeID) })
+            let limit = account.platform == .netease && remote.kind == .favorites ? 1 : 100
+            let changes: [(MusicSyncMutation.Action, [MusicSyncMember])] = [(.remove, removals), (.add, additions)]
+            for (action, members) in changes {
+                for start in stride(from: 0, to: members.count, by: limit) {
+                    let batch = Array(members[start..<min(start + limit, members.count)])
+                    let mutation = MusicSyncMutation(action: action, collectionID: id, before: remote, members: batch)
+                    _ = try await dispatch(mutation, localID: target.localID, revision: target.revision, account: account, snapshot: &snapshot,
+                                           overwrite: overwrite, authorization: authorization)
+                    guard let fresh = snapshot.collections.first(where: { $0.id == id }) else { throw MusicServiceError.targetChanged }
+                    remote = fresh
+                }
+            }
+            if remote.members.map(\.nativeID) != desired {
+                guard remote.canOrder else {
+                    issues.append(.init(platform: account.platform, collectionID: target.localID, code: "orderUnsupported"))
                     continue
                 }
-                if collection.deleted { return (remote.canDelete ? .init(action: .delete, collectionID: remote.id, before: remote) : nil, newIssues) }
-                if collection.title != remote.name, remote.canRename { return (.init(action: .rename, collectionID: remote.id, name: collection.title, before: remote), newIssues) }
-                let rows = try MusicSongStore.readSongs(db, ids: Set(collection.order))
-                var desired: [MusicSyncMember] = []
-                for songID in collection.order {
-                    let existing = remote.members.filter { $0.song?.songID == songID }
-                    if !existing.isEmpty {
-                        desired += existing
-                        continue
-                    }
-                    guard let song = rows[songID] else { throw MusicServiceError.corruptStorage }
-                    var exclusions = try MusicExclusionService.read(db, scope: scope).filter { $0.songID == songID }
-                    if let primary = song.sources.first?.sourceKey, song.sources.allSatisfy({ source in exclusions.contains { $0.sourceKey == source.sourceKey } }) {
-                        exclusions.removeAll { $0.sourceKey == primary }
-                    }
-                    let provider = "official:" + accountPlatform.rawValue
-                    if let source = song.sources.first(where: { source in
-                        source.platform == accountPlatform.rawValue && !exclusions.contains { exclusion in
-                            exclusion.sourceKey.map { $0 == source.sourceKey } ?? (exclusion.provider == provider && exclusion.platform == source.platform)
-                        }
-                    }) {
-                        desired.append(.init(nativeID: source.nativeID, occurrenceID: source.nativeID, song: song))
-                    }
+                var byID = Dictionary(grouping: remote.members, by: \.nativeID)
+                let ordered = try desired.map { native -> MusicSyncMember in
+                    guard byID[native]?.isEmpty == false else { throw MusicServiceError.revisionConflict }
+                    return byID[native]!.removeFirst()
                 }
-                let removals = remote.members.filter { member in
-                    guard let songID = member.song?.songID else { return false }
-                    return !collection.order.contains(songID)
-                }
-                let limit = accountPlatform == .netease && kind == .favorites ? 1 : 100
-                if !removals.isEmpty { return (.init(action: .remove, collectionID: remote.id, before: remote, members: Array(Self.uniqueMembers(removals).prefix(limit))), newIssues) }
-                let present = Set(remote.members.map(\.nativeID))
-                let additions = Self.uniqueMembers(desired.filter { !present.contains($0.nativeID) })
-                if !additions.isEmpty { return (.init(action: .add, collectionID: remote.id, before: remote, members: Array(additions.prefix(limit))), newIssues) }
-                if Set(desired.map(\.occurrenceID)) == Set(remote.members.map(\.occurrenceID)), desired.map(\.occurrenceID) != remote.members.map(\.occurrenceID) {
-                    if remote.canOrder { return (.init(action: .order, collectionID: remote.id, before: remote, members: desired), newIssues) }
-                    let issue = MusicLibrarySyncIssue(platform: accountPlatform, collectionID: id, code: "orderUnsupported")
-                    if !newIssues.contains(issue) { newIssues.append(issue) }
-                }
+                let mutation = MusicSyncMutation(action: .order, collectionID: id, before: remote, members: ordered)
+                _ = try await dispatch(mutation, localID: target.localID, revision: target.revision, account: account, snapshot: &snapshot,
+                                       overwrite: overwrite, authorization: authorization)
             }
-            return (nil, newIssues)
         }
-        for issue in result.1 where !issues.contains(issue) {
-            issues.append(issue)
-        }
-        return result.0
-    }
-
-    private func makeFence(_ mutation: MusicSyncMutation, localID: String, localRevision: Int, account: MusicAccountSnapshot, snapshot: MusicSyncSnapshot) async throws -> MusicSyncFence {
-        guard let accountScope = account.scope else { throw MusicServiceError.authRequired }
-        let scope = self.scope
-        let accountPlatform = account.platform
-        return try await dataDatabase.transaction { db in
-            let fence = MusicSyncFence(index: try MusicSyncStore.nextFenceIndex(db, scope: scope), platform: accountPlatform,
-                accountID: snapshot.accountID, scope: accountScope, localID: localID, localRevision: localRevision, mutation: mutation,
-                directoryIDs: mutation.action == .create ? Array(Set(snapshot.ownedCollectionIDs + snapshot.collections.map(\.id))) : [])
-            try MusicSyncStore.saveFence(db, scope: scope, fence: fence)
-            return fence
+        for item in relationships {
+            var mutation = MusicSyncMutation(action: item.before == nil ? .subscribe : .unsubscribe, collectionID: item.remoteID,
+                                             name: item.before == nil ? item.title : nil, beforeSubscription: item.before, directoryRevision: snapshot.revision)
+            mutation.subscriptionTarget = item.locator
+            _ = try await dispatch(mutation, localID: item.localID, revision: item.revision, account: account, snapshot: &snapshot,
+                                   overwrite: overwrite, authorization: authorization)
         }
     }
 
-    private func dispatch(_ original: MusicSyncFence, account: MusicAccountSnapshot, snapshot: inout MusicSyncSnapshot,
-                          kinds: [MusicLibrarySyncKind], authorization: MusicQueueAuthorization) async throws -> Bool {
-        var fence = original
-        let scope = self.scope
-        let result = try await adapter.write(account, mutation: fence.mutation, authorization: authorization)
+    private func dispatch(_ mutation: MusicSyncMutation, localID: String, revision: Int, account: MusicAccountSnapshot,
+                          snapshot: inout MusicSyncSnapshot, overwrite: Bool, authorization: MusicQueueAuthorization) async throws -> String {
+        try authorization.check()
+        try await adapter.accountSessions.check(account)
+        var fence = try dataDatabase.transactionSync { db in
+            try authorization.check()
+            let value = MusicSyncFence(index: try MusicSyncStore.nextFenceIndex(db, scope: scope), platform: account.platform,
+                accountID: snapshot.accountID, scope: account.scope!, localID: localID, localRevision: revision, mutation: mutation,
+                directoryIDs: mutation.action == .create ? snapshot.directoryIDs : [], fromOverwrite: overwrite)
+            try MusicSyncStore.saveFence(db, scope: scope, fence: value)
+            return value
+        }
+        let result = await adapter.write(account, mutation: mutation, snapshot: snapshot, authorization: authorization)
         switch result {
         case .notDispatched(let failure), .rejected(let failure):
-            let index = fence.index
-            try await dataDatabase.transaction { try MusicSyncStore.removeFence($0, scope: scope, index: index) }
+            try dataDatabase.transactionSync { try MusicSyncStore.removeFence($0, scope: scope, index: fence.index) }
             throw failure
         case .acknowledged(let id, let name):
-            fence.acknowledgedID = id
-            fence.acknowledgedName = name
-            let savedFence = fence
-            try await dataDatabase.transaction { try MusicSyncStore.saveFence($0, scope: scope, fence: savedFence) }
+            if mutation.action == .create {
+                fence.acknowledgedID = id
+                fence.acknowledgedName = name
+                try dataDatabase.transactionSync { try MusicSyncStore.saveFence($0, scope: scope, fence: fence) }
+            }
         case .unconfirmed: break
         }
-        let fresh = try await adapter.read(account, kinds: kinds, authorization: authorization)
-        snapshot = try await adopt(fresh)
-        return try await confirm(fence, snapshot: snapshot)
+        let fresh = try await readback(fence, account: account, authorization: authorization)
+        let settled = try settle(fence, readback: fresh, recovering: false)
+        let id = mutation.action == .create ? fence.acknowledgedID! : mutation.collectionID!
+        snapshot.patch(settled, collectionID: mutation.action.isSubscription ? nil : id)
+        return id
     }
 
-    private func confirm(_ fence: MusicSyncFence, snapshot: MusicSyncSnapshot) async throws -> Bool {
+    private func readback(_ fence: MusicSyncFence, account: MusicAccountSnapshot, authorization: MusicQueueAuthorization) async throws -> MusicSyncSnapshot {
+        let mutation = fence.mutation
+        if mutation.action.isSubscription {
+            return try await adapter.read(account, kinds: [], subscriptionsOnly: true, authorization: authorization)
+        }
+        let target = mutation.action == .create ? fence.acknowledgedID : mutation.collectionID
+        guard let target, !target.isEmpty else { throw MusicServiceError.createUnconfirmed }
+        return try await adapter.read(account, kinds: [fence.channel], collectionID: target, authorization: authorization)
+    }
+
+    private func settle(_ fence: MusicSyncFence, readback snapshot: MusicSyncSnapshot, recovering: Bool) throws -> MusicSyncSnapshot {
         guard snapshot.accountID == fence.accountID else { throw MusicServiceError.targetChanged }
         let mutation = fence.mutation
-        var target = mutation.collectionID
-        if mutation.action == .create {
-            target = fence.acknowledgedID
-            if target == nil {
-                let candidates = snapshot.collections.filter {
-                    !fence.directoryIDs.contains($0.id) && $0.writable && $0.kind == .playlist && $0.members.isEmpty &&
-                        MusicRecordingIdentity.normalize($0.name) == MusicRecordingIdentity.normalize(fence.acknowledgedName ?? mutation.name ?? "")
-                }
-                if candidates.count == 1 { target = candidates[0].id }
-            }
-        }
-        guard let target else { return false }
+        let target = mutation.action == .create ? fence.acknowledgedID! : mutation.collectionID!
         let remote = snapshot.collections.first { $0.id == target }
         let confirmed: Bool
         if mutation.action.isSubscription {
+            guard snapshot.includesSubscriptions else { throw MusicServiceError.pendingTargetDisabled }
             confirmed = snapshot.subscriptions.contains { $0.remoteID == target } == (mutation.action == .subscribe)
         } else if mutation.action == .delete {
-            confirmed = remote == nil
-        } else if let remote, remote.writable {
+            if mutation.before?.systemDefault == true {
+                confirmed = remote?.systemDefault == true && remote?.members.isEmpty == true
+            } else { confirmed = !snapshot.directoryIDs.contains(target) }
+        } else if let remote, remote.writable, snapshot.ownedCollectionIDs.contains(target) {
             if mutation.action == .create {
-                confirmed = remote.kind == .playlist && remote.members.isEmpty && MusicRecordingIdentity.normalize(remote.name) == MusicRecordingIdentity.normalize(fence.acknowledgedName ?? mutation.name ?? "")
-            } else if let before = mutation.before, remote.kind == before.kind, remote.canDelete == before.canDelete, remote.canRename == before.canRename {
+                confirmed = !fence.directoryIDs.contains(target) && remote.kind == .playlist && !remote.systemDefault
+            } else if let before = mutation.before, remote.kind == before.kind, remote.systemDefault == before.systemDefault {
                 switch mutation.action {
                 case .rename: confirmed = remote.name == mutation.name && remote.members.map(\.occurrenceID) == before.members.map(\.occurrenceID)
                 case .order: confirmed = remote.name == before.name && remote.members.map(\.occurrenceID) == mutation.members.map(\.occurrenceID) && remote.members.map(\.nativeID) == mutation.members.map(\.nativeID)
@@ -630,102 +797,67 @@ public actor MusicLibrarySyncEngine {
                 }
             } else { confirmed = false }
         } else { confirmed = false }
-        guard confirmed else { return false }
-        let scope = self.scope
-        let subscription = snapshot.subscriptions.first { $0.remoteID == target }
-        try await dataDatabase.transaction { db in
+
+        guard confirmed else {
+            if mutation.action == .create { throw MusicServiceError.createUnconfirmed }
+            if mutation.action == .delete { throw MusicServiceError.deleteUnconfirmed }
+            throw MusicServiceError.writeUnconfirmed
+        }
+        var adopted = Set<String>()
+        var fresh = snapshot
+        try dataDatabase.transactionSync { db in
+            let localKey: [SQLiteValue] = [.text(scope), .text(fence.localID)]
             if mutation.action.isSubscription {
-                try db.execute("UPDATE ios_music_network_references SET rel_account_id=?,rel_baseline=?,rel_relation_id=?,pending=CASE WHEN revision=? AND present=? THEN 0 ELSE pending END WHERE scope=? AND ref_id=?",
-                    [.text(fence.accountID), .bool(subscription != nil), .optional(subscription?.relationID), .integer(fence.localRevision), .bool(mutation.action == .subscribe), .text(scope), .text(fence.localID)])
-            } else if mutation.action == .delete {
-                try db.execute("DELETE FROM music_collection_bindings WHERE scope=? AND collection_id=? AND platform=? AND account_id=? AND remote_id=?",
-                    [.text(scope), .text(fence.localID), .text(fence.platform.rawValue), .text(fence.accountID), .text(target)])
-            } else if let remote {
-                if mutation.action == .create {
-                    try db.execute("UPDATE music_collections SET name=? WHERE scope=? AND collection_id=? AND revision=?",
-                        [.text(fence.acknowledgedName ?? remote.name), .text(scope), .text(fence.localID), .integer(fence.localRevision)])
+                let subscription = snapshot.subscriptions.first { $0.remoteID == target }
+                let actual = subscription != nil
+                let local = try db.queryOne("SELECT present FROM ios_music_network_references WHERE scope=? AND ref_id=?", localKey) { try $0.bool(0) }
+                if let local {
+                    if !actual && !local {
+                        try db.execute("DELETE FROM ios_music_network_references WHERE scope=? AND ref_id=?", localKey)
+                    } else {
+                        let pending = local != actual
+                        try db.execute("UPDATE ios_music_network_references SET rel_account_id=?,rel_baseline=?,rel_relation_id=?,pending=?,intent_account_id=?,intent_present=? WHERE scope=? AND ref_id=?",
+                            [.text(fence.accountID), .bool(actual), .optional(subscription?.relationID), .bool(pending),
+                             .optional(pending ? fence.accountID : nil), pending ? .bool(local) : .null] + localKey)
+                    }
                 }
+            } else if mutation.action == .delete {
+                if mutation.before?.systemDefault == true {
+                    try db.execute("INSERT OR IGNORE INTO music_sync_suppressed_remote_collections(scope,platform,account_id,remote_id) VALUES(?,?,?,?)",
+                                   [.text(scope), .text(fence.platform.rawValue), .text(fence.accountID), .text(target)])
+                }
+                try db.execute("DELETE FROM music_collection_bindings WHERE scope=? AND collection_id=? AND platform=? AND account_id=? AND remote_id=?",
+                               localKey + [.text(fence.platform.rawValue), .text(fence.accountID), .text(target)])
+                try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=? AND NOT EXISTS(SELECT 1 FROM music_collection_bindings WHERE scope=? AND collection_id=?)", localKey + localKey)
+            } else {
+                if mutation.action == .create {
+                    let conflict = try db.queryOne("SELECT 1 FROM music_collection_bindings WHERE scope=? AND platform=? AND account_id=? AND (remote_id=? OR collection_id=?) LIMIT 1",
+                        [.text(scope), .text(fence.platform.rawValue), .text(fence.accountID), .text(target), .text(fence.localID)]) { _ in true }
+                    guard conflict == nil else { throw MusicServiceError.createUnconfirmed }
+                }
+                try adopt(db, snapshot: &fresh, ids: &adopted)
+                guard let verified = fresh.collections.first(where: { $0.id == target }) else { throw MusicServiceError.writeUnconfirmed }
                 let index = try Self.bindingIndex(db, scope: scope, collectionID: fence.localID, platform: fence.platform, accountID: fence.accountID, remoteID: target)
-                try Self.saveBinding(db, scope: scope, collectionID: fence.localID, index: index, platform: fence.platform, accountID: fence.accountID, remote: remote)
+                try Self.saveBinding(db, scope: scope, collectionID: fence.localID, index: index, platform: fence.platform, accountID: fence.accountID, remote: verified)
             }
             try MusicSyncStore.removeFence(db, scope: scope, index: fence.index)
-        }
-        return true
-    }
-
-    private func syncSubscriptions(_ account: MusicAccountSnapshot, snapshot: inout MusicSyncSnapshot,
-                                   overwritePlaylists: Bool = false,
-                                   authorization: MusicQueueAuthorization, issues: inout [MusicLibrarySyncIssue]) async throws {
-        let scope = self.scope
-        let accountPlatform = account.platform
-        let snapshotAccountID = snapshot.accountID
-        let snapshotSubscriptions = snapshot.subscriptions
-        try await dataDatabase.transaction { db in
-            if !overwritePlaylists {
-                for remote in snapshotSubscriptions {
-                    let platform = MusicPlatformID(accountPlatform: accountPlatform)
-                    let reference = MusicNetworkPlaylistReference(platform: platform, remoteID: remote.remoteID, creator: remote.creator)
-                    let id = MusicCollectionsStore.networkID(reference)
-                    try db.execute("INSERT OR IGNORE INTO ios_music_network_references(scope,ref_id,position,platform,remote_id,name,creator,artwork,song_count) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM ios_music_network_references WHERE scope=?),?,?,?,?,?,?)",
-                        [.text(scope), .text(id), .text(scope), .text(accountPlatform.rawValue), .text(remote.remoteID), .text(remote.name), .text(remote.creator), .text(remote.artwork), .integer(remote.count ?? 0)])
+            if !mutation.action.isSubscription {
+                try acknowledge(db, ledger: MusicSyncStore.read(db, scope: scope), collectionID: fence.localID)
+            }
+            if recovering && fence.fromOverwrite {
+                var ledger = try MusicSyncStore.read(db, scope: scope)
+                ledger.update(fence.platform) { row in
+                    if fence.channel == .favorites { row.favorites = false; row.overwriteFavoritesDigest = nil }
+                    else { row.playlists = false; row.overwritePlaylistsDigest = nil }
+                    row.approvedConfirmationToken = nil
                 }
-            }
-            let rows = try db.query("SELECT ref_id,remote_id,rel_account_id FROM ios_music_network_references WHERE scope=? AND platform=?", [.text(scope), .text(accountPlatform.rawValue)]) {
-                (try $0.text(0), try $0.text(1), try $0.optionalText(2))
-            }
-            for (id, remoteID, bound) in rows {
-                guard bound == nil || bound == snapshotAccountID else { throw MusicServiceError.targetChanged }
-                let remote = snapshotSubscriptions.first { $0.remoteID == remoteID }
-                if overwritePlaylists {
-                    try db.execute("UPDATE ios_music_network_references SET pending=CASE WHEN present=? THEN 0 ELSE 1 END,rel_account_id=?,rel_baseline=?,rel_relation_id=? WHERE scope=? AND ref_id=?",
-                        [.bool(remote != nil), .text(snapshotAccountID), .bool(remote != nil), .optional(remote?.relationID), .text(scope), .text(id)])
-                } else {
-                    try db.execute("UPDATE ios_music_network_references SET revision=revision+CASE WHEN pending=0 AND present!=? THEN 1 ELSE 0 END,present=CASE WHEN pending=0 THEN ? ELSE present END,pending=CASE WHEN present=? THEN 0 ELSE pending END,rel_account_id=?,rel_baseline=?,rel_relation_id=? WHERE scope=? AND ref_id=?",
-                        [.bool(remote != nil), .bool(remote != nil), .bool(remote != nil), .text(snapshotAccountID), .bool(remote != nil), .optional(remote?.relationID), .text(scope), .text(id)])
-                }
+                ledger.phase = .blocked
+                ledger.issues = [.init(platform: fence.platform, collectionID: fence.localID, code: "confirmationExpired")]
+                try MusicSyncStore.save(db, scope: scope, ledger: ledger)
             }
         }
-        let rows = try await dataDatabase.read { db in
-            try db.query("SELECT ref_id,remote_id,name,revision,present FROM ios_music_network_references WHERE scope=? AND platform=? AND pending=1 ORDER BY position", [.text(scope), .text(accountPlatform.rawValue)]) {
-                (try $0.text(0), try $0.text(1), try $0.text(2), try $0.integer(3), try $0.bool(4))
-            }
-        }
-        for (id, remoteID, name, revision, present) in rows {
-            try authorization.check()
-            let before = snapshot.subscriptions.first { $0.remoteID == remoteID }
-            guard present != (before != nil) else { continue }
-            let mutation = MusicSyncMutation(action: present ? .subscribe : .unsubscribe, collectionID: remoteID,
-                name: present ? name : nil, beforeSubscription: before, directoryRevision: snapshot.revision)
-            let fence = try await makeFence(mutation, localID: id, localRevision: revision, account: account, snapshot: snapshot)
-            let settled = try await dispatch(fence, account: account, snapshot: &snapshot, kinds: MusicLibrarySyncKind.allCases, authorization: authorization)
-            if !settled {
-                issues.append(.init(platform: accountPlatform, collectionID: id, code: "unconfirmed"))
-                return
-            }
-        }
-        if overwritePlaylists {
-            let localPresent = try await dataDatabase.read { db in
-                Set(try db.query(
-                    "SELECT remote_id FROM ios_music_network_references WHERE scope=? AND platform=? AND present=1",
-                    [.text(scope), .text(accountPlatform.rawValue)]
-                ) { try $0.text(0) })
-            }
-            let platformID = MusicPlatformID(accountPlatform: accountPlatform)
-            let extras = snapshot.subscriptions.filter { !localPresent.contains($0.remoteID) }
-            for remote in extras {
-                try authorization.check()
-                let reference = MusicNetworkPlaylistReference(platform: platformID, remoteID: remote.remoteID, creator: remote.creator)
-                let localID = MusicCollectionsStore.networkID(reference)
-                let mutation = MusicSyncMutation(action: .unsubscribe, collectionID: remote.remoteID,
-                    name: nil, beforeSubscription: remote, directoryRevision: snapshot.revision)
-                let fence = try await makeFence(mutation, localID: localID, localRevision: 0, account: account, snapshot: snapshot)
-                let settled = try await dispatch(fence, account: account, snapshot: &snapshot, kinds: MusicLibrarySyncKind.allCases, authorization: authorization)
-                if !settled {
-                    issues.append(.init(platform: accountPlatform, collectionID: localID, code: "unconfirmed"))
-                    return
-                }
-            }
-        }
+        try committed(adopted)
+        return fresh
     }
 
     private static func uniqueMembers(_ input: [MusicSyncMember]) -> [MusicSyncMember] {
@@ -733,53 +865,38 @@ public actor MusicLibrarySyncEngine {
         return input.filter { seen.insert($0.nativeID).inserted }
     }
 
-    private func acknowledge(_ selection: MusicLibrarySyncSelection, snapshot: MusicSyncSnapshot) async throws {
-        let scope = self.scope
-        let selectionPlatform = selection.platform.rawValue
-        try await dataDatabase.transaction { db in
-            let ids = try db.query("SELECT collection_id FROM music_collections WHERE scope=?", [.text(scope)]) { try $0.text(0) }
-            for id in ids {
-                guard let collection = try MusicCollectionsStore.collection(db, scope: scope, id: id),
-                      let kind = MusicLibrarySyncKind(rawValue: collection.kind), selection.pushKinds.contains(kind) else { continue }
-                let bindings = try db.query("SELECT platform,account_id,remote_id FROM music_collection_bindings WHERE scope=? AND collection_id=?", [.text(scope), .text(id)]) {
-                    (try $0.text(0), try $0.text(1), try $0.text(2))
-                }
-                let intents = try db.query("SELECT intent_key,present FROM music_collection_intents WHERE scope=? AND collection_id=? AND pending=1", [.text(scope), .text(id)]) {
-                    (try $0.text(0), try $0.bool(1))
-                }
-                for binding in bindings where binding.0 == selectionPlatform && binding.1 == snapshot.accountID {
-                    guard let remote = snapshot.collections.first(where: { $0.id == binding.2 }) else { continue }
-                    let members = Set(remote.members.compactMap { $0.song?.songID })
-                    let key = MusicWireCodec.canonicalStrings([binding.0, binding.1, binding.2])
-                    for (songID, present) in intents {
-                        let satisfied: Bool
-                        if members.contains(songID) == present {
-                            satisfied = true
-                        } else if present {
-                            let hasPlatformSource = try db.queryOne(
-                                "SELECT 1 FROM music_song_sources WHERE song_id=? AND platform=? LIMIT 1",
-                                [.text(songID), .text(binding.0)]
-                            ) { _ in true } == true
-                            satisfied = !hasPlatformSource
-                        } else {
-                            satisfied = false
-                        }
-                        guard satisfied else { continue }
-                        let exists = try db.queryOne("SELECT 1 FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=? AND ack_value=?", [.text(scope), .text(id), .text(songID), .text(key)]) { _ in true }
-                        if exists != true {
-                            try db.execute("INSERT INTO music_collection_intent_acks(scope,collection_id,intent_key,position,ack_value) VALUES(?,?,?,(SELECT coalesce(max(position)+1,0) FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=?),?)",
-                                [.text(scope), .text(id), .text(songID), .text(scope), .text(id), .text(songID), .text(key)])
-                        }
-                    }
-                }
-                let targets = try MusicSyncStore.read(db, scope: scope).selections.filter { $0.pushKinds.contains(kind) }
-                let allBound = targets.allSatisfy { target in bindings.contains { $0.0 == target.platform.rawValue } }
-                let unresolved = try db.queryOne("SELECT 1 FROM ios_music_sync_fences WHERE scope=? AND local_id=?", [.text(scope), .text(id)]) { _ in true } == true
-                guard !unresolved else { continue }
-                for (songID, _) in intents {
-                    let acks = Set(try db.query("SELECT ack_value FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=?", [.text(scope), .text(id), .text(songID)]) { try $0.text(0) })
-                    if collection.deleted && bindings.isEmpty || allBound && !bindings.isEmpty && bindings.allSatisfy({ acks.contains(MusicWireCodec.canonicalStrings([$0.0, $0.1, $0.2])) }) {
-                        try db.execute("UPDATE music_collection_intents SET pending=0 WHERE scope=? AND collection_id=? AND intent_key=?", [.text(scope), .text(id), .text(songID)])
+    /// Rebuild acknowledgments from committed binding baselines, never stale
+    /// acknowledgments for a prior account or a different target set.
+    private func acknowledge(_ db: SQLiteConnection, ledger: MusicSyncLedger, collectionID: String? = nil, channel: MusicLibrarySyncKind? = nil) throws {
+        let ids = try db.query("SELECT DISTINCT collection_id FROM music_collection_intents WHERE scope=? AND pending=1", [.text(scope)]) { try $0.text(0) }
+        for id in ids where collectionID == nil || collectionID == id {
+            let key: [SQLiteValue] = [.text(scope), .text(id)]
+            guard let local = try MusicCollectionsStore.collection(db, scope: scope, id: id),
+                  let kind = MusicLibrarySyncKind(rawValue: local.kind), channel == nil || channel == kind else { continue }
+            let bindings = try db.query("SELECT platform,account_id,remote_id,binding_index FROM music_collection_bindings WHERE scope=? AND collection_id=? AND writable=1", key) {
+                (try $0.text(0), try $0.text(1), try $0.text(2), try $0.integer(3))
+            }
+            let targets = ledger.automatic.selections.filter { $0.pushKinds.contains(kind) }
+            var presentByBinding: [String: Set<String>] = [:]
+            for b in bindings where targets.contains(where: { $0.platform.rawValue == b.0 && $0.accountID == b.1 }) {
+                let identity = MusicWireCodec.canonicalStrings([b.0, b.1, b.2])
+                let songs = try db.query("SELECT m.song_id FROM music_collection_binding_baseline b JOIN music_collection_binding_map m ON m.scope=b.scope AND m.collection_id=b.collection_id AND m.binding_index=b.binding_index AND m.remote_entry_id=b.native_id WHERE b.scope=? AND b.collection_id=? AND b.binding_index=?", key + [.integer(b.3)]) { try $0.text(0) }
+                presentByBinding[identity] = Set(songs)
+            }
+            let intents = try db.query("SELECT intent_key,present FROM music_collection_intents WHERE scope=? AND collection_id=? AND pending=1", key) { (try $0.text(0), try $0.bool(1)) }
+            for (songID, present) in intents {
+                let intent = key + [.text(songID)]
+                let satisfied = presentByBinding.filter { $0.value.contains(songID) == present }.keys.sorted()
+                let settled = !presentByBinding.isEmpty && satisfied.count == presentByBinding.count
+                if (local.deleted || settled) && !ledger.fences.contains(where: { $0.localID == id }) {
+                    try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=? AND intent_key=?", intent)
+                } else {
+                    let prior = try db.query("SELECT ack_value FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=? ORDER BY position", intent) { try $0.text(0) }
+                    if prior == satisfied { continue }
+                    try db.execute("DELETE FROM music_collection_intent_acks WHERE scope=? AND collection_id=? AND intent_key=?", intent)
+                    for (position, value) in satisfied.enumerated() {
+                        try db.execute("INSERT INTO music_collection_intent_acks(scope,collection_id,intent_key,position,ack_value) VALUES(?,?,?,?,?)",
+                                       intent + [.integer(position), .text(value)])
                     }
                 }
             }

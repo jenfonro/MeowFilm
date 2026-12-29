@@ -17,7 +17,8 @@ public sealed class MusicFeedbackService : IAsyncDisposable
     private MusicFeedbackSelection? selection;
     private double position, duration, rate = 1, listened, mediaListened;
     private long observedAt;
-    private bool running, started, stopping;
+    private bool running, started;
+    private volatile bool stopping;
     private readonly HashSet<Attempt> live = [];
     private Guid playbackId;
     private DateTimeOffset startedAt;
@@ -28,6 +29,7 @@ public sealed class MusicFeedbackService : IAsyncDisposable
         internal readonly MusicFeedbackSelection Selection = selection;
         internal readonly string Platform = platform;
         internal readonly CancellationTokenSource Cancellation = new();
+        internal Task Completion = Task.CompletedTask;
         internal Task Begin = Task.CompletedTask;
         internal MusicPlatformSession? Account;
         internal MusicFeedbackStart? Start;
@@ -53,6 +55,7 @@ public sealed class MusicFeedbackService : IAsyncDisposable
     {
         lock (gate)
         {
+            if (stopping) return;
             Finish("ui"); selection = value; playbackId = Guid.NewGuid();
             listened = mediaListened = 0; started = running = false;
         }
@@ -108,7 +111,7 @@ public sealed class MusicFeedbackService : IAsyncDisposable
         var recording = input.Recording;
         lock (gate)
         {
-            if (token.IsCancellationRequested || !accounts.IsCurrent(account)) return;
+            if (stopping || token.IsCancellationRequested || !accounts.IsCurrent(account)) return;
             attempt.Start = input; attempt.Account = account;
         }
         if (attempt.Platform == "wy") await outbox.AdmitAsync(account, input, token).ConfigureAwait(false);
@@ -120,46 +123,54 @@ public sealed class MusicFeedbackService : IAsyncDisposable
             attempt.SessionId = reply.GetProperty("sessionId").GetString();
         }
         attempt.Accepted = true;
-        if (attempt.Platform == "wy") await outbox.DrainAsync(token).ConfigureAwait(false);
+        if (attempt.Platform == "wy" && !stopping) _ = TrackAsync(() => outbox.DrainAsync(token));
     }
     public void Finish(string reason = "ui")
     {
         lock (gate)
         {
-            string endReason = reason switch { "end" or "playend" => "playend", "error" or "exception" => "exception", "ui" => "ui", _ => "interrupt" };
-            foreach (var attempt in live.Where(a => a.Occurrence == playbackId && !a.Finishing).ToArray())
-            {
-                attempt.Finishing = true;
-                var end = new MusicFeedbackEnd(Math.Max(0, listened - attempt.Before), Math.Max(0, mediaListened - attempt.MediaBefore), duration, position, rate, endReason, mode)
-                { PlaybackId = playbackId, EndedAt = DateTimeOffset.UtcNow, PlaybackListened = listened, PlaybackMediaListened = mediaListened };
-                _ = TrackAsync(async () =>
-                {
-                    await attempt.Begin.ConfigureAwait(false);
-                    try
-                    {
-                        var token = attempt.Cancellation.Token;
-                        if (!attempt.Accepted || attempt.Account is not { } account || !accounts.IsCurrent(account) || !await preferences.IsFeedbackEnabledAsync(attempt.Platform, token).ConfigureAwait(false)) return;
-                        if (attempt.Platform == "wy") await outbox.EndAsync(account, attempt.Start!.PlaybackId, end, token).ConfigureAwait(false);
-                        else if (attempt.Platform != "tx" || end.Listened >= 1)
-                        {
-                            var receipt = await client.RequestAsync(attempt.Platform, "feedback.send", new { @event = "end", sessionId = attempt.SessionId, listened = end.Listened, mediaListened = end.MediaListened, duration = end.Duration, position = end.Position, rate = end.Rate, reason = end.Reason, target = new { automatic = attempt.Start!.Automatic } }, account, token).ConfigureAwait(false);
-                            Require(receipt.GetProperty("status").GetString() == "confirmed", "UPSTREAM_UNCONFIRMED");
-                        }
-                    }
-                    finally
-                    {
-                        await ReleaseAttemptAsync(attempt).ConfigureAwait(false);
-                    }
-                });
-            }
-            attempts.Clear(); selection = null; started = running = false;
+            if (!stopping) FinishLocked(reason);
         }
+    }
+    private void FinishLocked(string reason)
+    {
+        string endReason = reason switch { "end" or "playend" => "playend", "error" or "exception" => "exception", "ui" => "ui", _ => "interrupt" };
+        foreach (var attempt in live.Where(a => a.Occurrence == playbackId && !a.Finishing).ToArray())
+        {
+            attempt.Finishing = true;
+            var end = new MusicFeedbackEnd(Math.Max(0, listened - attempt.Before), Math.Max(0, mediaListened - attempt.MediaBefore), duration, position, rate, endReason, mode)
+            { PlaybackId = playbackId, EndedAt = DateTimeOffset.UtcNow, PlaybackListened = listened, PlaybackMediaListened = mediaListened };
+            attempt.Completion = TrackAsync(async () =>
+            {
+                await attempt.Begin.ConfigureAwait(false);
+                try
+                {
+                    var token = attempt.Cancellation.Token;
+                    if (!attempt.Accepted || attempt.Account is not { } account || !accounts.IsCurrent(account) || !await preferences.IsFeedbackEnabledAsync(attempt.Platform, token).ConfigureAwait(false)) return;
+                    if (attempt.Platform == "wy")
+                    {
+                        await outbox.RecordEndLocallyAsync(account, attempt.Start!.PlaybackId, end, token).ConfigureAwait(false);
+                        if (!stopping) _ = TrackAsync(() => outbox.DrainAsync(token));
+                    }
+                    else if (!stopping && (attempt.Platform != "tx" || end.Listened >= 1))
+                    {
+                        var receipt = await client.RequestAsync(attempt.Platform, "feedback.send", new { @event = "end", sessionId = attempt.SessionId, listened = end.Listened, mediaListened = end.MediaListened, duration = end.Duration, position = end.Position, rate = end.Rate, reason = end.Reason, target = new { automatic = attempt.Start!.Automatic } }, account, token).ConfigureAwait(false);
+                        Require(receipt.GetProperty("status").GetString() == "confirmed", "UPSTREAM_UNCONFIRMED");
+                    }
+                }
+                finally
+                {
+                    await ReleaseAttemptAsync(attempt).ConfigureAwait(false);
+                }
+            });
+        }
+        attempts.Clear(); selection = null; started = running = false;
     }
     private async Task ReleaseAttemptAsync(Attempt attempt)
     {
         try
         {
-            if (attempt.Platform is "kg" or "tx" && attempt.Account is { } account && attempt.SessionId is { } session)
+            if (!stopping && (attempt.Platform is "kg" or "tx") && attempt.Account is { } account && attempt.SessionId is { } session)
                 await client.RequestAsync(attempt.Platform, "feedback.release", new { sessionId = session }, account, CancellationToken.None).ConfigureAwait(false);
         }
         finally { lock (gate) { live.Remove(attempt); if (!attempt.Disposed) { attempt.Disposed = true; attempt.Cancellation.Dispose(); } } }
@@ -185,7 +196,7 @@ public sealed class MusicFeedbackService : IAsyncDisposable
         lock (gate)
         {
             foreach (var attempt in live.Where(a => !settings.Enabled.Contains(a.Platform)).ToArray()) RetireLocked(attempt);
-            foreach (var platform in attempts.Keys.Where(p => !settings.Enabled.Contains(p) || !attempts[p].Accepted).ToArray())
+            foreach (var platform in attempts.Keys.Where(p => !settings.Enabled.Contains(p)).ToArray())
             {
                 RetireLocked(attempts[platform]);
                 attempts.Remove(platform);
@@ -211,16 +222,26 @@ public sealed class MusicFeedbackService : IAsyncDisposable
     public async Task DrainAsync(CancellationToken token = default)
     {
         while (true) { Task[] tasks; lock (gate) tasks = pending.ToArray(); if (tasks.Length == 0) break; await Task.WhenAll(tasks).WaitAsync(token).ConfigureAwait(false); }
-        if (outbox.IsInitialized) await outbox.DrainAsync(token).ConfigureAwait(false);
+        if (!stopping && outbox.IsInitialized) await outbox.DrainAsync(token).ConfigureAwait(false);
     }
     public async Task PrepareShutdownAsync(CancellationToken token = default)
     {
-        lock (gate) { Finish("interrupt"); stopping = true; }
-        await DrainAsync(token).ConfigureAwait(false); await outbox.PrepareShutdownAsync().ConfigureAwait(false);
+        Task[] local;
+        lock (gate)
+        {
+            stopping = true;
+            _ = outbox.PrepareShutdownAsync();
+            foreach (var attempt in live.Where(a => a.Platform != "wy").ToArray()) RetireLocked(attempt);
+            FinishLocked("interrupt");
+            local = live.Where(a => a.Platform == "wy").Select(a => a.Completion).ToArray();
+        }
+        await Task.WhenAll(local).WaitAsync(token).ConfigureAwait(false);
     }
     public async ValueTask DisposeAsync()
     {
         preferences.FeedbackSettingsChanged -= SettingsChanged;
-        await PrepareShutdownAsync().ConfigureAwait(false); await outbox.DisposeAsync().ConfigureAwait(false);
+        await PrepareShutdownAsync().ConfigureAwait(false);
+        await DrainAsync().ConfigureAwait(false);
+        await outbox.DisposeAsync().ConfigureAwait(false);
     }
 }

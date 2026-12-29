@@ -30,6 +30,10 @@ Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查主窗口以及桌面
 
 ## 3. 本端实现细节与差异
 
+### 隔离维护态
+
+永久库或缓存库任一启动校验失败时，`AppLauncher` 在装配业务模块与启动 `NodeRuntime` 前关闭已创建的数据库句柄，并挂载隔离维护窗口。该窗口的 Debug host 仅报告 `app.maintenance`，并只接受维护预览、确认、取消、重试、清空确认、对话框动作与退出；隔离态 `/health` 报告 `isolated: true`、`runtimeConnected: false` 和双库故障信息。`storage/query` 与播放／小说命令返回 `409 INVALID_STATE`，运行器调用及 Node 诊断返回 `503 RUNTIME_UNAVAILABLE`。
+
 - **静默底层无焦点启动**：Windows 端在 `--debug` 模式下默认静默启动——启动过渡窗不弹出，主窗口通过 `DesktopWindow.ShowBackgroundInactive()`（`WM_WINDOWPOSCHANGING` 压至 `HWND_BOTTOM` + `AppWindow.Show(false)`）以正常可见尺寸落在桌面 Z-order 最底层，不抢占当前前台焦点、不遮挡用户当前窗口；窗口非隐藏/非最小化，WinUI 渲染与截图完整生效，用户可随时点击任务栏切回前台。`meowfilm.exe` 为 `WinExe` 且 `node.exe` 子进程以 `CreateNoWindow = true` 启动，本身不弹出任何控制台窗口；经 SSH／计划任务在交互桌面拉起时应直接执行 `meowfilm.exe --debug ...`，避免再通过交互 `cmd.exe` / `powershell.exe` 包装拉起而弹出控制台黑框抢焦点。未传 `--debug` 时保持原样前台 `Activate()`。
 - **跨进程原子日志追加与 `sinceSeq` 过滤**：`DebugSession` 通过 Win32 `CreateFileW` 以 `FILE_APPEND_DATA | SYNCHRONIZE`（显式省略 `FILE_WRITE_DATA`）打开各分类 `.jsonl` 句柄，并以单次无缓冲 `WriteFile` 写入整行 UTF-8 字节，由 Windows 内核保证每次写入原子定位至真实 EOF，与 Node 子进程 `O_APPEND` 共写同一日志文件时不会互相覆盖或撕裂。`TailLogs` 在处理 `sinceSeq` 时按进程归属计算起点，避免将 `app` 与 `node` 两套独立单调 `seq` 跨进程混比而漏读或重复返回事件。
 - **本地 Control HTTP Server**：默认监听 `127.0.0.1:0`（支持 `--debug-bind` 与 `--debug-port`），使用纯托管 `TcpListener` 解析 HTTP/1.1 请求（请求头上限 64 KiB，超限返回 400；Content-Length 与 chunked 请求体均限制 16 MiB，超限返回 HTTP `413 Payload Too Large`；JSON 序列化 `MaxDepth = 128` 以兼容深层 WinUI 视觉树），避免引入额外运行时依赖或需要管理员 `netsh http add urlacl` 权限。

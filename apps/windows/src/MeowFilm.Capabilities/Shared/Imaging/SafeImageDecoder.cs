@@ -8,12 +8,8 @@ internal sealed record SafeImagePixels(int Width, int Height, byte[] Pixels);
 internal static class SafeImageDecoder
 {
     private const int MaxDimension = 16384, MaxPixels = 32 * 1024 * 1024;
-    private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
     internal static SafeImagePixels Decode(byte[] bytes, int maximumWidth, int maximumHeight)
     {
-        DecodeSlots.Wait();
-        try
-        {
             var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
             {
@@ -33,8 +29,6 @@ internal static class SafeImageDecoder
                 return new(decoded.Width, decoded.Height, pixels);
             }
             finally { handle.Free(); }
-        }
-        finally { DecodeSlots.Release(); }
     }
     private static void Check(int width, int height)
     { if (width <= 0 || height <= 0 || width > MaxDimension || height > MaxDimension || (long)width * height > MaxPixels) throw new InvalidDataException("IMAGE_LIMIT"); }

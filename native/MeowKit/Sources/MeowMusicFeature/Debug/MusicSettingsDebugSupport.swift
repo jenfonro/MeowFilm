@@ -102,17 +102,23 @@ extension MusicAppearanceSettingsViewController: DebugSettingsListConfigurable {
 extension MusicAccountsViewController: DebugSettingsListConfigurable {
     public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.music", moduleId: "music", route: "settings/music/accounts", fallbackTitle: "平台账号", domain: "music", section: "accounts") }
     public var debugIsBusy: Bool { accounts.isBusy || sync.busy || transferBusy }
-    public var debugErrorText: String? { accounts.error }
+    public var debugErrorText: String? { accounts.error ?? sync.error }
     public func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
         let accountItems = accounts.rows.map { row -> DebugJSONValue in
             .object([ "platform": .string(row.platform.rawValue), "loggedIn": .bool(row.phase == .signedIn),
                 "phase": .string(row.phase.rawValue), "nickname": .string(row.nickname),
                 "statusText": .string(row.phase.title), "canLogin": .bool(row.canLogin),
+                "favorites": .bool(sync.selection(row.platform).favorites),
+                "playlists": .bool(sync.selection(row.platform).playlists),
                 "pending": .bool(accounts.refreshingPlatform == row.platform)
             ])
         }
         return [
                 "domain": .string("music"), "section": .string("accounts"), "available": .bool(sync.isActive),
+                "syncPhase": .string(sync.state.phase.rawValue),
+                "pending": .int(sync.state.pending), "unresolvedFences": .int(sync.state.unresolvedFences),
+                "confirmationToken": .optional(sync.state.confirmation?.token),
+                "confirmationPreview": confirmationDialog?.summary(maxItems: maxItems) ?? .null,
                 "canSync": .bool(sync.canSync), "accounts": .array(accountItems)
             ]
     }

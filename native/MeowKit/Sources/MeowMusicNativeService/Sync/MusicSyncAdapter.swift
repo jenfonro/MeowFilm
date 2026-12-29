@@ -2,10 +2,12 @@
 import Foundation
 import MeowMusicPlatform
 import MeowRuntime
+import Synchronization
 
 struct MusicSyncMember: Equatable, Sendable {
     let nativeID: String
     let occurrenceID: String
+    let hasMetadata: Bool
     var song: MusicSong?
 }
 
@@ -17,6 +19,7 @@ struct MusicSyncCollection: Equatable, Sendable {
     let canRename: Bool
     let canDelete: Bool
     let canOrder: Bool
+    let systemDefault: Bool
     var members: [MusicSyncMember]
     let revision: String
 }
@@ -33,10 +36,30 @@ struct MusicSyncSubscription: Equatable, Sendable {
 struct MusicSyncSnapshot: Sendable {
     let accountID: String
     var collections: [MusicSyncCollection]
-    let subscriptions: [MusicSyncSubscription]
-    let revision: String
-    let ownedCollectionIDs: [String]
-    let raw: RuntimeValue
+    var subscriptions: [MusicSyncSubscription]
+    var revision: String
+    var ownedCollectionIDs: [String]
+    var directoryIDs: [String]
+    var directory: [RuntimeValue]
+    var includesSubscriptions: Bool
+    var rawCollections: [String: RuntimeValue]
+    var rawSubscriptions: [RuntimeValue]
+
+    mutating func patch(_ readback: Self, collectionID: String?) {
+        directory = readback.directory
+        revision = readback.revision
+        directoryIDs = readback.directoryIDs
+        ownedCollectionIDs = readback.ownedCollectionIDs
+        if let collectionID {
+            collections.removeAll { $0.id == collectionID }
+            collections += readback.collections.filter { $0.id == collectionID }
+            rawCollections[collectionID] = readback.rawCollections[collectionID]
+        } else {
+            subscriptions = readback.subscriptions
+            rawSubscriptions = readback.rawSubscriptions
+            includesSubscriptions = true
+        }
+    }
 }
 
 struct MusicSyncMutation: Sendable {
@@ -50,6 +73,7 @@ struct MusicSyncMutation: Sendable {
     var name: String?
     var before: MusicSyncCollection?
     var beforeSubscription: MusicSyncSubscription?
+    var subscriptionTarget: RuntimeValue?
     var directoryRevision: String
     var members: [MusicSyncMember]
     init(id: UUID = UUID(), action: Action, collectionID: String? = nil, name: String? = nil,
@@ -86,21 +110,30 @@ struct MusicSyncAdapter: Sendable {
         }
     }
 
-    func read(_ account: MusicAccountSnapshot, kinds: [MusicLibrarySyncKind], subscriptionsOnly: Bool = false,
+    func read(_ account: MusicAccountSnapshot, kinds: [MusicLibrarySyncKind], subscriptionsOnly: Bool = false, collectionID: String? = nil,
               authorization: MusicQueueAuthorization) async throws -> MusicSyncSnapshot {
-        let value = try await call(account, "sync.read", subscriptionsOnly ? ["subscriptionsOnly": .bool(true)] : ["kinds": .array(kinds.map { .string($0.rawValue) })], authorization: authorization)
+        var parameters: RuntimeObject = ["kinds": .array(kinds.map { .string($0.rawValue) })]
+        if subscriptionsOnly { parameters = ["subscriptionsOnly": .bool(true)] }
+        if let collectionID { parameters = ["collectionId": .string(collectionID)] }
+        let value = try await call(account, "sync.read", parameters, authorization: authorization)
+        let accountID = try value[music: "accountId"].musicRequiredText()
+        guard accountID == account.userID else { throw MusicServiceError.targetChanged }
+        var rawCollections: [String: RuntimeValue] = [:]
         let collections = try value[music: "collections"].musicRequiredArray().map { row -> MusicSyncCollection in
             guard let kind = MusicLibrarySyncKind(rawValue: try row[music: "kind"].musicRequiredText()) else { throw MusicServiceError.upstreamInvalid }
+            let id = try row[music: "id"].musicRequiredText()
+            rawCollections[id] = row
             let writable = row[music: "writable"].musicBool
             let members = try row[music: "members"].musicRequiredArray().map {
-                MusicSyncMember(nativeID: try $0[music: "id"].musicRequiredText(), occurrenceID: try $0[music: "key"].musicRequiredText(), song: try MusicWireCodec.song($0[music: "song"]))
+                MusicSyncMember(nativeID: try $0[music: "id"].musicRequiredText(), occurrenceID: try $0[music: "key"].musicRequiredText(),
+                                hasMetadata: $0[music: "hasMetadata"].musicBool, song: try MusicWireCodec.song($0[music: "song"]))
             }
             let signature = RuntimeValue.object(["id": row[music: "id"], "name": row[music: "name"], "kind": row[music: "kind"],
-                "writable": row[music: "writable"], "owner": row[music: "owner"], "locator": row[music: "locator"],
+                "writable": row[music: "writable"], "owner": row[music: "owner"], "systemDefault": row[music: "systemDefault"], "locator": row[music: "locator"],
                 "members": .array(row[music: "members"].musicArray.map { .object(["id": $0[music: "id"], "key": $0[music: "key"], "sort": $0[music: "sort"]]) })])
             return .init(id: try row[music: "id"].musicRequiredText(), name: row[music: "name"].musicText, kind: kind,
-                writable: writable, canRename: writable && kind == .playlist, canDelete: writable && kind == .playlist,
-                canOrder: writable && account.platform != .qq, members: members, revision: musicSHA256Hex(try RuntimeJSON.encode(signature)))
+                writable: writable, canRename: writable && kind == .playlist && !row[music: "systemDefault"].musicBool, canDelete: writable && kind == .playlist,
+                canOrder: writable && account.platform != .qq, systemDefault: row[music: "systemDefault"].musicBool, members: members, revision: musicSHA256Hex(try RuntimeJSON.encode(signature)))
         }
         let subscriptions = try value[music: "subscriptions"].musicRequiredArray().map {
             MusicSyncSubscription(remoteID: try $0[music: "remoteId"].musicRequiredText(), relationID: try $0[music: "relationId"].musicRequiredText(),
@@ -111,15 +144,21 @@ struct MusicSyncAdapter: Sendable {
         let facts = RuntimeValue.array(directory.map { row in .object(["id": row[music: "id"], "name": row[music: "name"],
             "kind": row[music: "kind"], "owned": row[music: "owned"], "writable": row[music: "writable"],
             "ownerId": row[music: "ownerId"], "count": row[music: "count"], "locator": row[music: "locator"]]) })
-        return .init(accountID: try value[music: "accountId"].musicRequiredText(), collections: collections, subscriptions: subscriptions,
-            revision: musicSHA256Hex(try RuntimeJSON.encode(facts)), ownedCollectionIDs: try directory.filter { $0[music: "owned"].musicBool }.map { try $0[music: "id"].musicRequiredText() }, raw: value)
+        if collectionID == nil, !subscriptionsOnly, kinds.contains(.favorites), collections.filter({ $0.kind == .favorites }).count != 1 { throw MusicServiceError.upstreamInvalid }
+        return .init(accountID: accountID, collections: collections, subscriptions: subscriptions,
+            revision: musicSHA256Hex(try RuntimeJSON.encode(facts)), ownedCollectionIDs: try directory.filter { $0[music: "owned"].musicBool }.map { try $0[music: "id"].musicRequiredText() }, directoryIDs: try directory.map { try $0[music: "id"].musicRequiredText() }, directory: directory,
+            includesSubscriptions: subscriptionsOnly || (collectionID == nil && kinds.contains(.playlist)), rawCollections: rawCollections,
+            rawSubscriptions: value[music: "subscriptions"].musicArray)
     }
 
-    func write(_ account: MusicAccountSnapshot, mutation: MusicSyncMutation, authorization: MusicQueueAuthorization) async throws -> MusicSyncWriteResult {
+    private final class DispatchReceipt: Sendable {
+        let dispatched = Mutex(false)
+    }
+
+    func write(_ account: MusicAccountSnapshot, mutation: MusicSyncMutation, snapshot: MusicSyncSnapshot, authorization: MusicQueueAuthorization) async -> MusicSyncWriteResult {
         var parameters: RuntimeObject = ["action": .string(mutation.action.rawValue)]
         do {
-            let snapshot = try await read(account, kinds: MusicLibrarySyncKind.allCases,
-                subscriptionsOnly: mutation.action.isSubscription || mutation.action == .create, authorization: authorization)
+            try authorization.check()
             guard snapshot.accountID == account.userID else { throw MusicServiceError.targetChanged }
             if let name = mutation.name { parameters["name"] = .string(name) }
             if let id = mutation.collectionID { parameters["id"] = .string(id) }
@@ -127,14 +166,14 @@ struct MusicSyncAdapter: Sendable {
             if mutation.action.isSubscription {
                 try preflightSubscription(mutation, snapshot: snapshot)
                 if mutation.action == .subscribe {
-                    let target = try await call(account, "sync.target", ["id": .string(mutation.collectionID ?? ""), "name": .string(mutation.name ?? "")], authorization: authorization)
+                    guard let target = mutation.subscriptionTarget, target["id"].stringValue == mutation.collectionID else { throw MusicServiceError.targetChanged }
                     if account.platform == .kugou, target[music: "locator"][music: "creatorId"].musicText == snapshot.accountID { throw MusicServiceError.revisionConflict }
                     parameters["remote"] = target
                 } else {
-                    parameters["remote"] = snapshot.raw[music: "subscriptions"].musicArray.first { $0[music: "remoteId"].musicText == mutation.collectionID }
+                    parameters["remote"] = snapshot.rawSubscriptions.first { $0[music: "remoteId"].musicText == mutation.collectionID }
                 }
             } else if let row = try preflightCollection(mutation, snapshot: snapshot) {
-                parameters["remote"] = snapshot.raw[music: "collections"].musicArray.first { $0[music: "id"].musicText == row.id }
+                parameters["remote"] = snapshot.rawCollections[row.id]
                 if account.platform == .kugou, mutation.action == .remove { members = row.members.filter { Set(mutation.members.map(\.nativeID)).contains($0.nativeID) } }
             }
             if case .object(let remote)? = parameters["remote"] {
@@ -149,7 +188,7 @@ struct MusicSyncAdapter: Sendable {
                 if account.platform == .kugou, mutation.action == .add {
                     var songs: RuntimeObject = [:]
                     for member in members {
-                        guard let song = member.song, let source = song.sources.first(where: { $0.platform == account.platform.rawValue }) else { throw MusicServiceError.invalidRequest }
+                        guard let song = member.song, let source = song.sources.first(where: { $0.platform == account.platform.rawValue && $0.nativeID == member.nativeID }) else { throw MusicServiceError.invalidRequest }
                         songs[member.nativeID] = try MusicWireCodec.toRuntimeValue(source.musicInfo)
                     }
                     parameters["songs"] = .object(songs)
@@ -160,9 +199,23 @@ struct MusicSyncAdapter: Sendable {
                 parameters["preparationId"] = preparation[music: "preparationId"]
             }
         } catch { return .notDispatched(MusicServiceError.sanitized(error)) }
-        let value = try await call(account, "sync.write", parameters, authorization: authorization)
+        let receipt = DispatchReceipt()
+        let payload = parameters
+        let value: RuntimeValue
+        do {
+            value = try await accountSessions.perform(account: account) {
+                try await client.request(platform: account.platform.rawValue, operation: "sync.write", parameters: payload, authorize: {
+                    try authorization.check()
+                    receipt.dispatched.withLock { $0 = true }
+                })
+            }
+        } catch {
+            return receipt.dispatched.withLock { $0 } ? .unconfirmed : .notDispatched(MusicServiceError.sanitized(error))
+        }
         switch value[music: "status"].musicText {
-        case "confirmed": return .acknowledged(id: value[music: "createdId"].stringValue, name: value[music: "createdName"].stringValue)
+        case "confirmed":
+            if mutation.action == .delete, mutation.before?.systemDefault == true, !value[music: "clearedDefaultCollection"].musicBool { return .unconfirmed }
+            return .acknowledged(id: value[music: "createdId"].stringValue, name: value[music: "createdName"].stringValue)
         case "notSent": return .notDispatched(MusicPlatformClient.error(RuntimeHTTPError.remote(value[music: "errorCode"].musicText)))
         case "rejected": return .rejected(MusicPlatformClient.error(RuntimeHTTPError.remote(value[music: "errorCode"].musicText)))
         default: return .unconfirmed
@@ -185,6 +238,9 @@ struct MusicSyncAdapter: Sendable {
             return nil
         }
         guard let before = mutation.before, mutation.collectionID == before.id,
+              let directory = snapshot.directory.first(where: { $0["id"].stringValue == before.id }),
+              directory["owned"].musicBool, directory["writable"].musicBool || before.kind == .favorites,
+              directory["systemDefault"].musicBool == before.systemDefault,
               let fresh = snapshot.collections.first(where: { $0.id == before.id }), fresh.revision == before.revision, fresh.writable else { throw MusicServiceError.revisionConflict }
         switch mutation.action {
         case .delete: guard fresh.canDelete else { throw MusicServiceError.favoritesProtected }

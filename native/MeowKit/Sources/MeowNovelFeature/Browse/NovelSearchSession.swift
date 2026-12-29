@@ -12,7 +12,6 @@ public struct NovelSearchSourceState: Equatable, Sendable {
 @MainActor
 public final class NovelSearchSession: ObservableObject {
     private static let mergeBatchThreshold = 4
-    private static let maxConcurrency = 6
 
     public let feature: NovelFeature
     @Published public private(set) var cards: [NovelSearchCard] = []
@@ -29,8 +28,6 @@ public final class NovelSearchSession: ObservableObject {
     private var raw: [NovelBook] = []
     private var activeWaveID: UUID?
     private var waveKeyword = ""
-    private var pendingSources: [NovelSource] = []
-    private var nextIndex = 0
     private var inFlight = 0
     private var mergeDebounceTask: Task<Void, Never>?
     private var activeMergeID: UUID?
@@ -40,14 +37,14 @@ public final class NovelSearchSession: ObservableObject {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var active = false
-    private let webOwner = UUID()
     private var sourceObservation: AnyCancellable?
     public init(feature: NovelFeature) {
         self.feature = feature
         sourceObservation = feature.$sources.dropFirst().sink { [weak self] sources in
             guard let self, !closed, !query.isEmpty else { return }
             let available = sources.filter { $0.enabled && $0.actions.contains("search") }
-            guard states.map(\.source) != available else { return }
+            let revisions = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0.revision) })
+            guard states.count != available.count || states.contains(where: { revisions[$0.source.id] != $0.source.revision }) else { return }
             configure(query, sources: available, start: active)
         }
     }
@@ -125,36 +122,39 @@ public final class NovelSearchSession: ObservableObject {
             if case .exhausted = state.status { return false }; return true
         }
         guard !requested.isEmpty else { return }
-        feature.web.setActive(true, owner: webOwner, installationIDs: Set(requested.map { $0.source.id }))
-        let taskID = UUID()
-        activeWaveID = taskID; waveKeyword = query; pendingSources = requested.map(\.source); nextIndex = 0; inFlight = 0
+        let waveID = UUID()
+        activeWaveID = waveID; waveKeyword = query; inFlight = 0
+        feature.web.setActive(true, owner: waveID, installationIDs: Set(requested.map { $0.source.id }))
         loading = true
         DebugRuntime.log(.search, sub: "novel", event: "wave.start", level: .info, data: .object([
             "query": .string(waveKeyword),
             "sourceCount": .int(requested.count)
         ]))
-        dispatchNextSources(for: taskID)
-    }
-    private func dispatchNextSources(for waveID: UUID) {
-        while !closed, activeWaveID == waveID, nextIndex < pendingSources.count, inFlight < Self.maxConcurrency {
-            let candidate = pendingSources[nextIndex]; nextIndex += 1
-            guard let stateIndex = stateIndexByID[candidate.id], states.indices.contains(stateIndex),
-                  states[stateIndex].source.id == candidate.id else { continue }
-            guard feature.accepts(states[stateIndex].source) else { states[stateIndex].status = .cancelled; continue }
+        for candidate in requested {
+            guard let stateIndex = stateIndexByID[candidate.source.id] else { continue }
+            let source = candidate.source, page = candidate.page + 1
+            guard feature.accepts(source) else { states[stateIndex].status = .cancelled; continue }
             states[stateIndex].status = .loading
-            let source = states[stateIndex].source, page = states[stateIndex].page + 1
             let keyword = waveKeyword, client = feature.sourcesClient, requestID = UUID()
             inFlight += 1
-            let request = Task { [weak self] in
-                let result: Result<[NovelBook], Error>
-                do { result = .success(try await client.search(source, keyword: keyword, page: page)) }
-                catch { result = .failure(error) }
+            running[requestID] = Task { [weak self] in
                 guard let self else { return }
-                running[requestID] = nil
+                defer {
+                    running[requestID] = nil
+                    if activeWaveID == waveID {
+                        inFlight -= 1
+                        finishIfIdle(waveID)
+                    }
+                }
                 guard !closed, activeWaveID == waveID else { return }
-                inFlight -= 1
-                guard let index = stateIndexByID[source.id], states.indices.contains(index),
-                      states[index].source.id == source.id else { dispatchNextSources(for: waveID); return }
+                guard feature.accepts(source) else { states[stateIndex].status = .cancelled; return }
+                let result: Result<[NovelBook], Error>
+                do {
+                    result = .success(try await NovelWebBroker.$currentOwner.withValue(waveID) {
+                        try await client.search(source, keyword: keyword, page: page)
+                    })
+                } catch { result = .failure(error) }
+                guard !closed, activeWaveID == waveID, let index = stateIndexByID[source.id] else { return }
                 if !feature.accepts(states[index].source) { states[index].status = .cancelled }
                 else {
                     switch result {
@@ -165,11 +165,12 @@ public final class NovelSearchSession: ObservableObject {
                     case .failure(let failure): states[index].status = .failed(failure.localizedDescription)
                     }
                 }
-                dispatchNextSources(for: waveID)
             }
-            running[requestID] = request
         }
-        if inFlight == 0, nextIndex >= pendingSources.count, finishingWaveID != waveID {
+        finishIfIdle(waveID)
+    }
+    private func finishIfIdle(_ waveID: UUID) {
+        if inFlight == 0, finishingWaveID != waveID {
             finishingWaveID = waveID
             Task { await finishWave(waveID) }
         }
@@ -183,6 +184,7 @@ public final class NovelSearchSession: ObservableObject {
         let failed = states.filter { if case .failed = $0.status { return true }; return false }.count
         let exhausted = states.filter { $0.status == .exhausted }.count
         DebugRuntime.log(.search, sub: "novel", event: "wave.end", level: .info, data: .object(["query": .string(waveKeyword), "rawCount": .int(raw.count), "booksCount": .int(cards.count), "failedCount": .int(failed), "exhaustedCount": .int(exhausted)]))
+        feature.web.setActive(false, owner: waveID)
         activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false
     }
     private func scheduleMerge(immediate: Bool) {
@@ -240,7 +242,7 @@ public final class NovelSearchSession: ObservableObject {
         }
     }
     public func cancel() {
-        feature.web.setActive(false, owner: webOwner)
+        if let activeWaveID { feature.web.setActive(false, owner: activeWaveID) }
         mergeDirty = mergeDirty || activeMergeID != nil || finishingWaveID != nil
         activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; active = false
         mergePendingSources = 0

@@ -3,11 +3,10 @@
 import { optionalNumber, scalar } from './model.mjs';
 
 const day = 86400000;
-const failureCooldown = 6 * 3600000;
 const wyLevels = ['standard', 'higher', 'exhigh', 'lossless', 'hires', 'jyeffect', 'dolby', 'sky', 'jymaster', 'vivid'];
 export function unknownRights(now, errorCode = null, platform) {
   return { membership: { vip: null, tier: 'unknown', expiresAt: null }, checkedAt: now, recheckAt: 0,
-    audioLevels: [], verificationDeferred: true, errorCode, retryAt: errorCode != null ? now + failureCooldown : platform === 'kg' ? now + 60000 : 0 };
+    audioLevels: [], verificationDeferred: true, errorCode };
 }
 function expiry(value) {
   const numeric = optionalNumber(value);
@@ -42,7 +41,7 @@ function products(items, now, platform) {
       recheckAt = Math.min(recheckAt, boundary);
   }
   return { membership, checkedAt: now, recheckAt, audioLevels: [], verificationDeferred: membership.vip === null,
-    errorCode: null, retryAt: platform === 'kg' && membership.vip === null ? now + 60000 : 0 };
+    errorCode: null };
 }
 export function wyRights(data, now) {
   const upstreamValue = optionalNumber(data.now);
@@ -56,7 +55,7 @@ export function wyRights(data, now) {
     values.filter(value => value > 0 && value <= upstream).reduce((max, value) => Math.max(max ?? 0, value), null);
   return { membership: { vip, tier: vip ? svip ? 'svip' : 'vip' : known ? 'none' : 'unknown', expiresAt: end },
     checkedAt: now, recheckAt: vip === null ? 0 : vip ? now + Math.max(0, end - upstream) : now + day,
-    audioLevels: vip ? wyLevels.slice(0, svip ? 10 : 6) : [], verificationDeferred: !known, errorCode: null, retryAt: 0 };
+    audioLevels: vip ? wyLevels.slice(0, svip ? 10 : 6) : [], verificationDeferred: !known, errorCode: null };
 }
 export function txRights(data, now) {
   const identity = data.identity ?? {}, end = data.userinfo?.expire;

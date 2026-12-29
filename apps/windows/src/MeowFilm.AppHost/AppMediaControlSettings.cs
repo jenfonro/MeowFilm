@@ -135,15 +135,24 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
         return new JsonObject { ["globalEnabled"] = Preferences.GlobalEnabled, ["systemMediaEnabled"] = Preferences.SystemMediaEnabled, ["bindings"] = bindings };
     }
 
-    public async Task ImportTransferJsonAsync(JsonElement mediaEl)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement mediaEl)
     {
+        var result = new SettingsTransferGroupResult("windows", "mediaControls");
         if (!CanEdit) await LoadAsync();
         var current = Preferences;
-        bool globalEnabled = TryGetBool(mediaEl, "globalEnabled", out bool ge) ? ge : current.GlobalEnabled;
-        bool systemEnabled = TryGetBool(mediaEl, "systemMediaEnabled", out bool se) ? se : current.SystemMediaEnabled;
+        bool globalEnabled = current.GlobalEnabled;
+        bool systemEnabled = current.SystemMediaEnabled;
+        if (mediaEl.TryGetProperty("globalEnabled", out var globalValue))
+            if (globalValue.ValueKind is JsonValueKind.True or JsonValueKind.False) globalEnabled = globalValue.GetBoolean(); else result.AddUnadopted("invalid_global_enabled");
+        if (mediaEl.TryGetProperty("systemMediaEnabled", out var systemValue))
+            if (systemValue.ValueKind is JsonValueKind.True or JsonValueKind.False) systemEnabled = systemValue.GetBoolean(); else result.AddUnadopted("invalid_system_media_enabled");
         var bindingsByAction = current.Bindings.ToDictionary(b => b.Action);
-        if (TryGetArray(mediaEl, "bindings", out var bindingsEl))
+        if (mediaEl.TryGetProperty("bindings", out var rawBindings))
         {
+            if (rawBindings.ValueKind != JsonValueKind.Array) result.AddUnadopted("invalid_bindings");
+            else
+            {
+            var bindingsEl = rawBindings;
             var imported = new Dictionary<MediaShortcutAction, MediaShortcutBinding>();
             foreach (var item in bindingsEl.EnumerateArray())
             {
@@ -151,31 +160,42 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
                     !TryGetString(item, "action", out var actionStr) ||
                     !Enum.TryParse<MediaShortcutAction>(actionStr, ignoreCase: true, out var action) ||
                     !Enum.IsDefined(action))
-                    throw new StorageException(StorageError.Corrupt);
+                { result.AddUnadopted("invalid_binding"); continue; }
                 MediaShortcutGesture? local = bindingsByAction.GetValueOrDefault(action)?.Local;
                 MediaShortcutGesture? global = bindingsByAction.GetValueOrDefault(action)?.Global;
                 if (item.TryGetProperty("local", out var localEl))
-                    local = TryParseGesture(localEl, local);
+                {
+                    local = TryParseGesture(localEl, local, out bool localValid);
+                    if (!localValid) result.AddUnadopted("invalid_local_gesture");
+                }
                 if (item.TryGetProperty("global", out var globalEl))
-                    global = TryParseGesture(globalEl, global);
+                {
+                    global = TryParseGesture(globalEl, global, out bool globalValid);
+                    if (!globalValid) result.AddUnadopted("invalid_global_gesture");
+                }
                 imported[action] = new MediaShortcutBinding(action, local, global);
             }
             foreach (var pair in imported) bindingsByAction[pair.Key] = pair.Value;
+            }
         }
         var finalCandidate = new MediaControlPreferences(globalEnabled, systemEnabled, bindingsByAction.Values.OrderBy(b => b.Action).ToArray());
-        if (MediaShortcutGestures.ValidationError(finalCandidate) is { }) throw new StorageException(StorageError.Corrupt);
-        await SaveAsync(finalCandidate);
+        if (MediaShortcutGestures.ValidationError(finalCandidate) is { }) return result.AddUnadopted("conflicting_shortcuts");
+        if (Equal(current, finalCandidate)) result.Unchanged++;
+        else { await SaveAsync(finalCandidate); result.Applied++; }
+        return result;
     }
 
-    private static MediaShortcutGesture? TryParseGesture(JsonElement el, MediaShortcutGesture? fallback)
+    private static MediaShortcutGesture? TryParseGesture(JsonElement el, MediaShortcutGesture? fallback, out bool valid)
     {
+        valid = true;
         if (el.ValueKind == JsonValueKind.Null) return null;
-        if (el.ValueKind != JsonValueKind.Object) return fallback;
+        if (el.ValueKind != JsonValueKind.Object) { valid = false; return fallback; }
         if (!TryGetString(el, "key", out var keyText) || !Enum.TryParse<Key>(keyText, ignoreCase: true, out var key))
-            return fallback;
+            { valid = false; return fallback; }
         int mods = TryGetInt32(el, "modifiers", out int m) ? m : 0;
         var gesture = new MediaShortcutGesture(key, (ModifierKeys)mods);
-        return MediaShortcutGestures.IsValid(gesture) ? gesture : fallback;
+        valid = MediaShortcutGestures.IsValid(gesture);
+        return valid ? gesture : fallback;
     }
 
     private static MediaControlPreferences? ReadFromDb(DatabaseSession db)

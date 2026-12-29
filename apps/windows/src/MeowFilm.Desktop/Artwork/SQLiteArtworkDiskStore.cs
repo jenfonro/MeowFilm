@@ -29,7 +29,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
     private int activeWork;
     private int cachedEntryCount;
     private long cachedTotalBytes;
-    private bool recovered, closed;
+    private bool recovered, closed, statsLoaded;
 
     public SQLiteArtworkDiskStore(IStorageDatabase cacheDatabase, string productRoot, long initialLimitBytes = 0)
     {
@@ -39,6 +39,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         files = new RawResourceDirectory(productRoot, "artwork");
         limitBytes = initialLimitBytes <= 0 ? 0L : initialLimitBytes;
         activeScope = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        _ = HydrateStatsOnceAsync();
     }
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -89,19 +90,22 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         {
             await writes.WaitAsync(linked.Token).ConfigureAwait(false);
             lockEntered = true;
-            var toDelete = await cacheDatabase.WriteAsync(db =>
+            var batch = pendingTouches.ToArray();
+            var (toDelete, stats) = await cacheDatabase.WriteAsync(db =>
             {
+                ApplyTouches(db, batch);
                 var candidates = new HashSet<string>(StringComparer.Ordinal);
                 TrimExcess(db, Volatile.Read(ref limitBytes), candidates);
                 var unreferenced = FilterUnreferenced(db, candidates);
-                RefreshCachedStatsLocked(db);
-                return unreferenced;
+                return (unreferenced, ReadStats(db));
             }, linked.Token, commit: commit =>
             {
                 if (scopeToken.IsCancellationRequested || closed)
                     throw new OperationCanceledException(scopeToken);
                 commit();
             }).ConfigureAwait(false);
+            PublishStats(stats);
+            ConsumeTouches(batch);
 
             foreach (var id in toDelete)
                 files.Delete(id);
@@ -157,7 +161,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             }
 
             long now = Now;
-            if (now - entry.UpdatedAt > 300_000)
+            if (now - entry.UpdatedAt > 60_000)
                 TrackTouch(resourceKey, now);
 
             return data;
@@ -235,8 +239,10 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             newlyCreated = await files.WriteAsync(encoded, token).ConfigureAwait(false);
             string committedFile = newlyCreated;
 
-            var toDelete = await cacheDatabase.WriteAsync(db =>
+            var batch = pendingTouches.ToArray();
+            var (toDelete, stats) = await cacheDatabase.WriteAsync(db =>
             {
+                ApplyTouches(db, batch);
                 var candidates = new HashSet<string>(StringComparer.Ordinal);
                 if (db.TryQuerySingle(
                     "SELECT filename FROM cached_images WHERE resource_key=$key AND filename<>$file",
@@ -259,14 +265,15 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
 
                 TrimExcess(db, Volatile.Read(ref limitBytes), candidates);
                 var unreferenced = FilterUnreferenced(db, candidates);
-                RefreshCachedStatsLocked(db);
-                return unreferenced;
+                return (unreferenced, ReadStats(db));
             }, token, commit: commit =>
             {
                 if (token.IsCancellationRequested || closed)
                     throw new OperationCanceledException(token);
                 commit();
             }).ConfigureAwait(false);
+            PublishStats(stats);
+            ConsumeTouches(batch);
 
             newlyCreated = null;
             foreach (var id in toDelete)
@@ -295,7 +302,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         {
             await writes.WaitAsync(linked.Token).ConfigureAwait(false);
             lockEntered = true;
-            var toDelete = await cacheDatabase.WriteAsync(db =>
+            var (toDelete, stats) = await cacheDatabase.WriteAsync(db =>
             {
                 var candidates = db.Query(
                     "SELECT filename FROM cached_images WHERE resource_key=$key",
@@ -303,14 +310,14 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
                     ("$key", resourceKey)).ToHashSet(StringComparer.Ordinal);
                 db.Execute("DELETE FROM cached_images WHERE resource_key=$key", ("$key", resourceKey));
                 var unreferenced = FilterUnreferenced(db, candidates);
-                RefreshCachedStatsLocked(db);
-                return unreferenced;
+                return (unreferenced, ReadStats(db));
             }, linked.Token, commit: commit =>
             {
                 if (scopeToken.IsCancellationRequested || closed)
                     throw new OperationCanceledException(scopeToken);
                 commit();
             }).ConfigureAwait(false);
+            PublishStats(stats);
 
             foreach (var id in toDelete)
                 files.Delete(id);
@@ -356,13 +363,9 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
                 return true;
             }, cancellationToken).ConfigureAwait(false);
 
+            PublishStats((0, 0));
             files.RemoveUnreferenced(FrozenSet<string>.Empty, throwOnError: true);
-            lock (gate)
-            {
-                recovered = true;
-                cachedEntryCount = 0;
-                cachedTotalBytes = 0;
-            }
+            lock (gate) recovered = true;
         }
         finally
         {
@@ -370,32 +373,50 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         }
     }
 
-    public async Task<(int EntryCount, long TotalBytes, long CapacityBytes)> GetStatsAsync(CancellationToken cancellationToken = default)
+    private static (int Count, long Bytes) ReadStats(DatabaseSession db) =>
+        db.Query("SELECT count(*), coalesce(sum(bytes), 0) FROM cached_images",
+            r => (r.GetInt32(0), r.GetInt64(1)))[0];
+
+    private void PublishStats((int Count, long Bytes) stats)
     {
-        long cap = Volatile.Read(ref limitBytes);
         lock (gate)
         {
-            if (closed) return (0, 0, cap);
+            (cachedEntryCount, cachedTotalBytes) = stats;
+            statsLoaded = true;
         }
+    }
+
+    private async Task HydrateStatsOnceAsync()
+    {
+        var (token, entered) = TryEnterWork(out _);
+        if (!entered) return;
         try
         {
-            var stats = await cacheDatabase.ReadSnapshotAsync(db =>
-            {
-                var row = db.Query("SELECT count(*), coalesce(sum(bytes), 0) FROM cached_images",
-                    r => (Count: r.GetInt32(0), Bytes: r.GetInt64(1)))[0];
-                return row;
-            }, cancellationToken).ConfigureAwait(false);
-            lock (gate)
-            {
-                cachedEntryCount = stats.Count;
-                cachedTotalBytes = stats.Bytes;
-            }
-            return (stats.Count, stats.Bytes, cap);
+            await cacheDatabase.Ready.WaitAsync(token).ConfigureAwait(false);
+            var stats = await cacheDatabase.ReadSnapshotAsync(ReadStats, token).ConfigureAwait(false);
+            lock (gate) if (!statsLoaded) PublishStats(stats);
         }
-        catch (StorageException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "stats.failed", null, error: error); }
+        finally { LeaveWork(); }
+    }
+
+    public async Task<(int EntryCount, long TotalBytes, long CapacityBytes)> GetStatsAsync(CancellationToken cancellationToken = default)
+    {
+        var (scopeToken, entered) = TryEnterWork(out _);
+        if (!entered) return GetStats();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scopeToken, cancellationToken);
+        try
         {
-            return GetStats();
+            await writes.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                PublishStats(await cacheDatabase.ReadSnapshotAsync(ReadStats, linked.Token).ConfigureAwait(false));
+                return GetStats();
+            }
+            finally { writes.Release(); }
         }
+        finally { LeaveWork(); }
     }
 
     public (int EntryCount, long TotalBytes, long CapacityBytes) GetStats()
@@ -439,13 +460,13 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             {
                 await writes.WaitAsync(scopeToken).ConfigureAwait(false);
                 lockEntered = true;
-                await cacheDatabase.WriteAsync(db =>
+                var stats = await cacheDatabase.WriteAsync(db =>
                 {
                     db.Execute("DELETE FROM cached_images WHERE resource_key=$key AND filename=$file",
                         ("$key", resourceKey), ("$file", filename));
-                    RefreshCachedStatsLocked(db);
-                    return true;
+                    return ReadStats(db);
                 }, scopeToken).ConfigureAwait(false);
+                PublishStats(stats);
             }
             catch (OperationCanceledException) { }
             catch (StorageException error) when (error.Error == StorageError.Closed) { }
@@ -482,7 +503,8 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
     {
         try { await Task.Delay(1500, token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return; }
-        try { await FlushTouchesAsync(CancellationTokenSource.CreateLinkedTokenSource(token, scopeToken).Token).ConfigureAwait(false); }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, scopeToken);
+        try { await FlushTouchesAsync(linked.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         catch (StorageException error) when (error.Error == StorageError.Closed) { }
         catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "touch.failed", null, error: error); }
@@ -500,15 +522,24 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             entered = true;
             await cacheDatabase.WriteAsync(db =>
             {
-                foreach (var (key, now) in batch)
-                    db.Execute("UPDATE cached_images SET updated_at_ms=$now WHERE resource_key=$key AND updated_at_ms<$now",
-                        ("$now", now), ("$key", key));
+                ApplyTouches(db, batch);
                 return true;
             }, cancellationToken).ConfigureAwait(false);
-            foreach (var (key, now) in batch)
-                if (pendingTouches.TryGetValue(key, out var current) && current == now) pendingTouches.TryRemove(key, out _);
+            ConsumeTouches(batch);
         }
         finally { if (entered) writes.Release(); }
+    }
+
+    private static void ApplyTouches(DatabaseSession db, KeyValuePair<string, long>[] batch)
+    {
+        foreach (var (key, now) in batch)
+            db.Execute("UPDATE cached_images SET updated_at_ms=$now WHERE resource_key=$key AND updated_at_ms<$now",
+                ("$now", now), ("$key", key));
+    }
+
+    private void ConsumeTouches(KeyValuePair<string, long>[] batch)
+    {
+        foreach (var pair in batch) pendingTouches.TryRemove(pair);
     }
 
     private static void TrimExcess(DatabaseSession db, long maxBytes, HashSet<string> candidateDeletes)
@@ -545,17 +576,6 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             }
         }
         return unreferenced;
-    }
-
-    private void RefreshCachedStatsLocked(DatabaseSession db)
-    {
-        var row = db.Query("SELECT count(*), coalesce(sum(bytes), 0) FROM cached_images",
-            r => (Count: r.GetInt32(0), Bytes: r.GetInt64(1)))[0];
-        lock (gate)
-        {
-            cachedEntryCount = row.Count;
-            cachedTotalBytes = row.Bytes;
-        }
     }
 
     public ValueTask DisposeAsync()

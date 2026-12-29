@@ -480,7 +480,8 @@ public sealed partial class ShellWindow : DesktopWindow
         catch (Exception error)
         {
             DebugLog.Warn(DebugCategories.Lifecycle, "shell.reset", "user_data_reset.failed", error: error);
-            ShowUserDataResetFailure("清除未完成，请重试");
+            ShowUserDataResetFailure(error is UserDataResetFailureException resetError ? resetError.Message : "清除未完成，请重试",
+                error is UserDataResetFailureException { CanRetry: true });
         }
         finally { _userDataResetBusy = false; }
     }
@@ -493,12 +494,17 @@ public sealed partial class ShellWindow : DesktopWindow
         _ = _closeCoordinator.ShutdownAndCloseAsync();
     }
 
-    private void ShowUserDataResetFailure(string message)
+    private void ShowUserDataResetFailure(string message, bool canRetry = true)
     {
         if (_isClosed || _closeCoordinator.IsSessionEnding) return;
         _isClosing = false;
-        _resetDialog.ShowFailure(message);
+        _resetDialog.ShowFailure(message, canRetry);
     }
+}
+
+public sealed class UserDataResetFailureException(string message, bool canRetry, Exception? inner = null) : Exception(message, inner)
+{
+    public bool CanRetry { get; } = canRetry;
 }
 
 internal sealed class ShellState : INotifyPropertyChanged

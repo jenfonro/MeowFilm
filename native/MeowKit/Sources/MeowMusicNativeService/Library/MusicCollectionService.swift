@@ -98,6 +98,7 @@ public actor MusicCollectionService {
             if let name {
                 guard row.kind != "favorites" else { throw MusicServiceError.favoritesProtected }
                 guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw MusicServiceError.invalidRequest }
+                if row.title != name { row.renameConflict = false }
                 row.title = name
             }
             if let input { row.order = try promote(input, db: db) }
@@ -147,20 +148,20 @@ public actor MusicCollectionService {
 
     public func saveNetworkPlaylist(_ collection: MusicPublicBrowseCollection, intent: MusicQueueAuthorization) async throws -> MusicCollection {
         guard collection.kind == .playlist else { throw MusicServiceError.unsupported }
-        let value = try intent.perform { try dataDatabase.transactionSync { try MusicCollectionsStore.saveNetwork($0, scope: scope, collection: collection) } }
-        await sync.notifyLocalMutation()
+        let (value, schedulesSync) = try intent.perform { try dataDatabase.transactionSync { try MusicCollectionsStore.saveNetwork($0, scope: scope, collection: collection) } }
+        if schedulesSync { await sync.notifyLocalMutation() }
         return value
     }
 
     public func removeNetworkPlaylist(_ requested: MusicCollection, intent: MusicQueueAuthorization) async throws {
-        try intent.perform {
+        let schedulesSync = try intent.perform {
             try dataDatabase.transactionSync { db in
                 guard let current = try MusicCollectionsStore.networkCollections(db, scope: scope, id: requested.id).first,
                       current == requested else { throw MusicServiceError.revisionConflict }
-                try MusicCollectionsStore.removeNetwork(db, scope: scope, collection: requested)
+                return try MusicCollectionsStore.removeNetwork(db, scope: scope, collection: requested)
             }
         }
-        await sync.notifyLocalMutation()
+        if schedulesSync { await sync.notifyLocalMutation() }
     }
 
     public func saveRemoteCollection(songs input: [MusicSong], title: String, reference: MusicNetworkPlaylistReference?, intent: MusicQueueAuthorization) async throws -> MusicCollection {

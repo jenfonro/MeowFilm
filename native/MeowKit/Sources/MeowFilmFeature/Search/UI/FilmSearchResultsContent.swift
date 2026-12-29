@@ -6,6 +6,7 @@ import MeowUI
 
 @MainActor
 public final class FilmSearchResultsContent: UIViewController, SearchResultContent, UICollectionViewDelegate {
+    private var presentationVisible = false
     struct CardEntry {
         let id: Data
         let selection: FilmSearchCard
@@ -142,7 +143,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             observation?.cancel()
             errorObservation?.cancel()
             session = next
-            next.setPresentationVisible(viewIfLoaded?.window != nil)
+            next.setPresentationVisible(presentationVisible)
             if changed {
                 if queryChanged { offsets.removeAll() }
                 ancestorPage?.clearErrorSource("film.search.session")
@@ -200,15 +201,20 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        session?.setPresentationVisible(true)
+        session?.setPresentationVisible(presentationVisible)
         render()
         resumeVisibleArtworks()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         paginationHeld = true
-        session?.setPresentationVisible(false)
+        setPresentationVisible(false)
         super.viewWillDisappear(animated)
+    }
+
+    public func setPresentationVisible(_ visible: Bool) {
+        presentationVisible = visible
+        session?.setPresentationVisible(visible)
     }
 
     private func render(restoringOffset: CGPoint? = nil) {

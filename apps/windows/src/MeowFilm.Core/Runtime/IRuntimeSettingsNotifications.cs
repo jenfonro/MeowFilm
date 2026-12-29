@@ -2,6 +2,14 @@ using System.Text.Json;
 
 namespace MeowFilm.Core.Runtime;
 
+public abstract record RuntimeSettingsDelivery
+{
+    private RuntimeSettingsDelivery() { }
+    public sealed record Delivered : RuntimeSettingsDelivery;
+    public sealed record RuntimeNotStarted : RuntimeSettingsDelivery;
+    public sealed record Failed(string? ErrorCode) : RuntimeSettingsDelivery;
+}
+
 public sealed record RuntimeVideoSourceKey(string InstallationId, string SiteKey);
 
 public sealed class RuntimeSettingsChange
@@ -45,4 +53,5 @@ public interface IRuntimeSettingsNotifications
 {
     Task NotifySettingsChangedAsync(RuntimeSettingsChange change, CancellationToken cancellationToken = default);
     void NotifySettingsChanged(RuntimeSettingsChange change);
+    Task<RuntimeSettingsDelivery> NotifySettingsChangedWithResultAsync(RuntimeSettingsChange change, CancellationToken cancellationToken = default);
 }

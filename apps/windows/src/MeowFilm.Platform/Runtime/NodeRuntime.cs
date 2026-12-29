@@ -434,30 +434,23 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
             try { await action().ConfigureAwait(false); }
             catch (Exception error) { Interlocked.CompareExchange(ref failure, error, null); }
         }
-        try
+        // Start every interrupt before waiting for callbacks or request settlement.
+        var cancellation = Attempt(capability.CancelAsync);
+        var requests = Attempt(() => client.DisposeAsync().AsTask());
+        try { pipe.Dispose(); } catch (Exception error) { Interlocked.CompareExchange(ref failure, error, null); }
+        await Attempt(() => StopProcessAsync(process, job)).ConfigureAwait(false);
+        await Task.WhenAll(cancellation, requests,
+            Attempt(() => processExit), Attempt(async () => { await pipeEnd.ConfigureAwait(false); }),
+            Attempt(() => outputDrain), Attempt(() => errorDrain),
+            Attempt(() => { process.Dispose(); return Task.CompletedTask; })).ConfigureAwait(false);
+        try { leaseRegistration?.Dispose(); } catch (Exception error) { Interlocked.CompareExchange(ref failure, error, null); }
+        if (DebugLog.IsEnabled)
         {
-            // Start every interrupt before waiting for callbacks or request settlement.
-            var cancellation = Attempt(capability.CancelAsync);
-            var requests = Attempt(() => client.DisposeAsync().AsTask());
-            try { pipe.Dispose(); } catch (Exception error) { Interlocked.CompareExchange(ref failure, error, null); }
-            await StopProcessAsync(process, job).ConfigureAwait(false);
-            await Task.WhenAll(cancellation, requests,
-                Attempt(() => processExit), Attempt(async () => { await pipeEnd.ConfigureAwait(false); }),
-                Attempt(() => outputDrain), Attempt(() => errorDrain)).ConfigureAwait(false);
-            process.Dispose();
-            if (failure is null) completion.TrySetResult();
-            else completion.TrySetException(new BridgeException("INTERNAL"));
+            DebugLog.Info(DebugCategories.RuntimeBridge, "node.stop", "process.stopped",
+                new { pid = processId, hadFailure = failure is not null });
         }
-        catch { completion.TrySetException(new BridgeException("INTERNAL")); }
-        finally
-        {
-            leaseRegistration?.Dispose();
-            if (DebugLog.IsEnabled)
-            {
-                DebugLog.Info(DebugCategories.RuntimeBridge, "node.stop", "process.stopped",
-                    new { pid = processId, hadFailure = failure is not null });
-            }
-            capability.Dispose();
-        }
+        try { capability.Dispose(); } catch (Exception error) { Interlocked.CompareExchange(ref failure, error, null); }
+        if (failure is null) completion.TrySetResult();
+        else completion.TrySetException(failure);
     }
 }

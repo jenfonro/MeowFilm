@@ -186,6 +186,8 @@ public sealed class MusicSearchController : MusicContentController
     { coordinator.Invalidate(platform); sessionIds.Clear(); snapshots.Clear(); cards.Clear(); MusicSongRowReconciler.Reconcile(SearchSongsSource, []); ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []); if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
     public override void Deactivate()
     {
+        foreach (var id in sessionIds.Values.ToArray()) _ = coordinator.CancelAsync(id);
+        sessionIds.Clear();
         base.Deactivate();
     }
     public override async ValueTask DisposeAsync()

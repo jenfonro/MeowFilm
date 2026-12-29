@@ -77,7 +77,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     public bool HasRecommendationPanel => HasQueueRecommendations;
     public bool CanChooseRecommendation => HasQueueRecommendations && !RecommendationLoading;
     public bool RecommendationLoading => recommendation?.Loading == true;
-    public bool RecommendationContinue => recommendation?.Continue == true;
+    public bool RecommendationContinue => HasActiveRecommendation && recommendation?.Continue == true;
     public bool CanChangeRecommendationContinue => HasActiveRecommendation && !RecommendationLoading;
     public bool CanReturnRecommendation => recommendation?.CanReturn == true;
     public string RecommendationTitle => recommendation?.Kind switch { "fm" => "私人 FM", "heartbeat" => "心动模式", "similar" => "相似推荐", _ => "为你推荐" };
@@ -109,13 +109,13 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     public async Task RefreshAsync()
     {
         var next = await queue.ReadQueueAsync();
-        state = next; await PublishRowsAsync(next);
+        state = next; if (open) await PublishRowsAsync(next);
     }
     private async Task PublishRowsAsync(MusicQueueStateRecord next)
     {
         var entries = next.Entries;
         var records = await songs.ReadSongsAsync(entries.Select(item => item.SongId).Distinct().ToArray());
-        if (!ReferenceEquals(state, next)) return;
+        if (!open || !ReferenceEquals(state, next)) return;
         var retained = QueueSurfaceRows.ToDictionary(item => item.EntryId);
         var rows = entries.SelectMany(entry =>
         {
@@ -158,7 +158,7 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
             SongId: id, PlaylistId: context?.HeartbeatPlaylistId, SeedEntryId: selected.EntryId, Restore: true));
     }
     public Task ChangePlaybackFmAsync(string mode, string scene, string key) => key == PlaybackFmActionKey
-        ? recommendations.StartAsync(new("fm", "wy", mode, scene, Restore: true)) : Task.CompletedTask;
+        ? recommendations.StartAsync(new("fm", "wy", mode, scene, Restore: false)) : Task.CompletedTask;
     private void QueueChanged(MusicQueueStateRecord value) => Observe(dispatcher.EnqueueAsync(async () => { state = value; if (open) await PublishRowsAsync(value); RaisePropertyChanged(nameof(CurrentEntryId)); RaisePropertyChanged(nameof(QueueSurfaceCountText)); }));
     private void RecommendationChanged(MusicRecommendationSnapshot value) => Observe(dispatcher.EnqueueAsync(() =>
     {
@@ -167,14 +167,30 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         var next = value.Candidates.Select(item => retained.GetValueOrDefault(item.Id) ?? new MusicRecommendationCandidate(value.Id, item.Id, SongRow.FromRecord(item.Song))).ToArray();
         for (int i = RecommendationCandidates.Count - 1; i >= 0; i--) if (!next.Contains(RecommendationCandidates[i])) RecommendationCandidates.RemoveAt(i);
         for (int i = 0; i < next.Length; i++) if (!RecommendationCandidates.Contains(next[i])) RecommendationCandidates.Insert(i, next[i]);
-        RaisePropertyChanged(nameof(RecommendationTitle)); RaisePropertyChanged(nameof(RecommendationLoading)); RaisePropertyChanged(nameof(RecommendationContinue));
+        foreach (var name in new[] { nameof(HasActiveRecommendation), nameof(HasRecommendationSession), nameof(HasQueueRecommendations), nameof(HasRecommendationPanel), nameof(CanChooseRecommendation), nameof(CanChangeRecommendationContinue), nameof(CanReturnRecommendation), nameof(HasPlaybackFm), nameof(HasPlaybackHeartbeat), nameof(PlaybackFmMode), nameof(PlaybackFmTitle), nameof(PlaybackFmScene), nameof(PlaybackFmRuleId), nameof(PlaybackFmTabTagId), nameof(PlaybackModeActionKey), nameof(PlaybackFmActionKey), nameof(PlaybackSpecialModeText), nameof(PlaybackSpecialModeIcon), nameof(PlaybackModeText), nameof(PlaybackModeIcon), nameof(CanRecommendCurrent), nameof(CanHeartbeatCurrent), nameof(RecommendationTitle), nameof(RecommendationLoading), nameof(RecommendationContinue) }) RaisePropertyChanged(name);
     }));
-    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) { foreach (var row in QueueSurfaceRows) row.SetPlaying(row.IsCurrent && playback.IsPlaying); RaisePropertyChanged(nameof(PlaybackSourceActionKey)); }
+    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (open && (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.IsPlaying) or nameof(MusicPlaybackCoordinator.IsBuffering) or nameof(MusicPlaybackCoordinator.IsOpening)))
+            foreach (var row in QueueSurfaceRows) row.SetPlaying(row.IsCurrent && playback.IsPlaying);
+        if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.PlaybackPresentationKey) or nameof(MusicPlaybackCoordinator.CurrentQueueSource) or nameof(MusicPlaybackCoordinator.CurrentSong))
+        {
+            RaisePropertyChanged(nameof(PlaybackSourceActionKey));
+            RaisePropertyChanged(nameof(PlaybackModeActionKey));
+            RaisePropertyChanged(nameof(PlaybackFmActionKey));
+            RaisePropertyChanged(nameof(HasCurrentRecommendationIdentity));
+            RaisePropertyChanged(nameof(CanRecommendCurrent));
+            RaisePropertyChanged(nameof(CanHeartbeatCurrent));
+        }
+        if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(MusicPlaybackCoordinator.Mode) or nameof(MusicPlaybackCoordinator.CanPlay)) { RaisePropertyChanged(nameof(CanChangePlaybackMode)); RaisePropertyChanged(nameof(PlaybackModeText)); RaisePropertyChanged(nameof(PlaybackModeIcon)); }
+    }
     private void MetadataChanged(IReadOnlySet<string> ids) => Observe(dispatcher.EnqueueAsync(async () =>
     {
+        if (!open) return;
         var matching = QueueSurfaceRows.Select(row => row.Song.Id).Where(ids.Contains).Distinct(StringComparer.Ordinal).ToArray();
         if (matching.Length == 0) return;
         var records = await songs.ReadSongsAsync(matching);
+        if (!open) return;
         foreach (var row in QueueSurfaceRows)
             if (records.TryGetValue(row.Song.Id, out var record))
                 row.ApplySong(record);

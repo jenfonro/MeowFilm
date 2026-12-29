@@ -7,13 +7,13 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 - **永久数据与运行态库 `meowfilm/storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`）
 - **可重建缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4D464348`、`synchronous = NORMAL`）
 
-`MeowfilmResources` 打开双库（`SQLiteDatabase.openDataAllowingFault` 与 `SQLiteDatabase.openCacheAllowingFault`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；任一开库失败先释放已创建的 SQLite 语句、连接和文件句柄，再在该实例锁存 `openError: SQLiteStorageError?`。data 与 cache 的锁存相互隔离，后续读写快速返回同一真实错误；不自动删库、迁移或阻塞主界面进入。受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会锁存错误并由界面呈现，不会探测、迁移、兼容或删除旧数据；永久 `data` 库故障经「清除本机数据」同进程重建，独立 `cache` 库故障可经「缓存管理」同进程执行「重建缓存数据库」且不清除永久数据。
+启动时，`MeowfilmResources.openValidatedDatabases(dataRootOverride:)` 分别校验两个角色，仅在全部成功时交付 `ValidatedStorageBundle`。任一库失败都先关闭已打开的句柄，再通过 `StorageStartupDiagnosis` 分别报告永久库与缓存库的错误，不创建业务 owner。双库通过后，`MeowfilmResources` 将对应角色的 `SQLiteDatabase` 显式交给各原生 owner。受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。
 
 ## 数据模型与 owner
 
 iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由共享 schema 生成器合并并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
 
-- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（119 张 `STRICT` 表、54 个索引，含部分唯一索引、列级 `NOT NULL`／值域与 `CHECK` 约束）
+- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（120 张 `STRICT` 表、54 个索引，含部分唯一索引、列级 `NOT NULL`／值域与 `CHECK` 约束）
 - `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（28 张 `STRICT` 表、21 个索引，含缓存过期／淘汰与查询索引）
 
 两份产物均不包含 `windows_*` 表。原生仓储以手写强类型 SQL 映射 Swift 模型，通过位置式 `SQLiteCursor` 解码；仅第三方开放定义和扩展使用 `SQLiteValueTree`，共同的数据模型边界见共享存储契约。
@@ -46,7 +46,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 
 凭据与所属业务同库、同事务，以明文 typed fields 保存于 `meowfilm-data.sqlite3`。当前设计不使用 Keychain 凭据副本、应用层加密、密钥文件或解锁口令。系统沙盒权限、账号 owner 授权、撤销、HTTPS 与日志脱敏仍生效。
 
-音乐反馈开关使用共享表 `music_feedback_platforms(scope, platform, enabled, position)`，设备作用域为 `device`。音源与单录音排除共用 `music_source_exclusions`；`source_key` 为空表示音源级排除，非空时保存被排除录音的真实 sourceKey。`MusicAccountSessionService` 读写共享 `music_accounts`，账号替换先提交 `owner_revisions('music.accounts.v1')` CAS 事务再同步 Node 会话与排空；资料与权益缓存经 `MusicAccountDetailsStore` 持久化在 `meowfilm-cache.sqlite3` 的 `ios_music_account_details` 与 `ios_music_account_audio_levels`（按 `account_scope` 与 `user_id` 校验，资料 7 天、非 VIP 24 小时、VIP 按到期时间有效，后台刷新失败写入 6 小时冷却）；整机设置离线导入跳过未变更平台，新增或变更凭据写入 `validated_at_ms = NULL` 并在后台非阻塞刷新资料与权益。反馈出站箱 `ios_music_feedback_outbox` 绑定原账号 scope，音频文件缓存 `ios_music_audio_files` 按真实缓存身份与媒体事实保存。
+音乐反馈开关使用共享表 `music_feedback_platforms(scope, platform, enabled, position)`，设备作用域为 `device`。音源与单录音排除共用 `music_source_exclusions`；`source_key` 为空表示音源级排除，非空时保存被排除录音的真实 sourceKey。`MusicAccountSessionService` 读写共享 `music_accounts`，账号替换先提交 `owner_revisions('music.accounts.v1')` CAS 事务再同步 Node 会话与排空；资料与权益缓存经 `MusicAccountDetailsStore` 持久化在 `meowfilm-cache.sqlite3` 的 `ios_music_account_details` 与 `ios_music_account_audio_levels`（按 `account_scope` 与 `user_id` 校验，资料 7 天、非 VIP 24 小时、VIP 按到期时间有效，刷新失败不写冷却期限）；整机设置离线导入跳过未变更平台，新增或变更凭据写入 `validated_at_ms = NULL` ，仅由用户主动刷新触发验号，不后台认证，不因失败删除账号。反馈出站箱 `ios_music_feedback_outbox` 绑定原账号 scope，音频文件缓存 `ios_music_audio_files` 按真实缓存身份与媒体事实保存。
 
 `FilmSettingsRepository` 以具体 `RuntimeSettingsChange` 通知 `RuntimeSession`，后者对当前已连接或正在启动的会话发送 `POST /v1/settings/changed`；不为离线通知新建运行器。共享的七块 owner key 与关系映射见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)，iOS 同样使用 `film.video-sources`。猫源管理等待一次通知发布后再同步状态；纯客户端偏好和测速结果不产生运行器通知。
 
@@ -75,7 +75,7 @@ JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](.
 
 ## 本机数据清除
 
-显式清除先持久记录重置请求并停止新任务准入，再完整等待音乐、小说、影视、图片／Web、存储与 `RuntimeSession.close()` 物理排空，随后清除应用自有数据根并在同一进程内重新装配当前格式双库、资源、业务 owner、运行器与主界面。`reset_user_data` 调试动作在完整流程结算后返回回执，不把取消信号当作资源释放。任一关闭、删除或新装配失败阻断继续启动，未完成请求由显式重试或下次冷启动的开库前屏障继续完成；不能让旧 owner 写入替代数据根。删除覆盖应用自有数据根（含脚本私有卷），不调用云端删除、不触碰外部文件及其他应用数据。清除不是数据库格式不匹配时的恢复方式，损坏或旧格式不会被自动当作空库删除。
+显式清除先持久记录重置请求并停止新任务准入，再完整等待音乐、小说、影视、图片／Web、存储与 `RuntimeSession.close()` 物理排空，随后清除应用自有数据根并在同一进程内重新装配当前格式双库、资源、业务 owner、运行器与主界面。`reset_user_data` 调试动作在完整流程结算后返回回执，不把取消信号当作资源释放。任一关闭、删除或新装配失败阻断继续启动，未完成请求由显式重试或下次冷启动的开库前屏障继续完成；不能让旧 owner 写入替代数据根。删除覆盖应用自有数据根（含脚本私有卷），不调用云端删除、不触碰外部文件及其他应用数据。清除须单独确认；损坏或格式不匹配不会触发自动清除。
 
 系统强制终止不保证发送或等待 `willTerminateNotification`。已确认的保存依赖运行期间的 COMMIT；终止通知仅停止音乐，不承担全量异步保存和资源排空。
 
@@ -84,6 +84,15 @@ JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](.
 
 ## iOS 专属 Schema 与故障边界
 
-`ios_film_player_preferences.video_scale` 取 `fit`、`fill` 或 `stretch`，并以 `CHECK` 约束保存；`ios_music_sync_selections.overwrite_favorites` 与 `overwrite_playlists` 为 `0/1` 非空列，分别记录收藏和歌单覆盖确认。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
+`ios_film_player_preferences.video_scale` 取 `fit`、`fill` 或 `stretch`，并以 `CHECK` 约束保存；`ios_music_sync_selections` 的 `overwrite_favorites_digest` 与 `overwrite_playlists_digest` 分别记录收藏和歌单的一次性覆盖摘要，`approved_confirmation_token` 按平台行绑定账号与作用域。`ios_music_sync_state.confirmation_*` 保存当前单槽待确认信息；围栏 `from_overwrite` 区分需结算后关闭通道的覆盖写。主动修复清空覆盖摘要、待确认信息及各平台批准令牌。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
 
 `commitOwnerRevision` 在事务内以 `WHERE revision = ?` 执行 CAS，校验整数溢出并在冲突时返回真实错误；`SQLiteDebugQuery` 仅接受 `sqlite3_stmt_readonly` 判定为只读的语句。`PlaybackVolumeStore.onPersistenceError` 将音量持久化失败交给装配层通知，不把内存音量伪装为已保存值。
+
+## 启动隔离
+
+永久库或缓存库启动校验失败时，只显示维护页，不启动 Node、不发布 `database.ready`。维护页按角色展示故障，提供主动修复、清空全部数据、重试启动与退出。修复与重置互相独立，生成预览不写重置标记。图片和播放缓存的单类清理不承担数据库重建。
+
+修复预览在数据根的 `tmp/storage-repair/` 暂存候选库，按业务域与表列出恢复、跳过及无法判定的项目。仅缓存库故障时保留健康永久库；需要替换永久库时，确认当前预览后校验候选库并将原件及伴随文件归档至 `storage-v1/repair-archive/`。缓存库及图片、音频资源在确认时丢弃重建。取消或主动退出清理未启用的预览。启用、重试和清空后都重新校验双库并创建全新装配，安装完成才发布就绪。
+
+
+封面字节缓存的 LRU 访问时间以 `cached_images.updated_at_ms` 保存。定时刷写不取消自身；刷写使用 pending touch 快照，在 SQLite 写入提交成功后仅移除仍与快照时间戳相同的记录，失败则保留待后续刷写。

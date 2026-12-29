@@ -6,6 +6,7 @@ using Windows.Foundation;
 using System.Diagnostics;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Core;
 using Microsoft.UI.Dispatching;
 
 namespace MeowFilm.Desktop;
@@ -168,7 +169,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             var normalized = action.Trim().ToLowerInvariant();
             DebugLog.Info(DebugCategories.UiAction, normalized, "action.start", new { action = normalized, @params = parameters });
 
-            object? outcome;
+            object? outcome = null;
             if (normalized == "search.submit")
             {
                 var query = DebugParams.GetString(parameters, "query");
@@ -301,11 +302,15 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                             throw DebugApiException.InvalidArgument("'export_settings' requires non-empty 'path'.");
                         await dm.ExportToFileAsync(path, cancellationToken);
                     }
-                    else if (!string.IsNullOrWhiteSpace(url))
-                        await dm.ImportFromUrlAsync(url, cancellationToken);
                     else
-                        await dm.ImportFromFileAsync(path!, cancellationToken);
-                    outcome = new { executed = true, command = cmd, path, url };
+                    {
+                        var receipt = !string.IsNullOrWhiteSpace(url)
+                            ? await dm.ImportFromUrlAsync(url, cancellationToken)
+                            : await dm.ImportFromFileAsync(path!, cancellationToken);
+                        outcome = new { executed = true, command = cmd, path, url, receipt = receipt.ToJsonObject() };
+                    }
+                    if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase))
+                        outcome = new { executed = true, command = cmd, path, url };
                 }
                 else throw DebugApiException.InvalidArgument($"Unsupported general settings command '{cmd}'.");
             }

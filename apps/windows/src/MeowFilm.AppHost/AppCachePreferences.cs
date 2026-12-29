@@ -83,11 +83,15 @@ public sealed class AppCachePreferences(IStorageDatabase database) : AppSettings
         if (!CanEdit) await LoadAsync();
         return ImageCacheLimitMb;
     }
-    public async Task ImportTransferJsonAsync(JsonElement block)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement block)
     {
-        if (!SettingsTransferJson.TryGetInt32(block, "imageCacheLimitMb", out var value) || value is < 0 or > 1048576) throw new StorageException(StorageError.Corrupt);
+        var result = new SettingsTransferGroupResult("general", "cache");
+        if (!block.TryGetProperty("imageCacheLimitMb", out var raw)) return result;
+        if (raw.ValueKind != JsonValueKind.Number || !raw.TryGetInt32(out var value) || value is < 0 or > 1048576) return result.AddUnadopted("invalid_value");
         if (!CanEdit) await LoadAsync();
-        await SaveImageCacheLimitAsync(value);
+        if (ImageCacheLimitMb == value) result.Unchanged++;
+        else { await SaveImageCacheLimitAsync(value); result.Applied++; }
+        return result;
     }
 
 }

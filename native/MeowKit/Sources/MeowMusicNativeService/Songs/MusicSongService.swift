@@ -272,7 +272,7 @@ public final class MusicSongService: @unchecked Sendable {
                     guard let song = try existing(candidate) else { return false }
                     return song.recording.matches(proposed.recording)
                 }
-                id = matches.first(where: { persistedCandidates.contains($0) }) ?? matches.first
+                if matches.count == 1 { id = matches[0] }
             }
             let songID = id ?? UUID().uuidString.lowercased()
             let previous = try existing(songID)
@@ -282,16 +282,16 @@ public final class MusicSongService: @unchecked Sendable {
             merged.sourcePosition = nil
             do {
                 let primaryUpdates = authoritative && previous?.sources.first?.sourceKey == proposed.sources.first?.sourceKey
-                if previous == nil || primaryUpdates || merged.title.isEmpty { merged.title = MusicWireCodec.durableString(proposed.title) }
-                if previous == nil || primaryUpdates || merged.artistText.isEmpty { merged.artistText = MusicWireCodec.durableString(proposed.artistText) }
-                if previous == nil || primaryUpdates || merged.album.isEmpty { merged.album = MusicWireCodec.durableString(proposed.album) }
-                if previous == nil || primaryUpdates || merged.artists.isEmpty { merged.artists = proposed.artists.map(MusicWireCodec.durableString) }
-                if previous == nil || primaryUpdates || merged.durationSeconds <= 0 { merged.durationSeconds = proposed.durationSeconds }
+                if previous == nil || (primaryUpdates && !proposed.title.isEmpty) || merged.title.isEmpty { merged.title = MusicWireCodec.durableString(proposed.title) }
+                if previous == nil || (primaryUpdates && !proposed.artistText.isEmpty) || merged.artistText.isEmpty { merged.artistText = MusicWireCodec.durableString(proposed.artistText) }
+                if previous == nil || (primaryUpdates && !proposed.album.isEmpty) || merged.album.isEmpty { merged.album = MusicWireCodec.durableString(proposed.album) }
+                if previous == nil || (primaryUpdates && !proposed.artists.isEmpty) || merged.artists.isEmpty { merged.artists = proposed.artists.map(MusicWireCodec.durableString) }
+                if previous == nil || (primaryUpdates && proposed.durationSeconds > 0) || merged.durationSeconds <= 0 { merged.durationSeconds = proposed.durationSeconds }
                 for var source in proposed.sources where owners[source.sourceKey] == nil || owners[source.sourceKey] == songID {
                     source.musicInfo = MusicWireCodec.durableTree(source.musicInfo)
                     source.extras = source.extras.map(MusicWireCodec.durableTree)
                     if let index = merged.sources.firstIndex(where: { $0.sourceKey == source.sourceKey }) {
-                        if authoritative { merged.sources[index] = source }
+                        if authoritative && !proposed.title.isEmpty { merged.sources[index] = source }
                         else {
                             merged.sources[index].musicInfo = MusicWireCodec.mergeObjectTrees(merged.sources[index].musicInfo, adding: source.musicInfo)!
                             merged.sources[index].extras = MusicWireCodec.mergeObjectTrees(merged.sources[index].extras, adding: source.extras)

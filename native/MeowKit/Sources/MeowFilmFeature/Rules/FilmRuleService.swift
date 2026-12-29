@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowRuntime
 
@@ -224,17 +225,70 @@ extension FilmRuleService {
             "movieRules": Self.encodeMatchRules(value.movieRules), "aggregateRegexRules": value.aggregateRegexRules,
             "seasonRules": Self.encodeMatchRules(value.seasonRules)]
     }
-    public func importTransferFields(_ fields: JSONObject.Fields) async throws {
-            try await initialize()
-            let current = try await savedSnapshot()
-            let next = FilmRuleSet(
-                episodeCleanRegexRules: JSONObject.strArray(fields["episodeCleanRegexRules"]) ?? current.episodeCleanRegexRules,
-                episodeRules: Self.parseMatchRules(fields["episodeRules"]) ?? current.episodeRules,
-                movieRules: Self.parseMatchRules(fields["movieRules"]) ?? current.movieRules,
-                aggregateRegexRules: JSONObject.strArray(fields["aggregateRegexRules"]) ?? current.aggregateRegexRules,
-                seasonRules: Self.parseMatchRules(fields["seasonRules"]) ?? current.seasonRules
-            )
-            _ = try await save(next)
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferReceipt {
+        try await initialize()
+        let current = try await savedSnapshot()
+        var next = current
+        var results: [SettingsTransferGroupResult] = []
+        func planStrings(_ raw: Any?, name: String, existing: [String]) -> [String] {
+            guard let input = raw as? [Any] else {
+                if raw != nil { results.append(.init(domain: "film", group: name, unadopted: 1)) }
+                return existing
+            }
+            var seen = Set<String>()
+            let valid = input.compactMap { item -> String? in
+                guard let value = item as? String else { return nil }
+                let normalized = FilmInputWhitespace.trim(value)
+                guard !normalized.isEmpty, seen.insert(normalized).inserted else { return nil }
+                return normalized
+            }
+            let invalid = input.count - valid.count
+            let old = Dictionary(existing.map { (FilmInputWhitespace.trim($0), FilmInputWhitespace.trim($0)) }, uniquingKeysWith: { first, _ in first })
+            let plan = SettingsTransferListPlanner.plan(inputWasEmpty: input.isEmpty, validItems: valid,
+                unadoptedCount: invalid, transferableExisting: old, keyOf: { $0 }, contentEquals: ==)
+            let value: [String]
+            switch plan.mode {
+            case .clearTransferable: value = []
+            case .rejectAllInvalid: value = existing
+            case .replaceTransferable: value = valid
+            case .upsertPreserveExisting:
+                value = existing + plan.added.filter { !old.keys.contains($0) }
+            }
+            results.append(.init(domain: "film", group: name, applied: plan.added.count + plan.updated.count,
+                removed: plan.removed.count, unchanged: plan.unchanged.count, unadopted: invalid,
+                explicitlyCleared: plan.explicitlyCleared, touched: value != existing))
+            return value
+        }
+        if let raw = fields["episodeCleanRegexRules"] { next.episodeCleanRegexRules = planStrings(raw, name: "episodeCleanRegexRules", existing: current.episodeCleanRegexRules) }
+        if let raw = fields["aggregateRegexRules"] { next.aggregateRegexRules = planStrings(raw, name: "aggregateRegexRules", existing: current.aggregateRegexRules) }
+        for (key, name, old) in [("episodeRules", "episodeRules", current.episodeRules), ("movieRules", "movieRules", current.movieRules), ("seasonRules", "seasonRules", current.seasonRules)] {
+            guard let raw = fields[key] else { continue }
+            guard let arr = raw as? [Any] else { results.append(.init(domain: "film", group: name, unadopted: 1)); continue }
+            var seen = Set<String>()
+            let valid = (Self.parseMatchRules(arr) ?? []).filter { rule in
+                seen.insert("\(rule.pattern)\u{0}\(rule.flags)").inserted
+            }
+            let invalid = arr.count - valid.count
+            let oldMap = Dictionary(old.map { ("\($0.pattern)\u{0}\($0.flags)", $0) }, uniquingKeysWith: { first, _ in first })
+            let plan = SettingsTransferListPlanner.plan(inputWasEmpty: arr.isEmpty, validItems: valid,
+                unadoptedCount: invalid, transferableExisting: oldMap,
+                keyOf: { "\($0.pattern)\u{0}\($0.flags)" }, contentEquals: ==)
+            let merged: [FilmMatchRule]
+            switch plan.mode {
+            case .clearTransferable: merged = []
+            case .rejectAllInvalid: merged = old
+            case .replaceTransferable: merged = valid
+            case .upsertPreserveExisting:
+                let updates = Dictionary(plan.updated.map { ("\($0.pattern)\u{0}\($0.flags)", $0) }, uniquingKeysWith: { first, _ in first })
+                merged = old.map { rule in updates["\(rule.pattern)\u{0}\(rule.flags)"] ?? rule } + plan.added
+            }
+            switch key { case "episodeRules": next.episodeRules = merged; case "movieRules": next.movieRules = merged; default: next.seasonRules = merged }
+            results.append(.init(domain: "film", group: name, applied: plan.added.count + plan.updated.count,
+                removed: plan.removed.count, unchanged: plan.unchanged.count, unadopted: invalid,
+                explicitlyCleared: plan.explicitlyCleared, touched: merged != old))
+        }
+        if next != current { _ = try await save(next) }
+        return SettingsTransferReceipt(groups: results)
     }
     private static func encodeMatchRules(_ rules: [FilmMatchRule]) -> [[String: Any]] {
         rules.map { ["pattern": $0.pattern, "replace": $0.replace, "flags": $0.flags] }

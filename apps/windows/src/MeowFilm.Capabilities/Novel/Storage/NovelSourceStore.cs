@@ -109,12 +109,12 @@ internal static class NovelSourceStore
         return (sources, revision, storageRevision);
     }
 
-    internal static void Save(DatabaseSession db, StoredNovelSourceRow source)
+    internal static void Save(DatabaseSession db, StoredNovelSourceRow source, bool validateUrlUniqueness = true)
     {
         if (string.IsNullOrWhiteSpace(source.InstallationId) || string.IsNullOrWhiteSpace(source.SourceUrl))
             throw new StorageException(StorageError.InvalidRequest);
         // Validate URL uniqueness before mutating the row; callers execute this inside one transaction.
-        if (db.Scalar<long>("SELECT COUNT(*) FROM novel_sources WHERE source_url=$url AND installation_id<>$id", ("$url", source.SourceUrl), ("$id", source.InstallationId)) > 0)
+        if (validateUrlUniqueness && db.Scalar<long>("SELECT COUNT(*) FROM novel_sources WHERE source_url=$url AND installation_id<>$id", ("$url", source.SourceUrl), ("$id", source.InstallationId)) > 0)
             throw new StorageException(StorageError.InvalidRequest);
         db.Execute("""
             INSERT INTO novel_sources(
@@ -145,6 +145,13 @@ internal static class NovelSourceStore
         if (source.Definition is not null)
             TypedValueNodes.Replace(db, "novel_source_definition_nodes",
                 [("installation_id", source.InstallationId)], source.Definition, omitEmptyObject: false);
+    }
+
+    internal static void ValidateUniqueSourceUrls(DatabaseSession db)
+    {
+        if (db.Query("SELECT source_url FROM novel_sources GROUP BY source_url HAVING COUNT(*) > 1",
+            row => row.GetString(0)).Any())
+            throw new StorageException(StorageError.InvalidRequest);
     }
 
     internal static StorageValue LoadDefinition(DatabaseSession db, string installationId)

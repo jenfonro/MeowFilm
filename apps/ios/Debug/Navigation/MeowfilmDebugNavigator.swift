@@ -20,9 +20,14 @@ extension MeowfilmDebugHost {
     }
 
     var assembly: MeowfilmAssembly? { appDelegate?.assembly }
-    var isWindowReady: Bool { window != nil && coordinator != nil }
+    var isWindowReady: Bool {
+        guard let window, !window.isHidden else { return false }
+        if let maintenance { return maintenance.viewIfLoaded?.window === window }
+        return coordinator != nil
+    }
 
     func debugNavForward() throws -> DebugJSONValue {
+        guard !isIsolatedMode else { throw DebugAPIError.invalidState("Navigation unavailable in isolated maintenance mode") }
         throw DebugAPIError.unsupported("iOS does not support forward navigation history")
     }
 
@@ -36,7 +41,7 @@ extension MeowfilmDebugHost {
     }
 
     func presentedModalChain() -> [UIViewController] {
-        guard let root = coordinator?.root else { return [] }
+        guard let root = coordinator?.root ?? window?.rootViewController else { return [] }
         var chain: [UIViewController] = []
         var cur = root.presentedViewController
         while let next = cur {
@@ -80,6 +85,7 @@ extension MeowfilmDebugHost {
                 return unwrapped
             }
         }
+        if let maintenance, isIsolatedMode { return maintenance }
         if let navTop = coordinator?.navigation.topViewController {
             return unwrapInspectable(navTop)
         }
@@ -101,16 +107,15 @@ extension MeowfilmDebugHost {
     }
 
     func dismissAllModals() async {
-        guard let coordinator else { return }
         DebugPopupMenuRegistry.shared.active?.debugDismissMenu()
         PagePopupMenu.dismissActive(animated: false)
-        coordinator.surface?.collapse()
-        guard coordinator.root.presentedViewController != nil else { return }
-        await dismissImmediate(coordinator.root)
+        coordinator?.surface?.collapse()
+        guard let root = coordinator?.root ?? window?.rootViewController, root.presentedViewController != nil else { return }
+        await dismissImmediate(root)
     }
 
     func dismissImmediate(_ controller: UIViewController) async {
-        let root = coordinator?.root
+        let root = coordinator?.root ?? window?.rootViewController
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             if controller === root {
                 controller.dismiss(animated: false) {
@@ -163,6 +168,10 @@ extension MeowfilmDebugHost {
             "params": .object(params)
         ]))
 
+        if isIsolatedMode {
+            guard target == "app.maintenance" else { throw DebugAPIError.invalidState("Isolated maintenance mode only permits app.maintenance") }
+            return debugUIState()
+        }
         await waitForNavigationTransitionIfNeeded()
         switch target {
         // --- Unsupported on iOS ---
@@ -483,6 +492,7 @@ extension MeowfilmDebugHost {
     }
 
     func debugNavBack() async throws -> DebugJSONValue {
+        guard !isIsolatedMode else { throw DebugAPIError.invalidState("Navigation unavailable in isolated maintenance mode") }
         await waitForNavigationTransitionIfNeeded()
         let coordinator = try requireCoordinator()
         if let activeMenu = DebugPopupMenuRegistry.shared.active {
@@ -507,6 +517,7 @@ extension MeowfilmDebugHost {
     }
 
     func debugNavRefresh() async throws -> DebugJSONValue {
+        guard !isIsolatedMode else { throw DebugAPIError.invalidState("Navigation unavailable in isolated maintenance mode") }
         let active = activeBusinessController()
         if let refreshable = active as? any DebugPageRefreshable {
             refreshable.debugRefresh()

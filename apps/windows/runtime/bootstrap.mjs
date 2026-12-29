@@ -101,9 +101,13 @@ export async function startWindowsAppRuntime({
     timeout: connectTimeout,
     signal,
     installProcessHooks: installWindowsExceptionMonitor,
-    onStartedCloseFailure: () => reportWindowsRuntimeStartFailure(),
+    onStartedCloseFailure: (error, debug) => reportWindowsRuntimeCloseFailure(error, debug),
     wrapError: true,
   });
+}
+
+export function reportWindowsRuntimeCloseFailure(error, debug) {
+  reportChannelStartFailure({ platform: 'windows', prefix: 'WINDOWS_RUNTIME_CLOSE_FAILED', error, debug });
 }
 
 export function reportWindowsRuntimeStartFailure(error) {

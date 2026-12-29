@@ -18,7 +18,7 @@
 
 详情按来源、typed 线路、资料入口与季度保留成功切片、目录控件和滚动位置。切回已加载项不发 browse RPC，未加载项同步显示 loading；刷新失败保留成功展示并通过统一浮层报告。切片不保存媒体 stage/current，也不授予过期文件执行资格。实际命令与恢复见[运行器读取恢复](../runtime/film-playback.md#读取恢复)。
 
-资料视图偏好经原生 `film.preferences.metadataViewProvider` 保存，仅用户明确选择时写入。`FilmLibrary/FilmFavoriteRepository` 在永久库 `film_favorites` 及 `film.library` revision 事务保存稳定作品身份和展示字段；收藏不随目录浏览或资料 provider 改变。
+资料视图偏好经原生 `film.preferences.metadataViewProvider` 保存，仅用户明确选择时写入。`FilmLibrary/FilmFavoriteRepository` 在永久库 `film_favorites` 及 `film.playback.library` revision 事务保存稳定作品身份和展示字段；收藏不随目录浏览或资料 provider 改变。
 
 影视详情主操作下方由三块紧凑内容组成：仅图标透明背景的收藏操作（无圆形底色与边框，保留 44pt 点击区）、可折叠且内容为空时隐藏的简介，以及横向紧凑选集轨；详情页不另设行内状态文字元素，加载态在选集轨区域居中呈现。简介默认三行，超长时在第三行行尾内联显示「更多」并切换展开。完整选集列表是独立的 `FilmEpisodeListViewController` 页面，提供排序切换。详情右上角“更多”菜单汇集来源切换、原始目录、刷新与预览；来源选择使用固定高度浮动弹窗。自动预备期间主播放操作仍可用，播放就绪与用户主动播放意图由会话状态协调。电影模式选集区按提取出的「画质 - 站源」展示候选并对同画质同站源重复项追加序号；电影资料不重复渲染年份／地区／时长。
 
@@ -30,7 +30,7 @@
 
 `makeFilmPlayback` 消费有效 FilmEntry 或搜索 FilmPlaybackRequest，不按显示标题／旧 ID 补造业务目标。影视工作身份统一为 `work:` 规范字符串；运行器 `MEDIA_CENC_*` 错误按 `FilmPlaybackWire` 映射为可呈现的媒体错误，保留原始错误码与重试边界。FilmPlaybackModel 持有实时 snapshot 与独立 presentation；`close/resetSession` 结束执行仍保留成功展示。可见性由 presentationOwners 登记，真正 inactive 时收口执行和普通媒体。
 
-本地 `iosAutoPrepare` 决定新详情是否自动发起暂停态 `play.resolve`；已有展示重开采用 restoreOnly，显式发起播放才进入输出。详情状态展示以播放模型单一状态为准：无视频源只由主播放按钮显示，不在来源或集数区域重复；自动预备尚未播放时不呈现“已暂停”。后台预备失败（含跨来源编排超时与内核预热）只记录诊断，不写入详情页错误状态或通知，也不改播放键；播放相关错误只在进入播放器后以精确本地化文案展示。`NO_MATCH`、`MEDIA_UNAVAILABLE` 与 `NO_VIDEO_SOURCES` 分别表示无匹配候选、媒体不可用与未配置视频源；确认已展示的错误会消费对应错误身份，避免后续状态投影再次触发同一提示。`FilmPlaybackModel/FilmPlaybackMedia` 将 occurrenceId、candidateId 和标准播放包交给 `VideoPlaybackCoordinator` 的 prepare／commit，客户端内部 PlayAttempt 和 PlaybackVideoMediaLease 只管理原生资源。
+本地 `iosAutoPrepare` 决定新详情是否自动发起暂停态纯取址 `play.resolve`；预热只保存有效解析结果或同目标在途取址，不启动 KSPlayer／Aether 输出；已有展示重开采用 restoreOnly，显式发起播放才进入输出。详情状态展示以播放模型单一状态为准：无视频源只由主播放按钮显示，不在来源或集数区域重复；自动预备尚未播放时不呈现“已暂停”。后台预备失败（含跨来源编排超时与内核预热）只记录诊断，不写入详情页错误状态或通知，也不改播放键；播放相关错误只在进入播放器后以精确本地化文案展示。`NO_MATCH`、`MEDIA_UNAVAILABLE` 与 `NO_VIDEO_SOURCES` 分别表示无匹配候选、媒体不可用与未配置视频源；确认已展示的错误会消费对应错误身份，避免后续状态投影再次触发同一提示。`FilmPlaybackModel/FilmPlaybackMedia` 将 occurrenceId、candidateId 和标准播放包交给 `VideoPlaybackCoordinator` 的 prepare／commit，客户端内部 PlayAttempt 和 PlaybackVideoMediaLease 只管理原生资源。
 
 播放器退出与详情页离开是两个独立生命周期动作：`dismissPlayer()` 立即撤销播放器呈现并触发 `KSPlayer` 中断回调，随后在有界超时内排空输入、解码和渲染资源；超时只报告真实排空失败，不阻塞导航。退出播放器释放当次播放流（画中画接管时保活），不断开详情页 SSE、不释放会话、不清空目录快照，再次进入同一作品直接复用热会话；离开详情页才关闭本页 SSE 长连接并把 Node 会话标记为脱离活跃态。正常退出、打断或切换造成的 `CANCELLED`／`MEDIA_CANCELLED` 不写入错误状态也不向用户呈现。选定同集时复用已预热的同集播放模型；切换目标选集时立即停止旧原生输出并清空旧地址，使播放器直接进入新集的干净加载态；同集换源保持无缝替换。导航协调器串行化影视激活（`activateFilm`）与离页清理（`leaveFilm`），在关闭旧模型并核验可离开状态后先清空旧激活引用再检查任务取消，避免并发切换留下指向已关闭模型的残留引用。多步编排与外部 I/O 的运行器 RPC 使用有界超时，并将单请求截止交给 Node。
 
@@ -44,6 +44,8 @@ FilmPlaybackMedia 通过 PlaybackHTTPHeaderPolicy 合并请求头；KSPlayer 每
 
 `makePlaybackVideoDecoder(engine:)` 直接创建对应 session。Aether 在未提交阶段出现 `.unsupportedFormat` 时，PlaybackVideoLease 显式关闭并排空旧核，为同一业务 occurrence 创建 KSPlayer，按最新 donor 位置对齐、渲染首帧后提交；不重复 play.resolve。网络、输入、超时、普通输出、seek 和取消不触发能力回退，提交后不换核。
 
+KSPlayer 没有视频轨时在 ready 前以 `videoTracksUnplayable` 失败，不把被移除的视频输出解释为取消；非取消的未就绪或首帧前 EOF 会作为地址失败返回候选消费流程，真取消仍停止当前请求。等待首帧期间只有尚未接受任何帧的非循环 EOF 立即失败；已经接受的画面仍允许完成实际呈现。未提交事件携带该内核的真实 duration，与 `canSeek` 使用相同的有效时长边界。
+
 Aether 7.68.0 的 DASH 支持未加密 static、单 Period、SegmentBase／sidx，缺少 SegmentTemplate／SegmentList 和加密 DASH；本地 wrapper 对非空 ClearKey 返回不支持。运行器提供的本地 CENC 候选为明文，原始候选仍可携带 ClearKey。FilmPlayPayload 对支持的 DRM 密钥形状执行实际输入校验，非法为 MEDIA_INPUT_INVALID，非 ClearKey 为 MEDIA_DRM_UNSUPPORTED。
 
 Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 秒。原生路径以 AVPlayerLayer.displayedPixelBuffer、软件路径以 sampleBufferRenderer.displayedPixelBuffer 确认首帧；ready 状态不作为像素准入。关闭取消准备、seek、渲染和进度任务并等待 stopAndDrain。依赖与封装见[AetherKernel](../../native/AetherKernel/README.md)。
@@ -54,7 +56,7 @@ Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 
 
 `AVPictureInPictureController` 与共享原生媒体 owner 协作，详情模型 filmPlayback 和活跃媒体模型 filmMediaPlayback 分开。打开 B 详情不会覆盖 A 的真实 PiP 资源；系统上下集路由到准确 current 模型，PiP 恢复定位所属播放器。
 
-新正式输出提交才交接 owner，普通关闭等待输入、解码、轨道、音频和渲染排空。真实 PiP／系统 owner 可以使用 keepMedia 保留业务会话；该字段不转移原生资源所有权。App 就绪回调覆盖可见详情及仍持有媒体的模型，旧 executor／媒体排空后 renew transport 并 restoreOnly 重开，隐藏页再次激活才绑定。详见[系统媒体生命周期](system-media.md#影视卡片与内核边界)。
+新正式输出提交才交接 owner，普通关闭等待输入、解码、轨道、音频和渲染排空。真实 PiP／系统 owner 可以使用 keepMedia 保留业务会话；该字段不转移原生资源所有权。App 就绪回调覆盖可见详情及仍持有媒体的模型，旧 executor／媒体排空后 renew transport 并 restoreOnly 重开，隐藏页再次激活才绑定；离开详情后仍由真实媒体会话 owner 保持的 PiP 恢复定位并恢复其对应播放器，不依据旧详情模型是否可见来决定媒体归属。详见[系统媒体生命周期](system-media.md#影视卡片与内核边界)。
 
 ## 真实章节与跳过
 
@@ -68,7 +70,7 @@ Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 
 
 ## 分类浏览
 
-支持分类的栏目以标题和 chevron.forward 组成 44pt 入口，通过 FilmCategorySource／FilmCategoryModel 打开 UIKit 分类页。每行三张海报，FilterTagsView 单行横滑、展开换行；电影按分类＋地区，剧集地区筛选按上游类型能力显示，综艺国内／国外，动漫保持 tv_animation。
+支持分类的栏目以标题和 chevron.forward 组成 44pt 入口，通过 FilmCategorySource／FilmCategoryModel 打开 UIKit 分类页。每个分类模型只持有一个 activeRequest；刷新、筛选与追加只有一个逻辑请求所有者，已发出的短请求自然结算，只有当前请求所有者能发布内容或推进游标。分类控制器失效时关闭其模型；页面仍有效但暂不可见时保留模型状态。筛选行按实际容器宽度重算高度，避免首次布局时零宽度造成行重叠。每行三张海报，FilterTagsView 单行横滑、展开换行；电影按分类＋地区，剧集地区筛选按上游类型能力显示，综艺国内／国外，动漫保持 tv_animation。
 
 每页 24 条，按响应原始条数推进偏移，短页结束；坏行和重复仍占原始偏移，非空全坏页失败。分页失败保留成功内容，通过统一浮层显式重试同偏移；返回保留筛选和滚动。首页刷新使用原生下拉刷新。
 
@@ -92,3 +94,5 @@ FilmPlayerViewController 全屏模态普通模式横屏，短视频模式竖屏�
 ## 短视频缓存与邻集接入
 
 `FilmShortVideoPagerView` 维护当前／前一／后一三槽，切换期间保留跟手位移与回弹。短视频会话使用三槽热暂停解码器、已解析地址缓存及本地 `256 MiB` 流字节缓存，回滑上一集不重复搜索或下载。`MeowPlayback` 的 `WarmSlot` 以 `volume = 0`、`rate = 0` 热暂停驻留，关闭或超出会话范围时释放。`FilmShortVideoNeighborProvider` 实现 `NeighborPreResolveProvider`，通过 `film.play.prefetch` 以非破坏方式按方向预解析下一集（及无驻留槽时的上一集）候选并交由 `ShortVideoPreloadCoordinator` 静默预热首帧（`volume = 0`、`rate = 0`），不改变当前播放意图、不中断当前流且不写观看历史；切集晋升时原位接管已预热槽并将退场集转为热暂停驻留槽，退出短视频或关闭会话时取消预取并释放超出 `[-1, 0, +1]` 窗口的热槽。
+
+冷启动停留在默认音乐推荐页不会触发影视首页栏目请求；首次进入影视首页才准入栏目加载。

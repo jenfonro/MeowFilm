@@ -4,13 +4,11 @@ import { normalizeTitleKey as sharedNormalizeTitleKey } from '@meowfilm/film-rul
 import { normalizeDetail } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
-import { mapWithConcurrency } from './concurrency.js';
 import { checkSource, clone, fail, identity, isIdentifier, object, parseSourceValue, requireValue,
   sourceRevision, text } from './identity.js';
 
 const HOUR = 3_600_000;
 const ADDRESS = 3 * 60_000;
-const MAX_METADATA_DETAIL_CONCURRENCY = 4;
 const providers = ['baidu', 'quark', 'uc', 'tianyi', 'yidong'];
 const sourceErrorCodes = {
   INVALID_ARGUMENT: 'INVALID_REQUEST', HOST_CLOSED: 'CLOSED', SERVICE_CLOSED: 'CLOSED',
@@ -144,7 +142,14 @@ function mediaValue(value) {
       return [key, String(item)];
     }));
   };
-  const headers = { ...normalizeHeader(value.header), ...normalizeHeader(value.headers) };
+  const mergeHeaders = (...inputs) => {
+    const merged = new Map();
+    for (const input of inputs) for (const [key, item] of Object.entries(normalizeHeader(input))) {
+      merged.set(key.toLowerCase(), [key.toLowerCase(), item]);
+    }
+    return Object.fromEntries(merged.values());
+  };
+  const headers = mergeHeaders(value.header, value.headers);
   const normalizeAddress = item => {
     item = typeof item === 'string' ? item.trim() : item;
     requireValue(typeof item === 'string' && /^https?:\/\//i.test(item) &&
@@ -155,7 +160,12 @@ function mediaValue(value) {
   if (Array.isArray(url)) {
     if (url.some(object)) {
       requireValue(url.every(item => object(item) && typeof (item.url ?? item.playUrl) === 'string'), 'UPSTREAM_FORMAT');
-      url = url.map(item => ({ ...omitUndefinedEntries(item), url: normalizeAddress(item.url ?? item.playUrl) }));
+      url = url.map(item => {
+        const normalized = { ...omitUndefinedEntries(item), url: normalizeAddress(item.url ?? item.playUrl) };
+        delete normalized.header;
+        normalized.headers = mergeHeaders(item.header, item.headers);
+        return normalized;
+      });
     } else if (url.length > 0 && url.length % 2 === 0 &&
       url.every((item, index) => typeof item === 'string' && (index % 2 === 0
         ? !/^https?:\/\//i.test(item) : /^https?:\/\//i.test(item)))) {
@@ -403,7 +413,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     requireValue(matches.length === 1, 'UPSTREAM_FORMAT');
     const account = matches[0];
     if (account.errorCode !== undefined) {
-      requireValue(account.errorCode === 'CORRUPT_STORAGE', 'UPSTREAM_FORMAT');
+      requireValue(['CORRUPT_STORAGE', 'STORAGE_ERROR', 'CLOSED'].includes(account.errorCode), 'UPSTREAM_FORMAT');
       throw fail(account.errorCode);
     }
     requireValue(Number.isSafeInteger(account.revision) && account.revision >= 0 &&
@@ -777,16 +787,19 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const uniqueCandidates = [...candidates.values()]
         .filter(group => group.size === 1)
         .map(group => group.values().next().value);
-      const confirmed = await mapWithConcurrency(uniqueCandidates, MAX_METADATA_DETAIL_CONCURRENCY,
-        async ({ row, actualSeason }) => {
+      const confirmed = await Promise.all(uniqueCandidates.map(async ({ row, actualSeason }) => {
+          checkSchedule?.();
+          if (signal?.aborted) throw signal.reason ?? fail('CANCELLED');
           const provider = row.metadataProvider;
           const existing = result.find(item => item.provider === provider && String(item.metadataId) === String(row.metadataId));
           const value = existing?.metadata ?? rawMetadata(await getMetadata(targetRequest({ ...target,
             metadataProvider: provider, metadataId: row.metadataId }), { signal, checkSchedule }));
           const verified = { ...value, kind: target.kind, title: value.title ?? value.name,
             metadataProvider: provider, metadataId: value.id };
+          checkSchedule?.();
+          if (signal?.aborted) throw signal.reason ?? fail('CANCELLED');
           return { row, actualSeason, provider, existing, value, verified };
-        }, { shouldContinue: () => !signal?.aborted });
+        }));
       checkSchedule?.();
       const verifiedRows = confirmed.length ? await recognition.batch(confirmed.flatMap(({ row, verified }) => [
         { kind: 'match', record: verified, target: { ...row, kind: target.kind } },
@@ -975,7 +988,8 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       data: { scope, abortedJobs: selected.length } });
     const drained = cache.invalidate(entry => entry.dependencies?.some(matches));
     const disk = metadataCache.invalidate(matches);
-    const results = await Promise.allSettled([drained, disk]);
+    for (const work of selected) work.controller.abort(fail('CANCELLED'));
+    const results = await Promise.allSettled([drained, disk, ...selected.map(work => work.done)]);
     for (const result of results.slice(0, 2)) if (result.status === 'rejected') throw result.reason;
   }
   function close() {

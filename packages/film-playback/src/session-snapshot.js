@@ -1,4 +1,3 @@
-import { isItemBlocked } from './policy.js';
 import { providerFamily, qualityKey } from './rules.js';
 import { clone, text } from './identity.js';
 import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
@@ -27,8 +26,6 @@ function formatSourceLabel(candidate) {
 }
 
 export function createSessionSnapshot({ runtime, metadata, browsing, selection }) {
-  const { library } = runtime;
-
   function buildSourceMenu(session) {
     // Requirement 1.1: When no video sources & no manual shares exist, source dropdown
     // must display "暂无可用视频源" and be disabled — metadata items must NOT masquerade as video sources!
@@ -69,13 +66,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       });
     }
 
-    const blocks = library.read().blocks;
-    const visibleResults = [];
-    for (const result of session.candidates.results) {
-      if (!runtime.currentSource(session, result.source)) continue;
-      if (isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) continue;
-      visibleResults.push(result);
-    }
+    const visibleResults = browsing.visibleResults(session);
     const sourceGroupKey = result => {
       const isManual = result.source.engine === 'pan' || Boolean(result.manualId);
       return isManual ? result.id : result.source.key;
@@ -113,7 +104,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     const canLoadMore = browsing.canLoadMoreSources(session);
     const selectedId = options.some(opt => opt.id === session.browsing.sourceId)
       ? session.browsing.sourceId
-      : (options[0]?.id ?? null);
+      : null;
 
     return {
       selectedId,
@@ -125,8 +116,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     };
   }
 
-  function buildLineMenu(session) {
-    const selectedId = session.browsing.sourceId;
+  function buildLineMenu(session, selectedId) {
     if (!selectedId || selectedId === 'smart' || selectedId.startsWith('meta:')) {
       return { visible: false, selectedId: null, options: [] };
     }
@@ -271,8 +261,11 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
   function build(session) {
     const work = metadata.buildWorkInfo(session);
     const sourceMenu = buildSourceMenu(session);
-    const lineMenu = buildLineMenu(session);
-    const directory = browsing.buildDirectorySnapshot(session);
+    const lineMenu = buildLineMenu(session, sourceMenu.selectedId);
+    // Metadata remains readable even when the video-source menu is disabled.
+    const directory = browsing.buildDirectorySnapshot(session,
+      session.candidates.noSources && session.browsing.sourceId?.startsWith('meta:')
+        ? session.browsing.sourceId : sourceMenu.selectedId);
     const player = buildPlayerState(session, work);
 
     return {

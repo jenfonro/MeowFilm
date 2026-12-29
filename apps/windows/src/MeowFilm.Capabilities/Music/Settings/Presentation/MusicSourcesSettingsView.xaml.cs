@@ -95,6 +95,7 @@ public sealed partial class MusicSourcesSettingsView : UserControl
     private async void SourceEnabled_Click(object sender, RoutedEventArgs e)
     { if (sender is CheckBox box && (box.Tag as MusicSourceRow ?? box.DataContext as MusicSourceRow) is { } row) { await RunAsync("music.sources", () => Settings.SetEnabledAsync(row, box.IsChecked == true)); box.IsChecked = Settings.Items.FirstOrDefault(item => item.Key == row.Key)?.Enabled ?? row.Enabled; } }
     private async void Check_Click(object sender, RoutedEventArgs e) { if (sender is Button { Tag: MusicSourceRow row }) await RunAsync("music.sources", () => Settings.CheckAsync(row)); }
+    private async void RecoverRuntime_Click(object sender, RoutedEventArgs e) => await RunAsync("music.sources", Settings.RecoverRuntimeAsync);
     private async void CheckSelected_Click(object sender, RoutedEventArgs e) => await RunAsync("music.sources", Settings.CheckSelectedAsync);
     private async void RemoveSelected_Click(object sender, RoutedEventArgs e) => await RunAsync("music.sources", Settings.RemoveSelectedAsync);
     private async void Remove_Click(object sender, RoutedEventArgs e) { if (sender is Button { Tag: MusicSourceRow row }) await RunAsync("music.sources", () => Settings.RemoveAsync(row)); }

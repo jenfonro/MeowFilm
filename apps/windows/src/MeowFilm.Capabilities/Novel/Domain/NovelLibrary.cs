@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using static MeowFilm.Core.SettingsTransferJson;
 using System.Text.Json;
 using MeowFilm.Capabilities.Library;
+using MeowFilm.Core;
 using MeowFilm.Core.Debug;
 using MeowFilm.Platform.Storage;
 
@@ -147,7 +148,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
     private static void ValidateRules(IReadOnlyList<NovelRule> rules)
     {
         if (rules.Any(r => string.IsNullOrEmpty(r.Id) || r.Name is null || r.Group is null || string.IsNullOrEmpty(r.Pattern) ||
-            r.Replacement is null || r.Scope is null || r.ExcludeScope is null || r.TimeoutMillisecond <= 0) ||
+            r.Replacement is null || r.Scope is null || r.ExcludeScope is null || r.TimeoutMillisecond is <= 0 or > 3000) ||
             rules.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != rules.Count)
             throw new StorageException(StorageError.InvalidRequest);
     }
@@ -178,6 +179,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
 
     internal static NovelBookRecord ToBookRecord(NovelBook bookValue)
     {
+        bookValue = bookValue.WithoutTransientTocHtml();
         StorageValue? extras = null;
         if (bookValue.Data.ValueKind == JsonValueKind.Object)
         {
@@ -298,16 +300,6 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         .ThenByDescending(e => e.AddedAt ?? DateTimeOffset.MinValue)
         .ThenBy(e => e.BookId, StringComparer.Ordinal)
         .First();
-    internal void MaterializeReading(NovelEntry value)
-    {
-        Validate(value);
-        var current = entries ?? [];
-        int index = Array.FindIndex(current, e => e.BookId == value.BookId);
-        var snapshot = index < 0 ? current.Append(value).ToArray() : (NovelEntry[])current.Clone();
-        if (index >= 0) snapshot[index] = value;
-        entries = snapshot;
-    }
-
     public Task SaveSearchCleanRulesAsync(IReadOnlyList<NovelSearchCleanRule> values, CancellationToken token = default) => work.Run(async ct =>
     {
         await serial.WaitAsync(ct);
@@ -440,13 +432,17 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         finally { serial.Release(); }
     }
 
-    public Task SaveRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token = default) => work.Run(async ct =>
+    public Task SaveRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token = default) =>
+        UpdateRulesAsync(_ => rules, token);
+
+    private Task UpdateRulesAsync(Func<IReadOnlyList<NovelRule>, IReadOnlyList<NovelRule>> update, CancellationToken token) => work.Run(async ct =>
     {
-        ValidateRules(rules); var values = rules.ToArray();
         await serial.WaitAsync(ct);
         try
         {
             if (!initialized) await LoadAsync(ct);
+            var values = update(Rules).OrderBy(rule => rule.Order).ToArray();
+            ValidateRules(values);
             if (initialized && this.rules is not null && NovelLibraryStore.RulesEqual(this.rules, values)) return true;
             bool changed = await database.WriteAsync(db =>
             {
@@ -520,101 +516,176 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
 
         return result;
     }
-    public async Task ImportReadingTransferJsonAsync(JsonElement readEl, CancellationToken token = default)
+    public async Task<SettingsTransferGroupResult> ImportReadingTransferJsonAsync(JsonElement input, CancellationToken token = default)
     {
-        await InitializeAsync(token);
-        await UpdateAppearanceAsync(cur =>
+        var result = new SettingsTransferGroupResult("novel", "reading");
+        await UpdateAppearanceAsync(current =>
         {
-            string mode = TryGetString(readEl, "mode", out var m) && m is "cover" or "slide" or "none" or "scroll" ? m : cur.Mode;
-            double fontSize = TryGetDouble(readEl, "fontSize", out double fs) && NovelAppearance.ValidSize(fs) ? fs : cur.FontSize;
-            int fontWeight = TryGetInt32(readEl, "fontWeight", out int fw) && fw is >= 100 and <= 900 ? fw : (TryGetBool(readEl, "bold", out bool b) ? b ? 700 : 400 : cur.FontWeight);
-            string family = TryGetString(readEl, "fontFamily", out var ff) && NovelAppearance.ValidFamily(ff) && ff != "PingFang SC" ? ff : "Microsoft YaHei UI";
-            double lineSpacing = TryGetDouble(readEl, "lineSpacing", out double ls) && NovelAppearance.ValidLineHeight(fontSize, ls)
-                ? ls
-                : NovelAppearance.ValidLineHeight(fontSize, cur.LineHeight) ? cur.LineHeight : Math.Round(fontSize * 0.6, 1);
-            double paraSpacing = TryGetDouble(readEl, "paragraphSpacing", out double ps) && ps >= 0 ? ps : cur.ParagraphSpacing;
-            double margin = TryGetDouble(readEl, "margin", out double mg) && mg >= 0 && double.IsFinite(mg * 2) ? mg : cur.Margin;
-            double width = TryGetDouble(readEl, "contentWidth", out double cw) && cw > 0 ? Math.Clamp(cw, 420, 580) : cur.ContentWidth;
-            string conv = TryGetString(readEl, "conversion", out var cv) && cv is "none" or "simplified" or "traditional" ? cv : cur.Conversion;
-            int theme = TryGetInt32(readEl, "theme", out int th) && th >= 0 && th < NovelAppearance.Themes.Length ? th : cur.Theme;
-            string fg = TryGetString(readEl, "foreground", out var fgStr) && NovelAppearance.TryParseColor(fgStr, out _, out _, out _, out _) ? fgStr : cur.Foreground;
-            string bg = TryGetString(readEl, "background", out var bgStr) && NovelAppearance.TryParseColor(bgStr, out _, out _, out _, out _) ? bgStr : cur.Background;
-            byte[]? bgImg = cur.BackgroundImage;
-            if (readEl.TryGetProperty("backgroundImage", out var image))
+            T Read<T>(string key, T previous, bool valid, T value)
             {
-                if (image.ValueKind == JsonValueKind.Null) bgImg = null;
-                else if (image.ValueKind == JsonValueKind.String)
+                if (!input.TryGetProperty(key, out _)) return previous;
+                if (!valid)
+                {
+                    result.AddUnadopted("INVALID_READING_" + key);
+                    return previous;
+                }
+                if (EqualityComparer<T>.Default.Equals(previous, value)) { result.Unchanged++; return previous; }
+                result.Applied++;
+                return value;
+            }
+            string Text(string key, string previous, Func<string, bool> valid) =>
+                Read(key, previous, TryGetString(input, key, out var value) && valid(value), value);
+            double Number(string key, double previous, Func<double, bool> valid) =>
+                Read(key, previous, TryGetDouble(input, key, out var value) && valid(value), value);
+            int Integer(string key, int previous, Func<int, bool> valid) =>
+                Read(key, previous, TryGetInt32(input, key, out var value) && valid(value), value);
+            static bool IsColor(string value) => NovelAppearance.TryParseColor(value, out _, out _, out _, out _);
+            static bool IsOptionalColor(string value) => value.Length == 0 || IsColor(value);
+
+            bool hasSpacing = TryGetDouble(input, "lineSpacing", out var spacing);
+            double fontSize = Number("fontSize", current.FontSize, value => NovelAppearance.ValidSize(value) &&
+                (NovelAppearance.ValidLineHeight(value, current.LineHeight) ||
+                    hasSpacing && NovelAppearance.ValidLineHeight(value, spacing)));
+            double width = Read("contentWidth", current.ContentWidth,
+                TryGetDouble(input, "contentWidth", out var proposedWidth) && proposedWidth > 0, Math.Clamp(proposedWidth, 420, 580));
+            int weight = input.TryGetProperty("fontWeight", out _)
+                ? Integer("fontWeight", current.FontWeight, value => value is >= 100 and <= 900)
+                : Read("bold", current.FontWeight, TryGetBool(input, "bold", out bool bold), bold ? 700 : 400);
+
+            byte[]? backgroundImage = current.BackgroundImage;
+            if (input.TryGetProperty("backgroundImage", out var image))
+            {
+                byte[]? bytes = null;
+                bool valid = image.ValueKind == JsonValueKind.Null;
+                if (image.ValueKind == JsonValueKind.String)
                 {
                     string encoded = image.GetString()!;
                     var buffer = new byte[encoded.Length];
-                    if (Convert.TryFromBase64String(encoded, buffer, out int count)) bgImg = count > 0 ? buffer[..count] : null;
+                    valid = Convert.TryFromBase64String(encoded, buffer, out int count);
+                    if (valid && count > 0) bytes = buffer[..count];
                 }
+                if (valid && bytes is not null && backgroundImage is not null && bytes.AsSpan().SequenceEqual(backgroundImage))
+                    bytes = backgroundImage;
+                backgroundImage = Read("backgroundImage", backgroundImage, valid, bytes);
             }
-            double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;
-            bool autoSwitch = TryGetBool(readEl, "autoSwitchSource", out var ass) ? ass : cur.AutoSwitchSource;
-            double animate = TryGetDouble(readEl, "animateMs", out var ams) && ams is >= 0 and <= 500 ? ams : cur.AnimateMs;
-            double brightness = TryGetDouble(readEl, "brightness", out var bri) && bri is >= 0.3 and <= 1 ? bri : cur.Brightness;
 
-            var next = cur with
+            return current with
             {
-                Mode = mode, FontSize = fontSize, FontWeight = fontWeight,
-                FontFamily = family, LineHeight = lineSpacing, ParagraphSpacing = paraSpacing, Margin = margin,
-                ContentWidth = width, Conversion = conv, Theme = theme, Foreground = fg, Background = bg,
-                BackgroundImage = bgImg, AutoSpeed = autoSpeed, AutoSwitchSource = autoSwitch, AnimateMs = animate,
-                Brightness = brightness,
-                TopMargin = TryGetDouble(readEl, "topMargin", out var top) && top >= 0 ? top : cur.TopMargin,
-                BottomMargin = TryGetDouble(readEl, "bottomMargin", out var bottom) && bottom >= 0 ? bottom : cur.BottomMargin,
-                StageColor = TryGetString(readEl, "stageColor", out var stage) ? stage : cur.StageColor,
-                PopupColor = TryGetString(readEl, "popupColor", out var popup) ? popup : cur.PopupColor,
-                AutoReadMode = TryGetString(readEl, "autoReadMode", out var arm) ? arm : cur.AutoReadMode,
-                ClickAreaMode = TryGetString(readEl, "clickAreaMode", out var cam) ? cam : cur.ClickAreaMode
+                Mode = Text("mode", current.Mode, value => value is "cover" or "slide" or "none" or "scroll"),
+                FontSize = fontSize,
+                FontWeight = weight,
+                FontFamily = Text("fontFamily", current.FontFamily, value => NovelAppearance.ValidFamily(value) && value != "PingFang SC"),
+                LineHeight = Number("lineSpacing", current.LineHeight, value => NovelAppearance.ValidLineHeight(fontSize, value)),
+                ParagraphSpacing = Number("paragraphSpacing", current.ParagraphSpacing, value => value >= 0),
+                Margin = Number("margin", current.Margin, value => value >= 0 && double.IsFinite(value * 2)),
+                TopMargin = Number("topMargin", current.TopMargin, value => value >= 0),
+                BottomMargin = Number("bottomMargin", current.BottomMargin, value => value >= 0),
+                ContentWidth = width,
+                Conversion = Text("conversion", current.Conversion, value => value is "none" or "simplified" or "traditional"),
+                Theme = Integer("theme", current.Theme, value => value >= 0 && value < NovelAppearance.Themes.Length),
+                Foreground = Text("foreground", current.Foreground, IsColor),
+                Background = Text("background", current.Background, IsColor),
+                StageColor = Text("stageColor", current.StageColor, IsOptionalColor),
+                PopupColor = Text("popupColor", current.PopupColor, IsOptionalColor),
+                BackgroundImage = backgroundImage,
+                AutoSpeed = Number("autoSpeed", current.AutoSpeed, value => value is >= 1 and <= 10),
+                AutoSwitchSource = Read("autoSwitchSource", current.AutoSwitchSource,
+                    TryGetBool(input, "autoSwitchSource", out var autoSwitch), autoSwitch),
+                AnimateMs = Number("animateMs", current.AnimateMs, value => value is >= 0 and <= 500),
+                Brightness = Number("brightness", current.Brightness, value => value is >= 0.3 and <= 1),
+                AutoReadMode = Text("autoReadMode", current.AutoReadMode, value => value is "paged" or "scroll"),
+                ClickAreaMode = Text("clickAreaMode", current.ClickAreaMode, value => value is "three-zone" or "nine-grid")
             };
-            return next;
         }, token);
-    }
-    public async Task ImportRulesTransferJsonAsync(JsonElement rulesEl, CancellationToken token = default)
-    {
-        await InitializeAsync(token);
-        var seenIds = new HashSet<string>(StringComparer.Ordinal);
-        var list = new List<NovelRule>();
-        int idx = 0;
-        foreach (var item in rulesEl.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            if (!TryGetString(item, "pattern", out var pattern) || string.IsNullOrEmpty(pattern)) continue;
-            string id = TryGetString(item, "id", out var rid) && !string.IsNullOrWhiteSpace(rid) && !seenIds.Contains(rid)
-                ? rid : Guid.NewGuid().ToString("N");
-            seenIds.Add(id);
-            string name = TryGetString(item, "name", out var rname) ? rname : "";
-            string grp = TryGetString(item, "group", out var rgrp) ? rgrp : "";
-            string rep = TryGetString(item, "replacement", out var rrep) ? rrep : "";
-            bool isRegex = !TryGetBool(item, "isRegex", out bool br) || br;
-            bool enabled = !TryGetBool(item, "isEnabled", out bool ben) || ben;
-            bool sTitle = TryGetBool(item, "scopeTitle", out bool bst) && bst;
-            bool sContent = !TryGetBool(item, "scopeContent", out bool bsc) || bsc;
-            string scope = TryGetString(item, "scope", out var rsc) ? rsc : "";
-            string exScope = TryGetString(item, "excludeScope", out var rex) ? rex : "";
-            long order = TryGetInt64(item, "order", out long ord) ? ord : idx;
-            int timeout = TryGetInt32(item, "timeoutMillisecond", out int tm) && tm > 0 ? tm : 3000;
-            list.Add(new NovelRule
-            {
-                Id = id,
-                Name = name,
-                Group = grp,
-                Pattern = pattern,
-                Replacement = rep,
-                IsRegex = isRegex,
-                Enabled = enabled,
-                ScopeTitle = sTitle,
-                ScopeContent = sContent,
-                Scope = scope,
-                ExcludeScope = exScope,
-                Order = order,
-                TimeoutMillisecond = timeout
-            });
-            idx++;
-        }
-        await SaveRulesAsync(list, token);
+        return result;
     }
 
+    public async Task<SettingsTransferGroupResult> ImportRulesTransferJsonAsync(JsonElement input, CancellationToken token = default)
+    {
+        var result = new SettingsTransferGroupResult("novel", "rules");
+        await UpdateRulesAsync(current =>
+        {
+            var existing = current.ToDictionary(rule => rule.Id, StringComparer.Ordinal);
+            var valid = new List<NovelRule>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in input.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "pattern", out var pattern) || pattern.Length == 0)
+                {
+                    result.AddUnadopted("INVALID_RULE");
+                    continue;
+                }
+
+                bool invalid = false;
+                string Text(string key, string omitted)
+                {
+                    if (!item.TryGetProperty(key, out _)) return omitted;
+                    if (TryGetString(item, key, out var value)) return value;
+                    invalid = true;
+                    return omitted;
+                }
+                bool Bool(string key, bool omitted)
+                {
+                    if (!item.TryGetProperty(key, out _)) return omitted;
+                    if (TryGetBool(item, key, out bool value)) return value;
+                    invalid = true;
+                    return omitted;
+                }
+
+                string id = Text("id", Guid.NewGuid().ToString("N"));
+                var previous = existing.GetValueOrDefault(id) ?? new NovelRule { Id = id, Order = valid.Count };
+                long order = previous.Order;
+                if (item.TryGetProperty("order", out _) && !TryGetInt64(item, "order", out order)) invalid = true;
+                int timeout = previous.TimeoutMillisecond;
+                if (item.TryGetProperty("timeoutMillisecond", out _) &&
+                    (!TryGetInt32(item, "timeoutMillisecond", out timeout) || timeout is < 1 or > 3000))
+                    invalid = true;
+                var next = previous with
+                {
+                    Pattern = pattern,
+                    Name = Text("name", previous.Name),
+                    Group = Text("group", previous.Group),
+                    Replacement = Text("replacement", previous.Replacement),
+                    IsRegex = Bool("isRegex", previous.IsRegex),
+                    Enabled = Bool("isEnabled", previous.Enabled),
+                    ScopeTitle = Bool("scopeTitle", previous.ScopeTitle),
+                    ScopeContent = Bool("scopeContent", previous.ScopeContent),
+                    Scope = Text("scope", previous.Scope),
+                    ExcludeScope = Text("excludeScope", previous.ExcludeScope),
+                    Order = order,
+                    TimeoutMillisecond = timeout
+                };
+                if (invalid || string.IsNullOrWhiteSpace(id) || !seen.Add(id)) result.AddUnadopted("INVALID_RULE");
+                else valid.Add(next);
+            }
+
+            var updates = valid.ToDictionary(rule => rule.Id, StringComparer.Ordinal);
+            var reordered = new HashSet<string>(StringComparer.Ordinal);
+            if (result.Unadopted == 0)
+            {
+                var previousOrder = current.Where(rule => updates.TryGetValue(rule.Id, out var next) && rule.Order == next.Order)
+                    .Select(rule => rule.Id).ToArray();
+                var retained = previousOrder.ToHashSet(StringComparer.Ordinal);
+                var nextOrder = valid.OrderBy(rule => rule.Order).Where(rule => retained.Contains(rule.Id)).Select(rule => rule.Id).ToArray();
+                for (int i = 0; i < previousOrder.Length; i++)
+                    if (previousOrder[i] != nextOrder[i]) reordered.Add(nextOrder[i]);
+            }
+            var plan = SettingsTransferListPlanner.Plan(input.GetArrayLength() == 0, valid, result.Unadopted,
+                existing, rule => rule.Id, (previous, next) => previous == next && !reordered.Contains(next.Id));
+            result.Applied = plan.Applied;
+            result.Removed = plan.Removed;
+            result.Unchanged = plan.Unchanged;
+            result.ExplicitlyCleared = plan.ExplicitlyCleared;
+            return plan.Mode switch
+            {
+                SettingsTransferListMode.ClearTransferable => [],
+                SettingsTransferListMode.RejectAllInvalid => current,
+                SettingsTransferListMode.ReplaceTransferable => valid,
+                SettingsTransferListMode.UpsertPreserveExisting => current.Select(rule => updates.GetValueOrDefault(rule.Id, rule))
+                    .Concat(plan.Added).ToArray(),
+                _ => throw new InvalidOperationException()
+            };
+        }, token);
+        return result;
+    }
 }

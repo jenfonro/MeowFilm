@@ -11,6 +11,34 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   const WARM_SESSION_IDLE_MS = 30 * 60_000;
   const WARM_SESSION_LIMIT = 24;
 
+  function normalizeSiteEntryKey(rawSite, liveSources) {
+    if (!object(rawSite) || !isIdentifier(rawSite.detailId)) return null;
+    const source = liveSources.find(value =>
+      (rawSite.sourceKey && value.key === rawSite.sourceKey) ||
+      (rawSite.installationId && rawSite.siteKey && value.installationId === rawSite.installationId &&
+        value.siteId === rawSite.siteKey));
+    return source ? identity(source.key, String(rawSite.detailId)) : null;
+  }
+
+  function syncSearchCursors(session, freshSources) {
+    const previousCursors = session.candidates.search;
+    const next = new Map();
+    let changed = false;
+    for (const src of freshSources) {
+      const previous = session.candidates.search.get(src.key);
+      if (previous && previous.generation === src.generation) next.set(src.key, previous);
+      else {
+        changed = true;
+        next.set(src.key, { sourceKey: src.key, generation: src.generation, page: 0,
+          completed: false, loading: false, error: null, seen: new Set() });
+      }
+    }
+    if (next.size !== previousCursors.size) changed = true;
+    session.candidates.search = next;
+    if (changed) session.candidates.discoveryComplete = false;
+    return changed;
+  }
+
   function recordSupplementalMetadataError(session, error, provider) {
     if (['CANCELLED', 'CLOSED'].includes(codeOf(error))) return;
     session.metadata.error = codeOf(error);
@@ -123,6 +151,21 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       isRawSearchCard: Boolean(searchEntry?.isRaw),
       isSingleSiteCategoryCard: Boolean(!searchEntry && entry.siteEntry && clickedResultId),
     };
+  }
+
+  async function selectSmartDirectory(session, season, preferredSmartResultId) {
+    const selected = await browsing.selectSource(session, 'smart', { season, preferredSmartResultId });
+    if (!selected || session.browsing.sourceId !== 'smart' || session.browsing.userBrowsedSource) return;
+    const { seasonEpisodes } = browsing.smartListSeasons(session);
+    const activeSeason = session.browsing.season ?? season ?? 1;
+    const eps = [...(seasonEpisodes.get(activeSeason)?.keys() ?? [])].sort((a, b) => a - b);
+    if (session.playback.playIntent.season !== activeSeason || (eps.length && !eps.includes(session.playback.playIntent.episode))) {
+      session.playback.playIntent = {
+        ...session.playback.playIntent,
+        season: activeSeason,
+        episode: eps.length && !eps.includes(session.playback.playIntent.episode) ? eps[0] : session.playback.playIntent.episode,
+      };
+    }
   }
 
   async function initialize(session, entryIntent) {
@@ -287,6 +330,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
 
       // Step 3: Choose & load initial directory source!
       if (runtime.isActive(session, 'browsing', browseToken)) {
+        const firstSite = browsing.initialSite(session);
         if (session.candidates.noSources) {
           // Still display Douban/TMDB episodes in directory even when no video sources are configured!
           const metaRow = session.metadata.sources[0] ?? null;
@@ -308,27 +352,13 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
             const rawSeason = session.identity.requestedSeason ?? (clickedResult.seasonHint > 0 ? clickedResult.seasonHint : 1);
             session.browsing.season = rawSeason;
             session.playback.playIntent = { ...session.playback.playIntent, kind: 'tv', season: rawSeason, episode: session.identity.requestedEpisode ?? 1 };
-            await browsing.selectSource(session, 'smart', {
-              season: rawSeason,
-              preferredSmartResultId: clickedResult.id,
-            });
-            // Sync playIntent season & episode to actual selected season and available episodes
-            const { seasonEpisodes } = browsing.smartListSeasons(session);
-            const activeSeason = session.browsing.season ?? rawSeason;
-            const eps = [...(seasonEpisodes.get(activeSeason)?.keys() ?? [])].sort((a, b) => a - b);
-            if (session.playback.playIntent.season !== activeSeason || (eps.length && !eps.includes(session.playback.playIntent.episode))) {
-              session.playback.playIntent = {
-                ...session.playback.playIntent,
-                season: activeSeason,
-                episode: eps.length && !eps.includes(session.playback.playIntent.episode) ? eps[0] : session.playback.playIntent.episode,
-              };
-            }
+            await selectSmartDirectory(session, rawSeason, clickedResult.id);
           } else {
             await browsing.selectSource(session, clickedResult.id);
           }
         } else if (session.metadata.sources.some(row => row.provider === 'douban') &&
-            !session.metadata.sources.some(row => row.provider === 'tmdb') && session.candidates.results.length > 0) {
-          await browsing.selectSource(session, session.candidates.results[0].id, { season: session.browsing.season ?? undefined });
+            !session.metadata.sources.some(row => row.provider === 'tmdb') && firstSite) {
+          await browsing.selectSource(session, firstSite.result.id, { lineId: firstSite.line?.id, season: session.browsing.season ?? undefined });
         } else if (session.metadata.sources.length > 0) {
           const prefProvider = runtime.preferences().metadataViewProvider;
           const chosenMeta = session.metadata.sources.find(r => r.provider === prefProvider)
@@ -348,6 +378,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
               histResult = session.candidates.results.find(result => result.source.key === histSource.key &&
                 String(result.source.detailId) === String(previousHistory.detailId));
             }
+            if (!runtime.isActive(session, 'browsing', browseToken)) histResult = null;
             if (histResult && browsing.hasSmartList(session)) {
               await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined,
                 preferredSmartResultId: histResult.id });
@@ -357,22 +388,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
             }
           }
         } else if (browsing.hasSmartList(session)) {
-          await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined });
-          const { seasonEpisodes } = browsing.smartListSeasons(session);
-          const activeSeason = session.browsing.season ?? 1;
-          const eps = [...(seasonEpisodes.get(activeSeason)?.keys() ?? [])].sort((a, b) => a - b);
-          if (session.playback.playIntent.season !== activeSeason || (eps.length && !eps.includes(session.playback.playIntent.episode))) {
-            session.playback.playIntent = {
-              ...session.playback.playIntent,
-              season: activeSeason,
-              episode: eps.length && !eps.includes(session.playback.playIntent.episode) ? eps[0] : session.playback.playIntent.episode,
-            };
-          }
-        } else if (session.candidates.results.length > 0) {
-          await browsing.selectSource(session, session.candidates.results[0].id);
-        } else {
-          session.browsing = { ...session.browsing, loading: false, refreshing: false, error: null };
+          await selectSmartDirectory(session, session.browsing.season ?? undefined);
+        } else if (firstSite) {
+          await browsing.selectSource(session, firstSite.result.id, { lineId: firstSite.line?.id });
         }
+        if (runtime.isActive(session, 'browsing', browseToken)) browsing.endBrowse(session);
       }
 
       if (!admitted()) return;
@@ -445,6 +465,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         : (Number.isSafeInteger(titleSeason) && titleSeason > 0 ? titleSeason : undefined));
     const requestedEpisode = Number.isSafeInteger(rawEntry.episode) && rawEntry.episode > 0 ? rawEntry.episode : undefined;
 
+    await pruneWarmSessions();
+    requireValue(!runtime.isClosed(), 'CLOSED');
+    const siteEntryKey = normalizeSiteEntryKey(rawEntry.siteEntry, liveSources);
+
     // Reuse existing live keyword session if present!
     const existing = sessionsByKey.get(registryKey);
     if (existing && !existing.playback.released) {
@@ -459,6 +483,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         (Number.isSafeInteger(rawEntry.year) && rawEntry.year > 0 && rawEntry.year !== existing.identity.year) ||
         (requestedSeason !== undefined && requestedSeason !== existing.identity.requestedSeason) ||
         (requestedEpisode !== undefined && requestedEpisode !== existing.identity.requestedEpisode) ||
+        siteEntryKey !== existing.entry.siteEntryKey ||
         Boolean(searchEntry?.groupItems?.length || searchEntry?.crossQueryItems?.length || searchEntry?.selectedSite) ||
         slotChanged(existing.metadata.tmdbSlot, rawEntry.tmdb ?? searchEntry?.tmdb) ||
         slotChanged(existing.metadata.doubanSlot, rawEntry.douban);
@@ -468,13 +493,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         existing.sse.detachedAt = 0;
         existing.playback.stopped = false;
         existing.identity.restoreOnly = input.restoreOnly === true;
+        existing.entry.siteEntryKey = siteEntryKey;
         existing.candidates.rules = capturedRules;
         existing.candidates.sources = liveSources;
-        for (const src of liveSources) {
-          if (!existing.candidates.search.has(src.key)) {
-            existing.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
-          }
-        }
+        syncSearchCursors(existing, liveSources);
         if (existing.playback.stage === 'stopped') {
           existing.playback.stage = 'idle';
           existing.playback.error = null;
@@ -487,13 +509,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.sse.detachedAt = 0;
       existing.playback.stopped = false;
       existing.identity.restoreOnly = input.restoreOnly === true;
+      existing.entry.siteEntryKey = siteEntryKey;
       existing.candidates.rules = capturedRules;
       existing.candidates.sources = liveSources;
-      for (const src of liveSources) {
-        if (!existing.candidates.search.has(src.key)) {
-          existing.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
-        }
-      }
+      syncSearchCursors(existing, liveSources);
       existing.identity.requestedSeason = requestedSeason;
       existing.identity.requestedEpisode = requestedEpisode;
       existing.browsing.userBrowsedSource = false;
@@ -501,14 +520,18 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         existing.playback.resumePosition = existing.playback.position;
         if (existing.playback.current.candidate?.fileIdentity) existing.playback.resumeCandidateId = existing.playback.current.candidate.id;
       }
-      existing.playback.current?.release?.();
+      existing.playback.affinity = null;
+      delete existing.playback.playIntent.sourceFilter;
+      await existing.playback.current?.release?.();
       existing.playback.current = null;
       existing.candidates.excluded.clear();
       existing.entry.activeInit = null;
       existing.metadata.activeTask = null;
       existing.playback.activeResolution = null;
       existing.candidates.activeSearch = null;
-      existing.browsing.activeBrowse = null;
+      browsing.endBrowse(existing);
+      existing.browsing.sourceId = null;
+      existing.browsing.lineId = null;
 
       const entryIntent = await ingestEntryContext(existing, rawEntry, searchEntry, { isReentry: true });
       existing.candidates.noSources = computeNoSources(existing);
@@ -545,10 +568,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       },
     });
     session.sse.attachmentId = randomUUID();
+    session.entry.siteEntryKey = siteEntryKey;
     session.playback.previewEpisodes = (library.read().previewTargets ?? []).includes(targetId);
     for (const source of liveSources) {
       session.candidates.search.set(source.key, {
-        sourceKey: source.key, page: 0, completed: false, loading: false, error: null, seen: new Set(),
+        sourceKey: source.key, generation: source.generation, page: 0, completed: false, loading: false, error: null, seen: new Set(),
       });
     }
 
@@ -571,7 +595,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function saveHistory(session, selected = session.playback.current, ended = false) {
-    if (!selected || selected.prewarm) return;
+    if (!selected || !selected.hasProgress) return;
     const candidate = selected.candidate;
     const work = metadata.buildWorkInfo(session);
     const share = candidate.share
@@ -609,7 +633,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   function report(session, event, selected = session.playback.current, force = false) {
-    if (!selected || selected.prewarm || selected.play?.watchReport !== true) return;
+    if (!selected || !selected.hasProgress || selected.play?.watchReport !== true) return;
     const payload = {
       sessionId: session.identity.id,
       occurrenceId: selected.occurrenceId,
@@ -644,7 +668,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     session.playback.current = null;
     session.playback.activeResolution = null;
     session.candidates.activeSearch = null;
-    session.browsing.activeBrowse = null;
+    browsing.endBrowse(session);
     session.entry.activeInit = null;
     session.metadata.activeTask = null;
     let error;
@@ -674,11 +698,12 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function releaseSession(session, input = {}) {
+    if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 &&
+        input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
+    if (session.playback.released) return { released: true };
     if (!input.keepMedia || input.forceDestroy) await drainShortVideoNeighbors(session);
     session.playback.shortVideo = false;
     session.playback.shortVideoPrefetchKey = null;
-    if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 && session.sse.attachmentId && input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
-    if (session.playback.released) return { released: true };
     if (input.forceDestroy || runtime.isClosed()) {
       return destroySession(session);
     }
@@ -686,7 +711,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       session.playback.stopped = true;
       session.playback.activeResolution = null;
       session.candidates.activeSearch = null;
-      session.browsing.activeBrowse = null;
+      browsing.endBrowse(session);
       session.entry.activeInit = null;
       session.metadata.activeTask = null;
       return { retained: true };
@@ -719,11 +744,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (session.playback.released) continue;
       const wasNoSources = session.candidates.noSources;
       session.candidates.sources = freshSources;
-      for (const src of freshSources) {
-        if (!session.candidates.search.has(src.key)) {
-          session.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
-        }
-      }
+      syncSearchCursors(session, freshSources);
       session.candidates.noSources = computeNoSources(session);
       if (session.candidates.noSources && session.playback.stage !== 'playing') {
         session.playback.stage = 'unavailable';
@@ -745,10 +766,15 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       return;
     }
     const sourceScope = object(domain) && domain.kind === 'source' ? domain : null;
-    const matchesSource = source => sourceScope
-      ? source.engine === sourceScope.engine && (sourceScope.installationId === undefined ||
-        source.installationId === sourceScope.installationId)
-      : domain === 'source' ? source.engine !== 'pan' : source.key === domain;
+    const accountScope = object(domain) && domain.kind === 'script-account' ? domain : null;
+    const matchesSource = source => Boolean(source) && (sourceScope
+      ? source.engine === sourceScope.engine &&
+        (sourceScope.sourceKey === undefined || source.key === sourceScope.sourceKey) &&
+        (sourceScope.installationId === undefined || source.installationId === sourceScope.installationId) &&
+        (sourceScope.generation === undefined || source.generation === sourceScope.generation)
+      : accountScope ? source.engine === 'cat' && source.installationId === accountScope.installationId &&
+        source.generation === accountScope.generation
+        : domain === 'source' ? source.engine !== 'pan' : source.key === domain);
     const matchesAccount = provider => Boolean(provider) && (domain === 'pan' || providerFamily(provider) === providerFamily(domain));
 
     for (const session of sessions.values()) {
@@ -756,6 +782,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (['tmdb', 'douban'].includes(domain)) {
         session.metadata.views.clear();
         session.metadata.sources = session.metadata.sources.filter(r => r.provider !== domain);
+        if (browsing.reconcileSource(session)) runtime.publish(session);
       }
       await drainShortVideoNeighbors(session, entry => matchesSource(entry.candidate.source) || matchesAccount(entry.candidate.panProvider));
       const affectedResults = session.candidates.results.filter(r => matchesSource(r.source));
@@ -767,16 +794,39 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (affectedResults.length) {
         session.candidates.results = session.candidates.results.filter(r => !matchesSource(r.source));
         session.candidates.resultKeys = new Set(session.candidates.results.map(r => r.id));
+        if (browsing.reconcileSource(session)) runtime.publish(session);
       }
       for (const [id, cand] of session.candidates.items) {
         if (matchesAccount(cand.panProvider)) session.candidates.items.delete(id);
       }
       const selected = session.playback.current;
       if (selected && (matchesSource(selected.candidate.source) || matchesAccount(selected.candidate.panProvider))) {
-        selected.release?.();
+        await selected.release?.();
         session.playback.current = null;
-        session.playback.activeResolution = null;
+        if (session.playback.activeResolution === selected.token) {
+          session.playback.activeResolution = null;
+          session.playback.resolutionWork = null;
+        }
         if (session.playback.stage === 'playing' || session.playback.stage === 'resolving') session.playback.stage = 'idle';
+      }
+      const resolutionCandidate = session.playback.resolvingCandidate;
+      const resolutionSourceAffected = Boolean(resolutionCandidate &&
+        (matchesSource(resolutionCandidate.source) || matchesAccount(resolutionCandidate.panProvider))) ||
+        [...session.candidates.search].some(([sourceKey, cursor]) => cursor.loading &&
+          matchesSource(session.candidates.sources.find(value => value.key === sourceKey)));
+      if (resolutionSourceAffected) {
+        session.playback.activeResolution = null;
+        session.playback.resolutionWork = null;
+        session.playback.resolvingCandidate = null;
+        if (session.playback.stage === 'resolving' || session.playback.stage === 'searching') session.playback.stage = 'idle';
+      }
+      for (const [sourceKey] of session.candidates.search) {
+        const source = session.candidates.sources.find(value => value.key === sourceKey);
+        if (source && matchesSource(source)) {
+          session.candidates.search.set(sourceKey, { sourceKey, generation: source.generation, page: 0,
+            completed: false, loading: false, error: null, seen: new Set() });
+          session.candidates.discoveryComplete = false;
+        }
       }
       runtime.publish(session);
     }
@@ -798,5 +848,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     invalidate,
     updateSourceDisplay,
     refreshSources,
+    drainShortVideoNeighbors,
   };
 }

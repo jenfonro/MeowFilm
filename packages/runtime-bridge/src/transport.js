@@ -120,11 +120,13 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
     return new Promise((resolve, reject) => {
       let req, incoming, settled = false, reqClosed = false, responseClosed = true, ended = false, stopping = false;
       let failure, socket, socketClosed = true, connected = false, completed = false;
+      let onLookup, onConnect, connectEvent;
       const decoders = new Set(); let chunks = [], length = 0;
       function markSent() { if (!sentState.sent && connected && (completed || incoming)) { sentState.sent = true; dispatched?.(); } }
       function finish() {
         if (settled || !reqClosed || !responseClosed || decoders.size || ((failure || stopping) && !socketClosed) || !failure && !ended) return;
-        settled = true; socket?.removeListener('close', onSocketClose); requests.delete(req);
+        settled = true; socket?.removeListener('close', onSocketClose);
+        socket?.removeListener('lookup', onLookup); socket?.removeListener(connectEvent, onConnect); requests.delete(req);
         chunks = []; if (failure) reject(failure); else resolve(ended.value);
       }
       function fail(problem) { failure ??= problem; chunks = []; for (const decoder of decoders) decoder.destroy(); incoming?.destroy(); req?.destroy(); socket?.destroy(); finish(); }
@@ -138,19 +140,28 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
         req.on('socket', value => {
           track(value); socket = value; socketClosed = value.closed;
           const effectivePort = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
-          value.once('lookup', (lookupError, ip) => {
-            if (!lookupError && isProtectedSelfAddress(ip, effectivePort)) fail(fault('PERMISSION_DENIED'));
-          });
           if (!socketClosed) {
             value.once('close', onSocketClose);
-            const event = url.protocol === 'https:' ? 'secureConnect' : 'connect';
-            if (!value.connecting) { connected = true; markSent(); } else value.once(event, () => { connected = true; markSent(); });
+            connectEvent = url.protocol === 'https:' ? 'secureConnect' : 'connect';
+            onLookup = (lookupError, ip) => {
+              if (!lookupError && isProtectedSelfAddress(ip, effectivePort)) fail(fault('PERMISSION_DENIED'));
+            };
+            onConnect = () => { connected = true; markSent(); };
+            if (!value.connecting) {
+              if (value.remoteAddress && isProtectedSelfAddress(value.remoteAddress, effectivePort)) fail(fault('PERMISSION_DENIED'));
+              else { connected = true; markSent(); }
+            } else { value.once('lookup', onLookup); value.once(connectEvent, onConnect); }
           }
           if (failure) value.destroy();
         });
         req.on('finish', () => { completed = true; markSent(); });
         req.on('error', cause => { if (!stopping) fail(fault('NETWORK_ERROR', cause)); });
-        req.once('close', () => { reqClosed = true; if (!incoming && !failure && !stopping) fail(fault('NETWORK_ERROR')); finish(); });
+        req.once('close', () => {
+          reqClosed = true;
+          socket?.removeListener('lookup', onLookup); socket?.removeListener(connectEvent, onConnect);
+          if (!incoming && !failure && !stopping) fail(fault('NETWORK_ERROR'));
+          finish();
+        });
         req.once('response', response => {
           incoming = response; responseClosed = false; markSent();
           response.once('close', () => { responseClosed = true; if (!response.complete && !failure && !stopping) fail(fault('NETWORK_ERROR')); finish(); });
@@ -243,13 +254,13 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
           if (jar && result.cookies.length) jar.set(url.href, result.cookies);
           if (debug) debug.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.response', durationMs: performance.now() - startedAt, data: { statusCode: result.status, url: result.url, body: responseMode === 'stream' ? null : result.body, ...debugMeta } });
           if (!follow || !redirects.has(result.status) || !result.headers.location) return result;
+          if (responseMode === 'stream') await result.close();
           if (hop >= follow) throw fault('UPSTREAM_HTTP');
           previous = url; url = address(new URL(result.headers.location, url), 'UPSTREAM_FORMAT');
           if (isProtectedSelfUrl(url)) throw fault('PERMISSION_DENIED');
           const resetToGet = redirectShouldResetToGet(result.status, currentMethod);
           stripRedirectHeaders(headers, previous, url, { resetToGet });
           if (resetToGet) { currentMethod = 'GET'; currentBody = undefined; }
-          if (responseMode === 'stream') await result.close();
         } catch (problem) { if (problem && typeof problem === 'object' && Object.isExtensible(problem)) problem.beforeSend = !sentState.sent; if (debug) debug.emit({ level: 'warn', cat: callCat, sub: callSub, event: 'http.error', durationMs: performance.now() - startedAt, data: { url: url.href, code: problem.code, ...debugMeta }, error: problem }); throw problem; }
       }
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }

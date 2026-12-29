@@ -7,9 +7,9 @@ public struct MusicNetworkPlaylistReference: Codable, Equatable, Sendable {
  public init(platform: MusicPlatformID, remoteID: String, creator: String = "") { self.platform=platform; self.remoteID=remoteID; self.creator=creator }
 }
 public struct MusicCollection: Equatable, Sendable, Identifiable {
- public var id:String; public var title:String; public var kind:String; public var order:[String]; public var revision:Int; public var manualOrder:Bool; public var deleted:Bool; public var locallyCreated:Bool; public var artwork:URL?; public var networkReference:MusicNetworkPlaylistReference?
+ public var id:String; public var title:String; public var kind:String; public var order:[String]; public var revision:Int; public var manualOrder:Bool; public var deleted:Bool; public var locallyCreated:Bool; public var renameConflict:Bool; public var artwork:URL?; public var networkReference:MusicNetworkPlaylistReference?
  public var remoteCollection: MusicPublicBrowseCollection? { networkReference.map { .init(platform: $0.platform, nativeID: $0.remoteID, title: title, creator: $0.creator, artwork: artwork, count: count) } }; public var count:Int { order.count }; public var canEdit:Bool { networkReference == nil && ["playlist","favorites"].contains(kind) }
- public init(id:String,title:String,kind:String="playlist",order:[String]=[],revision:Int=0,manualOrder:Bool=false,deleted:Bool=false,locallyCreated:Bool=false,artwork:URL?=nil,networkReference:MusicNetworkPlaylistReference?=nil){self.id=id;self.title=title;self.kind=kind;self.order=order;self.revision=revision;self.manualOrder=manualOrder;self.deleted=deleted;self.locallyCreated=locallyCreated;self.artwork=artwork;self.networkReference=networkReference}
+ public init(id:String,title:String,kind:String="playlist",order:[String]=[],revision:Int=0,manualOrder:Bool=false,deleted:Bool=false,locallyCreated:Bool=false,renameConflict:Bool=false,artwork:URL?=nil,networkReference:MusicNetworkPlaylistReference?=nil){self.id=id;self.title=title;self.kind=kind;self.order=order;self.revision=revision;self.manualOrder=manualOrder;self.deleted=deleted;self.locallyCreated=locallyCreated;self.renameConflict=renameConflict;self.artwork=artwork;self.networkReference=networkReference}
 }
 public struct MusicQueueDisplayIdentity: Codable, Equatable, Sendable {
  public let songID:String; public let occurrenceID:String; public let sourceType:String; public let sourceID:String; public let hasContext:Bool
@@ -51,14 +51,37 @@ public struct MusicHistoryDetail: Sendable, Identifiable { public let summary:Mu
 public enum MusicHistoryCategory: Equatable, Sendable { case songs, playlists }
 
 public enum MusicLibrarySyncKind:String,Codable,CaseIterable,Sendable{case favorites,playlist}
-public struct MusicLibrarySyncSelection: Codable,Equatable,Sendable { public let platform:MusicAccountPlatform;public var favorites:Bool;public var playlists:Bool;public var overwriteFavorites:Bool;public var overwritePlaylists:Bool;public var kinds:[MusicLibrarySyncKind]{pushKinds};public var pullKinds:[MusicLibrarySyncKind]{playlists ? [.favorites,.playlist] : (favorites ? [.favorites]:[])};public var pushKinds:[MusicLibrarySyncKind]{(favorites ? [.favorites]:[])+(playlists ? [.playlist]:[])};public var hasAnyEnabled:Bool{favorites || playlists};public init(platform:MusicAccountPlatform,favorites:Bool=false,playlists:Bool=false,overwriteFavorites:Bool=false,overwritePlaylists:Bool=false){self.platform=platform;self.favorites=favorites;self.playlists=playlists;self.overwriteFavorites=overwriteFavorites;self.overwritePlaylists=overwritePlaylists} }
-public struct MusicLibrarySyncRequest: Sendable { public let id:UUID;public let selections:[MusicLibrarySyncSelection];public let confirmDestructive:Bool;public init(id:UUID=UUID(),selections:[MusicLibrarySyncSelection],confirmDestructive:Bool=false){self.id=id;self.selections=selections;self.confirmDestructive=confirmDestructive} }
+public struct MusicLibrarySyncSelection: Codable,Equatable,Sendable { public let platform:MusicAccountPlatform;public var favorites:Bool;public var playlists:Bool;public var accountID:String?;public var accountScope:String?;public var overwriteFavoritesDigest:String?;public var overwritePlaylistsDigest:String?;public var approvedConfirmationToken:String?;public var kinds:[MusicLibrarySyncKind]{pushKinds};public var pullKinds:[MusicLibrarySyncKind]{playlists ? [.favorites,.playlist] : (favorites ? [.favorites]:[])};public var pushKinds:[MusicLibrarySyncKind]{(favorites ? [.favorites]:[])+(playlists ? [.playlist]:[])};public var hasAnyEnabled:Bool{favorites || playlists};public init(platform:MusicAccountPlatform,favorites:Bool=false,playlists:Bool=false,accountID:String?=nil,accountScope:String?=nil,overwriteFavoritesDigest:String?=nil,overwritePlaylistsDigest:String?=nil,approvedConfirmationToken:String?=nil){self.platform=platform;self.favorites=favorites;self.playlists=playlists;self.accountID=accountID;self.accountScope=accountScope;self.overwriteFavoritesDigest=overwriteFavoritesDigest;self.overwritePlaylistsDigest=overwritePlaylistsDigest;self.approvedConfirmationToken=approvedConfirmationToken} }
+public enum MusicSyncTriggerScope: Sendable, Equatable {
+    case full
+    case orderOnly(String)
+    case subscriptionsOnly(Set<MusicAccountPlatform>)
+}
+public struct MusicLibrarySyncConfirmation: Sendable, Equatable {
+    public let token: String
+    public let code: String
+    public let count: Int
+    public let platform: MusicAccountPlatform
+    public let accountID: String
+    public let accountScope: String
+    public init(token: String, code: String, count: Int, platform: MusicAccountPlatform, accountID: String, accountScope: String) {
+        self.token = token; self.code = code; self.count = count
+        self.platform = platform; self.accountID = accountID; self.accountScope = accountScope
+    }
+}
+public struct MusicLibrarySyncRequest: Sendable { public let id:UUID;public let selections:[MusicLibrarySyncSelection];public init(id:UUID=UUID(),selections:[MusicLibrarySyncSelection]){self.id=id;self.selections=selections} }
 public struct MusicLibrarySyncIssue: Codable,Equatable,Sendable { public let platform:MusicAccountPlatform?;public let collectionID:String?;public let code:String;public init(platform:MusicAccountPlatform?=nil,collectionID:String?=nil,code:String){self.platform=platform;self.collectionID=collectionID;self.code=code};public var title:String {
  switch code {
  case "unmapped": return "部分歌曲未匹配"
  case "orderUnsupported": return "QQ 音乐远端排序不可用"
  case "readOnly": return "只读歌单，未回写"
  case "unconfirmed": return "远端写入待确认"
+ case "incompletePage": return "平台歌单分页不完整"
+ case "confirmationExpired": return "同步确认已过期，请重新预览"
+ case "createUnconfirmed": return "远端新建歌单结果待确认"
+ case "pendingTargetDisabled": return "待确认的同步目标当前未启用"
+ case "accountRebindRequired": return "请先处理当前账号的歌单绑定"
+ case "verificationRequired": return "平台需要验证"
  case "accountChanged": return "平台账号已变更"
  case "emptyRemote": return "远端歌单为空，需确认后同步"
  case "bulkRemoteDelete": return "远端大批量删除，需确认后同步"
@@ -69,12 +92,13 @@ public struct MusicLibrarySyncIssue: Codable,Equatable,Sendable { public let pla
  case "limit": return "本轮同步已达上限"
  case "automaticBindingRequired": return "请确认当前账号后同步"
  case "automaticPreferencesChanged": return "同步设置已变更"
- default: return "同步失败"
+ case "deleteUnconfirmed": return "远端删除待确认"
+ default: return MusicServiceError(rawValue: code)?.errorDescription ?? "同步失败"
  }
  } }
 public struct MusicLibrarySyncState: Equatable, Sendable { public enum Phase:String,Codable,Equatable,Sendable{case idle,pulling,pushing,synced,partial,blocked,cancelled
  public var title:String { switch self { case .idle: return "未同步"; case .pulling: return "读取中"; case .pushing: return "同步中"; case .synced: return "已同步"; case .partial: return "部分完成"; case .blocked: return "同步待处理"; case .cancelled: return "已取消" } }
- };public let selections:[MusicLibrarySyncSelection];public let phase:Phase;public let pending:Int;public let unresolvedFences:Int;public let issues:[MusicLibrarySyncIssue];public var hasUnresolvedFences:Bool{unresolvedFences>0};public init(selections:[MusicLibrarySyncSelection]=[],phase:Phase = .idle,pending:Int=0,unresolvedFences:Int=0,issues:[MusicLibrarySyncIssue]=[]){self.selections=selections;self.phase=phase;self.pending=pending;self.unresolvedFences=unresolvedFences;self.issues=issues} }
+ };public let confirmation:MusicLibrarySyncConfirmation?;public let selections:[MusicLibrarySyncSelection];public let phase:Phase;public let pending:Int;public let unresolvedFences:Int;public let issues:[MusicLibrarySyncIssue];public var hasUnresolvedFences:Bool{unresolvedFences>0};public init(selections:[MusicLibrarySyncSelection]=[],phase:Phase = .idle,pending:Int=0,unresolvedFences:Int=0,issues:[MusicLibrarySyncIssue]=[],confirmation:MusicLibrarySyncConfirmation?=nil){self.confirmation=confirmation;self.selections=selections;self.phase=phase;self.pending=pending;self.unresolvedFences=unresolvedFences;self.issues=issues} }
 public struct MusicAutomaticLibrarySyncPreferences: Equatable, Sendable { public let revision:Int;public let selections:[MusicLibrarySyncSelection];public init(revision:Int=0,selections:[MusicLibrarySyncSelection]=[]){self.revision=revision;self.selections=selections} }
 public struct MusicAutomaticLibrarySyncSaveResult: Sendable { public let preferences:MusicAutomaticLibrarySyncPreferences;public let synchronization:Task<Result<MusicLibrarySyncState,MusicServiceError>,Never>;public init(preferences:MusicAutomaticLibrarySyncPreferences,synchronization:Task<Result<MusicLibrarySyncState,MusicServiceError>,Never>){self.preferences=preferences;self.synchronization=synchronization} }
 public enum MusicAutomaticLibrarySyncEvent: Sendable { case localMutation, refreshed }

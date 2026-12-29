@@ -164,8 +164,11 @@ public final class PanAccountsModel: ObservableObject {
             await previous?.value
             await drain?.value
             do {
-                let account = try await service.clear(provider)
-                self?.accept(account)
+                let receipt = try await service.clear(provider)
+                self?.accept(receipt.account)
+                if case .failed = receipt.runtimeDelivery {
+                    self?.notice = PanAccountNotice("本地账号已退出，运行器撤销旧账号暂未生效")
+                }
             } catch {
                 if !panCancelled(error) { self?.notice = PanAccountNotice(error) }
             }

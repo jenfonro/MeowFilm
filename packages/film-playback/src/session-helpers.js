@@ -12,18 +12,18 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
   return {
     identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle, fallbackPoster, kind, year,
       requestedSeason, requestedEpisode, restoreOnly },
-    entry: { resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
+    entry: { siteEntryKey: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
     metadata: { tmdbSlot: null, doubanSlot: null, sources: [], views: new Map(), playbackSourceId: null,
       error: null, activeTask: null },
     browsing: { sourceId: null, lineId: null, season: requestedSeason ?? null, loading: true, refreshing: false,
-      loadingMoreEpisodes: false, error: null, userBrowsedSource: false, activeBrowse: null, browseWork: null },
+      loadingMoreToken: null, error: null, userBrowsedSource: false, activeBrowse: null, browseWork: null },
     candidates: { rules: capturedRules, sources: liveSources, noSources: false, results: [], resultKeys: new Set(),
       items: new Map(), excluded: new Set(), search: new Map(), discoveryComplete: false, activeSearch: null },
     playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
       feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
       currentSource: null, stopped: false, released: false, current: null, lastFailed: null,
       constraint: { action: 'default' }, resumePosition: 0, resumeCandidateId: null, position: 0, duration: 0,
-      paused: false, shortVideo: false, shortVideoPrefetchKey: null, previewEpisodes: false, reportQueue: Promise.resolve(), runActivity: null,
+      paused: false, shortVideo: false, shortVideoPrefetchKey: null, previewEpisodes: false, reportQueue: Promise.resolve(),
       refreshResolution: false, activeResolution: null, resolutionWork: null, resolvingCandidate: null,
       preserveCurrentOnFailure: false },
     sse: { attached: true, detachedAt: 0, sequence: 0, listeners: new Set() },
@@ -82,4 +82,17 @@ export function panDisplayLabel(provider) {
     case 'baidu': return '百度';
     default: return provider || '';
   }
+}
+
+export function raceBudget(promise, remainingMs, closeSignal) {
+  if (closeSignal?.aborted || remainingMs <= 0) return Promise.resolve({ timedOut: true, closed: Boolean(closeSignal?.aborted) });
+  let timer;
+  let onAbort;
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve({ timedOut: true, closed: false }), remainingMs); });
+  const closed = closeSignal ? new Promise(resolve => { onAbort = () => resolve({ timedOut: true, closed: true }); closeSignal.addEventListener('abort', onAbort, { once: true }); }) : new Promise(() => {});
+  return Promise.race([Promise.resolve(promise).then(value => ({ value })), timeout, closed]).finally(() => {
+    clearTimeout(timer);
+    if (onAbort) closeSignal.removeEventListener('abort', onAbort);
+    Promise.resolve(promise).catch(() => {});
+  });
 }

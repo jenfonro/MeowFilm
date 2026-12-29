@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowRuntime
 
@@ -119,21 +120,23 @@ extension FilmTMDBService {
         let value = try await settings()
         return ["apiBase": value.apiBase, "imageBase": value.imageBase, "apiKey": value.apiKey, "accessToken": value.accessToken, "language": value.language, "region": value.region, "includeAdult": value.includeAdult]
     }
-    @discardableResult public func importTransferFields(_ fields: JSONObject.Fields) async throws -> Bool {
-            var patch: RuntimeObject = [:]
-            for key in ["apiBase", "imageBase", "apiKey", "accessToken", "language", "region", "includeAdult"] {
-                guard let raw = fields[key] else { continue }
-                let rv: RuntimeValue? = key == "includeAdult"
-                    ? JSONObject.bool(raw).map(RuntimeValue.bool)
-                    : JSONObject.str(raw).map(RuntimeValue.string)
-                guard let rv else { continue }
-                patch[key] = rv
-            }
-            if !patch.isEmpty {
-                _ = try await updateSettings(patch)
-
-            }
-        return !patch.isEmpty
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        let current = try await settings()
+        var invalid = 0
+        var applied = 0
+        for key in ["apiBase", "imageBase", "apiKey", "accessToken", "language", "region", "includeAdult"] {
+            guard let raw = fields[key] else { continue }
+            let value: RuntimeValue?
+            if key == "includeAdult" { value = JSONObject.bool(raw).map(RuntimeValue.bool) }
+            else { value = JSONObject.str(raw).map(RuntimeValue.string) }
+            guard let value else { invalid += 1; continue }
+            do { _ = try await updateSettings([key: value]); applied += 1 }
+            catch { invalid += 1 }
+        }
+        let after = try await settings()
+        let changed = after != current
+        return SettingsTransferGroupResult(domain: "film", group: "tmdb", applied: changed ? applied : 0,
+            unchanged: changed ? 0 : (invalid == 0 ? 1 : 0), unadopted: invalid, touched: changed)
     }
 }
 
@@ -190,16 +193,20 @@ extension FilmDoubanSettingsService {
         let value = try await settings()
         return ["apiBase": value.apiBase, "searchBase": value.searchBase, "imageBase": value.imageBase, "apiProxy": value.apiProxy, "imageProxy": value.imageProxy, "cookie": value.cookie]
     }
-    @discardableResult public func importTransferFields(_ fields: JSONObject.Fields) async throws -> Bool {
-            var patch: RuntimeObject = [:]
-            for key in ["apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie"] {
-                guard let s = JSONObject.str(fields[key]) else { continue }
-                patch[key] = .string(s)
-            }
-            if !patch.isEmpty {
-                _ = try await updateSettings(patch)
-            }
-        return !patch.isEmpty
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        let current = try await settings()
+        var invalid = 0
+        var applied = 0
+        for key in ["apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie"] {
+            guard let raw = fields[key] else { continue }
+            guard let text = JSONObject.str(raw) else { invalid += 1; continue }
+            do { _ = try await updateSettings([key: .string(text)]); applied += 1 }
+            catch { invalid += 1 }
+        }
+        let after = try await settings()
+        let changed = after != current
+        return SettingsTransferGroupResult(domain: "film", group: "douban", applied: changed ? applied : 0,
+            unchanged: changed ? 0 : (invalid == 0 ? 1 : 0), unadopted: invalid, touched: changed)
     }
 }
 

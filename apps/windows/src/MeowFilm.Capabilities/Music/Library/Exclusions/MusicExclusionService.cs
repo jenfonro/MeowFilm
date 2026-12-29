@@ -2,6 +2,7 @@ using MeowFilm.Platform.Storage;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using static MeowFilm.Core.SettingsTransferJson;
+using MeowFilm.Core;
 
 namespace MeowFilm.Capabilities.Library;
 
@@ -34,8 +35,8 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
             (sourceKey is null ? row.SourceKey is null && row.Provider == provider : row.SourceKey == sourceKey));
         // The write transaction performs the authoritative existence check, including NULL semantics.
         bool exists = sourceKey is null
-            ? doc.Scalar<long?>("SELECT 1 FROM windows_music_source_exclusions WHERE scope=$scope AND song_id=$song AND platform=$platform AND provider=$provider AND source_key IS NULL LIMIT 1", ("$scope", scope), ("$song", songId), ("$platform", platform), ("$provider", provider)) is not null
-            : doc.Scalar<long?>("SELECT 1 FROM windows_music_source_exclusions WHERE scope=$scope AND song_id=$song AND platform=$platform AND source_key=$source LIMIT 1", ("$scope", scope), ("$song", songId), ("$platform", platform), ("$source", sourceKey)) is not null;
+            ? doc.Scalar<long?>("SELECT 1 FROM music_source_exclusions WHERE scope=$scope AND song_id=$song AND platform=$platform AND provider=$provider AND source_key IS NULL LIMIT 1", ("$scope", scope), ("$song", songId), ("$platform", platform), ("$provider", provider)) is not null
+            : doc.Scalar<long?>("SELECT 1 FROM music_source_exclusions WHERE scope=$scope AND song_id=$song AND platform=$platform AND source_key=$source LIMIT 1", ("$scope", scope), ("$song", songId), ("$platform", platform), ("$source", sourceKey)) is not null;
         if (exists != (existing is not null)) existing = exists ? existing : throw new MusicLibraryException("CORRUPT_EXCLUSIONS");
 
         if (add == (existing is not null))
@@ -168,33 +169,103 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         SourceExclusionsChanged?.Invoke();
     }
 
-    public async Task ImportTransferJsonAsync(JsonElement exclusionsEl, CancellationToken token = default)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement exclusionsEl, CancellationToken token = default)
     {
-        await database.WriteAsync(db =>
+        var group = new SettingsTransferGroupResult("music", "sourceExclusions");
+        var valid = new List<MusicSourceExclusionRecord>(); var validKeys = new HashSet<string>(StringComparer.Ordinal); int invalid = 0;
+        foreach (var item in exclusionsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "songId", out var songId) || !MusicRules.IsValidId(songId, null) ||
+                !TryGetString(item, "platform", out var platform) || !NativeMusicSong.Platforms.Contains(platform) ||
+                !TryGetInt64(item, "excludedAtMs", out long at) || at < 0) { invalid++; continue; }
+            string? key = TryGetString(item, "sourceKey", out var sourceKey) && !string.IsNullOrWhiteSpace(sourceKey) ? sourceKey : null;
+            string provider = NormalizeProvider(TryGetString(item, "provider", out var rawProvider) ? rawProvider : "");
+            if (key is null && string.IsNullOrWhiteSpace(provider)) { invalid++; continue; }
+            TryGetString(item, "providerName", out var name); TryGetString(item, "title", out var title); TryGetString(item, "artist", out var artist);
+            var candidate = new MusicSourceExclusionRecord("", valid.Count, songId, provider, platform, name, title, artist, at, key);
+            string identity = ExclusionKey(candidate);
+            if (!validKeys.Add(identity)) { invalid++; continue; }
+            valid.Add(candidate);
+        }
+        var changed = await database.WriteAsync(db =>
         {
             long revision = MusicSettingsStore.ReadSourceExclusionsRevision(db, scope) ?? 0;
-            db.Execute("DELETE FROM music_source_exclusions WHERE scope=$scope", ("$scope", scope));
-            var seen = new HashSet<(string Song, string Provider, string Platform, string? Source)>();
-            int ordinal = 0;
-            foreach (var item in exclusionsEl.EnumerateArray())
+            var rows = MusicSettingsStore.ReadSourceExclusions(db, scope);
+            var existing = rows.GroupBy(ExclusionKey, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+            var normalized = valid.Select(item => existing.TryGetValue(ExclusionKey(item), out var old) ? item with { ExclusionId = old.ExclusionId } : item with { ExclusionId = Guid.NewGuid().ToString("D") }).ToArray();
+            var plan = SettingsTransferListPlanner.Plan(exclusionsEl.GetArrayLength() == 0, normalized, invalid, existing, ExclusionKey,
+                (a,b) => a.SongId == b.SongId && a.Provider == b.Provider && a.Platform == b.Platform && a.ProviderName == b.ProviderName && a.Title == b.Title && a.Artist == b.Artist && a.ExcludedAtMs == b.ExcludedAtMs && a.SourceKey == b.SourceKey);
+            var desired = plan.Mode switch
             {
-                string? key = TryGetString(item, "sourceKey", out var sourceKey) && !string.IsNullOrWhiteSpace(sourceKey) ? sourceKey : null;
-                if (!TryGetString(item, "songId", out var songId) || !MusicRules.IsValidId(songId, null) ||
-                    !TryGetString(item, "platform", out var platform) || !NativeMusicSong.Platforms.Contains(platform)) continue;
-                string provider = NormalizeProvider(TryGetString(item, "provider", out var rawProvider) ? rawProvider : "");
-                if (key is null && string.IsNullOrWhiteSpace(provider)) continue;
-                if (!seen.Add((songId, key is null ? provider : "", platform, key))) continue;
-                TryGetString(item, "providerName", out var name); TryGetString(item, "title", out var title); TryGetString(item, "artist", out var artist);
-                long at = TryGetInt64(item, "excludedAtMs", out long time) && time >= 0 ? time : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                string id = Guid.NewGuid().ToString("D");
-                var row = new MusicSourceExclusionRecord(id, ordinal, songId, provider, platform, name, title, artist, at, key);
-                MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(id, row, ordinal++));
+                SettingsTransferListMode.ClearTransferable => Array.Empty<MusicSourceExclusionRecord>(),
+                SettingsTransferListMode.RejectAllInvalid => rows.ToArray(),
+                SettingsTransferListMode.ReplaceTransferable => normalized,
+                _ => rows.Select(row => existing.TryGetValue(ExclusionKey(row), out var first) && first.ExclusionId == row.ExclusionId &&
+                        plan.Updated.FirstOrDefault(updated => ExclusionKey(updated) == ExclusionKey(row)) is { } updated
+                        ? updated with { ExclusionId = row.ExclusionId, Ordinal = row.Ordinal } : row)
+                    .Concat(plan.Added.Select((item, index) => item with { Ordinal = (rows.Count == 0 ? -1 : rows.Max(row => row.Ordinal)) + index + 1 }))
+                    .ToArray()
+            };
+            static bool SameContent(MusicSourceExclusionRecord left, MusicSourceExclusionRecord right) =>
+                left.SongId == right.SongId && left.Provider == right.Provider && left.Platform == right.Platform &&
+                left.ProviderName == right.ProviderName && left.Title == right.Title && left.Artist == right.Artist &&
+                left.ExcludedAtMs == right.ExcludedAtMs && left.SourceKey == right.SourceKey;
+            var retainedIds = plan.Mode == SettingsTransferListMode.ReplaceTransferable
+                ? normalized.Where(item => existing.ContainsKey(ExclusionKey(item))).Select(item => existing[ExclusionKey(item)].ExclusionId).ToHashSet(StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+            int removedRows = plan.Mode switch
+            {
+                SettingsTransferListMode.ClearTransferable => rows.Count,
+                SettingsTransferListMode.ReplaceTransferable => rows.Count(row => !retainedIds.Contains(row.ExclusionId)),
+                _ => 0
+            };
+            var survivingOld = rows.Where(row => plan.Mode != SettingsTransferListMode.ReplaceTransferable || retainedIds.Contains(row.ExclusionId)).ToArray();
+            bool changed = plan.Mode switch
+            {
+                SettingsTransferListMode.ClearTransferable => rows.Count > 0,
+                SettingsTransferListMode.RejectAllInvalid => false,
+                SettingsTransferListMode.ReplaceTransferable => removedRows > 0 || desired.Length != survivingOld.Length ||
+                    desired.Where((item, ordinal) => ordinal < survivingOld.Length)
+                        .Select((item, ordinal) => item.ExclusionId != survivingOld[ordinal].ExclusionId ||
+                            !SameContent(item, survivingOld[ordinal])).Any(value => value),
+                _ => plan.Applied > 0 || plan.Removed > 0
+            };
+            bool pureReorder = plan.Mode == SettingsTransferListMode.ReplaceTransferable && changed && plan.Applied == 0 && removedRows == 0;
+            var oldSequence = survivingOld.Select((row, index) => (Key: ExclusionKey(row), Index: index))
+                .GroupBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().Index, StringComparer.Ordinal);
+            int movedUnchanged = pureReorder
+                ? desired.Select((item, ordinal) => (item, ordinal))
+                    .Count(pair => oldSequence.TryGetValue(ExclusionKey(pair.item), out var oldIndex) && oldIndex != pair.ordinal)
+                : 0;
+            if (changed)
+            {
+                var desiredIds = desired.Select(item => item.ExclusionId).ToHashSet(StringComparer.Ordinal);
+                foreach (var removed in rows.Where(row => !desiredIds.Contains(row.ExclusionId)))
+                    MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(removed.ExclusionId, null, removed.Ordinal));
+                for (int ordinal = 0; ordinal < desired.Length; ordinal++)
+                {
+                    var item = desired[ordinal];
+                    var old = rows.FirstOrDefault(row => row.ExclusionId == item.ExclusionId);
+                    if (old is not null && old.Ordinal == (plan.Mode == SettingsTransferListMode.ReplaceTransferable ? ordinal : item.Ordinal) && SameContent(old, item)) continue;
+                    int position = plan.Mode == SettingsTransferListMode.ReplaceTransferable ? ordinal : item.Ordinal;
+                    MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(item.ExclusionId, item with { Ordinal = position }, position));
+                }
+                MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, checked(revision + 1));
             }
-            MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, checked(revision + 1));
-            return true;
+            group.Applied = plan.Applied + movedUnchanged;
+            group.Removed = removedRows;
+            group.Unchanged = plan.Unchanged - movedUnchanged;
+            group.Unadopted = plan.Unadopted;
+            group.ExplicitlyCleared = plan.ExplicitlyCleared;
+            return changed;
         }, token).ConfigureAwait(false);
-        SourceExclusionsChanged?.Invoke();
+        if (changed) SourceExclusionsChanged?.Invoke();
+        return group;
     }
+
+    private static string ExclusionKey(MusicSourceExclusionRecord row) => row.SourceKey is { } recording
+        ? "recording\0" + row.SongId + "\0" + row.Platform + "\0" + recording
+        : "provider\0" + row.SongId + "\0" + row.Platform + "\0" + row.Provider;
 
     public Task<(HashSet<(string SongId, string Provider, string Platform)> ProviderPlatforms,
         HashSet<(string SongId, string SourceKey, string Platform)> RecordingKeys)> ReadSyncExclusionSnapshotAsync(CancellationToken token = default) =>

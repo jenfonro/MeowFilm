@@ -14,7 +14,7 @@ public sealed partial class MusicCollectionService
         0, scope, 0, 1,
         new Dictionary<string, string>(StringComparer.Ordinal),
         [FreshCollection("favorites", "我的收藏", "favorites")],
-        []);
+        [], []);
 
     private MusicLibraryAreaRecord LibraryState(DatabaseSession doc) =>
         MusicCollectionsStore.ReadRecord(doc, scope) ?? EmptyLibrary();
@@ -29,6 +29,7 @@ public sealed partial class MusicCollectionService
     internal static bool LibraryAreaEquals(MusicLibraryAreaRecord a, MusicLibraryAreaRecord b)
     {
         if (a.OwnerId != b.OwnerId || a.LibraryRevision != b.LibraryRevision || a.NextId != b.NextId ||
+            !a.SuppressedRemoteCollections.SequenceEqual(b.SuppressedRemoteCollections) ||
             a.Accounts.Count != b.Accounts.Count ||
             a.Collections.Length != b.Collections.Length ||
             a.NetworkPlaylists.Length != b.NetworkPlaylists.Length)

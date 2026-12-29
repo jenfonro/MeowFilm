@@ -194,7 +194,7 @@ async function list({ share: input }, ctx) {
         files.push({
           ...videoMetadata(item),
           name: item.coName, rawName: item.coName, path,
-          playId: `${item.coID}*${share.id}*${item.contentId ?? ''}*${share.password}***${item.coName}`,
+          playId: encodePlayId({ coID: item.coID, shareId: share.id, contentId: String(item.contentId ?? ''), password: share.password, name: item.coName }),
           ...(size === undefined ? {} : { size }),
         });
       }
@@ -203,14 +203,20 @@ async function list({ share: input }, ctx) {
   return { share, files };
 }
 
+function encodePlayId({ coID, shareId, contentId, password, name }) {
+  return `${Buffer.from(JSON.stringify({ o: coID, s: shareId, c: contentId, p: password, n: name }), 'utf8').toString('base64url')}***${name}`;
+}
 function parsePlayId(id) {
   const marker = id.indexOf('***');
-  const name = marker < 0 ? '' : id.slice(marker + 3);
-  const parts = (marker < 0 ? id : id.slice(0, marker)).split('*');
-  requireValue(parts.length === 4 && parts[0] && shareID.test(parts[1]) && name, 'INVALID_REQUEST');
-  const [coID, shareId, contentId, password] = parts;
-  requireValue(contentId || coID, 'INVALID_REQUEST');
-  return { coID, shareId, contentId, password, name };
+  requireValue(marker > 0, 'INVALID_REQUEST');
+  const prefix = id.slice(0, marker), tail = id.slice(marker + 3);
+  requireValue(/^[A-Za-z0-9_-]+$/.test(prefix), 'INVALID_REQUEST');
+  let value;
+  try { value = JSON.parse(Buffer.from(prefix, 'base64url').toString('utf8')); } catch { throw new PanError('INVALID_REQUEST'); }
+  requireValue(object(value) && typeof value.o === 'string' && value.o && typeof value.s === 'string' && shareID.test(value.s) &&
+    typeof value.c === 'string' && typeof value.p === 'string' && (value.c || value.o) && typeof value.n === 'string' && value.n && tail === value.n,
+  'INVALID_REQUEST');
+  return { coID: value.o, shareId: value.s, contentId: value.c, password: value.p, name: value.n };
 }
 
 async function currentAuthorization(ctx) {

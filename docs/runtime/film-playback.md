@@ -17,11 +17,11 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | operation | 输入与结果 |
 | --- | --- |
 | `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot，并返回本次打开的 `attachmentId`；同关键词热会话在无新入参覆写时直接复用其快照 |
-| `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more`、`stop`、`preview`、`shortvideo` |
+| `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more(manual?)`、`stop`、`preview`、`shortvideo` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
 | `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
-| `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → snapshot |
+| `play.progress` | `{sessionId,occurrenceId,position,duration,paused,ended?}` → snapshot；真实播放进度含 `position = 0` 也建立历史，`ended:true` 标记完播 |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
 | `history.get` | `{limit?,historyAfter?}` → 历史分页卡片；当页损坏整次返回 `CORRUPT_STORAGE` |
@@ -55,6 +55,12 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 `browse.source` 选择站点或已证明关联的 `meta:<provider/id>`；`browse.line` 仅展开所选线路；`browse.season` 按真实资料读取季集；`browse.refresh` 刷新当前目录，`refresh:false` 只检查缺失／过期。目录读取不改变正在播放的 occurrence。已成功目录刷新期间以 `refreshing:true` 保留条目，失败保留展示，成功删除的文件不因后续展开失败复活。
 
+智能目录自动补季时，符合条件的结果并发读取。目标季首次识别出剧集即返回，不再发起本轮后续详情或分享请求；已发出的短请求自然结算并按原规则入缓存。选择指定站点和主动加载更多独立于自动补季。详情缺失、当前详情尚未完成识别或仍有可展开分享的结果可继续处理；已展开的线路不因其他线路待展开而重新读取。播放与浏览共享详情和识别结果，各自保留操作错误，只有当前详情读取者能结束该结果的加载状态。
+
+来源菜单、线路与目录使用同一浏览选择。智能目录有效结果不足两项或当前站点失效时，结束该选择的等待，并从菜单可见结果中复用已有可展示文件的未屏蔽线路，优先保留有效指定站点；没有可展示线路则清空选择并结束加载，不自动重读失败站点。加载更多接替补季时只表示加载更多，不继承上一操作的加载态。
+
+智能目录的单站详情或识别错误按来源记录，不中断其他站点的补季或加载更多；首选站点未命中时可继续尝试其余合资格结果。直接浏览具体站点时，目录返回该次操作的错误。
+
 跨词 `attachedDisplayOnly` 可供手动浏览、不参与自动匹配。内容其他季度可保留菜单，智能选源另核对目标季集；历史／人工关联不自动获得独立内容证明。人工 bootstrap 失败计数与候选排序见[播放契约](../common/film/playback.md)。
 
 ## 读取恢复
@@ -85,7 +91,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 `session.command({action:"select.item",itemId})` 只更新目录选中项和续播意图，不发起播放。`ep:`、`smart:` 对应季集，`cand:`、`raw:` 分别锁定候选与原始线路文件。更换选中项时静默释放旧项预热流。未指定 `mode`、`season` 或 `episode` 的 `play.resolve`（`play` 或 `prepare`）沿用所选意图，直解项不进入智能选源。
 
-`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真。预热流被替换、停止或释放均不写历史、不上报 `stopped`。同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 时退出预热态。
+`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真。预热流被替换、停止或释放均不写历史、不上报 `stopped`；只有真实进度（含第 0 秒）之后才保存历史与报告停止。同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 时退出预热态。
 
 `progress/block/chapters` 只接受当前 occurrence。历史来自真实播放回执；只有来源明确 `watchReport:true` 才调用正式 report action，并保留原 Cat flag/id，不接受任意回调 URL。上报失败独立进入 reportError。
 
@@ -119,9 +125,9 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 普通停页撤销旧 UI 发布与后续调度，`canSchedule` 仅阻止下一步上游调用，不中断已接纳的有限 producer；SSE 与媒体长连接立即关闭。账号／来源撤权和模块 close 中断对应资源并等待物理排空。`session.release({keepMedia:true})` 可为真实 PiP／系统 owner 保留业务会话，原生资源仍由原生 owner 管理。
 
-当前 streamCleaner 对 `header` 再 `headers` 按大小写无关名称归一化，**后者按大小写无关名称覆盖前者**，包括同一对象内的大小写重复键。这与[共同请求头策略](../common/film/playback.md#单往返起播与本地流生命周期)及原生直连的按序覆盖存在实现差异。
 
-普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 以 owner 为作用域单飞缓存一次完整读取并解密的内存明文，后续 GET／HEAD 与 Range 直接复用；撤销时中断在途读取并等待排空后释放。分片 CENC 按 init／媒体分片规整，不转码。
+
+普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 以具体 resource 为作用域单飞缓存一次完整读取并解密的内存明文，后续 GET／HEAD 与 Range 直接复用；撤销时中断在途读取并等待排空后释放。分片 CENC 按 init／媒体分片规整，不转码。
 
 清洗器没有路由空闲超时。路由只随候选替换、session release、来源／账号 invalidate 或运行器关闭撤销，主动关闭在途响应并等待结算；单客户端断开关闭该次请求。新请求不能复活已撤销路由或密钥。模块先关闭会话、搜索、清洗器与规则，再排空 data／缓存及状态通知，最后关闭资料库和来源注册表。
 
@@ -143,4 +149,10 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 ## 播放所有权补充
 
-`film.playback.library` 是播放资料库的 CAS owner，目录与状态写入以其 owner revision 原子提交。`film.play.prefetch` 按方向预取播放候选；短视频维护 `shortVideoNeighbors` 的 `[-1, 0, +1]` 邻居环，替换、切源及关闭会排空被退休邻居。媒体 cleaner 错误通过快照的 `mediaError` 暴露为安全错误码。`stream-cleaner` 的释放须等待已接受请求、流及底层 socket 实际关闭；逻辑取消不代表 drain 完成，模块关闭等待资源排空。
+`film.playback.session` 是播放态存储的 CAS owner，历史、人工匹配、屏蔽与点映选择写入以其 owner revision 原子提交。`film.play.prefetch` 按方向预取播放候选；短视频维护 `shortVideoNeighbors` 的 `[-1, 0, +1]` 邻居环，替换、切源及关闭会排空被退休邻居。媒体 cleaner 错误通过快照的 `mediaError` 暴露为安全错误码。`stream-cleaner` 的释放须等待已接受请求、流及底层 socket 实际关闭；逻辑取消不代表 drain 完成，模块关闭等待资源排空。
+
+`play.progress` 只有真实进度（包括位置 0）才建立历史；停止、替换与释放的历史／停止上报受该进度门禁约束。
+
+无后缀且无法由格式提示判定的地址通过 `/hls/<ownerId>/<resourceId>/probe` 在实际点播时探测一次；`200` 和从 `bytes 0-` 开始的 `206` 都复用首包，识别为 HLS 才重写清单，普通媒体原样转发响应和剩余字节。逐候选 ClearKey 路由为 `/cenc/<ownerId>/<resourceId>/manifest.mpd`、`/cenc/<ownerId>/<resourceId>/stream.mp4`，分组子资源为 `/cenc/<ownerId>/<childId>(/.*)?`；每个候选的 `headers` 随其独立资源传递，路由去重键纳入规范化请求头，避免不同候选串头。HLS／DASH 重写保留原候选顺序，清洗路由条目使用空 `headers`，直链与 `raw` 回退保留候选自己的请求头；对伪装图片头的 `.ts` 分片，清洗器剥离伪装前缀后透传真实字节，并使 `HEAD`、`GET` 和 `Range` 使用一致的资源坐标。
+
+脱离态热会话保留 30 分钟（并受数量上限约束）；复用命中须满足会话状态与新入参条件。猫源换代会清理受影响会话结果、当前清洗流和选源任务，并复位该来源搜索游标，避免旧代游标进入新脚本状态。

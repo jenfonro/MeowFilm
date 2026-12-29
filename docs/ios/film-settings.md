@@ -150,3 +150,7 @@ App 关闭先停止接纳规则执行／来源任务；规则适配的 prepare�
 `FilmDataSourceSettingsViewController` 使用独立、非灰底的 TMDB／豆瓣完整胶囊切换；所有输入与代理选择均为上方 `13pt` Regular 标签、下方 `42pt` 胶囊输入或 `PageMenu` 胶囊选择框。页面基于 `SettingsFormViewController`，保存为底部居中的 `42pt` 主胶囊。
 
 站点净化设置由 `FilmSiteCleanSettingsViewController` 提供。`FilmRulesViewController` 采用固定底栏与滚动底，超长多分组表单同时保留底部 `42pt` 主色胶囊与页头快捷「保存」入口，二者均提交同一草稿；规则编辑字段同样采用 `13pt` Regular 标签与 `42pt` 胶囊行高。
+
+## 离线导入与网盘反馈
+
+离线导入猫源只提交本地设置，不因启用网络来源而强行启动运行器或发起联网拉取；运行器已运行时才发送定向变更通知。网盘局部导入按 provider 与字段存在性合并，天翼归属不明输入保留原账号并记为未采用。单账号保存、换号和退出分别呈现本地提交与运行器生效结果。缓存偏好写入后以真实事务结果回执，等值值不推进 owner revision。

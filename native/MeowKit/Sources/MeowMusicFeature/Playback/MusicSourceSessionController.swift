@@ -36,7 +36,6 @@ public final class MusicSourceSessionController: ObservableObject {
     private var recovery: Task<Void, Never>?
     private var renewed = Set<String>()
     private var pendingFailure: MusicPlaybackFact?
-    private var recoveryWantsPlayback: Bool?
     private var authorizationObservation: Task<Void, Never>?
     private var titleObservation: Set<AnyCancellable> = []
     private var titleSelection: MusicPlaybackSelection?
@@ -191,7 +190,7 @@ public final class MusicSourceSessionController: ObservableObject {
                     let donor = (playback.phase != .ended && playback.terminalAttemptID == nil)
                         ? oldNative.flatMap { transport.isCurrent($0) ? $0 : nil } : nil
                     if let oldNative, donor == nil { transport.stop(attempt: oldNative) }
-                    let wantsPlayback = recoveryWantsPlayback ?? playback.wantsPlayback
+                    let wantsPlayback = playback.wantsPlayback
                     let mediaTask = Task {
                         if let donor { return try await self.transport.prepareReplacement(resource: resource, replacing: donor) }
                         return try await self.transport.preparePlayback(resource: resource, owner: "music",
@@ -201,28 +200,29 @@ public final class MusicSourceSessionController: ObservableObject {
                     prepared = try await withTaskCancellationHandler {
                         try await mediaTask.value
                     } onCancel: { mediaTask.cancel() }
+                    guard let prepared else { throw MusicServiceError.staleResult }
                     try check()
+                    try validatePrepared(selected, prepared: prepared)
                     try await playback.flushPlaybackFacts()
                     try check()
                     try await services.playbackSession.activateSource(attemptID: selected.attemptId)
                     try check()
-                    guard let prepared else { throw MusicServiceError.staleResult }
                     // Native transport owns the 15-second catch-up deadline and <=0.25-second handoff threshold.
                     try await transport.synchronizeReplacement(prepared)
                     try check()
+                    try validatePrepared(selected, prepared: prepared)
                     try selected.fileAuthorization?.check()
                     try selected.playbackAuthorization?.check()
                     let previous = playback.candidate
                     playback.beginAdmission(selected)
                     do {
-                        let started = try permission.perform { try self.transport.commitReplacement(prepared) }
+                        let started = try permission.perform { try self.transport.commitReplacement(prepared, autoplay: playback.wantsPlayback) }
                         playback.completeAdmission(selected, native: started)
-                        let shouldPlay = recoveryWantsPlayback ?? playback.wantsPlayback
+                        let shouldPlay = playback.wantsPlayback
                         if !shouldPlay { transport.pause(attempt: started) }
                         intent = requested
                         committed = true
                         pendingFailure = nil
-                        recoveryWantsPlayback = nil
                         observeAuthorization(selected, native: started)
                         return
                     } catch {
@@ -315,7 +315,6 @@ public final class MusicSourceSessionController: ObservableObject {
         guard let playback, let previous = playback.candidate, fact.kind == .failed else { return false }
         if selection != nil {
             pendingFailure = fact
-            recoveryWantsPlayback = playback.wantsPlayback
             return true
         }
         guard recovery == nil else { return true }
@@ -327,7 +326,6 @@ public final class MusicSourceSessionController: ObservableObject {
         let key = previous.resolvedSelection.installationId + previous.resolvedSelection.sourceKey + previous.resolvedSelection.quality
         let mayRenew = !previous.isCachedAudio && previous.resolvedSelection.installationId.hasPrefix("official:") && renewed.insert(key).inserted
         isResolving = true
-        recoveryWantsPlayback = playing
         recovery = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -370,19 +368,22 @@ public final class MusicSourceSessionController: ObservableObject {
         let previous = playback.candidate
         let resource = try candidate.resource()
         let media: PlaybackPreparedReplacement
-        let wantsPlayback = recoveryWantsPlayback ?? playback.wantsPlayback
+        let wantsPlayback = playback.wantsPlayback
         if let old, transport.isCurrent(old) { media = try await transport.prepareReplacement(resource: resource, replacing: old) }
         else { media = try await transport.preparePlayback(resource: resource, owner: "music", autoplay: wantsPlayback) }
         do {
             guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
+            try validatePrepared(candidate, prepared: media)
             try await services.playbackSession.activateSource(attemptID: candidate.attemptId)
             guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
             try await transport.synchronizeReplacement(media)
+            try validatePrepared(candidate, prepared: media)
             guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
+            try validatePrepared(candidate, prepared: media)
             playback.beginAdmission(candidate)
-            let native = try transport.commitReplacement(media)
+            let native = try transport.commitReplacement(media, autoplay: playback.wantsPlayback)
             playback.completeAdmission(candidate, native: native)
-            let shouldPlay = recoveryWantsPlayback ?? playback.wantsPlayback
+            let shouldPlay = playback.wantsPlayback
             if !shouldPlay { transport.pause(attempt: native) }
             observeAuthorization(candidate, native: native)
         } catch {
@@ -390,6 +391,22 @@ public final class MusicSourceSessionController: ObservableObject {
             playback.restoreAdmission(previous, native: old)
             await services.playbackSession.discardSource(attemptID: candidate.attemptId)
             throw error
+        }
+    }
+
+
+    private func validatePrepared(_ candidate: MusicPlaybackCandidate, prepared: PlaybackPreparedReplacement) throws {
+        let song = queue.tracksByID[queue.current?.songID ?? ""]
+        let baseline = song?.baselineDuration ?? song?.durationSeconds
+        if let baseline, baseline > 0, let decoded = prepared.duration, decoded > 0,
+           abs(decoded - baseline) > 10 {
+            prepared.cancel()
+            throw MusicServiceError.invalidMediaCandidate
+        }
+        if !candidate.isCachedAudio, let expiresAt = candidate.expiresAt,
+           expiresAt <= Date().timeIntervalSince1970 * 1000 {
+            prepared.cancel()
+            throw MusicServiceError.invalidMediaCandidate
         }
     }
 
@@ -409,7 +426,6 @@ public final class MusicSourceSessionController: ObservableObject {
 
     func pausePending() -> Bool {
         guard recovery != nil || selection != nil else { return false }
-        recoveryWantsPlayback = false
         if let native = playback?.nativeAttempt { transport.pause(attempt: native) }
         return true
     }
@@ -423,7 +439,6 @@ public final class MusicSourceSessionController: ObservableObject {
         matching = nil
         recovery?.cancel()
         recovery = nil
-        recoveryWantsPlayback = nil
         pendingFailure = nil
         isResolving = false
     }

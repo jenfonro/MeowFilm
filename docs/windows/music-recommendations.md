@@ -31,9 +31,9 @@
 
 | 来源 | 请求材料与行为 |
 | --- | --- |
-| 私人 FM | 明确模式、场景或 `ruleId/tabTagId`；新配置成功取得批次后替换队列 |
+| 私人 FM | 明确模式、场景或 `ruleId/tabTagId`；新配置成功取得批次后替换队列，不创建返回点 |
 | 相似 | 真实艺人／歌曲种子与 `sourceType`；是否耐久保存返回点由入口的 `Restore` 决定 |
-| 心动 | 同账号真实喜欢歌单、进入种子和入口，保存平台续取上下文 |
+| 心动 | 同账号真实喜欢歌单、进入种子和入口，保存平台续取上下文与返回点 |
 | 单曲推荐 | 固定请求种子；`Restore` 为假时初批先作为候选展示，为真时可直接提交推荐队列 |
 
 当前推荐平台为网易 `wy`。已有歌曲资料中的有效网易定位可用，不为菜单展示另行补搜。平台账号要求由本次真实操作决定；旧卡片、收藏标记或本地集合 ID 不证明远端喜欢身份。
@@ -42,17 +42,15 @@
 
 ## 候选、队列与续取
 
-- `StartAsync` 建立新会话后立即读取首批，不以真实 Started 为首批请求门禁；首批提交完成后再按种子是否仍为当前项决定接管队列或选择新项，选择与接管不发生在批次读取内部。单曲推荐在关闭续播或初批不要求 `Restore` 时只发布候选，不改队列。
+- `StartAsync` 建立新会话后立即读取首批，不以真实 Started 为首批请求门禁；首批失败撤销待启动会话，不授予返回资格。首批提交完成后再按种子是否仍为当前项决定接管队列或选择新项，选择与接管不发生在批次读取内部。单曲推荐在关闭续播或初批不要求 `Restore` 时只发布候选，不改队列。
 - `ChooseAsync` 将所选一首以「下一首」插入队列，选择当前优先队列的首项，再清除候选；它不把整批候选一次性转入队列。
 - 每个会话合并一个在途批次。`AdvanceAsync(entryId, allowBeforeTail)` 只在当前 entry 属于该来源且允许续播、未耗尽时读取下一批，并返回首条新追加的 entry，不自行切换播放；普通顺序步进要求当前 entry 为队尾，自动跳过受限歌曲时允许在队尾之前推进。`IsRecommendationContinueActive(queueSourceId)` 供播放协调器判断当前队列来源是否为持续推荐会话。
-- 单次批次去重后为空不立即永久耗尽：连续两次空批或上游明确 `hasMore` 为假才置 `Exhausted`。漫游队列剩余未播少于三首时后台无阻塞预拉下一批，同一当前项只触发一次。
+- 单次批次去重后为空不立即永久耗尽：连续两次空批或上游明确 `hasMore` 为假才置 `Exhausted`。预取窗口遵循共同续播契约，同一当前项只触发一次。续批回执仅在原会话仍活跃、续播开启且为列表循环时追加；切回普通模式后的回执只保留为候选。队尾消费本地候选时整批提交并保留各条目的批次、上下文和反馈来源。
 - 队列变更通过 `MusicQueueService` 的单写通道按 `expectedVersion`／revision CAS 原子提交。歌曲先由歌曲服务采用，推荐队列、checkpoint 及会话状态再由同一队列事务保存，不持久化重复实体。
 - 网络歌单收藏归 `MusicCollectionService`，只保存远端引用，不预读成员、不替换队列。
-- `ReturnAsync` 将进入时捕获的 checkpoint 直接写回并清除推荐会话关系，再调用 `SelectAsync` 播放恢复的当前项；没有将现播 occurrence 合并到返回队列的步骤。共同契约的保留现播项语义与此接线存在差异。
+- 返回要求当前队列来源匹配活跃会话且存在返回点。恢复后仍选中现播条目；若该条目不在原队列，则插入原选择之后。以整队列交接保持播放位置，清除推荐会话与检查点。
 
 ## 页面与播放器
-
-推荐候选全部播放完成时，通过非阻塞通知提示「推荐已播完」。
 
 底栏和完整播放器共用单一 `MusicPlayerView` 与统一播放方式入口。模式图标、选中项和返回资格反映实际来源；只有漫游显示「切换频道」，不重复来源标题、续播按钮或「重试取歌」。
 
@@ -64,7 +62,7 @@ FM 模式／场景由 `MusicRecommendationSession` 持有，播放器不依赖 C
 
 `MusicFmPreferences` 在取得当前网易账号时按 `UserId` 保存模式、场景与规则选择至 `windows_music_fm_preferences`，不存凭据或活队列、不参与曲库同步。无账号时不读写游客偏好行。显式模式在读取推荐批次之前保存，因此批次失败不撤销已保存的模式选择。
 
-`MusicRecommendationStore` 通过 `windows_music_recommendation_checkpoints`、`windows_music_recommendation_checkpoint_entries`、`windows_music_recommendation_checkpoint_lists`、`windows_music_recommendation_sessions` 和 `windows_music_recommendation_session_lists` 五张强类型表保存可恢复来源、成员引用和 checkpoint。`MusicQueueService.SaveRecommendationStateAsync` 在同一队列 revision CAS 事务提交这些关系；`InitializeAsync` 恢复已保存队列及会话，不因此打开音频或请求推荐。`MusicQueueStore` 不保存 FM 队列成员，但协调器仍保存并恢复 FM 推荐控制会话；逐曲反馈 proof 和在途请求只属于当前进程，不由持久条目复活。
+`MusicRecommendationStore` 通过 `windows_music_recommendation_checkpoints`、`windows_music_recommendation_checkpoint_entries`、`windows_music_recommendation_checkpoint_lists`、`windows_music_recommendation_sessions` 和 `windows_music_recommendation_session_lists` 五张强类型表保存可恢复来源、成员引用和 checkpoint。`MusicQueueService.SaveRecommendationStateAsync` 在同一队列 revision CAS 事务提交这些关系；`InitializeAsync` 恢复已保存队列及会话，不因此打开音频或请求推荐。`MusicQueueStore` 不保存 FM 队列成员，也不保留 FM 返回点；逐曲反馈 proof 和在途请求只属于当前进程，不由持久条目复活。
 
 `MusicRecommendationFeedback` 绑定当前活会话、批次、entry 及上游来源，交给[播放反馈服务](music-accounts-sync.md#真实播放反馈与-outbox)计量；持久队列标签不能恢复新的 live 资格。协调器同一会话只持有一个在途批次，重复继续加入它；初始提交核对启动队列 revision，续批核对当前来源仍属该会话。`AdvanceAsync` 只对允许续播的实际队尾 entry 推进，否则返回普通队列路径。
 
@@ -72,6 +70,8 @@ FM 模式／场景由 `MusicRecommendationSession` 持有，播放器不依赖 C
 
 账号撤销、同进程重置和模块关闭先封闭入口，再排空已接纳读取、队列事务与媒体回调，最后释放借用服务；普通浏览隐藏不结束已提交来源。正常进程退出使用 App 的退出路径，见[App 生命周期](app-runtime.md)。
 
-播放新队列或清空队列会在同一持久化事务中清除推荐会话；常规播放模式切回时先关闭推荐续播。下一首优先消费插队项，其次处理单曲循环，再扩展推荐续播队列。以当前正在播放的歌曲作为推荐种子时，队列被接管但保持该曲的播放位置。
+播放新队列或清空队列会在同一持久化事务中清除推荐会话及其检查点；常规播放模式切回时先关闭推荐续播。下一首优先消费插队项，其次处理单曲循环，再扩展推荐续播队列。以当前正在播放的歌曲作为推荐种子时，队列被接管但保持该曲的播放位置。
 
 遇到 `TRIAL_ONLY`／`PLAYBACK_RESTRICTED` 时播放协调器在本次播放内维护已失败条目集合并自动顺延：先消费插队项，再按队列顺序扫描；当前来源为持续推荐会话时按顺序扫描并调用 `AdvanceAsync(..., allowBeforeTail: true)` 续拉下一批（不按静态列表长度熔断），否则按当前播放模式（随机、列表循环或单曲循环）强制跳过已失败条目。全部条目都失败后停止并置失败状态、报告一次错误；手动换档、选源与报告错源不触发自动跳曲，已替换队列的旧曲迟到错误不泄漏到新曲。
+
+队列面板关闭时不扫描队列行，底栏仍接收来源、播放方式和可用操作的变化。

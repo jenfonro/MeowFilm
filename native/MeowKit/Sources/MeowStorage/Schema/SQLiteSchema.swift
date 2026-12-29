@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import MeowSQLite
 
 public enum SQLiteDatabaseRole: String, Sendable, Equatable {
     case data
@@ -56,6 +57,16 @@ public enum SQLiteSchema {
         }
         let hash = SHA256.hash(data: schemaBytes).map { String(format: "%02x", $0) }.joined()
         return Definition(role: role, sql: sql, hash: hash)
+    }
+
+    /// Called inside the owner's transaction, including during recovery imports.
+    static func install(_ definition: Definition, in db: SQLiteConnection) throws {
+        guard sqlite3_exec(db.handle, definition.sql, nil, nil, nil) == SQLITE_OK else {
+            throw SQLiteConnection.failure(sqlite3_extended_errcode(db.handle))
+        }
+        try db.execute("INSERT INTO storage_identity(singleton,schema_hash) VALUES(1,?)", [.text(definition.hash)])
+        try db.scan("PRAGMA application_id=\(definition.role.applicationID)") { _ in }
+        try db.scan("PRAGMA user_version=\(version)") { _ in }
     }
 
     static func verifyStructure(of db: SQLiteConnection, against definition: Definition) throws {

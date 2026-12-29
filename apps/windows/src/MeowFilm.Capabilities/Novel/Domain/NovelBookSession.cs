@@ -18,7 +18,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     }
     private sealed record RawContentState(string Title, NovelBlock[] Blocks, string ImageStyle, long? RulesRevision, string? Conversion);
     private sealed record ContentResult(string Title, NovelBlock[] Blocks, string ImageStyle, NovelBook Book, NovelChapter Chapter,
-        string RawTitle, NovelBlock[] RawBlocks, long? RulesRevision, string? Conversion, bool Processed);
+        string RequestedChapterUrl, string RawTitle, NovelBlock[] RawBlocks, long? RulesRevision, string? Conversion, bool Processed);
 
     private readonly NovelOperationLifetime work = new();
     private readonly SemaphoreSlim progressSerial = new(1, 1);
@@ -77,7 +77,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         {
             try
             {
-                var info = await sources.InvokeAsync(source, "bookInfo", book.Payload(), token);
+                var info = await sources.InvokeAsync(source, "bookInfo", detail.Payload(), token);
                 detail = NovelBook.From(info.GetProperty("book"), source);
                 if (HasVariable(book.Variable) && !HasVariable(detail.Variable)) detail = detail.WithVariable(book.Variable);
             }
@@ -91,17 +91,20 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                     bookUrl = book.BookUrl,
                     code = error is BridgeException b ? b.Code : error.GetType().Name
                 }, error: error);
+                detail = detail.WithoutTransientTocHtml();
             }
         }
+        else detail = detail.WithoutTransientTocHtml();
         NovelChapter[] chapters;
         try
         {
             var toc = await sources.InvokeAsync(source, "toc", detail.Payload(), token);
             if (toc.TryGetProperty("book", out var updated) && updated.ValueKind == JsonValueKind.Object)
             {
-                var next = NovelBook.From(updated, source);
+                var next = NovelBook.From(updated, source).WithoutTransientTocHtml();
                 detail = HasVariable(detail.Variable) && !HasVariable(next.Variable) ? next.WithVariable(detail.Variable) : next;
             }
+            detail = detail.WithoutTransientTocHtml() with { Revision = source.Revision };
             chapters = NovelJson.Decode<NovelChapter[]>(toc.GetProperty("chapters"));
         }
         catch (Exception error) when (IsSwitchableSourceFailure(error)) { throw new NovelSourceCallException(error); }
@@ -119,10 +122,11 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         NovelSource source,
         CancellationToken token)
     {
-        var toc = await sources.InvokeAsync(source, "toc", paid.Book.Payload(), token);
+        var book = paid.Book.WithoutTransientTocHtml();
+        var toc = await sources.InvokeAsync(source, "toc", book.Payload(), token);
         var updatedBook = toc.TryGetProperty("book", out var updated) && updated.ValueKind == JsonValueKind.Object
-            ? NovelBook.From(updated, source)
-            : paid.Book;
+            ? NovelBook.From(updated, source).WithoutTransientTocHtml()
+            : book;
         var chapters = NovelJson.Decode<NovelChapter[]>(toc.GetProperty("chapters"));
         int index = Array.FindIndex(chapters, c => c.ChapterUrl == paid.Chapter.ChapterUrl);
         if (index < 0 && paid.OriginalChapterUrl != paid.Chapter.ChapterUrl)
@@ -146,6 +150,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         }
         if (HasVariable(paid.Chapter.Variable))
             updatedBook = updatedBook.WithVariable(paid.Chapter.Variable);
+        else if (!HasVariable(updatedBook.Variable) && HasVariable(book.Variable))
+            updatedBook = updatedBook.WithVariable(book.Variable);
         paidContext = new PaidContext(updatedBook, refreshed, paid.OriginalChapterUrl, source.InstallationId, source.Revision);
         string key = await rules.IdentityAsync(updatedBook, token);
         return (updatedBook, chapters, key, index);
@@ -160,8 +166,9 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     public Task InitialOpenAsync(NovelOpenRequest request, bool allowAutoSwitch,
         Func<CancellationToken, IAsyncEnumerable<IReadOnlyList<NovelBook>>> streamCandidates, CancellationToken token = default) => Start(async (owner, ct) =>
     {
-        if (!IntroStage)
+        if (Entry.Anchor is not null || Entry.ReadAt is not null)
         {
+            IntroStage = false;
             await LoadMetadataCoreAsync(owner, ct);
             int? index = await MatchAsync(Chapters, Entry.Anchor, "initial_open", ct);
             if (index is null) throw new OperationCanceledException(ct);
@@ -174,7 +181,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             if (CommitInitial(prepared, owner)) await SaveInitialShelfMetadataAsync(owner, ct);
         }
         catch (OperationCanceledException) { throw; }
-        catch (NovelSourceCallException initialError) when (allowAutoSwitch && IntroStage)
+        catch (NovelSourceCallException initialError) when (allowAutoSwitch && IntroStage && Entry.Anchor is null && Entry.ReadAt is null)
         {
             Exception? last = initialError;
             HashSet<string> tried = new([request.PrimaryBook.SourceIdentity], StringComparer.Ordinal);
@@ -278,7 +285,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             next = ContentEntry(content.Book, nextKey, nextChapters, content, anchor);
         }
-        if (library.Entries.Any(e => e.BookId == Entry.BookId)) await library.SaveMetadataAsync(next, ct);
+        if (library.Entries.Any(e => e.BookId == Entry.BookId))
+            await library.SaveMetadataAsync(next with { Book = nextBook }, ct);
         ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         if (content is not null) CommitContent(next, nextChapters, content, restoring: anchor is not null);
         else { Chapters = nextChapters; Entry = next; }
@@ -349,8 +357,6 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         var result = await ContentAsync(book, chapters, chapters[index], ct, requiresProcessedContent: false);
         ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         var entry = ContentEntry(result.Book, key, chapters, result, anchor);
-        if (refresh && library.Entries.Any(e => e.BookId == Entry.BookId)) await library.SaveMetadataAsync(entry, ct);
-        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         (NovelAnchor Anchor, NovelAnchorStrategy Strategy)? preResolved = landAtChapterEnd
             ? (NovelAnchorResolver.RatioAnchor(1, result.Blocks, result.Chapter), NovelAnchorStrategy.Ratio)
             : null;
@@ -431,7 +437,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         {
             var clean = await ProcessAsync(title, blocks, updatedBook, source, token);
             return new(clean.Title, clean.Blocks, NovelJson.Text(value, "imageStyle"), updatedBook, resolvedChapter,
-                title, blocks, clean.RulesRevision, clean.Conversion, Processed: true);
+                chapter.ChapterUrl, title, blocks, clean.RulesRevision, clean.Conversion, Processed: true);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
@@ -445,7 +451,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             }, error: error);
             ReportError?.Invoke(FormatRuleError(error));
             return new(title, blocks, NovelJson.Text(value, "imageStyle"), updatedBook, resolvedChapter,
-                title, blocks, RulesRevision: null, Conversion: null, Processed: false);
+                chapter.ChapterUrl, title, blocks, RulesRevision: null, Conversion: null, Processed: false);
         }
     }
 
@@ -492,6 +498,9 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         }
     }
 
+    private static bool MatchesChapter(NovelAnchor? anchor, ContentResult content) =>
+        anchor is not null && (anchor.ChapterUrl == content.RequestedChapterUrl || anchor.ChapterUrl == content.Chapter.ChapterUrl);
+
     private NovelEntry ContentEntry(NovelBook book, string key, IReadOnlyList<NovelChapter> chapters, ContentResult content, NovelAnchor? anchor) =>
         Entry with
         {
@@ -499,7 +508,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             IdentityKey = key,
             ChapterCount = chapters.Count,
             ContentSignature = Signature(content.Blocks),
-            Anchor = (anchor ?? new()) with
+            Anchor = (MatchesChapter(anchor, content) ? anchor! : (anchor ?? new()) with { BlockIndex = -1, Utf16Offset = 0 }) with
             {
                 ChapterUrl = content.Chapter.ChapterUrl,
                 ChapterTitle = content.Chapter.Name,
@@ -517,7 +526,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     {
         bool sameChapter = !crossSource &&
             Entry.Book.InstallationId == next.Book.InstallationId &&
-            Entry.Anchor?.ChapterUrl == content.Chapter.ChapterUrl;
+            MatchesChapter(Entry.Anchor, content);
         NovelAnchor resolvedAnchor;
         NovelAnchorStrategy strategy;
         if (preResolved is { } resolved)
@@ -699,7 +708,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             anchor.Utf16Offset < 0 || !double.IsFinite(anchor.Ratio) || anchor.Ratio is < 0 or > 1) return Task.CompletedTask;
         var chapter = Chapter;
         string identity = Book.SourceIdentity;
-        MaterializeProgress(anchor);
+        Entry = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
         pendingProgressAnchor = anchor;
         return work.Run(async ct =>
         {
@@ -708,22 +717,13 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             {
                 ct.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(chapter, Chapter) || Book.SourceIdentity != identity || !ReferenceEquals(pendingProgressAnchor, anchor)) return false;
-                pendingProgressAnchor = null;
                 var next = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
                 await library.RecordReadingAsync(next, ct);
-                if (ReferenceEquals(chapter, Chapter) && Book.SourceIdentity == identity)
-                    Entry = Entry with { Anchor = anchor, ReadAt = next.ReadAt };
+                if (ReferenceEquals(pendingProgressAnchor, anchor)) pendingProgressAnchor = null;
                 return true;
             }
             finally { progressSerial.Release(); }
         }, token);
-    }
-
-    internal void MaterializeProgress(NovelAnchor anchor)
-    {
-        if (IntroStage || !HasContent || Chapter is null) return;
-        Entry = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
-        library.MaterializeReading(Entry);
     }
 
     private NovelEntry CurrentEntry()
@@ -824,7 +824,14 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                     var loaded = await library.ReadEntryAsync(Entry, ct);
                     ct.ThrowIfCancellationRequested();
                     if (!ReferenceEquals(owner, request)) return false;
-                    Entry = loaded with { Book = Entry.Book };
+                    Entry = loaded with
+                    {
+                        Book = Entry.Book,
+                        Anchor = HasContent ? Entry.Anchor : loaded.Anchor,
+                        ReadAt = HasContent ? Entry.ReadAt : loaded.ReadAt,
+                        ContentSignature = HasContent ? Entry.ContentSignature : loaded.ContentSignature,
+                        ChapterCount = HasContent ? Entry.ChapterCount : loaded.ChapterCount
+                    };
                     await action(owner, ct);
                     return true;
                 }

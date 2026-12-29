@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowDebug
 import MeowStorage
@@ -39,7 +40,7 @@ public struct NovelLibrarySnapshot: Codable, Equatable, Sendable {
 }
 
 /// Books, memberships and reading positions share one native transaction owner.
-/// A position update for the same source touches only its two progress rows.
+/// Progress and source variables are committed together.
 public actor NovelLibrary {
     private let database: SQLiteDatabase
     private var cachedRules: [NovelRule]?
@@ -88,7 +89,7 @@ public actor NovelLibrary {
         DebugRuntime.log(.novel, sub: "history", event: "clear", level: .debug)
     }
     @discardableResult
-    public func record(_ book: NovelBook, identity: String, anchor: NovelAnchor) async throws -> String {
+    func record(_ book: NovelBook, identity: String, anchor: NovelAnchor) async throws -> NovelLibraryEntry {
         try checkOpen()
         guard !anchor.chapterUrl.isEmpty, anchor.chapterIndex >= 0, (0...1).contains(anchor.sublineRatio),
               anchor.inTitleZone || (anchor.blockIndex >= 0 && anchor.utf16Offset >= 0 && (0...1).contains(anchor.ratio))
@@ -97,7 +98,7 @@ public actor NovelLibrary {
             throw NovelError.invalidInput("书籍数据无效")
         }
         return try await database.transaction { db in
-            try NovelLibraryRepository.record(Self.makeStorageRecord(book, identity: identity, onShelf: false), anchor: anchor, db)
+            try Self.projectEntry(NovelLibraryRepository.record(Self.makeStorageRecord(book, identity: identity, onShelf: false), anchor: anchor, db))
         }
     }
     public func updateSettings(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws {
@@ -129,7 +130,7 @@ public actor NovelLibrary {
         if rules.contains(where: { $0.id.isEmpty }) { throw NovelError.invalidInput("替换规则标识不能为空") }
         if Set(rules.map(\.id)).count != rules.count { throw NovelError.invalidInput("替换规则标识重复") }
         if rules.contains(where: { $0.pattern.isEmpty }) { throw NovelError.invalidInput("替换规则不能为空") }
-        if rules.contains(where: { $0.timeoutMillisecond <= 0 }) { throw NovelError.invalidInput("超时毫秒数无效") }
+        if rules.contains(where: { !(1...3000).contains($0.timeoutMillisecond) }) { throw NovelError.invalidInput("超时毫秒数无效") }
         let previous = cachedRules
         try await database.transaction { db in
             try NovelLibraryRepository.saveRules(rules, previous: previous, db)
@@ -198,9 +199,8 @@ public actor NovelLibrary {
     }
 
     private static func makeStorageRecord(_ book: NovelBook, identity: String, onShelf: Bool) -> NovelBookStorageRecord {
-        let variables: SQLiteTreeValue? = book.storedExtensions.isEmpty
-            ? nil
-            : RuntimeValue.object(book.storedExtensions).storageTree
+        let extensions = book.withoutTransientTocHTML().storedExtensions
+        let variables: SQLiteTreeValue? = extensions.isEmpty ? nil : RuntimeValue.object(extensions).storageTree
         return NovelBookStorageRecord(
             id: book.id,
             installationId: book.installationId,
@@ -307,149 +307,221 @@ extension NovelLibrary {
         ]
     }
 
-    public func importIOSNovelExtras(_ fields: JSONObject.Fields) async throws {
-        try await importTransferFields(JSONObject.Fields(), iosNovelExtras: fields)
+    public func importIOSNovelExtras(_ extras: JSONObject.Fields) async throws -> SettingsTransferReceipt {
+        try await importTransferFields(JSONObject.Fields(), iosNovelExtras: extras)
     }
 
-    private static func applyExtras(_ fields: JSONObject.Fields, to next: inout NovelReadingSettings) throws {
-        if let weight = fields.int("fontWeight"), (100...900).contains(weight) {
-            next.fontWeight = weight
-        } else if let weight = fields.double("fontWeight"), weight.isFinite {
-            let rounded = Int(weight.rounded())
-            if (100...900).contains(rounded) { next.fontWeight = rounded }
-        }
-        if let brightness = fields.int("brightness") { next.brightness = brightness }
-        if let color = fields.string("bodyColor") { next.bodyColor = color }
-        if let color = fields.string("popupColor") { next.popupColor = color }
-        if let margin = fields.double("topMargin") { next.topMargin = margin }
-        if let margin = fields.double("bottomMargin") { next.bottomMargin = margin }
-        if let duration = fields.int("animateDurationMs") { next.animateDurationMs = duration }
-        if let mode = fields.string("autoReadMode").flatMap(NovelAutoReadMode.init(rawValue:)) { next.autoReadMode = mode }
-        if let mode = fields.string("clickAreaMode").flatMap(NovelClickAreaMode.init(rawValue:)) { next.clickAreaMode = mode }
-        func actions(_ raw: Any) throws -> [NovelClickZoneAction] {
-            try JSONDecoder().decode([NovelClickZoneAction].self, from: JSONObject.encode(raw))
-        }
-        if let zones = fields["threeZoneActions"] { next.threeZoneActions = try actions(zones) }
-        if let zones = fields["nineGridActions"] { next.nineGridActions = try actions(zones) }
-    }
+    private struct ReadingTransfer {
+        var settings: NovelReadingSettings
+        var applied = 0
+        var unchanged = 0
+        var rejected: [String] = []
 
-    public func importTransferFields(_ block: JSONObject.Fields, iosNovelExtras: JSONObject.Fields? = nil) async throws {
-        let currentSnap = try await snapshot()
+        mutating func field<Value>(_ fields: JSONObject.Fields, _ key: String, _ path: WritableKeyPath<NovelReadingSettings, Value>,
+                                   decode: (Any) -> Value?) {
+            guard let raw = fields[key] else { return }
+            guard let value = decode(raw) else { rejected.append(key); return }
+            var next = settings
+            next[keyPath: path] = value
+            guard NovelLibrary.validSettings(next) else { rejected.append(key); return }
+            if next == settings { unchanged += 1 }
+            else { settings = next; applied += 1 }
+        }
 
-        var next = currentSnap.settings
-        let reading = JSONObject.dict(block["reading"])
-        if let readObj = reading {
-            if let m = JSONObject.str(readObj["mode"]) {
-                switch m {
-                case "cover": next.mode = .cover
-                case "slide": next.mode = .slide
-                case "none": next.mode = .instant
-                case "scroll": next.mode = .scroll
-                default: break
+        mutating func common(_ fields: JSONObject.Fields) {
+            field(fields, "mode", \.mode) { raw in
+                switch JSONObject.str(raw) {
+                case "cover": return .cover
+                case "slide": return .slide
+                case "none": return .instant
+                case "scroll": return .scroll
+                default: return nil
                 }
             }
-            if let fs = JSONObject.double(readObj["fontSize"]), (8...48).contains(fs) {
-                next.fontSize = fs
-            }
-            if let b = JSONObject.bool(readObj["bold"]) {
-                next.fontWeight = b ? 700 : 400
-            }
-            if let ff = JSONObject.str(readObj["fontFamily"]) {
-                let family = ff.trimmingCharacters(in: .whitespacesAndNewlines)
+            field(fields, "fontSize", \.fontSize, decode: JSONObject.double)
+            field(fields, "bold", \.fontWeight) { JSONObject.bool($0).map { $0 ? 700 : 400 } }
+            field(fields, "fontFamily", \.fontName) {
+                guard let name = JSONObject.str($0)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
 #if canImport(UIKit)
-                next.fontName = family.isEmpty || UIFont(name: family, size: 12) == nil ? "" : family
+                return name.isEmpty || UIFont(name: name, size: 12) != nil ? name : nil
 #else
-                next.fontName = ""
+                return name
 #endif
             }
-            if let ls = JSONObject.double(readObj["lineSpacing"]) {
-                guard ls.isFinite, (1.2...4.0).contains(ls) else { throw NovelError.invalidInput("段落行高无效") }
-                next.lineSpacing = ls
-            }
-            if let ps = JSONObject.double(readObj["paragraphSpacing"]), ps >= 0 {
-                next.paragraphSpacing = ps
-            }
-            if let mg = JSONObject.double(readObj["margin"]), mg >= 0, (mg * 2).isFinite {
-                next.margin = mg
-            }
-            if let cw = JSONObject.double(readObj["contentWidth"]), cw > 0 {
-                next.contentWidth = cw
-            }
-            if let conv = JSONObject.str(readObj["conversion"]), ["none", "simplified", "traditional"].contains(conv) {
-                next.conversion = conv
-            }
-            if let th = JSONObject.int(readObj["theme"]), NovelReadingSettings.themes.indices.contains(th) {
-                next.theme = th
-            }
-            if let fg = JSONObject.str(readObj["foreground"]), Self.isValidOptionalHexColor(fg) {
-                let preset = NovelReadingSettings.themes[next.theme]
-                next.foreground = [preset.foreground, "#262626"].contains { $0.caseInsensitiveCompare(fg) == .orderedSame } ? "" : fg
-            }
-            if let bg = JSONObject.str(readObj["background"]), Self.isValidOptionalHexColor(bg) {
-                let preset = NovelReadingSettings.themes[next.theme]
-                next.background = [preset.paper, "#F7F2E8"].contains { $0.caseInsensitiveCompare(bg) == .orderedSame } ? "" : bg
-            }
-            if let image = readObj["backgroundImage"] {
-                if image is NSNull { next.backgroundImage = nil }
-                else if let text = JSONObject.str(image) {
-                    if text.isEmpty { next.backgroundImage = nil }
-                    else if let data = Data(base64Encoded: text), !data.isEmpty,
-                            let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
-                            CGImageSourceCreateImageAtIndex(source, 0, nil) != nil { next.backgroundImage = data }
-                    else { throw NovelError.invalidInput("阅读背景图无效") }
-                } else { throw NovelError.invalidInput("阅读背景图无效") }
-            }
-            if let spd = JSONObject.double(readObj["autoSpeed"]), (1.0...10.0).contains(spd) {
-                next.automaticSpeed = spd
-            }
-        }
-        if let iosNovelExtras { try Self.applyExtras(iosNovelExtras, to: &next) }
-        if reading != nil || iosNovelExtras != nil { try await saveSettings(next) }
-        if let autoSwitch = iosNovelExtras?.bool("autoSwitchSource") {
-            var value = currentSnap.preferences
-            value.autoSwitchSource = autoSwitch
-            try await savePreferences(value)
-        }
-        if let rules = iosNovelExtras?["searchPurifyRules"] {
-            try await saveSearchPurifyRules(JSONDecoder().decode([NovelSearchPurifyRule].self, from: JSONObject.encode(rules)))
-        }
-
-        if let rulesArr = block["rules"] as? [Any] {
-            var seenIDs = Set<String>()
-            var parsedRules: [NovelRule] = []
-            for (idx, raw) in rulesArr.enumerated() {
-                guard let obj = JSONObject.dict(raw),
-                      let pattern = JSONObject.str(obj["pattern"]), !pattern.isEmpty else { continue }
-                var rule = NovelRule()
-                if let rid = JSONObject.str(obj["id"]), !rid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   seenIDs.insert(rid).inserted {
-                    rule.id = rid
-                } else {
-                    let fresh = UUID().uuidString.lowercased()
-                    seenIDs.insert(fresh)
-                    rule.id = fresh
+            field(fields, "lineSpacing", \.lineSpacing, decode: JSONObject.double)
+            field(fields, "paragraphSpacing", \.paragraphSpacing, decode: JSONObject.double)
+            field(fields, "margin", \.margin) { JSONObject.double($0).flatMap { ($0 * 2).isFinite ? $0 : nil } }
+            field(fields, "contentWidth", \.contentWidth, decode: JSONObject.double)
+            field(fields, "conversion", \.conversion, decode: JSONObject.str)
+            field(fields, "theme", \.theme, decode: JSONObject.int)
+            let preset = NovelReadingSettings.themes[settings.theme]
+            field(fields, "foreground", \.foreground) { raw in
+                JSONObject.str(raw).map { color in
+                    [preset.foreground, "#262626"].contains { $0.caseInsensitiveCompare(color) == .orderedSame } ? "" : color
                 }
-                rule.name = JSONObject.str(obj["name"]) ?? ""
-                rule.group = JSONObject.str(obj["group"]) ?? ""
-                rule.pattern = pattern
-                rule.replacement = JSONObject.str(obj["replacement"]) ?? ""
-                rule.isRegex = JSONObject.bool(obj["isRegex"]) ?? true
-                rule.isEnabled = JSONObject.bool(obj["isEnabled"]) ?? true
-                rule.scopeTitle = JSONObject.bool(obj["scopeTitle"]) ?? false
-                rule.scopeContent = JSONObject.bool(obj["scopeContent"]) ?? true
-                rule.scope = JSONObject.str(obj["scope"]) ?? ""
-                rule.excludeScope = JSONObject.str(obj["excludeScope"]) ?? ""
-                rule.order = JSONObject.int(obj["order"]) ?? idx
-                rule.timeoutMillisecond = JSONObject.int(obj["timeoutMillisecond"]).flatMap { $0 > 0 ? $0 : nil } ?? 3000
-                parsedRules.append(rule)
             }
-            try await saveRules(parsedRules)
+            field(fields, "background", \.background) { raw in
+                JSONObject.str(raw).map { color in
+                    [preset.paper, "#F7F2E8"].contains { $0.caseInsensitiveCompare(color) == .orderedSame } ? "" : color
+                }
+            }
+            field(fields, "backgroundImage", \.backgroundImage) { raw -> Data?? in
+                if raw is NSNull { return .some(nil) }
+                guard let text = JSONObject.str(raw) else { return nil }
+                if text.isEmpty { return .some(nil) }
+                guard let data = Data(base64Encoded: text),
+                      let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
+                return .some(data)
+            }
+            field(fields, "autoSpeed", \.automaticSpeed, decode: JSONObject.double)
         }
 
-    }
-    private static func isValidOptionalHexColor(_ text: String) -> Bool {
-        text.isEmpty || (text.count == 7 && text.first == "#" && UInt64(text.dropFirst(), radix: 16) != nil)
+        mutating func extras(_ fields: JSONObject.Fields) {
+            field(fields, "fontWeight", \.fontWeight) {
+                JSONObject.double($0).flatMap { Int(exactly: $0.rounded()) }
+            }
+            field(fields, "brightness", \.brightness, decode: JSONObject.int)
+            field(fields, "bodyColor", \.bodyColor, decode: JSONObject.str)
+            field(fields, "popupColor", \.popupColor, decode: JSONObject.str)
+            field(fields, "topMargin", \.topMargin, decode: JSONObject.double)
+            field(fields, "bottomMargin", \.bottomMargin, decode: JSONObject.double)
+            field(fields, "animateDurationMs", \.animateDurationMs, decode: JSONObject.int)
+            field(fields, "autoReadMode", \.autoReadMode) { JSONObject.str($0).flatMap(NovelAutoReadMode.init(rawValue:)) }
+            field(fields, "clickAreaMode", \.clickAreaMode) { JSONObject.str($0).flatMap(NovelClickAreaMode.init(rawValue:)) }
+            func actions(_ raw: Any) -> [NovelClickZoneAction]? {
+                try? JSONDecoder().decode([NovelClickZoneAction].self, from: JSONObject.encode(raw))
+            }
+            field(fields, "threeZoneActions", \.threeZoneActions, decode: actions)
+            field(fields, "nineGridActions", \.nineGridActions, decode: actions)
+        }
+
+        func receipt(group: String, touched: Bool) -> SettingsTransferGroupResult {
+            .init(domain: "novel", group: group, applied: touched ? applied : 0,
+                  unchanged: unchanged + (touched ? 0 : applied), unadopted: rejected.count,
+                  unadoptedReasons: rejected, touched: touched)
+        }
     }
 
+    public func importTransferFields(_ block: JSONObject.Fields, iosNovelExtras: JSONObject.Fields? = nil) async throws -> SettingsTransferReceipt {
+        let current = try await snapshot()
+        var groups: [SettingsTransferGroupResult] = []
+        var reading = ReadingTransfer(settings: current.settings)
+        if let raw = block["reading"] {
+            if let fields = JSONObject.dict(raw) { reading.common(fields) }
+            else { reading.rejected.append("reading") }
+        }
+        var extras = ReadingTransfer(settings: reading.settings)
+        if let iosNovelExtras { extras.extras(iosNovelExtras) }
+        let settingsChanged = extras.settings != current.settings
+        if settingsChanged { try await saveSettings(extras.settings) }
+        if block["reading"] != nil {
+            groups.append(reading.receipt(group: "reading", touched: settingsChanged && reading.applied > 0))
+        }
+        if let iosNovelExtras {
+            var preferences = current.preferences
+            if let raw = iosNovelExtras["autoSwitchSource"] {
+                if let value = JSONObject.bool(raw) {
+                    if value == preferences.autoSwitchSource { extras.unchanged += 1 }
+                    else { preferences.autoSwitchSource = value; extras.applied += 1 }
+                } else { extras.rejected.append("autoSwitchSource") }
+            }
+            let preferencesChanged = preferences != current.preferences
+            if preferencesChanged { try await savePreferences(preferences) }
+            groups.append(extras.receipt(group: "iosExtras", touched: preferencesChanged || settingsChanged && extras.settings != reading.settings))
+            if let raw = iosNovelExtras["searchPurifyRules"] {
+                let (next, receipt) = Self.planRules(raw, group: "searchPurifyRules", existing: current.searchPurifyRules,
+                    id: \.id, order: \.order) { fields, old in
+                    var rule = old ?? NovelSearchPurifyRule()
+                    rule.id = try Self.transferField(fields, "id", rule.id, JSONObject.str)
+                    rule.name = try Self.transferField(fields, "name", rule.name, JSONObject.str)
+                    rule.pattern = try Self.transferField(fields, "pattern", rule.pattern, JSONObject.str)
+                    rule.replacement = try Self.transferField(fields, "replacement", rule.replacement, JSONObject.str)
+                    rule.isRegex = try Self.transferField(fields, "isRegex", rule.isRegex, JSONObject.bool)
+                    rule.isEnabled = try Self.transferField(fields, "isEnabled", rule.isEnabled, JSONObject.bool)
+                    rule.order = try Self.transferField(fields, "order", rule.order, JSONObject.int)
+                    guard !rule.pattern.isEmpty else { throw NovelError.invalidInput("搜索净化规则不能为空") }
+                    return rule
+                }
+                if receipt.touched { try await saveSearchPurifyRules(next) }
+                groups.append(receipt)
+            }
+        }
+        if let raw = block["rules"] {
+            let (next, receipt) = Self.planRules(raw, group: "rules", existing: current.rules, id: \.id, order: \.order) { fields, old in
+                var rule = old ?? NovelRule()
+                rule.id = try Self.transferField(fields, "id", rule.id, JSONObject.str)
+                rule.name = try Self.transferField(fields, "name", rule.name, JSONObject.str)
+                rule.group = try Self.transferField(fields, "group", rule.group, JSONObject.str)
+                rule.pattern = try Self.transferField(fields, "pattern", rule.pattern, JSONObject.str)
+                rule.replacement = try Self.transferField(fields, "replacement", rule.replacement, JSONObject.str)
+                rule.isRegex = try Self.transferField(fields, "isRegex", rule.isRegex, JSONObject.bool)
+                rule.isEnabled = try Self.transferField(fields, "isEnabled", rule.isEnabled, JSONObject.bool)
+                rule.scopeTitle = try Self.transferField(fields, "scopeTitle", rule.scopeTitle, JSONObject.bool)
+                rule.scopeContent = try Self.transferField(fields, "scopeContent", rule.scopeContent, JSONObject.bool)
+                rule.scope = try Self.transferField(fields, "scope", rule.scope, JSONObject.str)
+                rule.excludeScope = try Self.transferField(fields, "excludeScope", rule.excludeScope, JSONObject.str)
+                rule.order = try Self.transferField(fields, "order", rule.order, JSONObject.int)
+                rule.timeoutMillisecond = try Self.transferField(fields, "timeoutMillisecond", rule.timeoutMillisecond, JSONObject.int)
+                guard !rule.pattern.isEmpty, (1...3000).contains(rule.timeoutMillisecond) else { throw NovelError.invalidInput("替换规则无效") }
+                return rule
+            }
+            if receipt.touched { try await saveRules(next) }
+            groups.append(receipt)
+        }
+        return .init(groups: groups)
+    }
 
+    private static func transferField<T>(_ fields: JSONObject.Fields, _ key: String, _ previous: T, _ decode: (Any) -> T?) throws -> T {
+        guard let value = fields[key] else { return previous }
+        guard let next = decode(value) else { throw NovelError.invalidInput("规则字段无效") }
+        return next
+    }
+
+    private static func planRules<Rule: Equatable & Sendable>(
+        _ raw: Any, group: String, existing: [Rule], id: KeyPath<Rule, String>, order: KeyPath<Rule, Int>,
+        parse: (JSONObject.Fields, Rule?) throws -> Rule
+    ) -> ([Rule], SettingsTransferGroupResult) {
+        guard let items = raw as? [Any] else {
+            return (existing, .init(domain: "novel", group: group, unadopted: 1, unadoptedReasons: [group]))
+        }
+        let prior = Dictionary(uniqueKeysWithValues: existing.map { ($0[keyPath: id], $0) })
+        var seen = Set<String>(), reasons: [String] = [], valid: [Rule] = []
+        for (index, item) in items.enumerated() {
+            if let fields = JSONObject.dict(item),
+               let rule = try? parse(fields, fields.string("id").flatMap { prior[$0] }),
+               !rule[keyPath: id].isEmpty, seen.insert(rule[keyPath: id]).inserted {
+                valid.append(rule)
+            } else { reasons.append("\(group)[\(index)]") }
+        }
+        let plan = SettingsTransferListPlanner.plan(inputWasEmpty: items.isEmpty, validItems: valid,
+            unadoptedCount: reasons.count, transferableExisting: prior, keyOf: { $0[keyPath: id] }, contentEquals: ==)
+        var next: [Rule]
+        switch plan.mode {
+        case .rejectAllInvalid: next = existing
+        case .upsertPreserveExisting:
+            let replacements = Dictionary(uniqueKeysWithValues: plan.updated.map { ($0[keyPath: id], $0) })
+            next = existing.map { replacements[$0[keyPath: id]] ?? $0 } + plan.added
+        case .clearTransferable, .replaceTransferable: next = valid
+        }
+        next = next.enumerated().sorted {
+            let lhs = $0.element[keyPath: order], rhs = $1.element[keyPath: order]
+            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
+        }.map(\.element)
+        let changed = next != existing
+        let applied = plan.added.count + plan.updated.count
+        return (next, .init(domain: "novel", group: group,
+            applied: changed && applied == 0 && plan.removed.isEmpty ? 1 : applied,
+            removed: plan.removed.count, unchanged: plan.unchanged.count, unadopted: plan.unadopted,
+            unadoptedReasons: reasons, explicitlyCleared: plan.explicitlyCleared, touched: changed))
+    }
+
+}
+
+extension NovelBook {
+    func withoutTransientTocHTML() -> NovelBook {
+        var book = self
+        book.storedExtensions["tocHtml"] = nil
+        return book
+    }
 }

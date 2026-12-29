@@ -18,14 +18,14 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
 - 唯一生成与静态校验入口为 `scripts/storage/generate-schema.py`（支持 `--check` 门禁，在内存 SQLite 中验证可执行性、外键合法性、核心表 `storage_identity` / `owner_revisions`、全表 `STRICT`、全部含 `node_id` 表的 value-tree 主键末列与复合父外键，以及经 `SAVEPOINT` 写入验证的根节点／边拓扑、父节点存在性、非负数组索引和值类型互斥约束、`snake_case` 命名、全部外键子列被非部分索引前缀覆盖和零冗余前导重复显式索引）。表归属从各源文件所在目录层推导：外键不得指向目标顺序中更上层的表，`windows_`／`ios_` 表前缀与对应平台目录层双向一致。门禁拒绝 `shape_mask`／`null_mask` 列、`*_extensions` 列或表、`ALTER`／`DROP`／`PRAGMA user_version`，以及缺少 `_ms` 的 `_at`／`_until`／`_time` 时间点列；`*_at_ms`／`*_until_ms` 必须为 `INTEGER`。日历日与时长列不按时间点列处理。
 - 固定输出六份独立产物（并同步两份 iOS 镜像）：
   - `packages/storage/generated/schema-data-standalone.sql`（40 表 / 12 索引）、`schema-cache-standalone.sql`（5 表 / 3 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
-  - `packages/storage/generated/schema-data-windows.sql`（118 表 / 54 索引）、`schema-cache-windows.sql`（30 表 / 26 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
-  - `packages/storage/generated/schema-data-ios.sql`（119 表 / 53 索引）、`schema-cache-ios.sql`（28 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
+  - `packages/storage/generated/schema-data-windows.sql`（120 表 / 54 索引）、`schema-cache-windows.sql`（30 表 / 26 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
+  - `packages/storage/generated/schema-data-ios.sql`（120 表 / 54 索引）、`schema-cache-ios.sql`（28 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
 - `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）由运行器装配根调用 `createStorageHost({ driver, initialize, target, observer })` 构造宿主（`target` 为 `standalone | windows | ios`，schema SQL 缓存归宿主实例），宿主按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库，`close()` 等待全部连接排空；运行时业务模块由装配根显式注入 `openDatabase` 函数给各自构造入口。任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
 
 ## 存储格式与边界
 
 - 开发期数据库 `user_version`、内部业务记录的 `schema` 及同义格式 `version` 统一固定为 `1`，不因功能开发递增，不维护历史格式或迁移链。表定义只保留当前模型；固定版本号不代替产品身份、实际字段与关系约束的校验。并发控制的 revision／generation／队列序号，以及第三方协议或工具产物版本，不属于存储格式版本。
-- 应用内部业务记录和结构化缓存必须使用手写、规范化的 SQLite `STRICT` 关系表、typed columns、外键、唯一约束、索引及有序子关系；所有持久化时间点列统一使用 `INTEGER` UTC 毫秒（`*_at_ms`）；音乐队列／历史／相似推荐共用内容寻址表 `music_play_contexts(context_id TEXT PRIMARY KEY)` 消除重复列；跨端同域表（影视源与统一 `film_favorites` 收藏、小说书源／书架／阅读设置、音量、音乐歌曲／队列／历史／上下文、搜索策略、播放设置与音源／录音排除、音乐账号与反馈平台开关、图片／歌词／高潮复合主键缓存）仅保留双端真实共同读写的列，单端特有字段及语义差异表严格落在对应平台专属表／子表（如 `windows_novel_book_extras`（含 `subline_ratio`、`in_title_zone`）、`windows_novel_preferences`、`windows_novel_click_area_actions`、`windows_novel_search_clean_rules`、`windows_novel_book_candidates`／`windows_novel_book_candidate_extras`、`ios_novel_preferences`、`ios_novel_search_purify_rules`、`ios_novel_reading_extras`、`ios_novel_click_area_actions`、`ios_novel_progress_extras`、`windows_music_song_local_files`、`{windows,ios}_music_play_context_extras`、`windows_music_{queue,history_playlist}_source_kind`、`ios_music_{queue,history_playlist}_extras`、`windows_app_search_history`、`ios_search_history`、`ios_music_search_policy_extras`、`ios_music_playback_state`、`ios_music_fm_selections`、`windows_cached_music_lyric_word_extras`；在线歌词音译列 `romanization` 已归入共享表 `cached_music_lyric_lines`）。Windows 小说候选缓存位于 rebuildable cache database，按作品 identity 与来源身份／revision 组织书籍声明字段及必要 typed 扩展，不保存正文或来源定义；阅读字重由共享 `novel_reading_settings.font_weight` 唯一持有。
+- 应用内部业务记录和结构化缓存必须使用手写、规范化的 SQLite `STRICT` 关系表、typed columns、外键、唯一约束、索引及有序子关系；所有持久化时间点列统一使用 `INTEGER` UTC 毫秒（`*_at_ms`）；音乐队列／历史／相似推荐共用内容寻址表 `music_play_contexts(context_id TEXT PRIMARY KEY)` 消除重复列；跨端同域表（影视源与统一 `film_favorites` 收藏、小说书源／书架／阅读设置、音量、音乐歌曲／队列／历史／上下文、搜索策略、播放设置与音源／录音排除、音乐账号、反馈平台开关与按曲库／平台／账号／远端 ID 标识的歌单重建抑制关系 `music_sync_suppressed_remote_collections`、图片／歌词／高潮复合主键缓存）仅保留双端真实共同读写的列，单端特有字段及语义差异表严格落在对应平台专属表／子表（如 `windows_novel_book_extras`（含 `subline_ratio`、`in_title_zone`）、`windows_novel_preferences`、`windows_novel_click_area_actions`、`windows_novel_search_clean_rules`、`windows_novel_book_candidates`／`windows_novel_book_candidate_extras`、`ios_novel_preferences`、`ios_novel_search_purify_rules`、`ios_novel_reading_extras`、`ios_novel_click_area_actions`、`ios_novel_progress_extras`、`windows_music_song_local_files`、`{windows,ios}_music_play_context_extras`、`windows_music_{queue,history_playlist}_source_kind`、`ios_music_{queue,history_playlist}_extras`、`windows_app_search_history`、`ios_search_history`、`ios_music_search_policy_extras`、`ios_music_playback_state`、`ios_music_fm_selections`、`windows_cached_music_lyric_word_extras`；在线歌词音译列 `romanization` 已归入共享表 `cached_music_lyric_lines`）。Windows 小说候选缓存位于 rebuildable cache database，按作品 identity 与来源身份／revision 组织书籍声明字段及必要 typed 扩展，不保存正文或来源定义；阅读字重由共享 `novel_reading_settings.font_weight` 唯一持有。
 - 严禁整份业务对象序列化为 TEXT/BLOB 保存，也严禁使用伪关系 JSON-AST 投影框架与整区文档翻译壳（禁止 `shape_mask`／`null_mask`、禁止由 JSON 往返生成的 `*StorageRecords`／`MusicPersistenceAdapter`／`MusicLibraryProjection` 胶水、禁止原生业务与存储层保留 `MJ`/`LJ`/`JsonNode`/`JsonObject`/`JsonElement`/`JSONEncoder`/`RuntimeValue` 整区文档中转、禁止写入前整表回读再 Diff 或非清空路径整表 `DELETE FROM` 重插、禁止给内部业务表加泛化 `*_extensions` 槽位）。
 - 有界 typed value-tree relations 仅允许用于极少数真正动态的第三方脚本或外部规则／元数据扩展（如 LX 脚本 KV／声明扩展、Reader 书源规则／变量、Cat 配置、TMDB／豆瓣未知扩展字段、第三方音乐源未知元数据字段、导入小说规则扩展）。
 - JSON 仅作为网络、Node/原生私密 IPC、脚本 API、构建元数据与用户明确导入／导出的交换格式；编码或解码 JSON 以形成 API 快照时不表示数据库储存 JSON 文档。
@@ -71,7 +71,7 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 
 猫源设置与安装关系位于 `data/runtime/12_cat_runtime.sql`：`cat_scripts` 是来源名称、类型、地址／内容哈希、启停及输入 revision 的唯一配置事实；`cat_installations` 只保存实际源码身份、版本、更新时间与装载状态，站点及能力由其所属关系保存。客户端从运行器状态取得只读目录，不另存安装或站点镜像；`film_video_*` 保存视频源选项、排序与检测，`film_source_deletions` 保存用户删除意图。添加来源按归一化 `sourceUrl` 或本地文件内容哈希命中已有安装时原位更新，清除该安装的删除记录并保留已有视频源开关与排序。
 
-影视收藏由原生 owner `film.library` 写入共享 `film_favorites`，主键 `target_id` 满足 `CHECK (target_id LIKE 'work:%')`；可选 `tmdb_*`、`douban_*` 与 `site_*` 列保存真实上游引用，`site_detail_id_kind`／`site_detail_id_text` 保留字符串与数字详情 ID 的区别。运行器 `data/runtime/20_film_playback.sql` 中的历史、人工匹配、屏蔽与点映选择同样以带 `work:` 前缀的 `target_id` 约束持久归属。
+影视收藏由原生 owner `film.playback.library` 写入共享 `film_favorites`，主键 `target_id` 满足 `CHECK (target_id LIKE 'work:%')`；可选 `tmdb_*`、`douban_*` 与 `site_*` 列保存真实上游引用，`site_detail_id_kind`／`site_detail_id_text` 保留字符串与数字详情 ID 的区别。运行器 `data/runtime/20_film_playback.sql` 中的历史、人工匹配、屏蔽与点映选择同样以带 `work:` 前缀的 `target_id` 约束持久归属。
 
 猫源、网盘和影视设置装配以 `configurationOwner: 'native' | 'runtime'` 显式选择写入所有权。App 使用 `native`，独立运行器使用 `runtime` 和独立 schema；App 模式的猫源意图、网盘手动设置、元数据、影视规则和偏好 HTTP 写接口返回 `PERMISSION_DENIED`。双端书源配置均由原生 owner 直接保存于共享关系，不另设运行器配置写入模式。
 
@@ -108,3 +108,12 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 任一数据库在启动时降级（无法打开、身份校验失败或 schema 不匹配）时，应用只进入隔离的 shell，禁止业务读写；用户可从 shell 发起明确的数据重置，重置完成并重新初始化后才恢复业务。不得以空库、默认值或缓存内容掩盖降级状态。
 
 设置转移导入采用 omit-preserve 语义：输入中省略的 owner、字段或集合保持目标现值；仅对导入载荷明确提供的值执行 CAS 提交。空集合只有在载荷明确声明为空时才清空，不把缺失字段解释为删除。
+
+### 启动门禁与主动修复
+双库（永久库与缓存库）任一打开、身份或 schema 校验失败时，应用进入隔离维护外壳，不装配业务模块或运行器。缓存库按“丢弃并重建”处理；永久库按当前内置 Schema 通过单事务导入抢救可识别数据，保留有效业务状态并归档原件，未决出箱与破坏性同步授权按修复契约清理。音乐同步的单槽 `confirmation_*`、两通道 `overwrite_*_digest` 和按平台保存的 `approved_confirmation_token` 均清空，修复不能重授已审阅的写权限。
+
+## 设置导入回执与小说规则约束
+
+整机设置导入按字段消费并返回结构化 `SettingsTransferReceipt`。回执分别统计 `applied`、`unchanged`、`removed`、`unadopted` 及运行器告警；字段省略表示不改变现值，显式空数组才清空对应集合。完整有效清单（D2）只替换其负责范围，含有效与无效项的混合清单（D3）仅采用有效项并保留未列出的兄弟项；非空且全部无效时零写库并保留原数据。各 owner 只处理本端安装范围，不因一个坏项拒绝整份导入或把非法字段报告为存储损坏。
+
+导入成功只表示本地事务已提交；运行器通知另行报告已生效、未启动或失败，不回滚本地提交。重复导入等值项记为 `unchanged`，不推进 owner revision。书源纯排序调整不推进单源 `revision`；内容、启停或定义变化才推进。`novel_rules.timeout_ms` 必须为正整数且不超过 `3000`，schema `user_version` 保持 `1`。

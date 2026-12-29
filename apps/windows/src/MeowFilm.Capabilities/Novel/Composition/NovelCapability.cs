@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
-using static MeowFilm.Core.SettingsTransferJson;
+using MeowFilm.Core;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
@@ -50,13 +50,23 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         Library.Changed += LibraryChanged; Sources.Changed += SourcesChanged; Sources.ApplyFailed += SourceApplyFailed;
         Sources.InteractAsync = (request, token) =>
         {
-            if (route == ReaderRoute || view.IsReaderPoppedOut) view.PauseReading();
-            FrameworkElement owner = DesktopVisual.IsVisible(settings) ? settings :
-                view.ActiveInteractionOwner is { } readerOwner ? readerOwner :
-                SearchWebOwner is { } searchOwner && DesktopVisual.IsVisible(searchOwner) ? searchOwner : throw new OperationCanceledException(token);
-            if (view.DispatcherQueue.HasThreadAccess) return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
+            Task<object?> ShowAsync()
+            {
+                token.ThrowIfCancellationRequested();
+                if (route == ReaderRoute || view.IsReaderPoppedOut) view.PauseReading();
+                FrameworkElement owner = DesktopVisual.IsVisible(settings) ? settings :
+                    view.ActiveInteractionOwner is { } readerOwner ? readerOwner :
+                    SearchWebOwner is { } searchOwner && DesktopVisual.IsVisible(searchOwner) ? searchOwner : throw new OperationCanceledException(token);
+                return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
+            }
+
+            if (view.DispatcherQueue.HasThreadAccess) return ShowAsync();
             var completion = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            view.DispatcherQueue.TryEnqueue(async () => { try { completion.SetResult(await NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot)); } catch (Exception error) { completion.SetException(error); } });
+            if (!view.DispatcherQueue.TryEnqueue(async () =>
+            {
+                try { completion.SetResult(await ShowAsync()); }
+                catch (Exception error) { completion.SetException(error); }
+            })) throw new InvalidOperationException("OWNER_QUEUE_CLOSED");
             return completion.Task;
         };
     }
@@ -641,12 +651,23 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         await Library.InitializeAsync(ct);
         return new JsonObject { ["reading"] = Library.ExportReadingTransferJson(), ["rules"] = Library.ExportRulesTransferJson(), ["sources"] = await Sources.ExportSourcesTransferJsonAsync(ct), ["cookies"] = await Sources.ExportCookiesTransferJsonAsync(ct) };
     }
-    public async Task ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    public async Task<SettingsTransferReceipt> ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
     {
-        if (TryGetObject(block, "reading", out var reading)) await Library.ImportReadingTransferJsonAsync(reading, ct);
-        if (TryGetArray(block, "rules", out var rules)) await Library.ImportRulesTransferJsonAsync(rules, ct);
-        if (TryGetArray(block, "sources", out var sources)) await Sources.ImportSourcesTransferJsonAsync(sources, ct);
-        if (TryGetArray(block, "cookies", out var cookies)) await Sources.ImportCookiesTransferJsonAsync(cookies, ct);
+        var receipt = new SettingsTransferReceipt();
+        await ImportAsync("reading", JsonValueKind.Object, Library.ImportReadingTransferJsonAsync);
+        await ImportAsync("rules", JsonValueKind.Array, Library.ImportRulesTransferJsonAsync);
+        await ImportAsync("sources", JsonValueKind.Array, Sources.ImportSourcesTransferJsonAsync);
+        await ImportAsync("cookies", JsonValueKind.Array, Sources.ImportCookiesTransferJsonAsync);
+        return receipt;
+
+        async Task ImportAsync(string group, JsonValueKind kind,
+            Func<JsonElement, CancellationToken, Task<SettingsTransferGroupResult>> import)
+        {
+            if (!block.TryGetProperty(group, out var value)) return;
+            receipt.Add(value.ValueKind == kind
+                ? await import(value, ct)
+                : new SettingsTransferGroupResult("novel", group).AddUnadopted("INVALID_GROUP"));
+        }
     }
 
 }

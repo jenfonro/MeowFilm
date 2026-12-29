@@ -18,3 +18,7 @@
 `ResumeAfterRuntimeRecovery` 只做同步非阻塞准入更新，不重入 runtime、执行 IO 或自动请求源。清理信号不等于资源释放。命名管道/PID/Job/会话检查不代表恶意脚本沙箱。
 
 实例卡住、取消和实际资源退出遵循[共用运行时](../runtime/script-runtime.md#quickjs-执行边界)：source 初始化/请求60秒，清理3秒；LX/source 的原生执行线程观察取消，Cat 等待真实Worker退出。没有内存配额或OOM自动重启，不重放失败调用。source capability 的物理任务和profile退休按[共同ABI](../runtime/source-capability-abi.md)继续跟踪，线程退出或signal触发不能冒充不合作I/O已完成。
+
+音乐平台发布状态绑定实际连接；旧连接退役时清除发布状态，新连接首次请求前重新发布会话，不自动重放业务。
+
+音乐音源设置先展示本地官方音源。脚本列表连接失败仅影响脚本区，官方开关仍可操作；运行器允许重试时可选择“恢复连接”，握手成功后重新读取列表。

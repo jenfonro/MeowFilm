@@ -21,7 +21,7 @@ final class MeowfilmLaunchViewController: PageViewController {
     }
 
     func apply(phase: MeowfilmLaunchController.Phase, retry: @escaping () -> Void) {
-        self.phase = phase; self.retry = retry; isLoading = phase == .loading
+        self.phase = phase; self.retry = retry; isLoading = phase.isLoading
         if isViewLoaded { showStatus() }
     }
 
@@ -68,22 +68,22 @@ final class MeowfilmLaunchViewController: PageViewController {
         switch phase {
         case .failed(let error):
             presentPageAlert(
-                title: "清除未完成",
+                title: "启动未完成",
                 message: error.localizedDescription,
                 actions: [
                     PageAlertAction(title: "重试", style: .default) { [retry] in retry() },
                     PageAlertAction(title: "稍后", style: .cancel),
                 ]
             )
-        case .loading, .ready, nil: return
+        case .loading, .ready, .isolated, nil: return
         }
     }
+}
 
-    /// Phase A must not construct any persistent preference owner.
-    private final class LaunchTheme: PageThemeProviding {
-        let pagePalette: PagePalette = .preset(.lilac)
-        let animatesPageColorway = false
-        var pageThemeChanges: AnyPublisher<Void, Never> { Empty().eraseToAnyPublisher() }
-    }
+@MainActor
+final class LaunchTheme: PageThemeProviding {
+    let pagePalette: PagePalette = .preset(.lilac)
+    let animatesPageColorway = false
+    var pageThemeChanges: AnyPublisher<Void, Never> { Empty().eraseToAnyPublisher() }
 }
 #endif

@@ -168,7 +168,9 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
             case ("POST", "/debug/v1/nav/refresh"): return await RequireShell().RefreshAsync(token).ConfigureAwait(false);
             case ("GET", "/debug/v1/ui/state"): return await RequireShell().GetUiStateAsync(token).ConfigureAwait(false);
             case ("GET", "/debug/v1/ui/images"): return await RequireShell().GetUiImagesAsync(token).ConfigureAwait(false);
-            case ("GET", "/debug/v1/playback/state"): return await RequireShell().GetPlaybackStateAsync(token).ConfigureAwait(false);
+            case ("GET", "/debug/v1/playback/state"):
+                if (getShell()?.IsIsolated == true) throw DebugApiException.InvalidState("Playback is unavailable in isolation mode.");
+                return await RequireShell().GetPlaybackStateAsync(token).ConfigureAwait(false);
             case ("GET", "/debug/v1/sessions"): return session.ListSessions();
             case ("GET", "/debug/v1/logs/categories"): return session.GetCategoriesSummary(req.Query.GetValueOrDefault("sessionId"));
             case ("GET", "/debug/v1/diag/summary"): return await diagnostics.GetSummaryAsync(getRuntime(), token).ConfigureAwait(false);
@@ -194,6 +196,8 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
                 runtimeBaseUrl = runtime?.BaseUrl ?? session.RuntimeBaseUrl,
                 runtimePid = runtime?.RuntimePid ?? session.RuntimePid,
                 windowReady = shell?.IsWindowReady ?? false,
+                isolated = shell?.IsIsolated ?? false,
+                storageFault = shell?.StorageFault,
                 dataRoot = session.DataRoot
             };
             return data;
@@ -361,6 +365,7 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         // Playback & Novel
         if (method == "POST" && path == "/debug/v1/playback/command")
         {
+            if (getShell()?.IsIsolated == true) throw DebugApiException.InvalidState("Playback is unavailable in isolation mode.");
             var body = ParseJsonBody(req.Body);
             var domain = RequireString(body, "domain");
             var command = RequireString(body, "command");
@@ -369,6 +374,7 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         }
         if (method == "POST" && path == "/debug/v1/novel/command")
         {
+            if (getShell()?.IsIsolated == true) throw DebugApiException.InvalidState("Novel features are unavailable in isolation mode.");
             var body = ParseJsonBody(req.Body);
             var command = RequireString(body, "command");
             JsonElement? parameters = body.TryGetProperty("params", out var p) ? p : null;
@@ -423,6 +429,7 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         // Runtime Invoke & Storage Query
         if (method == "POST" && path == "/debug/v1/runtime/invoke")
         {
+            if (getShell()?.IsIsolated == true) throw DebugApiException.RuntimeUnavailable("The runtime is unavailable in isolation mode.");
             var body = ParseJsonBody(req.Body);
             string? rpcMethod = TryOptionalString(body, "method");
             string? explicitModule = TryOptionalString(body, "module");
@@ -447,6 +454,7 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         }
         if (method == "POST" && path == "/debug/v1/storage/query")
         {
+            if (getShell()?.IsIsolated == true) throw DebugApiException.InvalidState("Storage queries are unavailable in isolation mode.");
             var body = ParseJsonBody(req.Body);
             string dbName = TryOptionalString(body, "db") ?? "data";
             if (dbName is not ("data" or "cache"))
@@ -475,12 +483,14 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         }
         if (method == "POST" && path == "/debug/v1/diag/node/heapsnapshot")
         {
+            if (getShell()?.IsIsolated == true) throw DebugApiException.RuntimeUnavailable("The runtime is unavailable in isolation mode.");
             var data = await ForwardNodeDebugCommandAsync("/v1/debug/heapsnapshot", new { },
                 TimeSpan.FromSeconds(120), token).ConfigureAwait(false);
             return data;
         }
         if (method == "POST" && path == "/debug/v1/diag/node/cpu-profile")
         {
+            if (getShell()?.IsIsolated == true) throw DebugApiException.RuntimeUnavailable("The runtime is unavailable in isolation mode.");
             var body = ParseJsonBody(req.Body, allowEmpty: true);
             int durationMs = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("durationMs", out var dp)
                 ? Math.Clamp(RequireInt(dp, "durationMs"), 500, 60_000) : 5000;

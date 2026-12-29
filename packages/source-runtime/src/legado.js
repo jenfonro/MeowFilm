@@ -468,13 +468,16 @@ export class LegadoAdapter {
     let initialUrl = originalTocUrl;
     sourceRequire(initialUrl);
     this.kernel.ruleVariables(invocation.id);
+    let transientTocHtml = book.tocHtml;
+    delete book.tocHtml;
     if (this.tocRule.preUpdateJs) {
       const updated = await this.evaluate(
         `(async () => { ${scriptBody(this.tocRule.preUpdateJs)}\n; return JSON.stringify(book); })()`,
         payload, invocation, { baseUrl: initialUrl });
       Object.assign(book, itemObject(updated));
+      delete book.tocHtml;
       initialUrl = String(book.tocUrl ?? initialUrl);
-      if (initialUrl !== originalTocUrl) delete book.tocHtml;
+      if (initialUrl !== originalTocUrl) transientTocHtml = undefined;
     }
     const queue = [{ template: initialUrl, baseUrl: payload.bookUrl ?? this.source.bookSourceUrl }];
     const chapters = [];
@@ -487,11 +490,12 @@ export class LegadoAdapter {
       const { template, baseUrl } = queue.shift();
       const url = resolveLegadoUrl(template, baseUrl);
       if (processedPages.has(url)) continue;
-      const response = firstPage && book.tocHtml &&
+      const response = firstPage && transientTocHtml &&
           resolveLegadoUrl(book.tocUrl ?? payload.bookUrl, payload.bookUrl) === url
-        ? { data: book.tocHtml, url, bodylessGet: true }
+        ? { data: transientTocHtml, url, bodylessGet: true }
         : await this.request(template, payload, invocation, { baseUrl }, requestedPages);
       firstPage = false;
+      transientTocHtml = undefined;
       if (!response) continue;
       if (response.bodylessGet) {
         if (processedPages.has(response.url)) continue;

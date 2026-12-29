@@ -58,6 +58,14 @@ public sealed record NovelBook(string InstallationId, long Revision, string Book
     [JsonIgnore]
     public JsonElement? Variable => Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty("variable", out var value)
         ? value : null;
+    internal NovelBook WithoutTransientTocHtml()
+    {
+        if (Data.ValueKind != JsonValueKind.Object || !Data.TryGetProperty("tocHtml", out _)) return this;
+        var data = System.Text.Json.Nodes.JsonNode.Parse(Data.GetRawText())!.AsObject();
+        data.Remove("tocHtml");
+        return this with { Data = JsonSerializer.SerializeToElement(data, NovelJson.Options) };
+    }
+
     internal bool ContentEquals(NovelBook? other) =>
         other is not null &&
         (ReferenceEquals(this, other) ||

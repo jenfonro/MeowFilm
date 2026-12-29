@@ -4,6 +4,7 @@ using System.Text.Json;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 using System.Globalization;
+using MeowFilm.Core;
 
 namespace MeowFilm.Capabilities;
 
@@ -111,17 +112,19 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
         var p = await ReadPreferencesAsync(token);
         return new JsonObject { ["ruleOrder"] = ToJsonArray(p.RuleOrder), ["panOrder"] = ToJsonArray(p.PanOrder), ["keywords"] = ToJsonArray(p.Keywords), ["siteCleanKeywords"] = ToJsonArray(p.SiteCleanKeywords), ["iosAutoPrepare"] = p.IosAutoPrepare, ["metadataViewProvider"] = p.MetadataViewProvider };
     }
-    internal async Task ImportPreferencesTransferJsonAsync(JsonElement el, CancellationToken token = default)
+    internal async Task<SettingsTransferGroupResult> ImportPreferencesTransferJsonAsync(JsonElement el, CancellationToken token = default)
     {
+        var result = new SettingsTransferGroupResult("film", "preferences");
         var current = await ReadPreferencesAsync(token);
         var next = current;
-        if (TryGetStringArray(el, "ruleOrder", out var ro) && FilmPreferences.TryNormalizeRuleOrder(ro, out var nr)) next = next with { RuleOrder = nr };
-        if (TryGetStringArray(el, "panOrder", out var po) && FilmPreferences.TryNormalizePanOrder(po, out var np)) next = next with { PanOrder = np };
-        if (TryGetStringArray(el, "keywords", out var kw) && FilmPreferences.TryNormalizeList(kw, out var nk)) next = next with { Keywords = nk };
-        if (TryGetStringArray(el, "siteCleanKeywords", out var sc) && FilmPreferences.TryNormalizeList(sc, out var ns)) next = next with { SiteCleanKeywords = ns };
-        if (TryGetBool(el, "iosAutoPrepare", out var ap)) next = next with { IosAutoPrepare = ap };
-        if (TryGetString(el, "metadataViewProvider", out var mp) && mp is "tmdb" or "douban") next = next with { MetadataViewProvider = mp };
-        if (!current.ContentEquals(next)) await SavePreferencesAsync(next);
+        if (el.TryGetProperty("ruleOrder", out var rawRo)) { if (TryGetStringArray(el, "ruleOrder", out var ro) && FilmPreferences.TryNormalizeRuleOrder(ro, out var nr)) next = next with { RuleOrder = nr }; else result.AddUnadopted("invalid_ruleOrder"); }
+        if (el.TryGetProperty("panOrder", out var rawPo)) { if (TryGetStringArray(el, "panOrder", out var po) && FilmPreferences.TryNormalizePanOrder(po, out var np)) next = next with { PanOrder = np }; else result.AddUnadopted("invalid_panOrder"); }
+        if (el.TryGetProperty("keywords", out var rawKw)) { if (TryGetStringArray(el, "keywords", out var kw) && FilmPreferences.TryNormalizeList(kw, out var nk)) next = next with { Keywords = nk }; else result.AddUnadopted("invalid_keywords"); }
+        if (el.TryGetProperty("siteCleanKeywords", out var rawSc)) { if (TryGetStringArray(el, "siteCleanKeywords", out var sc) && FilmPreferences.TryNormalizeList(sc, out var ns)) next = next with { SiteCleanKeywords = ns }; else result.AddUnadopted("invalid_siteCleanKeywords"); }
+        if (el.TryGetProperty("iosAutoPrepare", out var rawAp)) { if (TryGetBool(el, "iosAutoPrepare", out var ap)) next = next with { IosAutoPrepare = ap }; else result.AddUnadopted("invalid_iosAutoPrepare"); }
+        if (el.TryGetProperty("metadataViewProvider", out var rawMp)) { if (TryGetString(el, "metadataViewProvider", out var mp) && mp is "tmdb" or "douban") next = next with { MetadataViewProvider = mp }; else result.AddUnadopted("invalid_metadataViewProvider"); }
+        if (!current.ContentEquals(next)) { await SavePreferencesAsync(next); result.Applied++; } else if (result.Unadopted == 0) result.Unchanged++;
+        return result;
     }
     internal Task<JsonElement> ReadLibraryAsync(CancellationToken token) => client.CallAsync("library.get", new { }, token);
     internal async Task<JsonElement> SaveManualAsync(JsonElement item)

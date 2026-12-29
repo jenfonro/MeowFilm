@@ -103,8 +103,14 @@ public sealed partial class MusicCapability
     }
     Task IMusicContentActions.NavigateAsync(string route) => RequestNavigationAsync(route);
     Task IMusicContentActions.SearchAsync(string query, string tab) => OpenSearch!(query, tab);
-    Task IMusicContentActions.PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context,
-        MusicQueueSourceRecord? source, bool searchDirect) => play.PlayAsync(songs, index, context, source);
+    async Task IMusicContentActions.PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context,
+        MusicQueueSourceRecord? source, bool searchDirect)
+    {
+        CatalogPlayback.CancelPendingCollectionPlay();
+        await play.PlayAsync(songs, index, context, source);
+        if (searchDirect && ReferenceEquals(Playback.CurrentQueueSource, source) && songs.Count > 0 && songs[index].Sources.Any(item => item.Platform == "wy"))
+            _ = recommendations.PrepareSearchDirectAsync(songs[index]);
+    }
     MusicCatalogPlaybackState IMusicContentActions.CatalogPlayback => CatalogPlayback;
     Task IMusicContentActions.AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context, bool next) => play.EnqueueAsync(songs, next, context);
     async Task IMusicContentActions.RestoreQueueAsync(MusicHistoryPlaylistRecord archive)
@@ -123,9 +129,10 @@ public sealed partial class MusicCapability
     }
     async Task IMusicContentActions.RecommendAsync(CatalogTarget target, MusicCatalogCard? card)
     {
+        CatalogPlayback.CancelPendingCollectionPlay();
         var p = target.Params;
         await recommendations.StartAsync(new(target.Operation, target.Platform, p.Mode, p.Submode, p.RuleId, p.TabTagId,
-            p.SourceIds, p.SourceType, p.Entry, p.SongId, p.PlaylistId, p.SeedEntryId, Restore: p.Restore, Continue: p.Continue ?? true,
+            p.SourceIds, p.SourceType, p.Entry, p.SongId, p.PlaylistId, p.SeedEntryId, Restore: target.Operation switch { "fm" => false, "heartbeat" => true, _ => p.Restore }, Continue: p.Continue ?? true,
             OriginKey: card is null ? null : MusicCatalogPlaybackState.PlaybackKey(card)));
     }
     Task IMusicContentActions.OpenAsync(CatalogTarget target) =>

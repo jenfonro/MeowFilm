@@ -48,9 +48,7 @@ public actor MusicSourceResolver {
     private var historyOrder: [String] = []
     private var current: MusicSourceSession?
     private var sessions: [UUID: MusicSourceSession] = [:]
-    private var rateLimitedUntil: [String: Date] = [:]
     private var closed = false
-    private static let rateLimitCooldown: TimeInterval = 30
 
     public init(songs: MusicSongService, preferences: MusicPreferencesService, exclusions: MusicExclusionService,
                 matcher: MusicSongMatcher, queue: MusicQueueService, playbackSession: MusicPlaybackSessionService,
@@ -145,14 +143,6 @@ public actor MusicSourceResolver {
                 result.append(.init(option: option, source: source, script: declaration))
             }
         }
-        let now = Date()
-        let activeCooldowns = rateLimitedUntil.filter { $0.value > now }
-        rateLimitedUntil = activeCooldowns
-        if !activeCooldowns.isEmpty {
-            let healthy = result.filter { activeCooldowns[$0.source.platform] == nil }
-            let cooled = result.filter { activeCooldowns[$0.source.platform] != nil }
-            result = healthy + cooled
-        }
         return result
     }
     func resolve(_ probe: MusicSourceProbe, quality: String, song: MusicSong, cached: Bool) async throws -> MusicSourceResult? {
@@ -189,9 +179,6 @@ public actor MusicSourceResolver {
                 }
             }
         } catch {
-            if MusicServiceError.sanitized(error) == .rateLimited {
-                rateLimitedUntil[probe.source.platform] = Date().addingTimeInterval(Self.rateLimitCooldown)
-            }
             throw error
         }
         guard let audio = candidate else { return nil }
@@ -234,7 +221,13 @@ public actor MusicSourceResolver {
     }
     func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {
         let settings = try preferences.playbackPreferencesSync()
-        let declarations = try await scripts.sources()
+        let declarations: [MusicScriptDeclaration]
+        do {
+            declarations = try await scripts.sources()
+        } catch {
+            DebugRuntime.logError(.musicPlayback, sub: "source", event: "discover.scriptsFailed", error: error)
+            declarations = []
+        }
         var platforms = settings.officialSources.map { MusicPlatformID(accountPlatform: $0) }
         for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) {
             for capability in declaration.capabilities where capability.actions.contains("musicUrl") {

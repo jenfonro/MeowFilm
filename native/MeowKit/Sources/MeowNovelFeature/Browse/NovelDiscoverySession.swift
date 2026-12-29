@@ -76,7 +76,7 @@ public struct NovelHomeSection: Identifiable, Equatable, Sendable {
 public final class NovelDiscoverySession: ObservableObject {
     public private(set) unowned var feature: NovelFeature!
     @Published public private(set) var selectedSource: NovelSource?
-    private let webOwner = UUID()
+    private var webOwner = UUID()
     @Published public private(set) var sections: [NovelHomeSection] = []
     @Published public private(set) var loading = false
     @Published public var error: String?
@@ -86,7 +86,7 @@ public final class NovelDiscoverySession: ObservableObject {
     private var closed = false
     private var needsKindsReload = true
     private var kindsFailed = false
-    private struct SourceTarget: Hashable { let id: String }
+    private struct SourceTarget: Hashable { let id: String; let revision: Int }
     private struct SectionTarget: Hashable { let source: SourceTarget; let id: String; let url: String }
     private var preparation: Task<Void, Never>?
     private var kindsTasks: [SourceTarget: Task<Void, Never>] = [:]
@@ -122,6 +122,7 @@ public final class NovelDiscoverySession: ObservableObject {
     public func deactivate() {
         active = false
         feature.web.setActive(false, owner: webOwner)
+        webOwner = UUID()
     }
 
     public func selectSource(id: String) {
@@ -172,13 +173,8 @@ public final class NovelDiscoverySession: ObservableObject {
         source.enabled && source.enabledExplore && source.actions.contains("exploreKinds") && source.actions.contains("explore")
     }
 
-    private static func hasSameDiscoveryContent(_ lhs: NovelSource, _ rhs: NovelSource) -> Bool {
-        lhs.id == rhs.id && lhs.name == rhs.name && lhs.sourceUrl == rhs.sourceUrl && lhs.protocol == rhs.protocol &&
-            lhs.enabled == rhs.enabled && lhs.enabledExplore == rhs.enabledExplore && lhs.actions == rhs.actions && lhs.group == rhs.group
-    }
-
     private func accepts(_ source: NovelSource) -> Bool {
-        !feature.closed && availableSources.contains { $0.id == source.id && Self.hasSameDiscoveryContent($0, source) }
+        !feature.closed && availableSources.contains { $0.id == source.id && $0.revision == source.revision }
     }
 
     private func sourcesChanged(_ sources: [NovelSource]) {
@@ -205,7 +201,7 @@ public final class NovelDiscoverySession: ObservableObject {
             return
         }
         selectedSource = current
-        if !Self.hasSameDiscoveryContent(previous, current) || !Self.canExplore(previous) {
+        if previous.revision != current.revision || !Self.canExplore(previous) {
             invalidate()
             clearSections()
             needsKindsReload = true
@@ -231,10 +227,11 @@ public final class NovelDiscoverySession: ObservableObject {
         }
         syncLoadingFlag()
         feature.web.setActive(false, owner: webOwner)
+        webOwner = UUID()
     }
 
     private func syncLoadingFlag() {
-        let target = selectedSource.map { SourceTarget(id: $0.id) }
+        let target = selectedSource.map { SourceTarget(id: $0.id, revision: $0.revision) }
         let next = preparation != nil || target.map { kindsTasks[$0] != nil } == true ||
             sectionTasks.keys.contains { $0.source == target }
         if loading != next { loading = next }
@@ -269,7 +266,7 @@ public final class NovelDiscoverySession: ObservableObject {
             syncLoadingFlag()
             return
         }
-        let target = SourceTarget(id: source.id)
+        let target = SourceTarget(id: source.id, revision: source.revision)
         guard kindsTasks[target] == nil else { syncLoadingFlag(); return }
         kindsFailed = false
         error = nil
@@ -277,7 +274,10 @@ public final class NovelDiscoverySession: ObservableObject {
             guard let self else { return }
             defer { self.kindsTasks[target] = nil; self.syncLoadingFlag() }
             do {
-                let rawKinds = try await self.feature.sourcesClient.kinds(source)
+                guard self.active, self.isCurrent(source: source) else { return }
+                let rawKinds = try await NovelWebBroker.$currentOwner.withValue(self.webOwner) {
+                    try await self.feature.sourcesClient.kinds(source)
+                }
                 guard self.isCurrent(source: source) else { return }
                 self.sections = NovelHomeSection.make(rawKinds)
                 self.needsKindsReload = false
@@ -298,7 +298,7 @@ public final class NovelDiscoverySession: ObservableObject {
             syncLoadingFlag()
             return
         }
-        let sourceTarget = SourceTarget(id: source.id)
+        let sourceTarget = SourceTarget(id: source.id, revision: source.revision)
         for index in sections.indices {
             let section = sections[index]
             guard section.state == .pending else { continue }
@@ -314,7 +314,14 @@ public final class NovelDiscoverySession: ObservableObject {
                     self.scheduleSections()
                 }
                 do {
-                    let incoming = try await self.feature.sourcesClient.explore(source, url: target.url, page: 1)
+                    guard self.isCurrent(source: source) else { return }
+                    guard self.active else {
+                        if let index = self.sections.firstIndex(where: { $0.id == target.id }) { self.sections[index].state = .pending }
+                        return
+                    }
+                    let incoming = try await NovelWebBroker.$currentOwner.withValue(self.webOwner) {
+                        try await self.feature.sourcesClient.explore(source, url: target.url, page: 1)
+                    }
                     guard self.isCurrent(source: source),
                           let index = self.sections.firstIndex(where: { $0.id == target.id && $0.options.first?.url == target.url }) else { return }
                     var seen = Set<String>()
@@ -351,7 +358,6 @@ public final class NovelDiscoverySession: ObservableObject {
     public func close() async {
         closed = true
         active = false
-        feature.web.setActive(false, owner: webOwner)
         sourceObservation = nil
         invalidate()
         let tasks = Array(kindsTasks.values) + Array(sectionTasks.values) + (preparation.map { [$0] } ?? [])

@@ -171,7 +171,7 @@ internal static class Program
                 var settings = shell.MediaControls ?? throw new InvalidOperationException("MEDIA_CONTROLS_MISSING");
                 var attachment = pendingMediaAttachment = new AppMediaWindowAttachment(window, settings);
                 music.Lyrics.AttachDesktopLyricsOwner(window, shell.RestoreFromTray);
-                var systemMedia = new AppSystemMediaAttachment(window, musicPlayback!, filmPlayback!, film,
+                var systemMedia = new AppSystemMediaAttachment(window, musicPlayback!, music.Playback, filmPlayback!, film,
                     playbackCoordinator!,
                     [new("music", _ => music.Playback.StepAsync(true), _ => music.Playback.StepAsync(false),
                         Play: _ => music.Playback.ResumePlaybackAsync()),

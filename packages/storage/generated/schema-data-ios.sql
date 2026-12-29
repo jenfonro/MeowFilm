@@ -774,7 +774,7 @@ CREATE TABLE novel_rules (
     scope TEXT NOT NULL DEFAULT '',
     exclude_scope TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
-    timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK (timeout_ms > 0)
+    timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK (timeout_ms > 0 AND timeout_ms <= 3000)
 ) STRICT;
 
 CREATE INDEX idx_novel_rules_order ON novel_rules(position, rule_id);
@@ -923,6 +923,7 @@ CREATE TABLE music_collections (
     manual_order INTEGER NOT NULL DEFAULT 0 CHECK (manual_order IN (0, 1)),
     deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
     locally_created INTEGER NOT NULL DEFAULT 0 CHECK (locally_created IN (0, 1)),
+    rename_conflict INTEGER NOT NULL DEFAULT 0 CHECK (rename_conflict IN (0, 1)),
     PRIMARY KEY (scope, collection_id)
 ) STRICT;
 
@@ -949,6 +950,7 @@ CREATE TABLE music_collection_bindings (
     remote_id TEXT NOT NULL,
     writable INTEGER NOT NULL DEFAULT 0 CHECK (writable IN (0, 1)),
     name TEXT,
+    system_default INTEGER NOT NULL DEFAULT 0 CHECK (system_default IN (0, 1)),
     PRIMARY KEY (scope, collection_id, binding_index),
     FOREIGN KEY (scope, collection_id) REFERENCES music_collections(scope, collection_id) ON DELETE CASCADE
 ) STRICT;
@@ -997,6 +999,14 @@ CREATE TABLE music_collection_intent_acks (
     PRIMARY KEY (scope, collection_id, intent_key, position),
     FOREIGN KEY (scope, collection_id, intent_key)
         REFERENCES music_collection_intents(scope, collection_id, intent_key) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE music_sync_suppressed_remote_collections (
+    scope TEXT NOT NULL REFERENCES music_library_state(scope) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
+    account_id TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    PRIMARY KEY (scope, platform, account_id, remote_id)
 ) STRICT;
 
 -- module: data/music/33_music_queue_history.sql
@@ -1422,6 +1432,9 @@ CREATE TABLE ios_music_network_references (
     rel_baseline INTEGER CHECK (rel_baseline IS NULL OR rel_baseline IN (0, 1)),
     rel_relation_id TEXT,
     rel_locator TEXT,
+    intent_account_id TEXT,
+    intent_present INTEGER CHECK (intent_present IS NULL OR intent_present IN (0, 1)),
+    CHECK ((intent_account_id IS NULL) = (intent_present IS NULL)),
     PRIMARY KEY (scope, ref_id)
 ) STRICT;
 
@@ -1433,7 +1446,14 @@ CREATE TABLE ios_music_sync_state (
     auto_revision INTEGER NOT NULL DEFAULT 0 CHECK (auto_revision >= 0),
     auto_intent_revision INTEGER NOT NULL DEFAULT 0 CHECK (auto_intent_revision >= 0),
     auto_settled_intent_revision INTEGER NOT NULL DEFAULT 0 CHECK (auto_settled_intent_revision >= 0),
-    auto_order_only TEXT
+    auto_order_only TEXT,
+    confirmation_token TEXT,
+    confirmation_code TEXT,
+    confirmation_count INTEGER CHECK (confirmation_count IS NULL OR confirmation_count >= 0),
+    confirmation_platform TEXT,
+    confirmation_account_id TEXT,
+    confirmation_account_scope TEXT,
+    CHECK ((confirmation_token IS NULL AND confirmation_code IS NULL AND confirmation_count IS NULL AND confirmation_platform IS NULL AND confirmation_account_id IS NULL AND confirmation_account_scope IS NULL) OR (confirmation_token IS NOT NULL AND confirmation_code IS NOT NULL AND confirmation_count IS NOT NULL AND confirmation_count >= 0 AND confirmation_platform IS NOT NULL AND confirmation_account_id IS NOT NULL AND confirmation_account_scope IS NOT NULL))
 ) STRICT;
 
 CREATE TABLE ios_music_sync_selections (
@@ -1443,8 +1463,11 @@ CREATE TABLE ios_music_sync_selections (
     platform TEXT NOT NULL,
     favorites INTEGER NOT NULL CHECK (favorites IN (0, 1)),
     playlists INTEGER NOT NULL CHECK (playlists IN (0, 1)),
-    overwrite_favorites INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_favorites IN (0, 1)),
-    overwrite_playlists INTEGER NOT NULL DEFAULT 0 CHECK (overwrite_playlists IN (0, 1)),
+    account_id TEXT,
+    account_scope TEXT,
+    approved_confirmation_token TEXT,
+    overwrite_favorites_digest TEXT,
+    overwrite_playlists_digest TEXT,
     PRIMARY KEY (scope, section, platform)
 ) STRICT;
 
@@ -1508,6 +1531,8 @@ CREATE TABLE ios_music_sync_fences (
     before_sub_creator TEXT,
     before_sub_artwork TEXT,
     before_sub_count INTEGER,
+    before_system_default INTEGER CHECK (before_system_default IS NULL OR before_system_default IN (0, 1)),
+    from_overwrite INTEGER NOT NULL DEFAULT 0 CHECK (from_overwrite IN (0, 1)),
     PRIMARY KEY (scope, fence_index)
 ) STRICT;
 

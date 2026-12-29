@@ -45,7 +45,8 @@ public sealed class MusicNativeApplication : IAsyncDisposable
         History.BindQueue(Queue.ReadQueueAsync); Collections = new(dataStore, Songs);
         Preferences = new(dataStore); Exclusions = new(dataStore, Songs); LocalLyrics = new(dataStore, Songs, Queue);
         Platform = new(runtime);
-        Accounts = new(dataStore, cacheStore, new MusicAccountProtocol(Platform));
+        (runtime as IRuntimeRecovery)?.RegisterRecoveryScope(Platform);
+        Accounts = new(dataStore, cacheStore, new MusicAccountProtocol(Platform), Platform.RevokePlatformAsync);
         Platform.BindSessions(Accounts);
         PlatformCatalog = new(Platform, Accounts);
         SourceCache = new(cacheStore); LyricsCache = new(cacheStore);
@@ -59,6 +60,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
         LibrarySync = new(Collections, Songs, Exclusions, Accounts, Platform);
         Feedback = new(Preferences, Accounts, Platform, dataStore);
         Accounts.SessionChanged += AccountChanged;
+        Accounts.SessionTransitioned += LibrarySync.EnqueueAccountTransition;
     }
     private void AccountChanged(string platform)
     {
@@ -99,6 +101,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
     private Task ReleaseAsync()
     {
         Accounts.SessionChanged -= AccountChanged;
+        Accounts.SessionTransitioned -= LibrarySync.EnqueueAccountTransition;
         return MusicErrors.ReleaseAllAsync(() => PrepareShutdownAsync(),
             () => Scripts.DisposeAsync().AsTask(), () => Lyrics.DisposeAsync().AsTask(),
             () => Catalog.DisposeAsync().AsTask(), () => Search.DisposeAsync().AsTask(),

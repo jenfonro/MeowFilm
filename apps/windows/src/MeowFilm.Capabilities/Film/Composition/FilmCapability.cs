@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using MeowFilm.Capabilities.Film.Rules;
 using MeowFilm.Core.Debug;
+using MeowFilm.Core;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Desktop;
 using MeowFilm.Media;
@@ -279,15 +280,20 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         var (cat, videoSources) = await sources.ExportTransferJsonAsync(ct);
         return new JsonObject { ["tmdb"] = await metadata.ExportTmdbTransferJsonAsync(ct), ["douban"] = await metadata.ExportDoubanTransferJsonAsync(ct), ["preferences"] = await business.ExportPreferencesTransferJsonAsync(ct), ["rules"] = await rules.ExportTransferJsonAsync(ct), ["cat"] = cat, ["videoSources"] = videoSources };
     }
-    public async Task ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    public async Task<SettingsTransferReceipt> ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
     {
-        if (TryGetObject(block, "tmdb", out var tmdb)) await metadata.ImportTmdbTransferJsonAsync(tmdb, ct);
-        if (TryGetObject(block, "douban", out var douban)) await metadata.ImportDoubanTransferJsonAsync(douban, ct);
-        if (TryGetObject(block, "preferences", out var prefs)) await business.ImportPreferencesTransferJsonAsync(prefs, ct);
-        if (TryGetObject(block, "rules", out var ruleBlock)) await rules.ImportTransferJsonAsync(ruleBlock, ct);
-        if (TryGetObject(block, "cat", out var cat)) await sources.ImportCatTransferJsonAsync(cat, ct);
-        if (TryGetObject(block, "videoSources", out var videos)) await sources.ImportVideoSourcesTransferJsonAsync(videos, ct);
-        await RefreshSettingsAfterImportAsync();
+        var receipt = new SettingsTransferReceipt();
+        if (TryGetObject(block, "tmdb", out var tmdb)) receipt.Add(await metadata.ImportTmdbTransferJsonAsync(tmdb, ct));
+        if (TryGetObject(block, "douban", out var douban)) receipt.Add(await metadata.ImportDoubanTransferJsonAsync(douban, ct));
+        if (TryGetObject(block, "preferences", out var prefs)) receipt.Add(await business.ImportPreferencesTransferJsonAsync(prefs, ct));
+        if (TryGetObject(block, "rules", out var ruleBlock)) receipt.Groups.AddRange((await rules.ImportTransferJsonAsync(ruleBlock, ct)).Groups);
+        if (TryGetObject(block, "cat", out var cat)) receipt.Groups.AddRange((await sources.ImportCatTransferJsonAsync(cat, ct)).Groups);
+        if (TryGetObject(block, "videoSources", out var videos)) receipt.Groups.AddRange((await sources.ImportVideoSourcesTransferJsonAsync(videos, ct)).Groups);
+        foreach (string key in new[] { "tmdb", "douban", "preferences", "rules", "cat", "videoSources" })
+            if (block.TryGetProperty(key, out var raw) && raw.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
+                receipt.Add(new SettingsTransferGroupResult("film", key).AddUnadopted("invalid_section"));
+        if (receipt.Groups.Any(group => group.Touched)) await RefreshSettingsAfterImportAsync();
+        return receipt;
     }
 
     public Task RefreshSettingsAfterImportAsync()
@@ -351,6 +357,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public async Task LeaveNavigationAsync()
     {
         await filmPlayback.LeaveAsync(filmPlayback.CanRetainMedia);
+        Catalog.SetInactive();
         library.InvalidateHistory();
     }
 

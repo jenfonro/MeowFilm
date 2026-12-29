@@ -41,7 +41,7 @@ final class NovelRuleEditor: SettingsFormViewController {
     }
     private func payload() throws -> NovelRule {
         guard !rule.pattern.isEmpty else { throw NovelError.invalidInput("替换规则不能为空") }
-        guard let timeout = Int(timeout.trimmingCharacters(in: .whitespacesAndNewlines)), timeout > 0 else { throw NovelError.invalidInput("超时毫秒数无效") }
+        guard let timeout = Int(timeout.trimmingCharacters(in: .whitespacesAndNewlines)), (1...3000).contains(timeout) else { throw NovelError.invalidInput("超时毫秒数无效") }
         var next = rule; next.timeoutMillisecond = timeout
         next.name = next.name.trimmingCharacters(in: .whitespacesAndNewlines); next.group = next.group.trimmingCharacters(in: .whitespacesAndNewlines)
         next.scope = next.scope.trimmingCharacters(in: .whitespacesAndNewlines); next.excludeScope = next.excludeScope.trimmingCharacters(in: .whitespacesAndNewlines)

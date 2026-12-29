@@ -37,6 +37,24 @@ enum MeowfilmSettingsTransferError: LocalizedError {
     }
 }
 
+extension SettingsTransferReceipt {
+    func toDebugJSONValue() -> DebugJSONValue {
+        .object([
+            "applied": .int(totalApplied), "removed": .int(totalRemoved),
+            "unchanged": .int(totalUnchanged), "unadopted": .int(totalUnadopted),
+            "warnings": .array(warnings.map(DebugJSONValue.string)),
+            "groups": .array(groups.map { group in
+                .object(["domain": .string(group.domain), "group": .string(group.group),
+                    "applied": .int(group.applied), "removed": .int(group.removed),
+                    "unchanged": .int(group.unchanged), "unadopted": .int(group.unadopted),
+                    "unadoptedReasons": .array(group.unadoptedReasons.map(DebugJSONValue.string)),
+                    "warnings": .array(group.warnings.map(DebugJSONValue.string)),
+                    "explicitlyCleared": .bool(group.explicitlyCleared), "touched": .bool(group.touched)])
+            })
+        ])
+    }
+}
+
 /// Cross-domain plaintext settings export and tolerant partial-consumption import (`meowfilm.settings` v1).
 /// External documents retain exact JSON values; persistence uses typed native/runtime owners.
 @MainActor
@@ -61,17 +79,17 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         return try JSONObject.encode(root)
     }
 
-    func importData(_ rawData: Data) async throws {
+    func importData(_ rawData: Data) async throws -> SettingsTransferReceipt {
         guard !isBusy else { throw MeowfilmSettingsTransferError.busy }
         guard let assembly, !assembly.closed, let resources = assembly.resources else {
             throw MeowfilmSettingsTransferError.unavailable
         }
         isBusy = true
         defer { isBusy = false }
-        try await applyImportDocument(rawData, assembly: assembly, resources: resources)
+        return try await applyImportDocument(rawData, assembly: assembly, resources: resources)
     }
 
-    private func applyImportDocument(_ rawData: Data, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+    private func applyImportDocument(_ rawData: Data, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> SettingsTransferReceipt {
         let payload = rawData.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(rawData.dropFirst(3)) : rawData
         let root: JSONObject.Fields
         do {
@@ -82,37 +100,37 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         try validateImportRoot(root)
         guard root.string("format") == "meowfilm.settings" else { throw MeowfilmSettingsTransferError.invalidFormat }
         guard root.int("version") == 1 else { throw MeowfilmSettingsTransferError.unsupportedVersion }
-        try await applyImportRoot(root, assembly: assembly, resources: resources)
+        return try await applyImportRoot(root, assembly: assembly, resources: resources)
     }
 
-    func runManagedImport(_ url: URL) -> Task<Void, Error> {
+    func runManagedImport(_ url: URL) -> Task<SettingsTransferReceipt, Error> {
         if activeImportTask != nil || isBusy {
             return Task { throw MeowfilmSettingsTransferError.busy }
         }
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self else { throw MeowfilmSettingsTransferError.unavailable }
             defer { self.activeImportTask = nil }
             let bytes = try await ImportedFileReader.read(url)
-            try await self.importData(bytes)
+            return try await self.importData(bytes)
         }
-        activeImportTask = task
+        activeImportTask = Task { _ = try await task.value }
         return task
     }
 
-    func runManagedURLImport(_ rawURLString: String) -> Task<Void, Error> {
+    func runManagedURLImport(_ rawURLString: String) -> Task<SettingsTransferReceipt, Error> {
         if activeImportTask != nil || isBusy {
             return Task { throw MeowfilmSettingsTransferError.busy }
         }
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self else { throw MeowfilmSettingsTransferError.unavailable }
             defer { self.activeImportTask = nil }
-            try await self.importFromURL(rawURLString)
+            return try await self.importFromURL(rawURLString)
         }
-        activeImportTask = task
+        activeImportTask = Task { _ = try await task.value }
         return task
     }
 
-    func importFromURL(_ rawURLString: String) async throws {
+    func importFromURL(_ rawURLString: String) async throws -> SettingsTransferReceipt {
         guard !isBusy else { throw MeowfilmSettingsTransferError.busy }
         guard let assembly, !assembly.closed, let resources = assembly.resources else { throw MeowfilmSettingsTransferError.unavailable }
         isBusy = true
@@ -149,7 +167,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             guard bytes.count < 64 * 1_024 * 1_024 else { throw MeowfilmSettingsTransferError.downloadTooLarge }
             bytes.append(byte)
         }
-        try await applyImportDocument(bytes, assembly: assembly, resources: resources)
+        return try await applyImportDocument(bytes, assembly: assembly, resources: resources)
     }
 
     func waitForIdle() async {
@@ -167,12 +185,12 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         return url
     }
 
-    func importFromFile(path: String) async throws {
+    func importFromFile(path: String) async throws -> SettingsTransferReceipt {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw MeowfilmSettingsTransferError.invalidFile }
         let url = URL(fileURLWithPath: trimmed).standardizedFileURL
         let bytes = try await ImportedFileReader.read(url)
-        try await importData(bytes)
+        return try await importData(bytes)
     }
 
     fileprivate nonisolated static func rejectOwnLoopbackEndpoint(_ url: URL, forbiddenPorts: Set<Int>) throws {
@@ -187,42 +205,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         func isAbsent(_ value: Any?) -> Bool { value == nil || value is NSNull }
         for key in ["general", "ios", "pan", "film", "music", "novel"] {
             guard isAbsent(root[key]) || root[key] is JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFormat }
-        }
-        if let general = root.fields("general") {
-            for key in ["musicAppearance", "playbackVolumes"] where !isAbsent(general[key]) && !(general[key] is JSONObject.Fields) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-            if !isAbsent(general["musicCatalogSource"]) && general.string("musicCatalogSource") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
-            if !isAbsent(general["imageCacheLimitMb"]) && general.int("imageCacheLimitMb") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
-        }
-        if let ios = root.fields("ios") {
-            for key in ["musicAppearanceExtras", "filmPlayer", "novelExtras"] where !isAbsent(ios[key]) && !(ios[key] is JSONObject.Fields) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-            if !isAbsent(ios["musicSearchPlaylists"]) && ios.bool("musicSearchPlaylists") == nil { throw MeowfilmSettingsTransferError.invalidFormat }
-        }
-        if let pan = root.fields("pan"), !isAbsent(pan["accounts"]) && !(pan["accounts"] is JSONObject.Fields) { throw MeowfilmSettingsTransferError.invalidFormat }
-        if let film = root.fields("film") {
-            for key in ["tmdb", "douban", "preferences", "rules", "cat", "videoSources"]
-                where !isAbsent(film[key]) && !(film[key] is JSONObject.Fields) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-        }
-        if let novel = root.fields("novel") {
-            if !isAbsent(novel["reading"]) && !(novel["reading"] is JSONObject.Fields) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-            for key in ["rules", "sources", "cookies"] where !isAbsent(novel[key]) && !(novel[key] is [Any]) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-        }
-        if let music = root.fields("music") {
-            for key in ["playback", "online", "search", "feedback", "sync"] where !isAbsent(music[key]) && !(music[key] is JSONObject.Fields) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
-            for key in ["accounts", "sourceExclusions", "scripts"] where !isAbsent(music[key]) && !(music[key] is [Any]) {
-                throw MeowfilmSettingsTransferError.invalidFormat
-            }
         }
     }
 
@@ -261,9 +243,25 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         ]
     }
 
-    private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+    private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> SettingsTransferReceipt {
         var touchedDomains = Set<String>()
         var musicModeChanged = false
+        var groups: [SettingsTransferGroupResult] = []
+        func malformed(_ fields: JSONObject.Fields?, objects: [String], arrays: [String], strings: [String] = [], booleans: [String] = [], domain: String) {
+            guard let fields else { return }
+            let present: (String) -> Bool = { fields[$0] != nil && !(fields[$0] is NSNull) }
+            let count = objects.filter { present($0) && fields.fields($0) == nil }.count
+                + arrays.filter { present($0) && !(fields[$0] is [Any]) }.count
+                + strings.filter { present($0) && fields.string($0) == nil }.count
+                + booleans.filter { present($0) && fields.bool($0) == nil }.count
+            if count > 0 { groups.append(SettingsTransferGroupResult(domain: domain, group: "fields", unadopted: count)) }
+        }
+        malformed(root.fields("general"), objects: ["musicAppearance", "playbackVolumes"], arrays: [], strings: ["musicCatalogSource"], domain: "general")
+        malformed(root.fields("ios"), objects: ["musicAppearanceExtras", "filmPlayer", "novelExtras"], arrays: [], booleans: ["musicSearchPlaylists"], domain: "ios")
+        malformed(root.fields("pan"), objects: ["accounts"], arrays: [], domain: "pan")
+        malformed(root.fields("film"), objects: ["tmdb", "douban", "preferences", "rules"], arrays: [], domain: "film")
+        malformed(root.fields("music"), objects: ["playback", "online", "search", "feedback", "sync"], arrays: [], domain: "music")
+        malformed(root.fields("novel"), objects: ["reading"], arrays: ["sources", "cookies"], domain: "novel")
 
         func refreshTouched(throwing: Bool) async throws {
             var firstError: Error?
@@ -297,111 +295,140 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         do {
             let general = root.fields("general"), ios = root.fields("ios")
             if general?.fields("musicAppearance") != nil || ios?.fields("musicAppearanceExtras") != nil { touchedDomains.insert("appearance") }
-            try await assembly.appearance.importTransferFields(general?.fields("musicAppearance"), extras: ios?.fields("musicAppearanceExtras"))
+            groups.append(try await assembly.appearance.importTransferFields(general?.fields("musicAppearance"), extras: ios?.fields("musicAppearanceExtras")))
             if let general {
-                touchedDomains.insert("cachePreferences")
-                try await assembly.cachePreferences.importTransferFields(general)
+                let cacheResult = try await assembly.cachePreferences.importTransferFields(general)
+                groups.append(cacheResult)
+                if cacheResult.touched { touchedDomains.insert("cachePreferences") }
                 if let source = general.string("musicCatalogSource") {
-                    touchedDomains.insert("music")
-                    try await resources.music.preferences.importHomeTransferField(source)
+                    let result = try await resources.music.preferences.importHomeTransferField(source)
+                    groups.append(result)
+                    if result.touched { touchedDomains.insert("music") }
                 }
                 if let volumes = general.fields("playbackVolumes") {
-                    touchedDomains.insert("volumeStore")
                     var imported: [String: Double] = [:]
+                    var invalid = 0
                     for (key, rawValue) in volumes {
-                        guard let number = rawValue as? JSONNumber, let value = number.exactDouble else {
-                            throw MeowfilmSettingsTransferError.invalidFormat
-                        }
+                        guard ["music", "film"].contains(key), let number = rawValue as? JSONNumber,
+                              let value = number.exactDouble, (0...1).contains(value) else { invalid += 1; continue }
                         imported[key] = value
                     }
                     let touched = try await assembly.volumeStore.importVolumes(imported)
                     if touched.contains("music") { await assembly.musicPlayback.reloadSavedVolume() }
                     if touched.contains("film") { await assembly.videoPlayback.reloadSavedVolume() }
+                    if !touched.isEmpty { touchedDomains.insert("volumeStore") }
+                    groups.append(SettingsTransferGroupResult(domain: "general", group: "playbackVolumes",
+                        applied: touched.count, unadopted: invalid, touched: !touched.isEmpty))
                 }
             }
-            if let player = ios?.fields("filmPlayer") { touchedDomains.insert("playerPreferences"); try await assembly.playerPreferences.importTransferFields(player) }
+            if let player = ios?.fields("filmPlayer") {
+                let result = try await assembly.playerPreferences.importTransferFields(player)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("playerPreferences") }
+            }
             if let accounts = root.fields("pan")?.fields("accounts") {
-                touchedDomains.insert("film")
-                try await resources.filmSettings.importPanTransferFields(accounts)
-                touchedDomains.insert("film")
+                let result = try await resources.filmSettings.importPanTransferFields(accounts)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("film") }
             }
             if let film = root.fields("film") {
-                touchedDomains.insert("film")
                 if let fields = film.fields("tmdb") {
-                    if try await resources.filmMetadata.importTransferFields(fields) { assembly.filmSearch?.metadataSettingsChanged() }
-                    touchedDomains.insert("film")
+                    let result = try await resources.filmMetadata.importTransferFields(fields)
+                    groups.append(result)
+                    if result.touched { assembly.filmSearch?.metadataSettingsChanged(); touchedDomains.insert("film") }
                 }
                 if let fields = film.fields("douban") {
-                    _ = try await resources.filmDoubanSettings.importTransferFields(fields)
-                    touchedDomains.insert("film")
+                    let result = try await resources.filmDoubanSettings.importTransferFields(fields)
+                    groups.append(result)
+                    if result.touched { touchedDomains.insert("film") }
                 }
                 if let fields = film.fields("preferences") {
-                    try await resources.filmSettings.importPreferencesTransferFields(fields)
-                    touchedDomains.insert("film")
+                    let result = try await resources.filmSettings.importPreferencesTransferFields(fields)
+                    groups.append(result)
+                    if result.touched { touchedDomains.insert("film") }
                 }
                 if let fields = film.fields("rules") {
-                    try await resources.filmRules.importTransferFields(fields)
-                    touchedDomains.insert("film")
+                    let receipt = try await resources.filmRules.importTransferFields(fields)
+                    groups.append(contentsOf: receipt.groups)
+                    if receipt.groups.contains(where: \.touched) { touchedDomains.insert("film") }
                 }
-                try await resources.filmSourceSettings.importTransferFields(film)
-                touchedDomains.insert("film")
+                groups.append(try await resources.filmSourceSettings.importTransferFields(film))
+                if let sourceResult = groups.last, sourceResult.domain == "film", sourceResult.group == "sources", sourceResult.touched { touchedDomains.insert("film") }
             }
             if touchedDomains.contains("film") { try await assembly.filmSettings?.reloadAfterImport() }
             let music = root.fields("music")
             if let accounts = music?["accounts"] as? [Any] {
-                touchedDomains.insert("music")
-                try await resources.music.accountTransfers.importOfflineTransferJSON(accounts)
-                touchedDomains.insert("music")
+                let result = try await resources.music.accountTransfers.importOfflineTransferJSON(accounts)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("music") }
+            } else if let rawAccounts = music?["accounts"], !(rawAccounts is NSNull) {
+                groups.append(SettingsTransferGroupResult(domain: "music", group: "accounts", unadopted: 1))
             }
             if music?.fields("playback") != nil || music?.fields("online") != nil {
-                touchedDomains.insert("music")
                 let fields = music?.fields("playback") ?? JSONObject.Fields()
-                let changed = try await resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))
-                musicModeChanged = musicModeChanged || changed
-                touchedDomains.insert("music")
-                try await resources.music.preferences.importMetadataTransferFields(fields)
+                let previousMode = try await resources.music.preferences.playbackPreferences().mode
+                let playbackResult = try await resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))
+                groups.append(playbackResult)
+                if playbackResult.touched { touchedDomains.insert("music") }
+                let importedMode = try await resources.music.preferences.playbackPreferences().mode
+                musicModeChanged = musicModeChanged || importedMode != previousMode
+                let metadataResult = try await resources.music.preferences.importMetadataTransferFields(fields)
+                groups.append(metadataResult)
+                if metadataResult.touched { touchedDomains.insert("music") }
             }
             if let exclusions = music?["sourceExclusions"] as? [Any] {
-                touchedDomains.insert("music")
-                try await resources.music.exclusions.importSourceExclusionsTransferFields(exclusions)
-                touchedDomains.insert("music")
+                let result = try await resources.music.exclusions.importSourceExclusionsTransferFields(exclusions)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("music") }
+            } else if let rawExclusions = music?["sourceExclusions"], !(rawExclusions is NSNull) {
+                groups.append(SettingsTransferGroupResult(domain: "music", group: "sourceExclusions", unadopted: 1))
             }
             if music?.fields("search") != nil || ios?.bool("musicSearchPlaylists") != nil {
-                touchedDomains.insert("music")
-                try await resources.music.preferences.importSearchTransferFields(music?.fields("search") ?? JSONObject.Fields(), searchPlaylists: ios?.bool("musicSearchPlaylists"))
-                touchedDomains.insert("music")
+                let result = try await resources.music.preferences.importSearchTransferFields(music?.fields("search") ?? JSONObject.Fields(), searchPlaylists: ios?.bool("musicSearchPlaylists"))
+                groups.append(result)
+                if result.touched { touchedDomains.insert("music") }
             }
             if let fields = music?.fields("feedback") {
-                touchedDomains.insert("music")
-                try await resources.music.preferences.importFeedbackTransferFields(fields)
-                touchedDomains.insert("music")
+                let result = try await resources.music.feedback.importFeedbackTransferFields(fields)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("music") }
             }
             if let fields = music?.fields("sync") {
-                touchedDomains.insert("music")
-                try await resources.music.sync.importTransferFields(fields)
-                touchedDomains.insert("music")
+                let result = try await resources.music.sync.importTransferFields(fields)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("music") }
             }
             if let scripts = music?["scripts"] as? [Any] {
-                touchedDomains.insert("music")
-                try await resources.music.scripts.importTransferFields(scripts)
-                touchedDomains.insert("music")
+                let result = try await resources.music.scripts.importTransferFields(scripts)
+                groups.append(result)
+                if result.touched { touchedDomains.insert("music") }
+            } else if let rawScripts = music?["scripts"], !(rawScripts is NSNull) {
+                groups.append(SettingsTransferGroupResult(domain: "music", group: "scripts", unadopted: 1))
             }
             if touchedDomains.contains("music") { try await assembly.music?.reloadAfterSettingsImport(modeChanged: musicModeChanged) }
             let extras = ios?.fields("novelExtras")
             if let novel = root.fields("novel") {
-                touchedDomains.insert("novel")
-                try await resources.novelLibrary.importTransferFields(novel, iosNovelExtras: extras)
+                let libraryReceipt = try await resources.novelLibrary.importTransferFields(novel, iosNovelExtras: extras)
+                groups.append(contentsOf: libraryReceipt.groups)
+                let novelTouched = libraryReceipt.groups.contains(where: \.touched)
                 if let sources = novel["sources"] as? [Any] {
-                    try await resources.novelSources.importTransferFields(sources)
+                    let result = try await resources.novelSources.importTransferFields(sources)
+                    groups.append(result)
+                    if result.touched { touchedDomains.insert("novel") }
                 }
                 if let cookies = novel["cookies"] as? [Any] {
-                    try await NovelSourceClient(runtime: resources.novelRuntime).importCookiesTransferFields(cookies)
+                    let result = try await NovelSourceClient(runtime: resources.novelRuntime).importCookiesTransferFields(cookies)
+                    groups.append(result)
+                    if result.touched { touchedDomains.insert("novel") }
                 }
+                if novelTouched { touchedDomains.insert("novel") }
             } else if let extras {
-                touchedDomains.insert("novel")
-                try await resources.novelLibrary.importIOSNovelExtras(extras)
+                let receipt = try await resources.novelLibrary.importIOSNovelExtras(extras)
+                groups.append(contentsOf: receipt.groups)
+                if receipt.groups.contains(where: \.touched) { touchedDomains.insert("novel") }
             }
             if touchedDomains.contains("novel") { await assembly.novel?.preloadLocal() }
+            return SettingsTransferReceipt(groups: groups)
         } catch {
             do { try await refreshTouched(throwing: false) }
             catch { DebugRuntime.logError(.storage, sub: "settings.import", event: "rollback.failed", error: error) }

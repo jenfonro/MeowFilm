@@ -1,5 +1,7 @@
 import Foundation
+import MeowContracts
 import MeowDebug
+import MeowJSON
 import MeowMusicPlatform
 import MeowRuntime
 import MeowStorage
@@ -34,9 +36,10 @@ public actor MusicFeedbackService {
     private var listens: [MusicAccountPlatform: Listen] = [:]
     private var frozenEnds: [UUID: Listen] = [:]
     private var spent = Set<MusicAccountPlatform>()
-    private var workers: [UUID: (platform: MusicAccountPlatform, task: Task<Void, Error>)] = [:]
+    private var workers: [UUID: (platform: MusicAccountPlatform, task: Task<Void, Never>)] = [:]
     private var draining = false
     private var closed = false
+    private var closing = false
 
     public init(dataDatabase: SQLiteDatabase, accountSessions: MusicAccountSessionService, platformClient: MusicPlatformClient,
                 preferences: MusicPreferencesService, songs: MusicSongService, queue: MusicQueueService,
@@ -59,8 +62,18 @@ public actor MusicFeedbackService {
         let retired = [listens[platform]].compactMap { $0 } + frozenEnds.values.filter { $0.target.platform == platform }
         try await revoke(platform: platform)
         for listen in retired { await release(listen) }
-        try prepare()
+        if platform == .netease { try prepare() }
         return settings
+    }
+    public func importFeedbackTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        let before = try preferences.playbackFeedbackSettingsSync()
+        let result = try await preferences.importFeedbackTransferFields(fields)
+        let after = try preferences.playbackFeedbackSettingsSync()
+        for platform in MusicAccountPlatform.allCases where before.platforms[platform]?.enabled == true && after.platforms[platform]?.enabled != true {
+            try await revoke(platform: platform)
+        }
+        if before.platforms[.netease]?.enabled != after.platforms[.netease]?.enabled { try prepare() }
+        return result
     }
     public func replaceAttempt(attemptID: String, occurrenceID: String, preserving: Bool) async throws {
         if preserving, occurrence == occurrenceID {
@@ -166,31 +179,32 @@ public actor MusicFeedbackService {
             mediaListened: event == .start ? 0 : listen.media, position: sample.position, rate: sample.rate,
             reason: reason, startedAt: listen.startedAt, occurredAt: sample.occurredAt)
         let id = UUID()
-        let task = Task {
-            try await MusicDomainWork.run(id) {
-                try await self.send(report, listen: listen)
-                if event == .start {
-                    var current = self.frozenEnds[listen.instance] ?? self.listens[listen.target.platform]
-                    guard current?.instance == listen.instance else { return }
-                    current?.starting = false
-                    if let current, let end = current.end {
-                        self.frozenEnds[current.instance] = current
-                        try await self.finish(current, sample: end.sample, reason: end.reason)
-                    } else if let current { self.listens[current.target.platform] = current }
+        let task = Task { [self] in
+            defer { workers.removeValue(forKey: id) }
+            do {
+                try await MusicDomainWork.run(id) {
+                    try await self.send(report, listen: listen)
+                    if event == .start {
+                        var current = self.frozenEnds[listen.instance] ?? self.listens[listen.target.platform]
+                        guard current?.instance == listen.instance else { return }
+                        current?.starting = false
+                        if let current, let end = current.end {
+                            self.frozenEnds[current.instance] = current
+                            try await self.finish(current, sample: end.sample, reason: end.reason)
+                        } else if let current { self.listens[current.target.platform] = current }
+                    } else {
+                        await self.release(listen)
+                    }
                 }
+            } catch {
+                if !closing {
+                    if listens[listen.target.platform]?.instance == listen.instance { listens.removeValue(forKey: listen.target.platform) }
+                    frozenEnds.removeValue(forKey: listen.instance)
+                }
+                DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "send.failed", error: error)
             }
         }
         workers[id] = (listen.target.platform, task)
-        defer { workers.removeValue(forKey: id) }
-        do {
-            try await task.value
-
-        } catch {
-            if listens[listen.target.platform]?.instance == listen.instance { listens.removeValue(forKey: listen.target.platform) }
-            frozenEnds.removeValue(forKey: listen.instance)
-            DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "send.failed", error: error)
-            throw error
-        }
     }
     private func send(_ report: MusicPlaybackFeedbackReport, listen: Listen) async throws {
         try await accountSessions.check(listen.account)
@@ -200,7 +214,15 @@ public actor MusicFeedbackService {
             let receipt = try outbox.enqueue(report, scope: scope)
             if frozenEnds[listen.instance] != nil { frozenEnds[listen.instance]?.receipt = receipt }
             else if listens[.netease]?.instance == listen.instance { listens[.netease]?.receipt = receipt }
-            try await flushPendingPlaybackFeedback()
+            if !closing {
+                let flushID = UUID()
+                let flush = Task { [self] in
+                    defer { workers.removeValue(forKey: flushID) }
+                    do { try await flushPendingPlaybackFeedback() }
+                    catch { DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "flush.failed", error: error) }
+                }
+                workers[flushID] = (.netease, flush)
+            }
             return
         }
         let target = report.target
@@ -250,6 +272,7 @@ public actor MusicFeedbackService {
             }
         }
         last = nil
+        if reason == .playend { spent.removeAll() }
     }
     public func rejectPlaybackFeedback(attemptID: String?) async {
         guard attemptID == nil || currentAttempt == attemptID else { return }
@@ -268,10 +291,11 @@ public actor MusicFeedbackService {
             if listens[listen.target.platform]?.instance == listen.instance { listens.removeValue(forKey: listen.target.platform) }
             frozenEnds.removeValue(forKey: listen.instance)
         }
-        if listen.receipt == .confirmed || listen.target.platform != .kugou && listen.receipt == .registered {
+        let dispatched = listen.receipt == .confirmed || listen.target.platform != .kugou && listen.receipt == .registered
+        if dispatched {
             try await dispatch(listen, sample: sample, event: .end, reason: reason)
         }
-        await release(listen)
+        if !dispatched { await release(listen) }
     }
     private func release(_ listen: Listen) async {
         guard let remote = listen.remote else { return }
@@ -297,17 +321,20 @@ public actor MusicFeedbackService {
             let event = try RuntimeJSON.decode(entry.eventBody())
             let result: RuntimeValue
             do {
-                result = try await accountSessions.perform(account: account) {
-                    try await client.request(platform: "wy", operation: "feedback.upload", parameters: ["events": .array([event])],
-                        authorize: { try authorization.check() })
-                }
+                try await accountSessions.check(account)
+                result = try await client.request(platform: "wy", operation: "feedback.upload", parameters: ["events": .array([event])],
+                    authorize: { try authorization.check() })
             } catch {
-                try outbox.complete(entry, confirmed: false, notSent: false)
+                let notSent = (error as? RuntimeHTTPError).map { $0.isCancellationError } == true || error is CancellationError ||
+                    ((error as? MusicServiceError).map { [.cancelled, .authRequired, .sessionExpired, .accessUnavailable, .staleAccess, .staleResult, .targetChanged, .closed].contains($0) } ?? false)
+                try outbox.complete(entry, confirmed: false, notSent: notSent)
+                if notSent { return }
                 throw error
             }
             let status = result[music: "status"].musicText
             try outbox.complete(entry, confirmed: status == "confirmed", notSent: status == "notSent")
-            if status == "notSent" || status == "rejected" {
+            if status == "notSent" { return }
+            if status == "rejected" {
                 throw MusicPlatformClient.error(RuntimeHTTPError.remote(result[music: "errorCode"].musicText))
             }
         }
@@ -327,8 +354,8 @@ public actor MusicFeedbackService {
     }
     public func close() async throws {
         if !dataDatabase.isAvailable {
+            closing = true
             for work in Array(workers.values) { work.task.cancel() }
-            for work in Array(workers.values) { _ = await work.task.result }
             listens.removeAll()
             frozenEnds.removeAll()
             currentAttempt = nil
@@ -339,10 +366,34 @@ public actor MusicFeedbackService {
             closed = true
             return
         }
-        try await finishCurrent(reason: .interrupt)
-        for work in Array(workers.values) { _ = await work.task.result }
+        closing = true
+        for work in Array(workers.values) { work.task.cancel() }
+        try await finishCurrentLocallyForClose(reason: .interrupt)
         try outbox.suspend(preserving: true)
         closed = true
+    }
+    public func finishCurrentLocallyForClose(reason: MusicPlaybackFeedbackReport.Reason = .interrupt) async throws {
+        closing = true
+        for work in Array(workers.values) { work.task.cancel() }
+        guard let sample = last else {
+            listens.removeAll()
+            frozenEnds.removeAll()
+            return
+        }
+        for platform in Array(listens.keys) {
+            guard let listen = listens.removeValue(forKey: platform) else { continue }
+            if platform == .netease, let scope = listen.account.scope,
+               listen.receipt == .confirmed || listen.receipt == .registered {
+                let report = MusicPlaybackFeedbackReport(instanceID: listen.instance, target: listen.target, event: .end,
+                    duration: sample.duration, listened: listen.listened, mediaListened: listen.media,
+                    position: sample.position, rate: sample.rate, reason: reason, startedAt: listen.startedAt,
+                    occurredAt: sample.occurredAt)
+                try outbox.enqueue(report, scope: scope)
+            }
+            frozenEnds.removeValue(forKey: listen.instance)
+        }
+        last = nil
+        spent.removeAll()
     }
     private static func valid(_ sample: MusicPlaybackFeedbackSample) -> Bool {
         [sample.observedAt, sample.occurredAt, sample.position, sample.duration, sample.rate].allSatisfy { $0.isFinite && $0 >= 0 }

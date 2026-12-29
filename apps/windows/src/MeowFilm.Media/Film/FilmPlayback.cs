@@ -48,7 +48,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     private volatile bool shortVideo;
     private readonly object ringGate = new();
     private readonly Dictionary<string, Session> shortVideoRing = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CancellationTokenSource> shortVideoPrebuffering = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (CancellationTokenSource Cts, Task Done)> shortVideoPrebuffering = new(StringComparer.Ordinal);
     private volatile bool desiredPaused;
     private Session? current, pending;
     private volatile string? identity;
@@ -233,6 +233,11 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             var oldCurrent = current;
             current = null;
             session = TakeShortVideoSession(occurrenceId);
+            if (session is { } buffered && (buffered.EventDisposed || buffered.EventTask is not { IsCompleted: false }))
+            {
+                await RetireAsync(buffered);
+                session = null;
+            }
             if (session is null && !shortVideo && oldCurrent is not null && oldCurrent.Target == activeTarget &&
                 oldCurrent.Renderer?.RenderFailure is null)
             {

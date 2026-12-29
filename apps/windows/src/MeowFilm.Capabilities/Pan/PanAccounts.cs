@@ -187,8 +187,13 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                 await Task.Yield(); // Publish the drain before an admitted clear can outlive its page.
                 await before;
                 if (!current()) return;
-                var account = await settings.ClearAsync(row.Provider, request.Token);
-                if (current()) { row.Publish(account); Notify("已退出网盘账号"); }
+                var outcome = await settings.ClearAsync(row.Provider, request.Token);
+                if (current())
+                {
+                    row.Publish(outcome.Account);
+                    Notify(outcome.Delivery is RuntimeSettingsDelivery.Failed
+                        ? "本地账号已退出，运行器撤销旧账号暂未生效" : "已退出网盘账号");
+                }
             }
             finally { row.SetLoggingOut(false); }
         });
@@ -314,6 +319,11 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         var result = new JsonObject();
         foreach (var row in rows)
         {
+            if (row.Cookie is null && row.Username is null && row.Password is null && row.Authorization is null && row.RefreshedAtMs is null)
+            {
+                result[row.Provider] = null;
+                continue;
+            }
             var obj = new JsonObject();
             if (!string.IsNullOrEmpty(row.Cookie)) obj["cookie"] = row.Cookie;
             if (!string.IsNullOrEmpty(row.Username)) obj["username"] = row.Username;
@@ -325,30 +335,65 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         return new JsonObject { ["accounts"] = result };
     }
 
-    public async Task ImportTransferJsonAsync(JsonElement panBlock, CancellationToken token = default)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement panBlock, CancellationToken token = default)
     {
-        if (!SettingsTransferJson.TryGetObject(panBlock, "accounts", out var accounts)) return;
+        var result = new SettingsTransferGroupResult("pan", "accounts");
+        if (!panBlock.TryGetProperty("accounts", out var accountsValue)) return result;
+        if (accountsValue.ValueKind != JsonValueKind.Object) return result.AddUnadopted("invalid_accounts");
+        var accounts = accountsValue;
         var imports = new Dictionary<string, PanCredentialsInput?>(StringComparer.Ordinal);
-        foreach (var descriptor in PanSettingsStore.Providers)
+        var knownProviders = PanSettingsStore.Providers.ToDictionary(provider => provider.Provider, StringComparer.Ordinal);
+        foreach (var property in accounts.EnumerateObject())
         {
-            string provider = descriptor.Provider;
-            if (!accounts.TryGetProperty(provider, out var providerValue)) continue;
-            if (providerValue.ValueKind is JsonValueKind.Null) { imports[provider] = null; continue; }
-            if (providerValue.ValueKind != JsonValueKind.Object) continue;
-            var entry = providerValue;
+            if (!knownProviders.TryGetValue(property.Name, out var descriptor))
+            {
+                result.AddUnadopted("unknown_provider");
+                continue;
+            }
+            var providerValue = property.Value;
+            if (providerValue.ValueKind == JsonValueKind.Null) { imports[property.Name] = null; continue; }
+            if (providerValue.ValueKind != JsonValueKind.Object) { result.AddUnadopted("invalid_provider"); continue; }
             var fields = new Dictionary<string, object>();
-            if (descriptor.HasField("cookie") && SettingsTransferJson.TryGetString(entry, "cookie", out var cookie) && !string.IsNullOrWhiteSpace(cookie)) fields["cookie"] = cookie;
-            if (descriptor.HasField("username") && SettingsTransferJson.TryGetString(entry, "username", out var username) && !string.IsNullOrWhiteSpace(username)) fields["username"] = username;
-            if (descriptor.HasField("password") && SettingsTransferJson.TryGetString(entry, "password", out var password)) fields["password"] = password;
-            if (descriptor.HasField("authorization") && SettingsTransferJson.TryGetString(entry, "authorization", out var authorization) && !string.IsNullOrWhiteSpace(authorization)) fields["authorization"] = authorization;
-            if (descriptor.HasField("refreshedAt") && SettingsTransferJson.TryGetInt64(entry, "refreshedAt", out var refreshedAt) && refreshedAt >= 0) fields["refreshedAt"] = refreshedAt;
-            imports[provider] = PanSettingsStore.ParseImport(provider, fields);
+            bool invalidField = false;
+            foreach (var field in providerValue.EnumerateObject())
+            {
+                if (!descriptor.CredentialFields.Contains(field.Name, StringComparer.Ordinal)) { invalidField = true; continue; }
+                var raw = field.Value;
+                if (field.Name == "refreshedAt")
+                {
+                    if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt64(out long refreshedAt) && refreshedAt >= 0 && refreshedAt <= BridgeCodec.MaximumSafeInteger) fields[field.Name] = refreshedAt;
+                    else invalidField = true;
+                    continue;
+                }
+                if (raw.ValueKind != JsonValueKind.String || raw.GetString() is not { } text)
+                {
+                    invalidField = true;
+                    continue;
+                }
+                bool valid = field.Name == "password"
+                    ? text.Length > 0 && !text.Contains('\0')
+                    : !string.IsNullOrWhiteSpace(text) && !text.Any(character => character is '\0' or '\r' or '\n');
+                if (!valid) { invalidField = true; continue; }
+                fields[field.Name] = text;
+            }
+            if (invalidField) { result.AddUnadopted("invalid_credential"); continue; }
+            try { imports[property.Name] = PanSettingsStore.ParseImport(property.Name, fields); }
+            catch (BridgeException) { result.AddUnadopted("invalid_credential"); }
         }
-        var changed = await new PanCredentialRepository(store).ImportAsync(imports, token).ConfigureAwait(false);
-        if (changed.Count > 0) (runtime as IRuntimeSettingsNotifications)?.NotifySettingsChanged(
-            RuntimeSettingsChange.PanAccounts(changed, "import"));
-        foreach (var provider in changed) settings.InvalidateProvider(provider);
-        await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); else reloadPending = true; });
+        var imported = await new PanCredentialRepository(store).ImportAsync(imports, token).ConfigureAwait(false);
+        foreach (var provider in imported.Changed) settings.InvalidateProvider(provider);
+        result.Applied += imported.Applied;
+        result.Unchanged += imported.Unchanged;
+        result.Unadopted += imported.Unadopted;
+        if (imported.Changed.Count > 0 && runtime is IRuntimeSettingsNotifications notifications)
+        {
+            var delivery = await notifications.NotifySettingsChangedWithResultAsync(RuntimeSettingsChange.PanAccounts(imported.Changed), token);
+            if (delivery is RuntimeSettingsDelivery.Failed failed)
+                result.Warnings.Add("runtime_not_applied:" + (failed.ErrorCode ?? "failed"));
+        }
+        if (imported.Changed.Count > 0)
+            await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); else reloadPending = true; });
+        return result;
     }
 
     internal async Task PrepareShutdownAsync()

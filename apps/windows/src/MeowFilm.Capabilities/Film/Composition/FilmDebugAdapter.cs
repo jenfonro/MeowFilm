@@ -1,6 +1,7 @@
 using MeowFilm.Desktop;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Core.Runtime;
 
 namespace MeowFilm.Capabilities;
 
@@ -520,7 +521,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                         await page.BrowseSeasonAsync(season);
                         break;
                     case "episodes_more": await page.LoadMoreEpisodesAsync(); break;
-                    case "search_more": await page.SearchMoreSourcesAsync(); break;
+                    case "search_more": await page.SearchMoreSourcesAsync(DebugParams.GetBool(parameters, "manual") ?? true); break;
                 }
                 break;
             default: return null;
@@ -752,17 +753,26 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             }
             var panStore = new PanSettingsStore(sources.Runtime, capability.DebugStorage);
             var saved = await panStore.SaveAsync(descriptor.Provider, credentials, cancellationToken);
+            var account = saved.Account;
             await fsv.DebugPanAccounts.ReloadAsync();
             return new
             {
                 executed = true,
                 domain = "film",
                 command = cmd,
-                platform = saved.Provider,
+                platform = account.Provider,
                 name = descriptor.Name,
-                status = saved.Status,
-                configured = saved.Configured,
-                revision = saved.Revision
+                status = account.Status,
+                configured = account.Configured,
+                revision = account.Revision,
+                runtimeSynced = saved.Delivery is RuntimeSettingsDelivery.Delivered or RuntimeSettingsDelivery.RuntimeNotStarted,
+                runtimeDelivery = saved.Delivery switch
+                {
+                    RuntimeSettingsDelivery.Delivered => "delivered",
+                    RuntimeSettingsDelivery.RuntimeNotStarted => "runtimeNotStarted",
+                    RuntimeSettingsDelivery.Failed failed => failed.ErrorCode ?? "failed",
+                    _ => "failed"
+                }
             };
         }
         if (cmd == "metadata.save")

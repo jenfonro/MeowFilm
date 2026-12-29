@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Native adaptations of iWebPlus b900c259 (Apache-2.0). Protocol notices: LICENSES/NOTICE.md.
-using System.Globalization;
 using System.Text.Json;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
@@ -30,7 +29,7 @@ internal sealed record SyncLocator(string? ListId = null, string? CreatorId = nu
 internal sealed record SyncMember(string Id, string Key, MusicSongRecord Song, string? Sort = null, bool HasMetadata = true);
 
 internal sealed record SyncRemote(string Id, string Name, string Kind, bool Writable, string Owner,
-    IReadOnlyList<SyncMember> Members, JsonElement Locator)
+    IReadOnlyList<SyncMember> Members, JsonElement Locator, bool SystemDefault)
 {
     private string[]? keys, ids;
     private string? signature;
@@ -43,6 +42,7 @@ internal sealed record SyncRemote(string Id, string Name, string Kind, bool Writ
         w.WriteString("name", Name);
         w.WriteString("kind", Kind);
         w.WriteBoolean("writable", Writable);
+        w.WriteBoolean("systemDefault", SystemDefault);
         w.WriteString("owner", Owner);
         w.WritePropertyName("members");
         w.WriteStartArray();
@@ -66,6 +66,7 @@ internal sealed record SyncRemote(string Id, string Name, string Kind, bool Writ
         w.WriteString("name", Name);
         w.WriteString("kind", Kind);
         w.WriteBoolean("writable", Writable);
+        w.WriteBoolean("systemDefault", SystemDefault);
         w.WriteString("owner", Owner);
         w.WritePropertyName("members");
         w.WriteStartArray();
@@ -88,7 +89,9 @@ internal sealed record SyncRemote(string Id, string Name, string Kind, bool Writ
 }
 
 internal sealed record SyncSubscription(string Id, string Name, string Cover, long Count, SyncLocator Locator);
-internal sealed record SyncDirectoryEntry(string Id, bool Owned);
+internal sealed record SyncDirectoryEntry(string Id, bool Owned, string Kind, string Name, bool Writable,
+    string OwnerId, bool SystemDefault, long? Count);
+internal sealed record SyncCreation(string? Id, string? Name);
 internal sealed record SyncDirectory(string AccountId, IReadOnlyList<SyncRemote> Collections,
     IReadOnlyList<SyncSubscription> Subscriptions, IReadOnlyList<SyncDirectoryEntry> Directory);
 
@@ -104,6 +107,7 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
 {
     internal string Platform => session.Platform;
     internal string AccountId => session.UserId;
+    internal string AccountScope => session.Scope;
 
     private async Task<JsonElement> Read(string operation, object parameters)
     {
@@ -123,16 +127,6 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) &&
         v.ValueKind is JsonValueKind.True or JsonValueKind.False && v.GetBoolean();
 
-    private static long RequireIntProp(JsonElement obj, string key)
-    {
-        JsonElement v = default;
-        MusicRules.Require(obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out v) && v.ValueKind == JsonValueKind.Number, "INVALID_REQUEST");
-        decimal parsed = 0;
-        MusicRules.Require(decimal.TryParse(v.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) &&
-            decimal.Truncate(parsed) == parsed && parsed >= 0 && parsed <= MusicRules.MaxInteger, "INVALID_REQUEST");
-        return (long)parsed;
-    }
-
     private static SyncSubscription ParseSubscription(JsonElement el) => new(
         Str(el, "id"),
         Str(el, "name"),
@@ -150,8 +144,7 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     private static SyncRemote ParseRemote(JsonElement el)
     {
         var members = new List<SyncMember>();
-        if (el.TryGetProperty("members", out var mEl) && mEl.ValueKind == JsonValueKind.Array)
-            foreach (var m in mEl.EnumerateArray()) members.Add(ParseMember(m));
+        foreach (var m in el.GetProperty("members").EnumerateArray()) members.Add(ParseMember(m));
         var locator = el.TryGetProperty("locator", out var loc) ? loc.Clone() : MusicNodeSongCodec.BuildObject(_ => { });
         return new SyncRemote(
             Str(el, "id"),
@@ -160,23 +153,19 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
             Bool(el, "writable"),
             Str(el, "owner"),
             members.ToArray(),
-            locator);
+            locator, Bool(el, "systemDefault"));
     }
 
     private static SyncDirectory ParseDirectory(JsonElement el)
     {
         var collections = new List<SyncRemote>();
-        if (el.TryGetProperty("collections", out var cEl) && cEl.ValueKind == JsonValueKind.Array)
-            foreach (var c in cEl.EnumerateArray()) collections.Add(ParseRemote(c));
-
+        foreach (var c in el.GetProperty("collections").EnumerateArray()) collections.Add(ParseRemote(c));
         var subscriptions = new List<SyncSubscription>();
-        if (el.TryGetProperty("subscriptions", out var sEl) && sEl.ValueKind == JsonValueKind.Array)
-            foreach (var s in sEl.EnumerateArray()) subscriptions.Add(ParseSubscription(s));
-
+        foreach (var s in el.GetProperty("subscriptions").EnumerateArray()) subscriptions.Add(ParseSubscription(s));
         var directory = new List<SyncDirectoryEntry>();
-        if (el.TryGetProperty("directory", out var dEl) && dEl.ValueKind == JsonValueKind.Array)
-            foreach (var d in dEl.EnumerateArray())
-                directory.Add(new SyncDirectoryEntry(Str(d, "id"), Bool(d, "owned")));
+        foreach (var d in el.GetProperty("directory").EnumerateArray())
+            directory.Add(new(Str(d, "id"), Bool(d, "owned"), Str(d, "kind"), Str(d, "name"), Bool(d, "writable"),
+                Str(d, "ownerId"), Bool(d, "systemDefault"), d.GetProperty("count").ValueKind == JsonValueKind.Null ? null : d.GetProperty("count").GetInt64()));
 
         return new SyncDirectory(Str(el, "accountId"), collections.ToArray(), subscriptions.ToArray(), directory.ToArray());
     }
@@ -184,11 +173,8 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     internal async Task<SyncDirectory> ReadAsync(string[] kinds) =>
         ParseDirectory(await Read("sync.read", new { kinds }).ConfigureAwait(false));
 
-    internal async Task<SyncRemote?> ReadCollectionAsync(string id)
-    {
-        var directory = ParseDirectory(await Read("sync.read", new { collectionId = id }).ConfigureAwait(false));
-        return directory.Collections.FirstOrDefault();
-    }
+    internal async Task<SyncDirectory> ReadCollectionAsync(string id) =>
+        ParseDirectory(await Read("sync.read", new { collectionId = id }).ConfigureAwait(false));
 
     internal async Task<SyncDirectory> ReadSubscriptionsAsync() =>
         ParseDirectory(await Read("sync.read", new { subscriptionsOnly = true }).ConfigureAwait(false));
@@ -216,8 +202,19 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     { if (Platform == "tx" && operation == "order") throw new MusicLibraryException("REMOTE_ORDER_UNSUPPORTED"); }
 
 
-    internal Task CreateAsync(string name) => Write(new { action = "create", name });
-    internal Task DeleteAsync(SyncRemote remote) => Write(new { action = "delete", remote = remote.ToWireElement() });
+    internal async Task<SyncCreation> CreateAsync(string name)
+    {
+        var result = await Write(new { action = "create", name }).ConfigureAwait(false);
+        return new(OptionalStr(result, "createdId"), OptionalStr(result, "createdName"));
+    }
+
+    internal async Task DeleteAsync(SyncRemote remote)
+    {
+        var result = await Write(new { action = "delete", remote = remote.ToWireElement() }).ConfigureAwait(false);
+        if (remote.SystemDefault && !Bool(result, "clearedDefaultCollection"))
+            throw new MusicSyncWriteException("unknown", "DELETE_UNCONFIRMED");
+    }
+
     internal Task RenameAsync(SyncRemote remote, string name) => Write(new { action = "rename", remote = remote.ToWireElement(), name });
 
     internal Task ChangeAsync(SyncRemote remote, bool add, IReadOnlyList<string> ids, IReadOnlyDictionary<string, MusicSongSourceRecord> songs)
@@ -255,7 +252,7 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
         return Write(new { action = "order", remote = remote.ToWireElement(), ids, members });
     }
 
-    private async Task Write(object parameters)
+    private async Task<JsonElement> Write(object parameters)
     {
         try { await checkpointGuard().ConfigureAwait(false); accountGuard(); token.ThrowIfCancellationRequested(); }
         catch (Exception error) { throw new MusicSyncWriteException("notSent", MusicLibrarySyncEngine.Error(error)); }
@@ -266,6 +263,7 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
             status is "notSent" or "rejected" ? status : "unknown",
             value.TryGetProperty("errorCode", out var code) && code.ValueKind == JsonValueKind.String
                 ? code.GetString()! : "WRITE_UNCONFIRMED");
+        return value;
     }
 
     internal string? NativeId(MusicSongSourceRecord source) =>

@@ -56,7 +56,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     {
         this.accounts = accounts; this.preferences = preferences;
         this.dispatcher = dispatcher; this.modalOwner = modalOwner;
-        LibrarySync = new(sync, ConfirmResetSyncAccountAsync, () => disposed, dispatcher);
+        LibrarySync = new(sync, () => disposed, dispatcher);
         foreach (string platform in AccountRules.Platforms)
         {
             Accounts.Add(new(platform, MusicPlatformInfo.DisplayName(platform), "unknown"));
@@ -207,35 +207,61 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
     }
     public async Task SetPlatformSyncAsync(MusicPlatformSettingsRow row, string kind, bool enabled)
     {
-        if (!enabled)
+        if (enabled && await LibrarySync.RequiresEnableSyncChoiceAsync(row.Platform, kind))
+            await ChooseSyncModeAsync(row, kind);
+        else
+            await LibrarySync.SetAsync(row.Sync, kind, enabled);
+    }
+
+    internal async Task ChooseSyncModeAsync(MusicPlatformSettingsRow row, string kind)
+    {
+        var result = await DesktopModalHost.ShowDialogAsync(modalOwner(), new DesktopDialogRequest
         {
-            await LibrarySync.SetAsync(row.Sync, kind, false, true);
+            Title = kind == "favorites" ? "开启收藏同步" : "开启歌单同步",
+            Message = "本地已有内容，选择同步方式。",
+            PrimaryButtonText = "与平台合并",
+            SecondaryButtonText = "以本地覆盖平台",
+            CloseButtonText = "取消",
+            DefaultButton = DesktopDialogDefaultButton.Primary
+        });
+        if (result == DesktopDialogResult.None) return;
+        if (result == DesktopDialogResult.Secondary)
+        {
+            var preview = await LibrarySync.PrepareOverwritePreviewAsync(row.Platform, kind);
+            if (await ReviewAsync(preview)) await LibrarySync.ApproveAndEnableOverwriteAsync(preview);
             return;
         }
-
-        MusicSyncEnableMode mode = MusicSyncEnableMode.Merge;
-        if (await LibrarySync.RequiresEnableSyncChoiceAsync(kind))
-        {
-            var result = await DesktopModalHost.ShowDialogAsync(modalOwner(), new DesktopDialogRequest
-            {
-                Title = kind == "favorites" ? "开启收藏同步" : "开启歌单同步",
-                Message = "本地已有内容，选择同步方式。",
-                PrimaryButtonText = "与平台合并",
-                SecondaryButtonText = "以本地覆盖平台",
-                CloseButtonText = "取消",
-                DefaultButton = DesktopDialogDefaultButton.Primary
-            });
-            if (result == DesktopDialogResult.None) return;
-            mode = result == DesktopDialogResult.Secondary ? MusicSyncEnableMode.OverwriteRemote : MusicSyncEnableMode.Merge;
-        }
-        await LibrarySync.SetAsync(row.Sync, kind, true, true, mode);
+        await LibrarySync.SetAsync(row.Sync, kind, true);
     }
     public Task<MusicLibrarySyncResult> DownloadPlatformPlaylistsAsync(string platform, CancellationToken cancellationToken = default) =>
         LibrarySync.DownloadPlatformPlaylistsAsync(platform, cancellationToken);
 
     public async Task ConfirmPlatformSyncAsync()
     {
-        if (await ConfirmAsync(LibrarySync.Confirmation, "平台同步", CancellationToken.None)) await LibrarySync.ConfirmAsync(true);
+        var preview = await LibrarySync.LoadConfirmationPreviewAsync();
+        if (await ReviewAsync(preview)) await LibrarySync.ConfirmAsync(preview);
+    }
+
+    internal MusicSyncOverwritePreviewDialogView? ConfirmationPreview { get; private set; }
+
+    private async Task<bool> ReviewAsync(MusicSyncConfirmationPreview preview)
+    {
+        bool overwrite = preview.Mode == MusicSyncConfirmationMode.OverwriteRemote;
+        var view = new MusicSyncOverwritePreviewDialogView(preview);
+        ConfirmationPreview = view;
+        try
+        {
+            return await DesktopModalHost.ShowDialogAsync(modalOwner(), new DesktopDialogRequest
+            {
+                Title = overwrite ? "以本地覆盖平台" : "确认同步变更",
+                Content = view,
+                PrimaryButtonText = overwrite ? "确认覆盖" : "确认继续",
+                CloseButtonText = "取消",
+                DefaultButton = DesktopDialogDefaultButton.Close,
+                DismissOnOutside = false
+            }) == DesktopDialogResult.Primary;
+        }
+        finally { ConfirmationPreview = null; }
     }
     private async Task<bool> ConfirmAsync(string message, string title, CancellationToken token) =>
         await DesktopModalHost.ShowDialogAsync(modalOwner(), new DesktopDialogRequest { Title = title, Message = message, PrimaryButtonText = "确认", CloseButtonText = "取消" }, token) == DesktopDialogResult.Primary;

@@ -6,6 +6,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using MeowFilm.Capabilities.Library;
+using MeowFilm.Core;
+using static MeowFilm.Core.SettingsTransferJson;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
@@ -174,7 +176,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         if (patch.TryGetProperty("order", out var orderVal))
         {
             double nextOrder = ParseCustomOrder(orderVal);
-            if (nextOrder != order) { order = nextOrder; changed = true; }
+            order = nextOrder;
         }
         if (patch.TryGetProperty("enabled", out var enabledVal))
         {
@@ -188,7 +190,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             bool nextExplore = exploreVal.GetBoolean();
             if (nextExplore != enabledExplore) { enabledExplore = nextExplore; changed = true; }
         }
-        if (!changed) return old;
+        if (!changed) return order == old.Order ? old : old with { Order = order };
         if (old.Revision == MaximumRevision) throw new BridgeException("LIMIT");
 
         var item = old with
@@ -208,13 +210,20 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         var targets = updates.Select(update => Patch(update.Source, update.Patch)).Where(value => value != saved![value.InstallationId]).ToArray();
         foreach (var value in targets)
         {
+            long expectedRevision = saved![value.InstallationId].Revision;
+            if (value.Revision == expectedRevision)
+            {
+                SaveOrder(db, value);
+                continue;
+            }
+
             int changed = db.Execute("""
                 UPDATE novel_sources SET revision=$nextRev,name=$name,source_group=$group,sort_order=$order,
                     enabled=$enabled,enabled_explore=$enabledExplore
                 WHERE installation_id=$id AND revision=$expectedSourceRev
                 """, ("$nextRev", value.Revision), ("$name", value.Name), ("$group", value.Group), ("$order", value.Order),
                 ("$enabled", value.Enabled), ("$enabledExplore", value.EnabledExplore), ("$id", value.InstallationId),
-                ("$expectedSourceRev", value.Revision - 1));
+                ("$expectedSourceRev", expectedRevision));
             if (changed != 1) throw new BridgeException("STALE_SOURCE");
         }
         return (targets, []);
@@ -248,9 +257,11 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 return (Updated: updated, changes.Removed, Revision: revision);
             }, token);
             storageRevision = result.Revision;
+            ChangedIds = result.Updated.Where(source => !saved!.TryGetValue(source.InstallationId, out var previous) ||
+                previous.Revision != source.Revision).Select(source => source.InstallationId).Concat(result.Removed)
+                .Distinct(StringComparer.Ordinal).ToArray();
             foreach (string id in result.Removed) saved!.Remove(id);
             foreach (var item in result.Updated) saved![item.InstallationId] = item with { Definition = null };
-            ChangedIds = result.Updated.Select(source => source.InstallationId).Concat(result.Removed).Distinct(StringComparer.Ordinal).ToArray();
         }
         finally { serial.Release(); }
     }
@@ -396,30 +407,133 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         return result;
     }
 
-    internal Task ReplaceAllAsync(IReadOnlyList<NovelSourceDefinition> items, CancellationToken token) =>
-        CommitAsync(db =>
+    internal async Task<SettingsTransferGroupResult> ReplaceAllAsync(JsonElement items, CancellationToken token)
+    {
+        var result = new SettingsTransferGroupResult("novel", "sources");
+        await CommitAsync(db =>
         {
-            var identities = new HashSet<string>(StringComparer.Ordinal);
-            var values = items.Select(raw =>
+            var existing = Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+            var byUrl = existing.Values.ToDictionary(s => s.SourceUrl, StringComparer.Ordinal);
+            var candidates = new Dictionary<string, NovelSourceDefinition>(StringComparer.Ordinal);
+            var urls = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var item in items.EnumerateArray())
             {
-                var parsed = Parse(raw.Definition!, old: null, order: 0);
-                if (!double.IsFinite(raw.Order) || raw.Order <= -1e308 || raw.Order >= 1e308 || raw.Revision < 1)
-                    throw new StorageException(StorageError.InvalidRequest);
-                if (!string.IsNullOrWhiteSpace(raw.Protocol) && raw.Protocol.Trim() != parsed.Protocol)
-                    throw new StorageException(StorageError.InvalidRequest);
-                var id = string.IsNullOrWhiteSpace(raw.InstallationId) ? parsed.InstallationId : raw.InstallationId.Trim();
-                if (!identities.Add(id)) throw new StorageException(StorageError.InvalidRequest);
-                var url = string.IsNullOrWhiteSpace(raw.SourceUrl) ? parsed.SourceUrl : raw.SourceUrl.Trim();
-                if (string.IsNullOrWhiteSpace(url)) throw new StorageException(StorageError.InvalidRequest);
-                var name = string.IsNullOrWhiteSpace(raw.Name) ? parsed.Name : raw.Name.Trim();
-                long nextRevision = saved!.TryGetValue(id, out var prior) ? Math.Max(raw.Revision, prior.Revision + 1) : Math.Max(1L, raw.Revision);
-                if (nextRevision > MaximumRevision) throw new BridgeException("LIMIT");
-                return new NovelSourceDefinition(id, nextRevision, name, url, raw.Group,
-                    raw.Order, raw.Enabled, raw.EnabledExplore, parsed.Protocol, parsed.Definition);
-            }).ToArray();
-            var removed = Sources.Where(source => !identities.Contains(source.InstallationId)).Select(source => source.InstallationId).ToArray();
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if (item.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+                    if (!TryGetObject(item, "definition", out var definition)) throw new InvalidDataException();
+                    var parsed = Parse(definition.GetRawText(), null, existing.Count + candidates.Count);
+                    string url = Text(item, "sourceUrl", parsed.SourceUrl).Trim();
+                    string id = Text(item, "installationId", "").Trim();
+                    var prior = existing.GetValueOrDefault(id) ?? byUrl.GetValueOrDefault(url);
+                    id = prior?.InstallationId ?? (id.Length == 0 ? parsed.InstallationId : id);
+                    double order = item.TryGetProperty("order", out var orderValue)
+                        ? ParseCustomOrder(orderValue) : prior?.Order ?? parsed.Order;
+                    string protocol = Text(item, "protocol", parsed.Protocol);
+                    if (url.Length == 0 || protocol != parsed.Protocol) throw new InvalidDataException();
+                    var candidate = parsed with
+                    {
+                        InstallationId = id,
+                        SourceUrl = url,
+                        Name = Text(item, "name", prior?.Name ?? parsed.Name),
+                        Group = Text(item, "group", prior?.Group ?? parsed.Group),
+                        Order = order,
+                        Enabled = Bool(item, "enabled", prior?.Enabled ?? parsed.Enabled),
+                        EnabledExplore = Bool(item, "enabledExplore", prior?.EnabledExplore ?? parsed.EnabledExplore)
+                    };
+                    if (candidates.ContainsKey(id) || !urls.Add(url))
+                    {
+                        result.AddUnadopted("DUPLICATE_SOURCE");
+                        continue;
+                    }
+                    candidates.Add(id, candidate);
+                }
+                catch (Exception error) when (error is JsonException or InvalidDataException or BridgeException)
+                {
+                    result.AddUnadopted("INVALID_SOURCE");
+                }
+            }
+
+            if (result.Unadopted != 0)
+            {
+                // In a partial import, an address only becomes available when its
+                // current owner also has a valid replacement.
+                string[] blocked;
+                do
+                {
+                    blocked = candidates.Values.Where(next => byUrl.TryGetValue(next.SourceUrl, out var owner) &&
+                        owner.InstallationId != next.InstallationId && !candidates.ContainsKey(owner.InstallationId))
+                        .Select(next => next.InstallationId).ToArray();
+                    foreach (string id in blocked)
+                    {
+                        candidates.Remove(id);
+                        result.AddUnadopted("SOURCE_ADDRESS_IN_USE");
+                    }
+                } while (blocked.Length != 0);
+            }
+
+            var definitions = new Dictionary<string, NovelSourceDefinition>(StringComparer.Ordinal);
+            foreach (var candidate in candidates.Values)
+            {
+                if (!existing.TryGetValue(candidate.InstallationId, out var current)) continue;
+                var definition = NovelSourceStore.LoadDefinition(db, current.InstallationId);
+                definitions.Add(current.InstallationId, current with { Definition = StorageValueJson.ToJsonString(definition) });
+            }
+            var plan = SettingsTransferListPlanner.Plan(items.GetArrayLength() == 0, candidates.Values.ToArray(),
+                result.Unadopted, existing, source => source.InstallationId,
+                (current, next) => current.Order == next.Order && SameSourceContent(definitions[current.InstallationId], next));
+
+            var removed = plan.RemovedItems.Select(source => source.InstallationId).ToArray();
             foreach (string id in removed) db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", id));
-            foreach (var value in values) NovelSourceStore.Save(db, ToRow(value));
-            return (values, removed);
+            var changed = new List<NovelSourceDefinition>(plan.Applied);
+            foreach (var item in plan.Added.Concat(plan.Updated))
+            {
+                var value = item;
+                if (definitions.TryGetValue(item.InstallationId, out var previous))
+                {
+                    if (SameSourceContent(previous, item))
+                    {
+                        var reordered = existing[item.InstallationId] with { Order = item.Order };
+                        SaveOrder(db, reordered);
+                        changed.Add(reordered);
+                        continue;
+                    }
+                    if (previous.Revision == MaximumRevision) throw new BridgeException("LIMIT");
+                    value = item with { Revision = previous.Revision + 1 };
+                }
+                NovelSourceStore.Save(db, ToRow(value), validateUrlUniqueness: false);
+                changed.Add(value);
+            }
+            if (changed.Count != 0 || removed.Length != 0) NovelSourceStore.ValidateUniqueSourceUrls(db);
+            result.Applied = plan.Applied;
+            result.Removed = plan.Removed;
+            result.Unchanged = plan.Unchanged;
+            result.ExplicitlyCleared = plan.ExplicitlyCleared;
+            return (changed, removed);
         }, token);
+        return result;
+    }
+
+    private static void SaveOrder(DatabaseSession db, NovelSourceDefinition source)
+    {
+        if (db.Execute("UPDATE novel_sources SET sort_order=$order WHERE installation_id=$id AND revision=$expectedSourceRev",
+            ("$order", source.Order), ("$id", source.InstallationId), ("$expectedSourceRev", source.Revision)) != 1)
+            throw new BridgeException("STALE_SOURCE");
+    }
+
+    private static bool SameSourceContent(NovelSourceDefinition current, NovelSourceDefinition next) =>
+        current.Name == next.Name && current.SourceUrl == next.SourceUrl && current.Group == next.Group &&
+        current.Enabled == next.Enabled && current.EnabledExplore == next.EnabledExplore && current.Protocol == next.Protocol &&
+        JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(current.Definition!),
+            JsonSerializer.Deserialize<JsonElement>(next.Definition!));
+
+    private static string Text(JsonElement item, string key, string omitted) =>
+        !item.TryGetProperty(key, out _) ? omitted :
+        TryGetString(item, key, out var value) ? value : throw new InvalidDataException();
+
+    private static bool Bool(JsonElement item, string key, bool omitted) =>
+        !item.TryGetProperty(key, out _) ? omitted :
+        TryGetBool(item, key, out var value) ? value : throw new InvalidDataException();
 }

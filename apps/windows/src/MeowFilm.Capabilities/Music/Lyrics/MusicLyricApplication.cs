@@ -25,7 +25,9 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
             var imported = await local.GetLocalLyricsAsync(song, cancellationToken);
             if (imported.State == "local") return imported;
         }
-        var sources = await scripts.ListSourcesAsync(cancellationToken);
+        MusicScriptSourceSnapshot sources;
+        try { sources = await scripts.ListSourcesAsync(cancellationToken); }
+        catch (Exception error) when (error is not OperationCanceledException) { sources = new MusicScriptSourceSnapshot(0, []); }
         string signature = MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled),
             MusicRules.CanonicalArray(sources.Items.Where(item => item.Enabled)
                 .Select(item => MusicRules.CanonicalArray(item.InstallationId, item.ExecutionHash)).ToArray()),

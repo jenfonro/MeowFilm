@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowDebug
 import MeowRuntime
@@ -15,7 +16,7 @@ public actor FilmSourceService {
     private var revision = 0
     private var document = FilmSourceState()
     private let observeConnection: @Sendable () async -> RuntimeHTTPClient?
-    private let notifySettingsChanged: @Sendable (RuntimeSettingsChange) async -> Void
+    private let notifySettingsChanged: @Sendable (RuntimeSettingsChange) async -> RuntimeSettingsDelivery
     private var runtimeObservation: (UUID, Task<Void, Never>)?
     private var initialized = false
     private var closed = false
@@ -32,7 +33,7 @@ public actor FilmSourceService {
     public init(transport: CatScriptTransport, database: SQLiteDatabase,
                 settingsRepository: FilmSettingsRepository, runtimeSourceRoot: URL,
                 observeConnection: @escaping @Sendable () async -> RuntimeHTTPClient? = { nil },
-                notifySettingsChanged: @escaping @Sendable (RuntimeSettingsChange) async -> Void = { _ in }) {
+                notifySettingsChanged: @escaping @Sendable (RuntimeSettingsChange) async -> RuntimeSettingsDelivery = { _ in .runtimeNotStarted }) {
         self.transport = transport; self.repository = FilmSourceRepository(database: database)
         self.settingsRepository = settingsRepository
         self.settings = CatSourceSettings(repository: settingsRepository)
@@ -746,7 +747,7 @@ public actor FilmSourceService {
         providers: [String: Bool]?,
         mappings: [ExportedFilmCatMapping]?,
         scripts: [ExportedFilmCatScript]?
-    ) async throws {
+    ) async throws -> (changed: Bool, delivery: RuntimeSettingsDelivery) {
         try await run {
             let change = try await self.managed {
                 try await self.replaceImportedCatSettingsCore(
@@ -756,21 +757,11 @@ public actor FilmSourceService {
                     scripts: scripts
                 )
             }
-            if let change { await self.notifySettingsChanged(change) }
-            if scripts?.contains(where: \.enabled) == true {
-                try await self.managed {
-                    do {
-                        _ = try await self.transport.call("refresh")
-                        try await self.synchronize()
-                    } catch {
-                        if !(error is CancellationError), !Task.isCancelled {
-                            await self.reportRuntime(error)
-                            DebugRuntime.logError(.filmCatalog, sub: "sources", event: "cat.import.converge.failed", error: error)
-                        }
-                    }
-                }
-            }
+            let delivery: RuntimeSettingsDelivery
+            if let change { delivery = await self.notifySettingsChanged(change) }
+            else { delivery = .runtimeNotStarted }
             await self.observeStartedRuntime()
+            return (change != nil, delivery)
         }
     }
 
@@ -830,9 +821,11 @@ public actor FilmSourceService {
                 next.port = port
             }
             if let providers {
-                next.providers = PanProviderID.allCases.map { id in
-                    FilmCatProviderRecord(provider: id.rawValue, enabled: providers[id.rawValue] ?? true)
+                var values = Dictionary(uniqueKeysWithValues: next.providers.map { ($0.provider, $0.enabled) })
+                for (provider, enabled) in providers where PanProviderID(rawValue: provider) != nil {
+                    values[provider] = enabled
                 }
+                next.providers = PanProviderID.allCases.map { id in FilmCatProviderRecord(provider: id.rawValue, enabled: values[id.rawValue] ?? true) }
             }
             if let mappings {
                 var validMappings: [FilmCatMappingRecord] = []
@@ -1091,7 +1084,22 @@ extension FilmSourceService {
         return (["port": catSettings.port, "providers": catSettings.providers, "mappings": catMappings, "scripts": catScripts],
             ["videos": videosJSON, "deleted": deletedJSON])
     }
-    public func importTransferFields(_ block: JSONObject.Fields) async throws {
+    public func importTransferFields(_ block: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        var invalid = 0
+        var warnings: [String] = []
+        var changed = false
+        var applied = 0
+        var removed = 0
+        try await initialize()
+        let currentCat = try await settingsRepository.readCatSources().value ?? .empty
+        let existingScripts = currentCat.scripts.filter { $0.sourceType == "network" }.compactMap { row -> ExportedFilmCatScript? in
+            guard let url = row.sourceUrl else { return nil }
+            return ExportedFilmCatScript(installationId: row.installationId, name: row.name, sourceUrl: url, enabled: row.enabled, inputRevision: max(1, row.inputRevision))
+        }
+        let (loadedSources, _) = try await repository.load()
+        let networkIDs = Set(existingScripts.map(\.installationId))
+        let existingVideos = loadedSources.videos.filter { networkIDs.contains($0.key.installationId) }
+        let existingDeleted = loadedSources.deleted.filter { networkIDs.contains($0.installationId) }
         if let catObj = JSONObject.dict(block["cat"]) {
             let port = JSONObject.int(catObj["port"]).flatMap { (0...65535).contains($0) ? $0 : nil }
             var providers: [String: Bool]?
@@ -1099,39 +1107,73 @@ extension FilmSourceService {
                 var pMap: [String: Bool] = [:]
                 for (k, v) in provObj {
                     if let flag = JSONObject.bool(v) { pMap[k] = flag }
+                    else { invalid += 1 }
                 }
                 providers = pMap
-            }
+            } else if catObj["providers"] != nil { invalid += 1 }
             var mappings: [ExportedFilmCatMapping]?
             if let mapArr = catObj["mappings"] as? [Any] {
-                mappings = mapArr.compactMap { item -> ExportedFilmCatMapping? in
-                    guard let obj = JSONObject.dict(item), let prov = JSONObject.str(obj["provider"]) else { return nil }
+                let parsed = mapArr.compactMap { item -> ExportedFilmCatMapping? in
+                    guard let obj = JSONObject.dict(item), let prov = JSONObject.str(obj["provider"]), PanProviderID(rawValue: prov) != nil else { return nil }
                     return ExportedFilmCatMapping(provider: prov, aliases: JSONObject.strArray(obj["aliases"]) ?? [])
                 }
-            }
+                let rejected = mapArr.count - parsed.count
+                invalid += rejected
+                if mapArr.isEmpty { mappings = [] }
+                else if parsed.isEmpty { mappings = nil }
+                else if rejected > 0 {
+                    var byProvider = Dictionary(uniqueKeysWithValues: currentCat.mappings.map { ($0.provider, ExportedFilmCatMapping(provider: $0.provider, aliases: $0.aliases)) })
+                    for row in parsed { byProvider[row.provider] = row }
+                    mappings = Array(byProvider.values)
+                } else { mappings = parsed }
+            } else if catObj["mappings"] != nil { invalid += 1 }
             var scripts: [ExportedFilmCatScript]?
             if let scrArr = catObj["scripts"] as? [Any] {
-                scripts = scrArr.compactMap { item -> ExportedFilmCatScript? in
+                let parsed = scrArr.compactMap { item -> ExportedFilmCatScript? in
                     guard let obj = JSONObject.dict(item) else { return nil }
                     let url = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !url.isEmpty else { return nil }
-                    let name = JSONObject.str(obj["name"]).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? url
+                    guard let parsedURL = URL(string: url), ["http", "https"].contains(parsedURL.scheme?.lowercased() ?? ""),
+                          parsedURL.host?.isEmpty == false, parsedURL.user == nil, parsedURL.password == nil,
+                          !url.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
                     let id = JSONObject.str(obj["installationId"]) ?? ""
-                    let enabled = JSONObject.bool(obj["enabled"]) ?? true
+                    let prior = existingScripts.first { $0.installationId == id }
+                    let name = JSONObject.str(obj["name"]).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? prior?.name ?? url
+                    let enabled: Bool
+                    if let rawEnabled = obj["enabled"] {
+                        if let validEnabled = JSONObject.bool(rawEnabled) { enabled = validEnabled }
+                        else { invalid += 1; enabled = prior?.enabled ?? true }
+                    } else { enabled = prior?.enabled ?? true }
                     let rev = JSONObject.int64(obj["inputRevision"]).flatMap { $0 >= 1 ? $0 : nil } ?? 1
                     return ExportedFilmCatScript(installationId: id, name: name, sourceUrl: url, enabled: enabled, inputRevision: rev)
                 }
-            }
-            try await replaceImportedCatSettings(
+                let rejected = scrArr.count - parsed.count
+                invalid += rejected
+                if scrArr.isEmpty { scripts = [] }
+                else if parsed.isEmpty { scripts = nil }
+                else if rejected > 0 {
+                    var byID = Dictionary(uniqueKeysWithValues: existingScripts.map { ($0.installationId, $0) })
+                    for row in parsed { byID[row.installationId] = row }
+                    scripts = Array(byID.values)
+                } else { scripts = parsed }
+            } else if catObj["scripts"] != nil { invalid += 1 }
+            let outcome = try await replaceImportedCatSettings(
                 port: port,
                 providers: providers,
                 mappings: mappings,
                 scripts: scripts
             )
-        }
+            if case .failed(let code) = outcome.delivery { warnings.append("RUNTIME_SETTINGS_NOT_APPLIED_\(code)") }
+            changed = changed || outcome.changed
+            if outcome.changed { applied += 1 }
+            let afterCat = try await settingsRepository.readCatSources().value ?? .empty
+            removed += max(0, existingScripts.count - afterCat.scripts.filter { $0.sourceType == "network" }.count)
+            removed += max(0, currentCat.mappings.count - afterCat.mappings.count)
+        } else if let rawCat = block["cat"], !(rawCat is NSNull) { invalid += 1 }
 
         if let vsObj = JSONObject.dict(block["videoSources"]) {
-            let videos: [FilmVideoSource]? = (vsObj["videos"] as? [Any]).map { arr in
+            var videos: [FilmVideoSource]?
+            if let rawVideos = vsObj["videos"] {
+                if let arr = rawVideos as? [Any] {
                 var list: [FilmVideoSource] = []
                 for (idx, item) in arr.enumerated() {
                     guard let obj = JSONObject.dict(item),
@@ -1139,11 +1181,17 @@ extension FilmSourceService {
                           let siteKey = JSONObject.str(obj["siteKey"]),
                           let name = JSONObject.str(obj["name"]),
                           let api = JSONObject.str(obj["api"]) else { continue }
+                    let key = FilmSourceKey(installationId: id, siteKey: siteKey)
+                    let prior = existingVideos.first { $0.key == key }
+                    for field in ["enabled", "homeVisible", "searchEnabled", "aggregateImages"] where obj[field] != nil && JSONObject.bool(obj[field]) == nil {
+                        invalid += 1
+                    }
+                    if obj["order"] != nil && JSONObject.int(obj["order"]).map({ $0 >= 0 }) != true { invalid += 1 }
                     let order = JSONObject.int(obj["order"]).flatMap { $0 >= 0 ? $0 : nil } ?? idx
-                    let en = JSONObject.bool(obj["enabled"]) ?? true
-                    let home = JSONObject.bool(obj["homeVisible"]) ?? true
-                    let search = JSONObject.bool(obj["searchEnabled"]) ?? true
-                    let agg = JSONObject.bool(obj["aggregateImages"]) ?? false
+                    let en = JSONObject.bool(obj["enabled"]) ?? prior?.options.enabled ?? true
+                    let home = JSONObject.bool(obj["homeVisible"]) ?? prior?.options.homeVisible ?? true
+                    let search = JSONObject.bool(obj["searchEnabled"]) ?? prior?.options.searchEnabled ?? true
+                    let agg = JSONObject.bool(obj["aggregateImages"]) ?? prior?.options.aggregateImages ?? false
                     let actions = JSONObject.strArray(obj["actions"]) ?? []
                     let methods = JSONObject.strDict(obj["methods"])
                     var det: FilmSourceDetection?
@@ -1160,7 +1208,7 @@ extension FilmSourceService {
                         det = FilmSourceDetection(result: dRes, checkedAt: dChk, playbackResolved: dPlay, steps: steps)
                     }
                     list.append(FilmVideoSource(
-                        key: FilmSourceKey(installationId: id, siteKey: siteKey),
+                        key: key,
                         name: name,
                         api: api,
                         actions: actions,
@@ -1170,23 +1218,49 @@ extension FilmSourceService {
                         detection: det
                     ))
                 }
-                return list
+                let rejected = arr.count - list.count
+                invalid += rejected
+                if arr.isEmpty { videos = [] }
+                else if list.isEmpty { videos = nil }
+                else if rejected > 0 {
+                    var byKey = Dictionary(uniqueKeysWithValues: existingVideos.map { ($0.key, $0) })
+                    for item in list { byKey[item.key] = item }
+                    videos = Array(byKey.values)
+                } else { videos = list }
+                } else if !(rawVideos is NSNull) { invalid += 1 }
             }
 
-            let deleted: [FilmSourceKey]? = (vsObj["deleted"] as? [Any]).map { arr in
-                arr.compactMap { item -> FilmSourceKey? in
+            var deleted: [FilmSourceKey]?
+            if let rawDeleted = vsObj["deleted"] {
+                if let arr = rawDeleted as? [Any] {
+                let parsed = arr.compactMap { item -> FilmSourceKey? in
                     guard let obj = JSONObject.dict(item),
                           let id = JSONObject.str(obj["installationId"]),
                           let siteKey = JSONObject.str(obj["siteKey"]) else { return nil }
                     return FilmSourceKey(installationId: id, siteKey: siteKey)
                 }
+                let rejected = arr.count - parsed.count
+                invalid += rejected
+                if arr.isEmpty { deleted = [] }
+                else if parsed.isEmpty { deleted = nil }
+                else if rejected > 0 { deleted = Array(Set(existingDeleted).union(parsed)) }
+                else { deleted = parsed }
+                } else if !(rawDeleted is NSNull) { invalid += 1 }
             }
 
             try await replaceImportedVideoSources(
                 videos: videos,
                 deleted: deleted
             )
-        }
-
+            let (afterSources, _) = try await repository.load()
+            let videoChanged = loadedSources.videos != afterSources.videos || loadedSources.deleted != afterSources.deleted
+            changed = changed || videoChanged
+            if videoChanged { applied += 1 }
+            removed += max(0, existingVideos.count - afterSources.videos.filter { networkIDs.contains($0.key.installationId) }.count)
+            removed += max(0, existingDeleted.count - afterSources.deleted.filter { networkIDs.contains($0.installationId) }.count)
+        } else if let rawVideoSources = block["videoSources"], !(rawVideoSources is NSNull) { invalid += 1 }
+        return SettingsTransferGroupResult(domain: "film", group: "sources", applied: applied,
+            removed: removed, unchanged: changed || invalid > 0 ? 0 : 1, unadopted: invalid,
+            warnings: warnings, touched: changed)
     }
 }

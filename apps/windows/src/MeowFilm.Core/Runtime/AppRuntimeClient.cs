@@ -113,6 +113,36 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
             throw new BridgeException(string.IsNullOrEmpty(code) ? "INVALID_RESPONSE" : code);
         }
     }
+    public async Task<RuntimeSettingsDelivery> NotifySettingsChangedWithResultAsync(RuntimeSettingsChange change, CancellationToken cancellationToken = default)
+    {
+        var state = State;
+        if (state is RuntimeConnectionState.Dormant or RuntimeConnectionState.Closed)
+            return new RuntimeSettingsDelivery.RuntimeNotStarted();
+        if (state is RuntimeConnectionState.Failed or RuntimeConnectionState.Recovering)
+            return new RuntimeSettingsDelivery.Failed("RUNTIME_UNAVAILABLE");
+        try
+        {
+            var reply = await CallAsync("runtime.settings.changed", change.ToWirePayload(),
+                TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+            if (reply.TryGetProperty("ok", out var okProp) && okProp.ValueKind == JsonValueKind.True)
+                return new RuntimeSettingsDelivery.Delivered();
+            var code = reply.TryGetProperty("code", out var codeProp) && codeProp.ValueKind == JsonValueKind.String
+                ? codeProp.GetString() : null;
+            var failure = new RuntimeSettingsDelivery.Failed(string.IsNullOrEmpty(code) ? "INVALID_RESPONSE" : code);
+            DebugLog.Warn(DebugCategories.RuntimeBridge, "settings", "notify.failed", new { block = change.Block, code = failure.ErrorCode });
+            return failure;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            var code = error is BridgeException bridge ? bridge.Code : "RUNTIME_UNAVAILABLE";
+            DebugLog.Warn(DebugCategories.RuntimeBridge, "settings", "notify.failed", new { block = change.Block, code }, error: error);
+            return new RuntimeSettingsDelivery.Failed(code);
+        }
+    }
     public void NotifySettingsChanged(RuntimeSettingsChange change) => _ = ObserveSettingsChangedAsync(change);
     private async Task ObserveSettingsChangedAsync(RuntimeSettingsChange change)
     {
@@ -283,24 +313,22 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
     }
     private async Task RetireCoreAsync(SessionLease lease, TaskCompletionSource completion)
     {
-        onRuntimeEndpointChanged?.Invoke(null, null);
-        bool failed = false;
-        try
-        {
-            // Propagate revocation through linked capabilities before the first await.
-            Task? cancellation = null;
-            try { cancellation = lease.Cancellation.CancelAsync(); } catch { failed = true; }
-            IRuntimeSession? session = null;
-            try { session = await lease.Start.Task.ConfigureAwait(false); }
-            catch { failed |= lease.StartupCleanupFailed; }
-            if (session is not null)
-            { try { await session.DisposeAsync().ConfigureAwait(false); } catch { failed = true; } }
-            if (cancellation is not null)
-            { try { await cancellation.ConfigureAwait(false); } catch { failed = true; } }
-            if (failed) completion.TrySetException(new BridgeException("INTERNAL"));
-            else completion.TrySetResult();
-        }
-        finally { lease.Disconnected.Dispose(); lock (gate) lease.Cancellation.Dispose(); }
+        Exception? firstFailure = null;
+        try { onRuntimeEndpointChanged?.Invoke(null, null); } catch (Exception error) { firstFailure ??= error; }
+        // Propagate revocation through linked capabilities before the first await.
+        Task? cancellation = null;
+        try { cancellation = lease.Cancellation.CancelAsync(); } catch (Exception error) { firstFailure ??= error; }
+        IRuntimeSession? session = null;
+        try { session = await lease.Start.Task.ConfigureAwait(false); }
+        catch (Exception error) { if (lease.StartupCleanupFailed) firstFailure ??= error; }
+        if (session is not null)
+        { try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception error) { firstFailure ??= error; } }
+        if (cancellation is not null)
+        { try { await cancellation.ConfigureAwait(false); } catch (Exception error) { firstFailure ??= error; } }
+        try { lease.Disconnected.Dispose(); } catch (Exception error) { firstFailure ??= error; }
+        try { lock (gate) lease.Cancellation.Dispose(); } catch (Exception error) { firstFailure ??= error; }
+        if (firstFailure is not null) completion.TrySetException(firstFailure);
+        else completion.TrySetResult();
     }
     public ValueTask DisposeAsync()
     {
@@ -316,22 +344,19 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
     }
     private async Task DisposeCoreAsync(Task? recovering, TaskCompletionSource completion)
     {
-        bool failed = false;
-        try
-        {
-            Task? cancellation = null;
-            try { cancellation = lifetime.CancelAsync(); } catch { failed = true; }
-            SessionLease? lease; lock (gate) lease = current;
-            Task? retiring = lease is null ? null : RetireAsync(lease);
-            // Pending recovery callbacks must not postpone the current lease's revocation.
-            if (cancellation is not null) { try { await cancellation.ConfigureAwait(false); } catch { failed = true; } }
-            if (recovering is not null) { try { await recovering.ConfigureAwait(false); } catch { } }
-            if (retiring is not null) { try { await retiring.ConfigureAwait(false); } catch { failed = true; } }
-            lock (gate) scopes.Clear();
-            if (failed) completion.TrySetException(new BridgeException("INTERNAL"));
-            else completion.TrySetResult();
-        }
-        finally { lifetime.Dispose(); }
+        Exception? firstFailure = null;
+        Task? cancellation = null;
+        try { cancellation = lifetime.CancelAsync(); } catch (Exception error) { firstFailure ??= error; }
+        SessionLease? lease; lock (gate) lease = current;
+        Task? retiring = lease is null ? null : RetireAsync(lease);
+        // Pending recovery callbacks must not postpone the current lease's revocation.
+        if (cancellation is not null) { try { await cancellation.ConfigureAwait(false); } catch (Exception error) { firstFailure ??= error; } }
+        if (recovering is not null) { try { await recovering.ConfigureAwait(false); } catch (Exception error) { firstFailure ??= error; } }
+        if (retiring is not null) { try { await retiring.ConfigureAwait(false); } catch (Exception error) { firstFailure ??= error; } }
+        try { lock (gate) scopes.Clear(); } catch (Exception error) { firstFailure ??= error; }
+        try { lifetime.Dispose(); } catch (Exception error) { firstFailure ??= error; }
+        if (firstFailure is not null) completion.TrySetException(firstFailure);
+        else completion.TrySetResult();
     }
     private static void Observe(Task task) => _ = task.ContinueWith(done => { _ = done.Exception; },
         CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
