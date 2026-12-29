@@ -102,7 +102,17 @@ export function createPlaybackService({
     data, library, streamCleaner, rules, sourceRegistry, catalog, debug,
     sessions, sessionsByKey, episodeMaps,
     isClosed: () => closed, closeSignal: closeController.signal, preferences, get, tracked,
-    publish(session) { if (session.playback.released) return; session.sse.sequence++; for (const listener of [...session.sse.listeners]) listener(); },
+    publish(session) {
+      if (session.playback.released) return;
+      browsing.reconcileSource(session);
+      session.sse.sequence++;
+      for (const listener of [...session.sse.listeners]) listener();
+    },
+    recognized(session) {
+      if (session.browsing.sourceId !== 'smart') return;
+      if (browsing.reconcileSource(session)) runtime.publish(session);
+      else session.browsing.activeBrowse?.onRecognized?.();
+    },
     detached(session, work) { tracked(work).catch(error => { if (!session.playback.released && !closed && !cancelled(error)) { session.playback.error = codeOf(error); runtime.publish(session); } }); },
     isActive(session, domain, token) {
       if (closed || session.playback.released) return false;

@@ -378,7 +378,7 @@ extension MusicAppearancePreferencesStore {
         let pt = fields.flatMap { JSONObject.str($0["playerTheme"]) }.flatMap(MusicPlayerAppearance.init(rawValue:))
         let cm = fields.flatMap { JSONObject.str($0["colorMode"]) }.flatMap(MusicColorMode.init(rawValue:))
         let cp = fields.flatMap { JSONObject.str($0["colorPalette"]) }.flatMap(MusicAppearanceRepository.parsePalette)
-        for (raw, value) in [(pvRaw, pv), (ptRaw, pt), (cmRaw, cm), (cpRaw, cp)] where raw != nil && value == nil { invalid += 1 }
+        invalid += [pvRaw != nil && pv == nil, ptRaw != nil && pt == nil, cmRaw != nil && cm == nil, cpRaw != nil && cp == nil].filter { $0 }.count
         let lockRaw = extras?["lockLyric"], transRaw = extras?["lyricTranslation"], bgRaw = extras?["lyricBackground"]
         let lockLyric = extras.flatMap { JSONObject.bool($0["lockLyric"]) }
         let lyricTrans = extras.flatMap { JSONObject.bool($0["lyricTranslation"]) }

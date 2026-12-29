@@ -1378,12 +1378,18 @@ export class CatRuntime {
   listen(port) { return listenCatServer(this, port); }
   sweepProxies(session) { sweepCatProxies(this, session); }
   diagnostics() {
-    const liveWorkers = [...this.workers].filter(worker => worker.live).length;
+    const liveWorkerSessions = [...this.workers].filter(worker => worker.live);
+    const liveWorkers = liveWorkerSessions.length;
+    const activeSockets = liveWorkers === 0 ? 0
+      : liveWorkerSessions.every(worker => Object.hasOwn(worker.statsSnapshot, 'sockets'))
+        ? liveWorkerSessions.reduce((total, worker) => total + worker.statsSnapshot.sockets, 0)
+        : null;
     return {
       closed: this.closed,
       installations: this.sessions.size,
       totalWorkers: this.workers.size,
       liveWorkers,
+      activeSockets,
       readyWorkers: [...this.states.values()].filter(entry => entry.state === 'ready').length,
       activeProxies: this.proxies.size,
       pendingRequests: this.pending.size,

@@ -169,7 +169,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             var normalized = action.Trim().ToLowerInvariant();
             DebugLog.Info(DebugCategories.UiAction, normalized, "action.start", new { action = normalized, @params = parameters });
 
-            object? outcome;
+            object? outcome = null;
             if (normalized == "search.submit")
             {
                 var query = DebugParams.GetString(parameters, "query");

@@ -25,6 +25,7 @@ public protocol VideoOutput: FrameOutput {
     init(options: KSOptions)
     func invalidate()
     func fail()
+    func finish()
     func readNextFrame()
     func flush(removingImage: Bool)
     @MainActor func cancelPendingFrame()
@@ -35,6 +36,7 @@ public protocol VideoOutput: FrameOutput {
 public enum FrameOutputError: Error {
     case cancelled
     case failed
+    case finished
     case timedOut
     case presentationUnavailable
 }
@@ -46,6 +48,7 @@ public final class MetalPlayView: UIView, VideoOutput {
     private var waitGeneration = UUID()
     private var invalidated = false
     private var failed = false
+    private var finished = false
     private var legacyPreview = false
     public var displayLayer: AVSampleBufferDisplayLayer {
         displayView.displayLayer
@@ -211,6 +214,10 @@ public final class MetalPlayView: UIView, VideoOutput {
         failed = true
     }
 
+    public func finish() {
+        finished = true
+    }
+
     @MainActor
     public func cancelPendingFrame() {
         waitGeneration = UUID()
@@ -270,6 +277,7 @@ public final class MetalPlayView: UIView, VideoOutput {
                 }
                 if lastPresentedFrame != nil { return }
             }
+            if finished, lastAcceptedFrame == nil { throw FrameOutputError.finished }
             guard ContinuousClock.now < deadline else { throw FrameOutputError.timedOut }
             // Apple exposes a displayed-buffer query, not a completion event.
             try await Task.sleep(for: .milliseconds(16))

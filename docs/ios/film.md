@@ -44,6 +44,8 @@ FilmPlaybackMedia 通过 PlaybackHTTPHeaderPolicy 合并请求头；KSPlayer 每
 
 `makePlaybackVideoDecoder(engine:)` 直接创建对应 session。Aether 在未提交阶段出现 `.unsupportedFormat` 时，PlaybackVideoLease 显式关闭并排空旧核，为同一业务 occurrence 创建 KSPlayer，按最新 donor 位置对齐、渲染首帧后提交；不重复 play.resolve。网络、输入、超时、普通输出、seek 和取消不触发能力回退，提交后不换核。
 
+KSPlayer 没有视频轨时在 ready 前以 `videoTracksUnplayable` 失败，不把被移除的视频输出解释为取消；非取消的未就绪或首帧前 EOF 会作为地址失败返回候选消费流程，真取消仍停止当前请求。等待首帧期间只有尚未接受任何帧的非循环 EOF 立即失败；已经接受的画面仍允许完成实际呈现。未提交事件携带该内核的真实 duration，与 `canSeek` 使用相同的有效时长边界。
+
 Aether 7.68.0 的 DASH 支持未加密 static、单 Period、SegmentBase／sidx，缺少 SegmentTemplate／SegmentList 和加密 DASH；本地 wrapper 对非空 ClearKey 返回不支持。运行器提供的本地 CENC 候选为明文，原始候选仍可携带 ClearKey。FilmPlayPayload 对支持的 DRM 密钥形状执行实际输入校验，非法为 MEDIA_INPUT_INVALID，非 ClearKey 为 MEDIA_DRM_UNSUPPORTED。
 
 Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 秒。原生路径以 AVPlayerLayer.displayedPixelBuffer、软件路径以 sampleBufferRenderer.displayedPixelBuffer 确认首帧；ready 状态不作为像素准入。关闭取消准备、seek、渲染和进度任务并等待 stopAndDrain。依赖与封装见[AetherKernel](../../native/AetherKernel/README.md)。
@@ -68,7 +70,7 @@ Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 
 
 ## 分类浏览
 
-支持分类的栏目以标题和 chevron.forward 组成 44pt 入口，通过 FilmCategorySource／FilmCategoryModel 打开 UIKit 分类页。每个分类模型只持有一个 activeRequest；新筛选或分页操作取代前序请求，避免同一分类并发刷新与追加互相覆盖。每行三张海报，FilterTagsView 单行横滑、展开换行；电影按分类＋地区，剧集地区筛选按上游类型能力显示，综艺国内／国外，动漫保持 tv_animation。
+支持分类的栏目以标题和 chevron.forward 组成 44pt 入口，通过 FilmCategorySource／FilmCategoryModel 打开 UIKit 分类页。每个分类模型只持有一个 activeRequest；刷新、筛选与追加只有一个逻辑请求所有者，已发出的短请求自然结算，只有当前请求所有者能发布内容或推进游标。分类控制器失效时关闭其模型；页面仍有效但暂不可见时保留模型状态。筛选行按实际容器宽度重算高度，避免首次布局时零宽度造成行重叠。每行三张海报，FilterTagsView 单行横滑、展开换行；电影按分类＋地区，剧集地区筛选按上游类型能力显示，综艺国内／国外，动漫保持 tv_animation。
 
 每页 24 条，按响应原始条数推进偏移，短页结束；坏行和重复仍占原始偏移，非空全坏页失败。分页失败保留成功内容，通过统一浮层显式重试同偏移；返回保留筛选和滚动。首页刷新使用原生下拉刷新。
 

@@ -21,7 +21,7 @@ public sealed partial class StorageMaintenanceSurface : UserControl
     public bool IsSurfaceLoaded => Volatile.Read(ref loaded) != 0;
     public bool StageIsBusy => Volatile.Read(ref isBusy) != 0;
     public bool HasActiveDialog => Volatile.Read(ref hasDialog) != 0;
-    public object? ActiveDialog => resetDialog is null ? null : new { open = true, id = "maintenance-reset-all", kind = "confirmation", title = "清空全部数据？", buttons = new[] { new { label = "取消", action = "cancel", enabled = true }, new { label = "清空全部数据", action = "confirm", enabled = true, automationName = "RESET_ALL_USER_DATA" } } };
+    public object? ActiveDialog => resetDialog is null ? null : new { open = true, id = "maintenance-reset-all", kind = "confirmation", title = "清空全部数据？", buttons = new object[] { new { label = "取消", action = "cancel", enabled = true }, new { label = "清空全部数据", action = "confirm", enabled = true, automationName = "RESET_ALL_USER_DATA" } } };
     public event Func<Task>? PreviewRequested;
     public event Func<Task>? ConfirmRequested;
     public event Action? CancelRequested;

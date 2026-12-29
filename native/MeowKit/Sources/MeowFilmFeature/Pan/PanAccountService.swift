@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowDebug
 import MeowRuntime
 

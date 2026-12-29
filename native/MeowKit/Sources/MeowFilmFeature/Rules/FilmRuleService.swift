@@ -235,9 +235,15 @@ extension FilmRuleService {
                 if raw != nil { results.append(.init(domain: "film", group: name, unadopted: 1)) }
                 return existing
             }
-            let valid = input.compactMap { $0 as? String }
+            var seen = Set<String>()
+            let valid = input.compactMap { item -> String? in
+                guard let value = item as? String else { return nil }
+                let normalized = FilmInputWhitespace.trim(value)
+                guard !normalized.isEmpty, seen.insert(normalized).inserted else { return nil }
+                return normalized
+            }
             let invalid = input.count - valid.count
-            let old = Dictionary(existing.map { ($0, $0) }, uniquingKeysWith: { first, _ in first })
+            let old = Dictionary(existing.map { (FilmInputWhitespace.trim($0), FilmInputWhitespace.trim($0)) }, uniquingKeysWith: { first, _ in first })
             let plan = SettingsTransferListPlanner.plan(inputWasEmpty: input.isEmpty, validItems: valid,
                 unadoptedCount: invalid, transferableExisting: old, keyOf: { $0 }, contentEquals: ==)
             let value: [String]
@@ -245,7 +251,8 @@ extension FilmRuleService {
             case .clearTransferable: value = []
             case .rejectAllInvalid: value = existing
             case .replaceTransferable: value = valid
-            case .upsertPreserveExisting: value = existing + plan.added.filter { !old.keys.contains($0) }
+            case .upsertPreserveExisting:
+                value = existing + plan.added.filter { !old.keys.contains($0) }
             }
             results.append(.init(domain: "film", group: name, applied: plan.added.count + plan.updated.count,
                 removed: plan.removed.count, unchanged: plan.unchanged.count, unadopted: invalid,
@@ -257,7 +264,10 @@ extension FilmRuleService {
         for (key, name, old) in [("episodeRules", "episodeRules", current.episodeRules), ("movieRules", "movieRules", current.movieRules), ("seasonRules", "seasonRules", current.seasonRules)] {
             guard let raw = fields[key] else { continue }
             guard let arr = raw as? [Any] else { results.append(.init(domain: "film", group: name, unadopted: 1)); continue }
-            let valid = Self.parseMatchRules(arr) ?? []
+            var seen = Set<String>()
+            let valid = (Self.parseMatchRules(arr) ?? []).filter { rule in
+                seen.insert("\(rule.pattern)\u{0}\(rule.flags)").inserted
+            }
             let invalid = arr.count - valid.count
             let oldMap = Dictionary(old.map { ("\($0.pattern)\u{0}\($0.flags)", $0) }, uniquingKeysWith: { first, _ in first })
             let plan = SettingsTransferListPlanner.plan(inputWasEmpty: arr.isEmpty, validItems: valid,
@@ -270,12 +280,7 @@ extension FilmRuleService {
             case .replaceTransferable: merged = valid
             case .upsertPreserveExisting:
                 let updates = Dictionary(plan.updated.map { ("\($0.pattern)\u{0}\($0.flags)", $0) }, uniquingKeysWith: { first, _ in first })
-                var addedKeys = Set<String>()
-                let additions = plan.added.filter { rule in
-                    let key = "\(rule.pattern)\u{0}\(rule.flags)"
-                    return oldMap[key] == nil && addedKeys.insert(key).inserted
-                }
-                merged = old.map { rule in updates["\(rule.pattern)\u{0}\(rule.flags)"] ?? rule } + additions
+                merged = old.map { rule in updates["\(rule.pattern)\u{0}\(rule.flags)"] ?? rule } + plan.added
             }
             switch key { case "episodeRules": next.episodeRules = merged; case "movieRules": next.movieRules = merged; default: next.seasonRules = merged }
             results.append(.init(domain: "film", group: name, applied: plan.added.count + plan.updated.count,

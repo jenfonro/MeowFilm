@@ -528,7 +528,8 @@ public final class PlaybackVideoLease {
     ) {
         let sample = snapshot ?? (attempt == nil
             ? PlaybackSnapshot(owner: owner, resourceID: transport.media.resourceID,
-                               phase: error == nil ? .preparing : .failed)
+                               phase: error == nil ? .preparing : .failed,
+                               duration: transport.kernel.duration)
             : coordinator.snapshot)
         let pip = active === transport
             ? (kind == .started ? transport.pictureInPictureState : pictureInPictureState) : .unavailable

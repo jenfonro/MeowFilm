@@ -145,15 +145,17 @@ export function createSessionCandidates({ runtime, metadata }) {
   /**
    * Single-pass recognition cache shared by directory browsing, `智能列表`, and smart playback.
    */
-  async function ensureRecognized(session, result, lifetime = 'session') {
-    if (!result?.detail || runtime.isClosed() || session.playback.released || !runtime.currentSource(session, result.source)) {
+  async function ensureRecognized(session, result, lifetime = 'session', { canSchedule } = {}) {
+    if ((canSchedule && !canSchedule()) || !result?.detail || runtime.isClosed() || session.playback.released || !runtime.currentSource(session, result.source)) {
       return [];
     }
     const detail = result.detail;
     const linesRef = detail.lines;
-    const playbackMetadata = metadata.playbackMetadata(session);
-    const baseline = metadata.baselineMetadata(session);
+    const current = () => !runtime.isClosed() && !session.playback.released &&
+      result.detail?.lines === linesRef && (!canSchedule || canSchedule()) &&
+      session.candidates.results.includes(result) && runtime.currentSource(session, result.source);
     const interceptionInfo = await data.interceptionSettings();
+    if (!current()) return [];
     const { manual, manualKey, effectiveManualSeason, titleSeasonHint, panMappings, sig: cacheSig } =
       recognitionCacheInput(session, result, interceptionInfo.revision);
     const prev = result.recognitionCache;
@@ -166,8 +168,8 @@ export function createSessionCandidates({ runtime, metadata }) {
     const baseCandidates = (await recognizeCandidates(detail, {
         kind: session.identity.kind,
         source,
-        metadata: playbackMetadata,
-        baselineMetadata: baseline,
+        metadata: cacheSig.metadataRef,
+        baselineMetadata: cacheSig.baselineRef,
         rules: session.candidates.rules,
       panMappings,
         panSettings: interceptionInfo,
@@ -177,12 +179,14 @@ export function createSessionCandidates({ runtime, metadata }) {
       }))
       .map(cand => manual ? { ...cand, manualId: manual.id, manualIdentity: manualKey } : cand);
 
-    if (runtime.isClosed() || session.playback.released || result.detail?.lines !== linesRef) return [];
+    if (!current()) return [];
+    if (result.recognitionCache !== prev) {
+      return hasValidRecognitionCache(session, result) ? result.recognitionCache.candidates : [];
+    }
+    if (!matchesRecognitionCache(cacheSig,
+      recognitionCacheInput(session, result, data.cachedInterceptionRevision()).sig)) return [];
 
-    const expanded = baseCandidates;
-    if (runtime.isClosed() || session.playback.released || result.detail?.lines !== linesRef) return [];
-
-    const frozen = Object.freeze(expanded.map(c => Object.freeze({ ...c })));
+    const frozen = Object.freeze(baseCandidates.map(c => Object.freeze({ ...c })));
     // Update session.candidates in place for this result without wiping other results!
     for (const [id, cand] of session.candidates.items) {
       if (cand.source.key === result.source.key && cand.detailId === result.source.detailId) {
@@ -192,6 +196,7 @@ export function createSessionCandidates({ runtime, metadata }) {
     for (const cand of frozen) session.candidates.items.set(cand.id, cand);
 
     result.recognitionCache = { ...cacheSig, candidates: frozen };
+    runtime.recognized(session);
     debug?.emit({
       level: 'debug', cat: 'film-playback', sub: 'film.playback', event: 'playback.candidates.recognized',
       data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, count: frozen.length },
@@ -324,43 +329,74 @@ export function createSessionCandidates({ runtime, metadata }) {
     if (!forBrowse && isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) {
       return null;
     }
-    const admitted = () => runtime.isActive(session, forBrowse ? 'browsing' : 'playback', token) &&
-      (canSchedule ? canSchedule() : true) && runtime.currentSource(session, result.source);
-    if (!refresh && result.detail && result.detailEntry) {
-      if (!admitted()) return null;
-      await ensureRecognized(session, result);
-      return admitted() ? result.detail : null;
+    const scope = forBrowse ? 'browsing' : 'playback';
+    const admitted = () => runtime.isActive(session, scope, token) &&
+      (canSchedule ? canSchedule() : true) && session.candidates.results.includes(result) && runtime.currentSource(session, result.source);
+    if (!admitted()) return null;
+    const cached = !refresh && result.detail && result.detailEntry;
+    // Cached recognition can finish a load of the same entry, not a failed refresh.
+    const owner = { entry: cached || null };
+    const ownsLoading = () => result.loadingOwner === owner;
+    if (!cached || (!result.loadingOwner && !result.error) ||
+        (result.state === 'loading' && result.loadingOwner?.entry === cached)) {
+      result.loadingOwner = owner;
+      if (!cached) {
+        result.state = 'loading'; result.error = null; runtime.publish(session);
+      }
     }
-    result.state = 'loading'; result.error = null; runtime.publish(session);
     try {
-      const read = () => data.detailEntry(result.source, result.source.detailId, {
+      const value = cached || await data.detailEntry(result.source, result.source.detailId, {
         canSchedule: admitted, refresh, ...(forBrowse ? {} : { timeoutMs: PLAYBACK_IO_TIMEOUT_MS }),
       });
-      const value = await read();
       if (!admitted()) return null;
-      if (!result.detail || result.detailEntry !== value &&
-          !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
-        result.baseDetail = normalizeDetail(clone(value.value), { source: result.source,
-          panSettings: value.panSettings ?? await data.interceptionSettings() });
-        result.detail = { ...result.baseDetail, lines: [...result.baseDetail.lines] };
-        if (result.baseDetail.rawTitle && !result.rawTitle) result.rawTitle = result.baseDetail.rawTitle;
-        if (result.baseDetail.remark && !result.remark) {
-          result.remark = result.baseDetail.remark;
-          result.remarkMaxEpisode = extractMaxEpisodeFromRemark(`${result.remark} ${result.rawTitle}`);
+      // Only the latest read can replace existing detail. A still-active first
+      // fill can reclaim an abandoned load at installation, never after awaiting
+      // recognition: a newer refresh may have started and failed in between.
+      if (!cached && (!result.detail || ownsLoading())) {
+        if (!result.detail || !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
+          result.baseDetail = normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
+          if (!result.detail && !result.loadingOwner) result.loadingOwner = owner;
+          result.detail = { ...result.baseDetail, lines: [...result.baseDetail.lines] };
+          if (result.baseDetail.rawTitle && !result.rawTitle) result.rawTitle = result.baseDetail.rawTitle;
+          if (result.baseDetail.remark && !result.remark) {
+            result.remark = result.baseDetail.remark;
+            result.remarkMaxEpisode = extractMaxEpisodeFromRemark(`${result.remark} ${result.rawTitle}`);
+          }
         }
+        result.detailEntry = value;
+        owner.entry = value;
       }
-      result.detailEntry = value;
-      await ensureRecognized(session, result);
+      await ensureRecognized(session, result, 'session', { canSchedule: admitted });
       if (!admitted()) return null;
-      result.state = 'ready'; result.error = null; runtime.publish(session);
-      return result.detail;
-    } catch (error) {
-      if (admitted()) {
-        result.state = 'error'; result.error = codeOf(error);
-        if (!forBrowse) session.playback.selectionError = result.error;
+      if (!cached && ownsLoading() && (result.state === 'idle' || result.state === 'error') &&
+          result.detailEntry === value && hasValidRecognitionCache(session, result)) {
+        result.loadingOwner = null;
+        result.state = 'ready'; result.error = null;
         runtime.publish(session);
       }
+      return result.detail;
+    } catch (error) {
+      if (!admitted()) return null;
+      const code = codeOf(error);
+      if (!forBrowse && (ownsLoading() || !session.playback.selectionError)) {
+        session.playback.selectionError = code;
+      }
+      if (ownsLoading()) {
+        result.loadingOwner = null;
+        result.state = 'error'; result.error = code;
+        runtime.publish(session);
+      }
+      if (forBrowse) throw error;
       return null;
+    } finally {
+      if (ownsLoading()) {
+        result.loadingOwner = null;
+        if (result.state === 'loading') {
+          result.state = result.detail ? 'ready' : 'idle';
+          result.error = null;
+          runtime.publish(session);
+        }
+      }
     }
   }
 

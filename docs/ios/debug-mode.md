@@ -86,7 +86,9 @@ iOS `POST /debug/v1/ui/action` 通过 `capabilities.actions` 声明自定义弹�
 
 ## 5. 底层诊断与 Node 透传降级
 
-- **`diag/summary`**：通过 Mach `task_info(TASK_VM_INFO)` 报告真实 `physFootprintBytes`（iOS jetsam 计费内存）、`residentBytes`、`virtualBytes`、`compressedBytes`、`task_threads` 线程数、`/dev/fd` 打开句柄数，以及 `native.leases` 下的 `playback`（`PlaybackController`）、三域图片缓存（`filmImagesCache` / `musicImagesCache` / `novelImagesCache`）、`artworkCache`（`SQLiteArtworkByteCache.debugStats()`）、`uiMetrics`（`DebugUIMetrics`：歌词动画重建次数、详情页渲染统计等）、`activeFilmModelsCount`、`musicAudioFileCache`（`NativeMusicAudioFileCache`）与 `runtimeSession`（`RuntimeSession`）活跃租约计数。
+Debug 宿主在 `start()` 成功后注册 `UIApplication.didReceiveMemoryWarningNotification`；启动失败前尚未注册。告警时立即写入 `diagnostics` 分类、`memory` 子分类的 `warning` 事件，并携带同一时点的物理 footprint、可用内存估计及 resident 内存；唯一成功进入关闭的调用摘除观察者，已排队的回调在关闭后不再记录。共享 `MeowDebug` 的 macOS 编译分支将 `availableMemoryBytes` 输出为 `null`，不调用 iOS 专属 API。摘要、GC 前后及转储摘要各自在请求时采样，不使用定时器。猫源 Node 诊断透传真实 `liveWorkers` 与 `activeSockets`：后者由存活 Worker 的既有 `statsSnapshot.sockets` 汇总；无存活 Worker 为 0，存活 Worker 尚无统计为 null，读取不会创建或唤醒 Worker。
+
+- **`diag/summary`**：通过 Mach `task_info(TASK_VM_INFO)` 报告真实 `physFootprintBytes`（iOS jetsam 计费内存）、`availableMemoryBytes`（`os_proc_available_memory()` 快照）、`residentBytes`、`virtualBytes`、`compressedBytes`、`task_threads` 线程数、`/dev/fd` 打开句柄数，以及 `native.leases` 下的 `playback`（`PlaybackController`）、三域图片缓存（`filmImagesCache` / `musicImagesCache` / `novelImagesCache`）、`artworkCache`（`SQLiteArtworkByteCache.debugStats()`）、`uiMetrics`（`DebugUIMetrics`：歌词动画重建次数、详情页渲染统计等）、`activeFilmModelsCount`、`musicAudioFileCache`（`NativeMusicAudioFileCache`）与 `runtimeSession`（`RuntimeSession`）活跃租约计数。
 - **`diag/threads`**：枚举全部 Mach 线程状态与 CPU 时间，并采集主线程与当前线程符号化调用栈。
 - **`diag/gc`**：清理 `URLCache` 与三域图片内存缓存、执行 `autoreleasepool` 排空，并转发 Node `/v1/debug/gc`，返回前后内存对比。
 - **`diag/dump`**：在 `dumps/<timestamp>-ios-diag.json` 原子输出包含 summary、线程堆栈、Mach `vm_region_recurse_64` 内存区域分布、异常缓冲、UI 状态与播放态的完整诊断报告，并可通过 `GET /debug/v1/files/<relpath>` 下载。

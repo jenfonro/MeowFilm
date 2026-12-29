@@ -519,9 +519,11 @@ Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送
 
 ### 6.8 底层内存、堆栈与异常诊断（Diagnostics）
 
+采样语义：iOS `availableMemoryBytes` 是 `os_proc_available_memory()` 在该次快照的进程可用内存估计值；`physFootprintBytes` 是同次 `TASK_VM_INFO` 的物理 footprint。`availableMemoryBytes` 在不支持的平台为 `null`，不以 0 伪装不可用；该系统 API 仅在 iOS 编译分支调用。摘要、GC 前后及转储摘要会按请求采样，不设周期定时器；仅 Debug 宿主接收内存告警通知并立即记录告警事件及同一时点内存快照。Node 猫源 `liveWorkers` 与 `activeSockets` 来自现存 Worker 和其既有 `statsSnapshot`，读取不启动或唤醒 Worker；无存活 Worker 时 socket 数为真实 `0`，有存活 Worker 但尚无 socket 统计时为 `null`（表示无数据），不会输出连接地址或身份。
+
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /debug/v1/diag/summary` | 聚合原生 + Node 运行时核心指标：<br>• 原生进程：内存（Win `WorkingSetBytes`/`PrivateMemoryBytes`/`ManagedHeapBytes` + GC 代次计数；iOS `physFootprintBytes`/`residentBytes`）、线程数、句柄/FD 数、活跃播放会话与全量缓存指标（AudioKernel / Windows mpv render / KSPlayer / AetherKernel / 图片与特效缓存 / 音乐音频、展示、URL、高潮、匹配发现、调色板、首页快照与内存缓存 / RuntimeSessions）<br>• Node 进程：透传 `GET /v1/debug/diagnostics` 全部数据（含 `film.cache`、`film.data.metadataCache` 与 `music-platform` LRU 统计） |
+| `GET /debug/v1/diag/summary` | 聚合原生 + Node 运行时核心指标：<br>• 原生进程：内存（Win `WorkingSetBytes`/`PrivateMemoryBytes`/`ManagedHeapBytes` + GC 代次计数；iOS `physFootprintBytes`/`residentBytes`/`availableMemoryBytes`）、线程数、句柄/FD 数、活跃播放会话与全量缓存指标（AudioKernel / Windows mpv render / KSPlayer / AetherKernel / 图片与特效缓存 / 音乐音频、展示、URL、高潮、匹配发现、调色板、首页快照与内存缓存 / RuntimeSessions）<br>• Node 进程：透传 `GET /v1/debug/diagnostics` 全部数据（含 `film.cache`、`film.data.metadataCache` 与 `music-platform` LRU 统计）；猫源诊断包含 `liveWorkers`（存活脚本 Worker 数）与 `activeSockets`（这些 Worker 的 socket 统计总数） |
 | `GET /debug/v1/diag/threads` | 抓取当前原生进程全线程堆栈快照（Windows：托管与原生线程堆栈 + 线程池/UI 线程卡顿状态；iOS：Mach 线程列表 + `backtrace_symbols` / 符号地址），并附带 Node 活跃异步请求/Worker 清单 |
 | `POST /debug/v1/diag/gc` | 释放三端可回收内存缓存（Windows 图片内存缓存 + `GC.Collect(full)`；iOS 图片/特效/歌词/搜索内存缓存 + `URLCache` + `autoreleasepool`；Node `film`/`music-platform` 内存缓存 + `globalThis.gc()`），返回清理项与前后内存对比 |
 | `POST /debug/v1/diag/dump` | 生成原生转储落盘至 `dumps/`：<br>• Windows：`{ "mode"?: "mini" \| "heap" }`，通过 `dbghelp.dll` `MiniDumpWriteDump` 生成 `.dmp`<br>• iOS：生成线程堆栈 + Mach VM 内存区域摘要 + 活跃对象/租约诊断报告 `.json` |

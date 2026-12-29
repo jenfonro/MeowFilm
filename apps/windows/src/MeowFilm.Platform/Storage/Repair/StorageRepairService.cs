@@ -38,7 +38,7 @@ public sealed class StorageRepairService(string dataRoot)
                 try
                 {
                     try { await ImportRecognizedRows(sourceCopy, candidatePath, restored, skipped, uncertain, token).ConfigureAwait(false); }
-                    catch (SqliteException) when (File.Exists(sourceCopy + "-wal"))
+                    catch (SourceUnreadableException) when (File.Exists(sourceCopy + "-wal"))
                     {
                         foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) if (File.Exists(candidatePath + suffix)) File.Delete(candidatePath + suffix);
                         File.Delete(sourceCopy + "-wal");
@@ -48,7 +48,7 @@ public sealed class StorageRepairService(string dataRoot)
                     }
                     dataAction = "restore_schema_known";
                 }
-                catch (SqliteException)
+                catch (SourceUnreadableException)
                 {
                     dataAction = "fresh_empty";
                     uncertain.Add(new("storage", NativeDatabase.DataFileName, "SOURCE_UNREADABLE", 0));
@@ -168,34 +168,65 @@ public sealed class StorageRepairService(string dataRoot)
             await setup.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }
         await using var src = Open(source, SqliteOpenMode.ReadOnly);
-        await src.OpenAsync(token).ConfigureAwait(false);
-        using (var pragma = src.CreateCommand()) { pragma.CommandText = "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;"; await pragma.ExecuteNonQueryAsync(token).ConfigureAwait(false); }
         var tables = await ReadTableOrder(dst, tx, token).ConfigureAwait(false);
-        var sourceTables = await ReadTables(src, token).ConfigureAwait(false);
+        HashSet<string> sourceTables;
+        try
+        {
+            await src.OpenAsync(token).ConfigureAwait(false);
+            using (var pragma = src.CreateCommand()) { pragma.CommandText = "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;"; await pragma.ExecuteNonQueryAsync(token).ConfigureAwait(false); }
+            sourceTables = await ReadTables(src, token).ConfigureAwait(false);
+        }
+        catch (SqliteException error)
+        {
+            throw new SourceUnreadableException(error);
+        }
         foreach (var unknown in sourceTables.Except(tables, StringComparer.Ordinal))
-            skipped.Add(new("storage", unknown, "UNRECOGNIZED_TABLE", await CountRows(src, unknown, token).ConfigureAwait(false)));
+            skipped.Add(new("storage", unknown, "UNRECOGNIZED_TABLE", await CountRowsForReport(src, unknown, token, uncertain).ConfigureAwait(false)));
         foreach (string table in tables)
         {
             token.ThrowIfCancellationRequested();
             var targetInfo = await ReadColumnInfo(dst, table, tx, token).ConfigureAwait(false);
             var targetCols = targetInfo.Select(column => column.Name).ToHashSet(StringComparer.Ordinal);
             if (!sourceTables.Contains(table, StringComparer.Ordinal)) continue;
-            var sourceCols = await ReadColumns(src, table, token).ConfigureAwait(false);
+            HashSet<string> sourceCols;
+            try { sourceCols = await ReadColumns(src, table, token).ConfigureAwait(false); }
+            catch (SqliteException error) when (IsSourceCorruption(error))
+            {
+                uncertain.Add(new("storage", table, "TABLE_SCAN_TRUNCATED", 0));
+                continue;
+            }
+            catch (SqliteException error)
+            {
+                throw new SourceUnreadableException(error);
+            }
             var cols = targetInfo.Select(column => column.Name).Where(sourceCols.Contains).ToArray();
             if (cols.Length == 0 || table == "storage_identity") continue;
             foreach (string unknown in sourceCols.Except(targetCols, StringComparer.Ordinal))
                 skipped.Add(new("storage", table + "." + unknown, "UNRECOGNIZED_COLUMN", 0));
             if (table is "windows_music_feedback_outbox" or "windows_music_sync_pending_items")
-            { skipped.Add(new("storage", table, "DISCARDED_SAFETY_BOUNDARY", await CountRows(src, table, token).ConfigureAwait(false))); continue; }
+            { skipped.Add(new("storage", table, "DISCARDED_SAFETY_BOUNDARY", await CountRowsForReport(src, table, token, uncertain).ConfigureAwait(false))); continue; }
             if (targetInfo.Any(column => column.NotNull && column.DefaultValue is null && !cols.Contains(column.Name, StringComparer.Ordinal)))
-            { skipped.Add(new("storage", table, "MISSING_REQUIRED_COLUMN", await CountRows(src, table, token).ConfigureAwait(false))); continue; }
+            { skipped.Add(new("storage", table, "MISSING_REQUIRED_COLUMN", await CountRowsForReport(src, table, token, uncertain).ConfigureAwait(false))); continue; }
             long seedRows = await CountRows(dst, table, token, tx).ConfigureAwait(false);
             string insertVerb = seedRows > 0 ? "INSERT OR REPLACE" : "INSERT";
             string columnSql = string.Join(',', cols.Select(Quote));
             string order = cols.Contains("node_id", StringComparer.Ordinal) ? " ORDER BY node_id ASC" : "";
             await using var read = src.CreateCommand();
             read.CommandText = $"SELECT {columnSql} FROM {Quote(table)}{order}";
-            await using var reader = await read.ExecuteReaderAsync(token).ConfigureAwait(false);
+            SqliteDataReader reader;
+            try { reader = await read.ExecuteReaderAsync(token).ConfigureAwait(false); }
+            catch (SqliteException error) when (IsSourceCorruption(error))
+            {
+                uncertain.Add(new("storage", table, "TABLE_SCAN_TRUNCATED", 0));
+                restored.Add(new("storage", table, "IMPORTED", 0));
+                continue;
+            }
+            catch (SqliteException error)
+            {
+                throw new SourceUnreadableException(error);
+            }
+            await using (reader)
+            {
             long copied = 0, dropped = 0;
             bool truncated = false;
             bool batchOpen = false;
@@ -217,6 +248,10 @@ public sealed class StorageRepairService(string dataRoot)
                     {
                         truncated = true;
                     }
+                    catch (SqliteException error)
+                    {
+                        throw new SourceUnreadableException(error);
+                    }
                     if (batchRows.Count == 0) break;
                     using (var batch = dst.CreateCommand()) { batch.Transaction = tx; batch.CommandText = "SAVEPOINT sp_batch"; await batch.ExecuteNonQueryAsync(token).ConfigureAwait(false); }
                     batchOpen = true;
@@ -225,7 +260,7 @@ public sealed class StorageRepairService(string dataRoot)
                     foreach (var values in batchRows)
                     {
                         try { batchCopied += await InsertRow(dst, tx, table, insertVerb, cols, values, token).ConfigureAwait(false); }
-                        catch (SqliteException) { batchFailed = true; break; }
+                        catch (SqliteException error) when (IsInvalidRow(error)) { batchFailed = true; break; }
                     }
                     if (!batchFailed)
                     {
@@ -247,7 +282,7 @@ public sealed class StorageRepairService(string dataRoot)
                                 copied += changed;
                                 using var releaseRow = dst.CreateCommand(); releaseRow.Transaction = tx; releaseRow.CommandText = "RELEASE sp_row"; await releaseRow.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                             }
-                            catch (SqliteException)
+                            catch (SqliteException error) when (IsInvalidRow(error))
                             {
                                 using var rollbackRow = dst.CreateCommand(); rollbackRow.Transaction = tx; rollbackRow.CommandText = "ROLLBACK TO sp_row; RELEASE sp_row"; await rollbackRow.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                                 dropped++;
@@ -272,6 +307,7 @@ public sealed class StorageRepairService(string dataRoot)
             restored.Add(new("storage", table, "IMPORTED", copied));
             if (dropped > 0) skipped.Add(new("storage", table, "INVALID_ROWS", dropped));
         }
+        }
         await ResetCloudOverwriteState(dst, tx, token).ConfigureAwait(false);
         using (var check = dst.CreateCommand())
         {
@@ -295,6 +331,9 @@ public sealed class StorageRepairService(string dataRoot)
         for (int i = 0; i < columns.Length; i++) insert.Parameters.AddWithValue("$p" + i, values[i] ?? DBNull.Value);
         return await insert.ExecuteNonQueryAsync(token).ConfigureAwait(false);
     }
+    private static bool IsSourceCorruption(SqliteException error) => error.SqliteErrorCode is 11 or 26;
+    private static bool IsInvalidRow(SqliteException error) => error.SqliteErrorCode is 19 or 20;
+    private sealed class SourceUnreadableException(SqliteException inner) : Exception("Source database is unreadable.", inner);
     private static string Quote(string value) => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     private static async Task<HashSet<string>> ReadTables(SqliteConnection connection, CancellationToken token)
     {
@@ -368,6 +407,19 @@ public sealed class StorageRepairService(string dataRoot)
     }
     private static async Task<long> CountRows(SqliteConnection connection, string table, CancellationToken token, SqliteTransaction? transaction = null)
     { using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = "SELECT count(*) FROM " + Quote(table); return Convert.ToInt64(await command.ExecuteScalarAsync(token).ConfigureAwait(false)); }
+    private static async Task<long> CountRowsForReport(SqliteConnection connection, string table, CancellationToken token, List<StorageRepairEntry> uncertain)
+    {
+        try { return await CountRows(connection, table, token).ConfigureAwait(false); }
+        catch (SqliteException error) when (IsSourceCorruption(error))
+        {
+            uncertain.Add(new("storage", table, "TABLE_SCAN_TRUNCATED", 0));
+            return 0;
+        }
+        catch (SqliteException error)
+        {
+            throw new SourceUnreadableException(error);
+        }
+    }
     private static bool IsWalHeaderValid(string path)
     {
         using var stream = File.OpenRead(path); Span<byte> header = stackalloc byte[32];

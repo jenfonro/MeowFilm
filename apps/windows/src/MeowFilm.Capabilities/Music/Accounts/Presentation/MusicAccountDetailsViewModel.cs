@@ -17,7 +17,6 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
     private string status = "";
     private (MusicPlatformAccount Selected, CancellationTokenSource Request)? activeRefresh;
     private (string Platform, long ExpectedGeneration, string UserId, string Status)? settledRefreshError;
-    private (string Platform, long Generation)? settledRefreshSuccess;
 
     private static readonly string[] AllProperties =
     [
@@ -69,7 +68,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         if (settledRefreshError is { } settled && value is not null && value.Platform == settled.Platform &&
             value.UserId == settled.UserId && value.Generation == settled.ExpectedGeneration && value.State == "saved")
         { account = value; settledRefreshError = null; _ = ReadAsyncPreservingStatus(); Notify(); return; }
-        settledRefreshError = null; settledRefreshSuccess = null; Cancel(expiration);
+        settledRefreshError = null; Cancel(expiration);
         account = value; snapshot = null; busy = false; status = "";
         if (visible is not null && value is not null) _ = ReadAsync(); else Notify();
     }
@@ -80,7 +79,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         { Cancel(expiration); snapshot = null; Notify(); return; }
         if (settledRefreshError is { } settled && settled.Platform == platform && account.Generation == settled.ExpectedGeneration)
         { Cancel(expiration); snapshot = null; _ = ReadAsyncPreservingStatus(); return; }
-        settledRefreshError = null; settledRefreshSuccess = null; Cancel(expiration);
+        settledRefreshError = null; Cancel(expiration);
         snapshot = null; busy = false; status = "";
         if (visible is not null) _ = ReadAsync(); else Notify();
     }
@@ -90,7 +89,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         if (disposed) return Task.CompletedTask;
         if (visible is not null) return requests;
         visible = CancellationTokenSource.CreateLinkedTokenSource(token);
-        if (account is not null && (snapshot is null || snapshot.Platform != account.Platform || snapshot.Generation != account.Generation)) { settledRefreshError = null; settledRefreshSuccess = null; status = ""; return ReadAsync(); }
+        if (account is not null && (snapshot is null || snapshot.Platform != account.Platform || snapshot.Generation != account.Generation)) { settledRefreshError = null; status = ""; return ReadAsync(); }
         if (account is not null && snapshot is { } retained)
         {
             Notify(); ScheduleExpiration(account);
@@ -118,7 +117,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         if (visible is null) snapshot = null;
         else if (activeRefresh is { } active && account is { } current && current.Platform == active.Selected.Platform && current.Generation == active.Selected.Generation) _ = ReadAsyncPreservingStatus();
         else if (settledRefreshError is { } settled && account is { } currentError && currentError.Platform == settled.Platform && currentError.Generation == settled.ExpectedGeneration) _ = ReadAsyncPreservingStatus();
-        else { settledRefreshError = null; settledRefreshSuccess = null; status = ""; _ = ReadAsync(); }
+        else { settledRefreshError = null; status = ""; _ = ReadAsync(); }
     }
 
     private Task Start(bool refresh, bool preserveStatus = false)
@@ -127,7 +126,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         var selected = account;
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(visible.Token);
         Cancel(expiration); Cancel(request); request = cancellation;
-        busy = true; if (!preserveStatus) status = ""; if (refresh) { settledRefreshError = null; settledRefreshSuccess = null; activeRefresh = (selected, cancellation); } Notify();
+        busy = true; if (!preserveStatus) status = ""; if (refresh) { settledRefreshError = null; activeRefresh = (selected, cancellation); } Notify();
         return requests = Run();
 
         async Task Run()
@@ -178,7 +177,6 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
                 if (activeRefresh is { Request: var activeRequest } && ReferenceEquals(activeRequest, cancellation)) activeRefresh = null;
                 if (refreshAuthFailure && snapshot is null && account is { } currentAccount && currentAccount.Generation == selected.Generation)
                     settledRefreshError = (selected.Platform, selected.Generation + 1, selected.UserId, status);
-                else if (refresh && snapshot is { } settledSnapshot) settledRefreshSuccess = (settledSnapshot.Platform, settledSnapshot.Generation);
                 cancellation.Dispose();
                 if (current)
                 {

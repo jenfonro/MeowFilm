@@ -319,6 +319,11 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         var result = new JsonObject();
         foreach (var row in rows)
         {
+            if (row.Cookie is null && row.Username is null && row.Password is null && row.Authorization is null && row.RefreshedAtMs is null)
+            {
+                result[row.Provider] = null;
+                continue;
+            }
             var obj = new JsonObject();
             if (!string.IsNullOrEmpty(row.Cookie)) obj["cookie"] = row.Cookie;
             if (!string.IsNullOrEmpty(row.Username)) obj["username"] = row.Username;

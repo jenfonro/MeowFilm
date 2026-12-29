@@ -134,7 +134,8 @@ public struct NovelSourceClient: Sendable {
         guard source.enabled else { throw NovelError.noSource }
         var fields: RuntimeObject = ["installationId": .string(source.id),
             "revision": .number(Double(source.revision)), "action": .string(action), "payload": payload]
-        guard let owner = NovelWebBroker.currentOwner else { return try await runtime.call("library.invoke", .object(fields)) }
+        let owner = await MainActor.run { NovelWebBroker.currentOwner }
+        guard let owner else { return try await runtime.call("library.invoke", .object(fields)) }
         let callId = UUID().uuidString.lowercased()
         fields["callId"] = .string(callId)
         await runtime.registerCallOwner(callId, ownerID: owner)

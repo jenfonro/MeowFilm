@@ -858,6 +858,24 @@ extension FilmSettingsRepository {
                 continue
             }
             guard let fields = JSONObject.dict(raw) else { unadopted += 1; continue }
+            let acceptedFields: Set<String>
+            switch provider {
+            case "baidu", "quark", "uc": acceptedFields = ["cookie"]
+            case "yidong": acceptedFields = ["authorization", "refreshedAt"]
+            case "tianyi": acceptedFields = ["cookie", "username", "password"]
+            default: unadopted += 1; continue
+            }
+            var hasFields = false
+            var hasUnknownField = false
+            for (key, _) in fields {
+                hasFields = true
+                if !acceptedFields.contains(key) { hasUnknownField = true }
+            }
+            guard !hasUnknownField else { unadopted += 1; continue }
+            if (provider == "tianyi" || provider == "yidong") && !hasFields {
+                unadopted += 1
+                continue
+            }
             let old = current[provider]
             var cookie = old?.cookie, username = old?.username, password = old?.password
             var authorization = old?.authorization, refreshed = old?.refreshedAtMs

@@ -74,7 +74,7 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
     }, token);
 
     private static void Save(DatabaseSession db, string provider, PanCredentialsInput credentials,
-        long accountRevision, long rowRevision, bool refresh)
+        long accountRevision, long rowRevision, bool refresh, bool commitOwner = true)
     {
         if (accountRevision < 0 || rowRevision < 0 || refresh && accountRevision == 0)
             throw new StorageException(StorageError.Corrupt);
@@ -95,8 +95,11 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             ("$authorization", credentials.Authorization),
             ("$refreshedAt", credentials.RefreshedAtMs)) != 1)
             throw new StorageException(StorageError.Conflict);
-        var current = db.Revision(Owner);
-        db.CommitRevision(Owner, current);
+        if (commitOwner)
+        {
+            var current = db.Revision(Owner);
+            db.CommitRevision(Owner, current);
+        }
     }
 
     internal static void ValidateProvider(string provider)
@@ -114,13 +117,13 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             ValidateProvider(provider);
             var current = db.Query("SELECT account_revision,row_revision,cookie,username,password,authorization,refreshed_at_ms FROM pan_accounts WHERE provider=$provider",
                 r => new PanAccountRecord(provider, r.GetInt64(0), r.GetInt64(1), r.GetNullableString(2), r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5), r.GetNullableInt64(6)), ("$provider", provider)).Single();
-            if (credentials is null)
+            if (credentials is not { } incoming)
             {
-                if (current.AccountRevision == 0) { unchanged++; continue; }
-                Save(db, provider, new(), current.AccountRevision, current.RowRevision, false);
+                if (IsEmpty(current)) { unchanged++; continue; }
+                Save(db, provider, new(), current.AccountRevision, current.RowRevision, false, commitOwner: false);
                 changed.Add(provider); applied++; continue;
             }
-            var next = Merge(provider, current, credentials, out bool accountChanged);
+            var next = Merge(provider, current, incoming, out bool accountChanged);
             if (next is null) { unadopted++; continue; }
             if (current.Cookie == next.Cookie && current.Username == next.Username && current.Password == next.Password && current.Authorization == next.Authorization && current.RefreshedAtMs == next.RefreshedAtMs)
             { unchanged++; continue; }
@@ -131,6 +134,10 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
         if (changed.Count > 0) { var revision = db.Revision(Owner); db.CommitRevision(Owner, revision); }
         return new ImportResult(changed, applied, unchanged, unadopted);
     }, token);
+
+    private static bool IsEmpty(PanAccountRecord account) =>
+        account.Cookie is null && account.Username is null && account.Password is null &&
+        account.Authorization is null && account.RefreshedAtMs is null;
 
     private static PanAccountRecord? Merge(string provider, PanAccountRecord current, PanCredentialsInput incoming, out bool accountChanged)
     {
@@ -155,7 +162,8 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
         if (incoming.Username is null && incoming.Password is null)
         {
             if (incoming.Cookie is null) return null;
-            if (current.Username is { Length: > 0 } && current.Password is { Length: > 0 }) return null;
+            if (current.Username is { Length: > 0 } && current.Password is { Length: > 0 })
+                return current.Cookie == incoming.Cookie ? current : null;
             accountChanged = current.Cookie != incoming.Cookie;
             return current with { Cookie = incoming.Cookie };
         }

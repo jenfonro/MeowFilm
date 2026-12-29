@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 
 public struct DebugExceptionRecord: Codable, Sendable {
     public let id: Int64
@@ -116,6 +117,7 @@ public final class DebugExceptionBuffer: @unchecked Sendable {
 
 public struct DebugProcessMemorySnapshot: Sendable {
     public let physFootprintBytes: UInt64, residentBytes: UInt64
+    public let availableMemoryBytes: UInt64?
     public let virtualBytes: UInt64, compressedBytes: UInt64
     public let internalBytes: UInt64, externalBytes: UInt64
     public let threadCount: Int, fdCount: Int
@@ -123,6 +125,7 @@ public struct DebugProcessMemorySnapshot: Sendable {
     public func toJSON() -> DebugJSONValue {
         .object([
             "physFootprintBytes": .uint64(physFootprintBytes), "residentBytes": .uint64(residentBytes),
+            "availableMemoryBytes": availableMemoryBytes.map(DebugJSONValue.uint64) ?? .null,
             "virtualBytes": .uint64(virtualBytes), "compressedBytes": .uint64(compressedBytes),
             "internalBytes": .uint64(internalBytes), "externalBytes": .uint64(externalBytes),
             "threadCount": .int(threadCount), "fdCount": .int(fdCount)
@@ -151,10 +154,16 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
         let compressed = kr == KERN_SUCCESS ? UInt64(vmInfo.compressed) : 0
         let internalBytes = kr == KERN_SUCCESS ? UInt64(vmInfo.internal) : 0
         let externalBytes = kr == KERN_SUCCESS ? UInt64(vmInfo.external) : 0
+        #if os(iOS)
+        let availableMemoryBytes = UInt64(os_proc_available_memory())
+        #else
+        let availableMemoryBytes: UInt64? = nil
+        #endif
 
         return DebugProcessMemorySnapshot(
             physFootprintBytes: phys,
             residentBytes: resident,
+            availableMemoryBytes: availableMemoryBytes,
             virtualBytes: virtual,
             compressedBytes: compressed,
             internalBytes: internalBytes,

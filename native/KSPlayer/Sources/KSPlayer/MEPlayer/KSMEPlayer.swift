@@ -168,7 +168,9 @@ extension KSMEPlayer: MEPlayerDelegate {
         options.readyTime = CACurrentMediaTime()
         let vidoeTracks = tracks(mediaType: .video)
         if vidoeTracks.isEmpty {
-            videoOutput = nil
+            sourceDidFailed(error: NSError(domain: KSPlayerErrorDomain,
+                                           code: KSPlayerErrorCode.videoTracksUnplayable.rawValue))
+            return
         }
         let audioDescriptor = tracks(mediaType: .audio).first { $0.isEnabled }.flatMap {
             $0 as? FFmpegAssetTrack
@@ -206,6 +208,7 @@ extension KSMEPlayer: MEPlayerDelegate {
     func sourceDidFinished() {
         runOnMainThread { [weak self] in
             guard let self, !self.isShutdown, !self.hasFailed else { return }
+            if !self.options.isLoopPlay { self.videoOutput?.finish() }
             if self.options.isLoopPlay {
                 self.loopCount += 1
                 self.delegate?.playBack(player: self, loopCount: self.loopCount)
@@ -446,7 +449,8 @@ extension KSMEPlayer: MediaPlayerProtocol {
     /// Prepares only picture. It neither starts the playback clock nor audio.
     @MainActor
     public func waitForFirstVideoFrame() async throws {
-        guard !isShutdown, let videoOutput else { throw FrameOutputError.cancelled }
+        guard !isShutdown else { throw FrameOutputError.cancelled }
+        guard let videoOutput else { throw FrameOutputError.failed }
         try await videoOutput.waitForFirstFrame()
         guard !isShutdown else { throw FrameOutputError.cancelled }
         // The timer's last capacity snapshot may predate this seek's frames.

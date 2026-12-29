@@ -49,6 +49,7 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     private let configuration: PosterCategoryConfiguration
     private let filters = UIStackView()
     private lazy var emptyFiltersHeight = filters.heightAnchor.constraint(equalToConstant: 0)
+    private var filterLayoutWidth: CGFloat = -1
     private var filterViews: [String: PosterCategoryFilterRow] = [:]
     private var filterHeights: [String: NSLayoutConstraint] = [:]
     private let empty = UILabel()
@@ -140,8 +141,12 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         resumeVisibleArtworks()
     }
 
-    open override func pageDidBecomeInactive() {
-        super.pageDidBecomeInactive()
+    open override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = filters.bounds.width
+        guard filterLayoutWidth != width else { return }
+        filterLayoutWidth = width
+        updateFilterHeights()
     }
 
     open override func pageDidBecomeHidden() {
@@ -441,6 +446,11 @@ private final class PosterCategoryFilterRow: UIView, PageThemeable {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard tags.collapsedHeight > 0 else {
+            label.frame = .zero
+            tags.frame = .zero
+            return
+        }
         label.frame = CGRect(x: 16, y: 4, width: Self.labelWidth - 16, height: 30)
         tags.frame = CGRect(x: Self.labelWidth, y: 0, width: max(0, bounds.width - Self.labelWidth), height: bounds.height)
     }

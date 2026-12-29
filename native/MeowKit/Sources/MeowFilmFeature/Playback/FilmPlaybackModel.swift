@@ -1441,7 +1441,10 @@ extension FilmPlaybackModel {
                 return self.snapshot ?? resolution.snapshot
             } catch {
                 if FilmPlaybackError.isCancelled(error) || (error as? FilmPlaybackError)?.code == "STALE_SESSION" {
-                    if self.playbackTask == owner, liveResolution == nil { nativeStatus = nil }
+                    if self.playbackTask == owner, liveResolution == nil {
+                        mediaState = FilmMediaState()
+                        nativeStatus = nil
+                    }
                     throw error
                 }
                 let resolvedError = contextualError(error, action: action)

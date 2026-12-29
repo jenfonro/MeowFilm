@@ -64,7 +64,9 @@ public final class FilmCategoryModel: ObservableObject {
 
     @discardableResult
     public func loadIfNeeded() -> Task<Void, Never>? {
-        guard !closed, !hasLoadedInitial, error == nil else { return nil }
+        guard !closed else { return nil }
+        if let activeRequest { return activeRequest.task }
+        guard !hasLoadedInitial, error == nil else { return nil }
         return loadPage(offset: source.firstOffset, replacing: true, refresh: false)
     }
 
@@ -100,7 +102,6 @@ public final class FilmCategoryModel: ObservableObject {
         let currentFilters = filters
         if replacing, let activeRequest, activeRequest.kind == .replace(refresh: refresh),
            activeRequest.filters == currentFilters { return activeRequest.task }
-        let previousRequest = activeRequest
         let requestID = UUID()
         let source = source, id = id, filters = currentFilters
         DebugRuntime.log(.filmCatalog, sub: "category", event: "load.start", level: .debug, data: .object([
@@ -110,7 +111,6 @@ public final class FilmCategoryModel: ObservableObject {
             "refresh": .bool(refresh)
         ]))
         let task = Task { [weak self] in
-            previousRequest?.task.cancel()
             defer {
                 if self?.activeRequest?.id == requestID { self?.activeRequest = nil }
             }
@@ -135,7 +135,7 @@ public final class FilmCategoryModel: ObservableObject {
                 }
                 self.hasMore = page.nextOffset != nil
                 self.offset = page.nextOffset ?? offset
-                if replacing && !refresh { self.hasLoadedInitial = true }
+                if replacing { self.hasLoadedInitial = true }
                 self.error = cacheError
                 DebugRuntime.log(.filmCatalog, sub: "category", event: "load.ok", level: .debug, data: .object([
                     "category": .string(id),

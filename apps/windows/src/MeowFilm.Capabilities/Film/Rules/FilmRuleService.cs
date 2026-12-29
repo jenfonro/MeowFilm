@@ -335,22 +335,29 @@ public sealed class FilmRuleService : IAsyncDisposable
         await InitializeAsync(ct);
         var current = GetSavedSnapshot();
         var receipt = new SettingsTransferReceipt();
-        string[] CleanStrings(string key, string[] old)
+        string[] CleanStrings(string key, IReadOnlyList<string> old)
         {
-            if (!rulesEl.TryGetProperty(key, out var raw)) return old;
+            if (!rulesEl.TryGetProperty(key, out var raw)) return old.ToArray();
             var valid = new List<string>(); int invalid = 0;
-            if (raw.ValueKind == JsonValueKind.Array) foreach (var item in raw.EnumerateArray()) { if (item.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(item.GetString())) valid.Add(item.GetString()!); else invalid++; }
+            if (raw.ValueKind == JsonValueKind.Array) foreach (var item in raw.EnumerateArray()) { if (item.ValueKind == JsonValueKind.String && item.GetString() is { } text && text.Trim(FilmJson.InputWhitespace).Length > 0) valid.Add(text); else invalid++; }
             else if (raw.ValueKind != JsonValueKind.Null) invalid++;
             var unique = valid.Distinct(StringComparer.Ordinal).ToArray(); invalid += valid.Count - unique.Length; valid = unique.ToList();
-            var existing = old.ToDictionary(item => item, StringComparer.Ordinal);
+            var oldUnique = old.Distinct(StringComparer.Ordinal).ToArray();
+            var existing = oldUnique.ToDictionary(item => item, StringComparer.Ordinal);
             var plan = SettingsTransferListPlanner.Plan(raw.ValueKind == JsonValueKind.Array && raw.GetArrayLength() == 0, valid, invalid, existing, item => item, (a,b) => a == b);
             var group = new SettingsTransferGroupResult("film", key) { Applied = plan.Applied, Removed = plan.Removed, Unchanged = plan.Unchanged, Unadopted = plan.Unadopted, ExplicitlyCleared = plan.ExplicitlyCleared };
             receipt.Add(group);
-            return plan.Mode switch { SettingsTransferListMode.ClearTransferable => [], SettingsTransferListMode.RejectAllInvalid => old, SettingsTransferListMode.ReplaceTransferable => valid.ToArray(), _ => old.Concat(valid).Distinct(StringComparer.Ordinal).ToArray() };
+            return plan.Mode switch
+            {
+                SettingsTransferListMode.ClearTransferable => [],
+                SettingsTransferListMode.RejectAllInvalid => old.ToArray(),
+                SettingsTransferListMode.ReplaceTransferable => valid.ToArray(),
+                _ => old.Concat(plan.Added).ToArray()
+            };
         }
-        FilmMatchRule[] Match(string key, FilmMatchRule[] old)
+        FilmMatchRule[] Match(string key, IReadOnlyList<FilmMatchRule> old)
         {
-            if (!rulesEl.TryGetProperty(key, out var raw)) return old;
+            if (!rulesEl.TryGetProperty(key, out var raw)) return old.ToArray();
             var valid = new List<FilmMatchRule>(); int invalid = 0;
             if (raw.ValueKind == JsonValueKind.Array) foreach (var item in raw.EnumerateArray())
             {
@@ -359,9 +366,17 @@ public sealed class FilmRuleService : IAsyncDisposable
             else if (raw.ValueKind != JsonValueKind.Null) invalid++;
             string Key(FilmMatchRule r) => r.Pattern + "\0" + r.Flags;
             var unique = valid.GroupBy(Key, StringComparer.Ordinal).Select(group => group.First()).ToArray(); invalid += valid.Count - unique.Length; valid = unique.ToList();
-            var plan = SettingsTransferListPlanner.Plan(raw.ValueKind == JsonValueKind.Array && raw.GetArrayLength() == 0, valid, invalid, old.ToDictionary(Key), Key, (a,b) => a == b);
+            var oldUnique = old.GroupBy(Key, StringComparer.Ordinal).Select(group => group.First()).ToArray();
+            var plan = SettingsTransferListPlanner.Plan(raw.ValueKind == JsonValueKind.Array && raw.GetArrayLength() == 0, valid, invalid, oldUnique.ToDictionary(Key), Key, (a,b) => a == b);
             receipt.Add(new SettingsTransferGroupResult("film", key) { Applied = plan.Applied, Removed = plan.Removed, Unchanged = plan.Unchanged, Unadopted = plan.Unadopted, ExplicitlyCleared = plan.ExplicitlyCleared });
-            return plan.Mode switch { SettingsTransferListMode.ClearTransferable => [], SettingsTransferListMode.RejectAllInvalid => old, SettingsTransferListMode.ReplaceTransferable => valid.ToArray(), _ => old.Where(o => !valid.Any(v => Key(v) == Key(o))).Concat(valid).ToArray() };
+            return plan.Mode switch
+            {
+                SettingsTransferListMode.ClearTransferable => [],
+                SettingsTransferListMode.RejectAllInvalid => old.ToArray(),
+                SettingsTransferListMode.ReplaceTransferable => valid.ToArray(),
+                _ => old.Select(rule => plan.Updated.FirstOrDefault(updated => Key(updated) == Key(rule)) ?? rule)
+                    .Concat(plan.Added).ToArray()
+            };
         }
         var next = new FilmRuleSet
         {

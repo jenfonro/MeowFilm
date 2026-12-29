@@ -138,6 +138,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     const block = { targetId: session.identity.targetId, sourceKey: candidate.source.key,
       detailId: candidate.detailId ?? candidate.source.detailId, ...(wholeItem ? {} : { lineId: candidate.lineId }) };
     await library.addBlock(block);
+    runtime.publish(session);
     await lifecycle.drainShortVideoNeighbors(session, entry =>
       entry.candidate.source.key === candidate.source.key &&
       (entry.candidate.detailId ?? entry.candidate.source.detailId) === (candidate.detailId ?? candidate.source.detailId) &&

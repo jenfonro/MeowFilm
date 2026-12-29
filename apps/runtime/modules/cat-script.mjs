@@ -214,7 +214,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
       return {
         closed,
         pendingModuleCalls: pending.size,
-        ...(runtimeDiag ?? { installations: 0, liveWorkers: 0, readyWorkers: 0 }),
+        ...(runtimeDiag ?? { installations: 0, liveWorkers: 0, readyWorkers: 0, activeSockets: null }),
       };
     },
     async settingsChanged(change) {

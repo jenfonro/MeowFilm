@@ -20,6 +20,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     weak var appDelegate: MeowfilmAppDelegate?
     private let shutdownLock = NSLock()
     private var didShutdown = false
+    private var memoryWarningObserver: NSObjectProtocol?
 
     @MainActor
     init(configuration: DebugLaunchConfiguration, appDelegate: MeowfilmAppDelegate) throws {
@@ -46,6 +47,24 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
 
     func start() throws {
         try server?.start()
+        shutdownLock.lock()
+        if !didShutdown {
+            memoryWarningObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.shutdownLock.lock()
+                defer { self.shutdownLock.unlock() }
+                guard !self.didShutdown else { return }
+                let memory = self.runtime.diagnostics.memorySnapshot()
+                DebugRuntime.log(.diagnostics, sub: "memory", event: "warning", level: .warn, data: .object([
+                    "physFootprintBytes": .uint64(memory.physFootprintBytes),
+                    "availableMemoryBytes": memory.availableMemoryBytes.map(DebugJSONValue.uint64) ?? .null,
+                    "residentBytes": .uint64(memory.residentBytes)
+                ]))
+            }
+        }
+        shutdownLock.unlock()
         DebugRuntime.log(.lifecycle, sub: "debug.host", event: "started", data: .object([
             "sessionId": .string(runtime.session.sessionId), "sessionDir": .string(runtime.session.sessionDir.path),
             "bind": .string(runtime.configuration.bindAddress), "requestedPort": .int(Int(runtime.configuration.port))
@@ -69,9 +88,14 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
             return
         }
         didShutdown = true
+        let memoryWarningObserver = self.memoryWarningObserver
+        self.memoryWarningObserver = nil
         shutdownLock.unlock()
 
         server?.stop()
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
         DebugRuntime.log(.lifecycle, sub: "debug.host", event: "shutdown", data: .object([ "code": .int(code),
             "clean": .bool(clean), "lastError": .optional(lastError)
         ]))

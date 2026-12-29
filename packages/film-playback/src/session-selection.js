@@ -160,6 +160,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         session.browsing.sourceId = matched.id;
         session.browsing.lineId = candidate.lineId ?? null;
         session.browsing.loading = false;
+        session.browsing.error = null;
       }
     }
     debug?.emit({
@@ -647,12 +648,15 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             session, source, { canSchedule: siteAdmitted, timeoutMs: Math.max(1, remainingMs), maxPages: 3 }));
           const pageResult = await raceBudget(pageWork, remainingMs, runtime.closeSignal);
           if (pageResult.timedOut || !pageResult.value || !siteAdmitted()) return;
-          if (session.metadata.sources.length === 0 && session.browsing.sourceId === null && browsing.hasSmartList(session)) {
-            session.browsing.sourceId = 'smart';
-            runtime.publish(session);
-          } else if (session.metadata.sources.length === 0 && session.browsing.sourceId === null && session.candidates.results.length > 0) {
-            session.browsing.sourceId = session.candidates.results[0].id;
-            runtime.publish(session);
+          if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
+            const smart = browsing.hasSmartList(session);
+            const site = smart ? null : browsing.initialSite(session);
+            if (smart || site) {
+              session.browsing.sourceId = smart ? 'smart' : site.result.id;
+              session.browsing.lineId = site?.line?.id ?? null;
+              session.browsing.error = null;
+              runtime.publish(session);
+            }
           }
           const siteResults = candidates.sortResultsForSmartSearch(session,
             session.candidates.results.filter(r => r.source.key === source.key), targetSeason, targetEpisode);
