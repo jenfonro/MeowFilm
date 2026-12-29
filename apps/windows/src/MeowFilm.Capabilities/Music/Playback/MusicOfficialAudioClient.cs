@@ -65,7 +65,7 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
                 try { cachedReceipt = await MusicHeaderVerification.VerifyAsync(cachedReceipt, cachedUri, null, baseline, CancellationToken.None); }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
-                    await cache.InvalidateAsync(account.Scope, song.SongId, CancellationToken.None);
+                    await cache.InvalidateAsync(account.Scope, song.SongId, signature, CancellationToken.None);
                     throw;
                 }
                 await cache.PutAsync(account.Scope, song.SongId, signature,

@@ -37,14 +37,12 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
 {
     internal const string StorageOwner = "music.playback-files.v1";
     internal const long Capacity = 256L * 1024 * 1024, Ttl = 30L * 86400000;
-    private const int MaxConcurrentBackgroundTransfers = 2;
 
     internal static string ScriptSignature(string installation, string platform, string recording, string quality) =>
         MusicRules.CanonicalTupleHash(installation, platform, recording, quality);
 
     private readonly string root;
     private readonly IStorageDatabase database;
-    private readonly SemaphoreSlim backgroundTransferGate = new(MaxConcurrentBackgroundTransfers, MaxConcurrentBackgroundTransfers);
     private readonly CancellationTokenSource lifetime = new();
     private readonly object stateGate = new();
     private readonly Dictionary<string, int> activeReadLeases = new(StringComparer.Ordinal);
@@ -166,7 +164,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 stream = new FileStream(openPath, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.RandomAccess);
                 token.ThrowIfCancellationRequested();
-                var lease = new GrowingReadLease(this, stream, source.Value.Length, token);
+                var lease = new GrowingReadLease(this, stream, source.Value.Length, owner.lifetime.Token);
                 stream = null;
                 handedOff = true;
                 return lease;
@@ -374,7 +372,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
 
     }
 
-    internal async Task<INativeMediaReadLease?> OpenAsync(string scope, string song, string signature, CancellationToken token)
+    internal async Task<ReadLease?> OpenAsync(string scope, string song, string signature, CancellationToken token)
     {
         if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(signature) || !TryEnterOperation()) return null;
         FileStream? file = null;
@@ -390,7 +388,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             if (!File.Exists(path))
             {
                 ReleaseReadLease(leasedFile); leasedFile = null;
-                await EraseCoreAsync(scope, song, signature, token).ConfigureAwait(false);
+                await EraseCoreAsync(scope, song, signature, entry.File, token).ConfigureAwait(false);
                 return null;
             }
             file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, FileOptions.RandomAccess);
@@ -398,10 +396,10 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             {
                 await file.DisposeAsync(); file = null;
                 ReleaseReadLease(leasedFile); leasedFile = null;
-                await EraseCoreAsync(scope, song, signature, token).ConfigureAwait(false);
+                await EraseCoreAsync(scope, song, signature, entry.File, token).ConfigureAwait(false);
                 return null;
             }
-            var lease = new ReadLease(this, leasedFile, file, token);
+            var lease = new ReadLease(this, leasedFile, file, lifetime.Token);
             file = null;
             leasedFile = null;
             return lease;
@@ -460,24 +458,32 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         finally { LeaveOperation(); }
     }
 
-    private async Task EraseCoreAsync(string scope, string song, string signature, CancellationToken token)
+    internal async Task EraseFailedAsync(string scope, string song, string signature, string fileName)
     {
+        if (!TryEnterOperation()) return;
+        try { await EraseCoreAsync(scope, song, signature, fileName, CancellationToken.None).ConfigureAwait(false); }
+        finally { LeaveOperation(); }
+    }
 
-        try
+    private async Task EraseCoreAsync(string scope, string song, string signature, string? expectedFileName, CancellationToken token)
+    {
+        string key = Key(scope, song, signature);
+        var removed = await database.WriteAsync(db =>
         {
-            string key = Key(scope, song, signature);
-            var removed = await database.WriteAsync(db =>
+            string where = "resource_key=$key AND signature=$sig";
+            (string Name, object? Value)[] parameters = [("$key", key), ("$sig", signature)];
+            if (expectedFileName is not null)
             {
-                var rows = db.Query("SELECT file_name,file_size FROM windows_music_audio_files WHERE resource_key=$key",
-                    row => (File: row.GetString(0), Size: row.GetInt64(1)), ("$key", key));
-                db.Execute("DELETE FROM windows_music_audio_files WHERE resource_key=$key", ("$key", key));
+                where += " AND file_name=$file";
+                parameters = [.. parameters, ("$file", expectedFileName)];
+            }
+            var rows = db.Query($"SELECT file_name,file_size FROM windows_music_audio_files WHERE {where}",
+                row => (File: row.GetString(0), Size: row.GetInt64(1)), parameters);
+            if (db.Execute($"DELETE FROM windows_music_audio_files WHERE {where}", parameters) > 0)
                 db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                return rows;
-            }, token).ConfigureAwait(false);
-            foreach (var item in removed)
-                DeleteOrDefer(item.File, item.Size);
-        }
-        catch (OperationCanceledException) { throw; }
+            return rows;
+        }, token).ConfigureAwait(false);
+        foreach (var item in removed) DeleteOrDefer(item.File, item.Size);
     }
 
     private async Task StoreAsync(string scope, string song, string signature, AudioFileReceipt receipt,
@@ -540,55 +546,36 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             deadline.CancelAfter(TimeSpan.FromMinutes(30));
             if (!isCurrent()) return;
 
-            bool acquiredBackgroundSlot = false;
-            try
+            EnsureRoot();
+            long maximum = await PruneAsync(expectedSize > 0 ? expectedSize : Capacity / 4, prepared, ct).ConfigureAwait(false);
+            if (maximum <= 0 || expectedSize > maximum) return;
+            // Stage downloads to a .part file so crashes never leave truncated .audio files.
+            fileId = Guid.NewGuid().ToString("N");
+            partFileName = fileId + ".part";
+            string localPartPath = FilePath(partFileName);
+            partPath = localPartPath;
+            RegisterTemporary(partFileName);
+            var headers = info.Kind == "script" && receipt.Headers.Count > 0
+                ? new Dictionary<string, string>(receipt.Headers, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>();
+            var handle = File.OpenHandle(localPartPath, FileMode.Create, FileAccess.ReadWrite,
+                FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
+            partHandle = handle;
+            prepared.BeginTransfer();
+            long size;
+            await using (var output = new PartWriteStream(handle))
             {
-                // Foreground streams never contend on the background preload semaphore;
-                // background preloads release the slot immediately after HTTP transfer completes.
-                if (prepared.Speculative)
-                {
-                    await backgroundTransferGate.WaitAsync(ct).ConfigureAwait(false);
-                    acquiredBackgroundSlot = true;
-                    ct.ThrowIfCancellationRequested();
-                    if (!isCurrent()) return;
-                }
-
-                EnsureRoot();
-                long maximum = await PruneAsync(expectedSize > 0 ? expectedSize : Capacity / 4, prepared, ct).ConfigureAwait(false);
-                if (maximum <= 0 || expectedSize > maximum) return;
-                // Stage downloads to a .part file so crashes never leave truncated .audio files.
-                fileId = Guid.NewGuid().ToString("N");
-                partFileName = fileId + ".part";
-                string localPartPath = FilePath(partFileName);
-                partPath = localPartPath;
-                RegisterTemporary(partFileName);
-                var headers = info.Kind == "script" && receipt.Headers.Count > 0
-                    ? new Dictionary<string, string>(receipt.Headers, StringComparer.OrdinalIgnoreCase)
-                    : new Dictionary<string, string>();
-                var handle = File.OpenHandle(localPartPath, FileMode.Create, FileAccess.ReadWrite,
-                    FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
-                partHandle = handle;
-                prepared.BeginTransfer();
-                long size;
-                await using (var output = new PartWriteStream(handle))
-                {
-                    size = await NativeHttpMediaTransfer.CopyCompleteAsync(mediaUri,
-                        headers, output, maximum, null, ct,
-                        prepared.ReceivedBytes,
-                        metadata => prepared.BeginFile(localPartPath, handle, mediaUri, headers, metadata)).ConfigureAwait(false);
-                }
-                if (expectedSize > 0 && size != expectedSize) throw new PlaybackException(PlaybackError.HttpTruncated);
-                await prepared.StopRangesAsync().ConfigureAwait(false);
-                RandomAccess.FlushToDisk(handle);
-                handle.Dispose();
-                partHandle = null;
-                prepared.CompleteBody(size);
+                size = await NativeHttpMediaTransfer.CopyCompleteAsync(mediaUri,
+                    headers, output, maximum, null, ct,
+                    prepared.ReceivedBytes,
+                    metadata => prepared.BeginFile(localPartPath, handle, mediaUri, headers, metadata)).ConfigureAwait(false);
             }
-            finally
-            {
-                if (acquiredBackgroundSlot)
-                    backgroundTransferGate.Release();
-            }
+            if (expectedSize > 0 && size != expectedSize) throw new PlaybackException(PlaybackError.HttpTruncated);
+            await prepared.StopRangesAsync().ConfigureAwait(false);
+            RandomAccess.FlushToDisk(handle);
+            handle.Dispose();
+            partHandle = null;
+            prepared.CompleteBody(size);
 
             if (!full || partPath is null || fileId is null || partFileName is null) return;
             deadline.CancelAfter(TimeSpan.FromSeconds(120));
@@ -946,14 +933,14 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             pendingDeletes.Clear();
             activeTemporaries.Clear();
         }
-        backgroundTransferGate.Dispose();
         lifetime.Dispose();
     }
 
-    private sealed class ReadLease(MusicAudioFileCache owner, string fileName, FileStream file,
+    internal sealed class ReadLease(MusicAudioFileCache owner, string fileName, FileStream file,
         CancellationToken revoked) : INativeMediaReadLease
     {
         private int released;
+        internal string FileName => fileName;
         public Stream Content => file;
         public long Length => file.Length;
         public CancellationToken Revoked => revoked;

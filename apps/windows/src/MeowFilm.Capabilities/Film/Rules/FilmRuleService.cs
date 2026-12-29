@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using MeowFilm.Core.Runtime;
+using MeowFilm.Core;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Film.Rules;
@@ -329,19 +330,49 @@ public sealed class FilmRuleService : IAsyncDisposable
             ["seasonRules"] = ToMatchRulesArray(s.SeasonRules)
         };
     }
-    public async Task ImportTransferJsonAsync(JsonElement rulesEl, CancellationToken ct = default)
+    public async Task<SettingsTransferReceipt> ImportTransferJsonAsync(JsonElement rulesEl, CancellationToken ct = default)
     {
         await InitializeAsync(ct);
         var current = GetSavedSnapshot();
+        var receipt = new SettingsTransferReceipt();
+        string[] CleanStrings(string key, string[] old)
+        {
+            if (!rulesEl.TryGetProperty(key, out var raw)) return old;
+            var valid = new List<string>(); int invalid = 0;
+            if (raw.ValueKind == JsonValueKind.Array) foreach (var item in raw.EnumerateArray()) { if (item.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(item.GetString())) valid.Add(item.GetString()!); else invalid++; }
+            else if (raw.ValueKind != JsonValueKind.Null) invalid++;
+            var unique = valid.Distinct(StringComparer.Ordinal).ToArray(); invalid += valid.Count - unique.Length; valid = unique.ToList();
+            var existing = old.ToDictionary(item => item, StringComparer.Ordinal);
+            var plan = SettingsTransferListPlanner.Plan(raw.ValueKind == JsonValueKind.Array && raw.GetArrayLength() == 0, valid, invalid, existing, item => item, (a,b) => a == b);
+            var group = new SettingsTransferGroupResult("film", key) { Applied = plan.Applied, Removed = plan.Removed, Unchanged = plan.Unchanged, Unadopted = plan.Unadopted, ExplicitlyCleared = plan.ExplicitlyCleared };
+            receipt.Add(group);
+            return plan.Mode switch { SettingsTransferListMode.ClearTransferable => [], SettingsTransferListMode.RejectAllInvalid => old, SettingsTransferListMode.ReplaceTransferable => valid.ToArray(), _ => old.Concat(valid).Distinct(StringComparer.Ordinal).ToArray() };
+        }
+        FilmMatchRule[] Match(string key, FilmMatchRule[] old)
+        {
+            if (!rulesEl.TryGetProperty(key, out var raw)) return old;
+            var valid = new List<FilmMatchRule>(); int invalid = 0;
+            if (raw.ValueKind == JsonValueKind.Array) foreach (var item in raw.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && TryGetString(item, "pattern", out var pattern) && !string.IsNullOrWhiteSpace(pattern)) valid.Add(new(pattern, TryGetString(item,"replace",out var replace) ? replace : "", TryGetString(item,"flags",out var flags) ? flags : "")); else invalid++;
+            }
+            else if (raw.ValueKind != JsonValueKind.Null) invalid++;
+            string Key(FilmMatchRule r) => r.Pattern + "\0" + r.Flags;
+            var unique = valid.GroupBy(Key, StringComparer.Ordinal).Select(group => group.First()).ToArray(); invalid += valid.Count - unique.Length; valid = unique.ToList();
+            var plan = SettingsTransferListPlanner.Plan(raw.ValueKind == JsonValueKind.Array && raw.GetArrayLength() == 0, valid, invalid, old.ToDictionary(Key), Key, (a,b) => a == b);
+            receipt.Add(new SettingsTransferGroupResult("film", key) { Applied = plan.Applied, Removed = plan.Removed, Unchanged = plan.Unchanged, Unadopted = plan.Unadopted, ExplicitlyCleared = plan.ExplicitlyCleared });
+            return plan.Mode switch { SettingsTransferListMode.ClearTransferable => [], SettingsTransferListMode.RejectAllInvalid => old, SettingsTransferListMode.ReplaceTransferable => valid.ToArray(), _ => old.Where(o => !valid.Any(v => Key(v) == Key(o))).Concat(valid).ToArray() };
+        }
         var next = new FilmRuleSet
         {
-            EpisodeCleanRegexRules = TryGetStringArray(rulesEl, "episodeCleanRegexRules", out var ecr) ? ecr : current.EpisodeCleanRegexRules,
-            EpisodeRules = TryParseMatchRules(rulesEl, "episodeRules", out var er) ? er : current.EpisodeRules,
-            MovieRules = TryParseMatchRules(rulesEl, "movieRules", out var mr) ? mr : current.MovieRules,
-            AggregateRegexRules = TryGetStringArray(rulesEl, "aggregateRegexRules", out var ar) ? ar : current.AggregateRegexRules,
-            SeasonRules = TryParseMatchRules(rulesEl, "seasonRules", out var sr) ? sr : current.SeasonRules
+            EpisodeCleanRegexRules = CleanStrings("episodeCleanRegexRules", current.EpisodeCleanRegexRules),
+            EpisodeRules = Match("episodeRules", current.EpisodeRules),
+            MovieRules = Match("movieRules", current.MovieRules),
+            AggregateRegexRules = CleanStrings("aggregateRegexRules", current.AggregateRegexRules),
+            SeasonRules = Match("seasonRules", current.SeasonRules)
         };
-        await SaveAsync(next, ct);
+        if (!JsonSerializer.Serialize(current, Json).Equals(JsonSerializer.Serialize(next, Json), StringComparison.Ordinal)) await SaveAsync(next, ct);
+        return receipt;
     }
     private static JsonArray ToMatchRulesArray(IEnumerable<FilmMatchRule> rules)
     {

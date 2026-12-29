@@ -6,6 +6,9 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Accounts;
 
+internal sealed record MusicAccountSessionTransition(string Platform, string? PreviousUserId,
+    string? CurrentUserId, string? PreviousScope, string? CurrentScope);
+
 /// <summary>
 /// The sole native writer of music.accounts.v1. The injected store is BORROWED:
 /// this owner never disposes it, including unsuccessful preparation for shutdown.
@@ -30,9 +33,17 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     /// <summary>Synchronous invalidation only; subscriber errors cannot change a committed result.</summary>
     public event Action<string>? SessionChanged;
+    internal event Action<MusicAccountSessionTransition>? SessionTransitioned;
 
-    internal MusicAccountOwner(IStorageDatabase dataDatabase, IStorageDatabase cacheDatabase, MusicAccountProtocol protocol)
+    private void Transition(string platform, StoredAccount before, StoredAccount committed)
     {
+        SessionTransitioned?.Invoke(new(platform, before.Profile?.UserId, committed.Profile?.UserId, before.Scope, committed.Scope));
+    }
+
+    internal MusicAccountOwner(IStorageDatabase dataDatabase, IStorageDatabase cacheDatabase, MusicAccountProtocol protocol,
+        Func<string, CancellationToken, Task> revokePlatform)
+    {
+        this.revokePlatform = revokePlatform;
         store = new(dataDatabase ?? throw new ArgumentNullException(nameof(dataDatabase)));
         this.cacheDatabase = cacheDatabase ?? throw new ArgumentNullException(nameof(cacheDatabase));
         this.protocol = protocol ?? throw new ArgumentNullException(nameof(protocol));
@@ -233,7 +244,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                 platform,
                 value.Generation,
                 revoked ? "revoked" : value.Cookie is null ? "none" :
-                    state.Verified is { } verified && Same(verified, value) ? "verified" : "saved",
+                    value.ValidatedAt is not null ? "verified" : "saved",
                 revoked ? null : value.Profile,
                 revoked ? null : value.ValidatedAt);
         }
@@ -293,7 +304,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         var next = new StoredAccount
         {
             Generation = before.Generation + 1, Cookie = cookie, Profile = observation?.Profile,
-            Scope = cookie is null ? null : newScope ? Guid.NewGuid().ToString("D") : before.Scope,
+            Scope = cookie is null ? null : (before.Scope is not null && before.Profile?.UserId == observation?.Profile.UserId ? before.Scope : Guid.NewGuid().ToString("D")),
             ValidatedAt = cookie is null ? null : clock.GetUtcNow().ToUnixTimeMilliseconds()
         };
         var task = DiskAsync(async () =>
@@ -308,6 +319,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                 current.Profile?.UserId == before.Profile?.UserId, "STORAGE_CONFLICT");
             AccountRules.Require(next.Generation == current.Generation + 1 && next.Generation <= AccountRules.MaxInteger, "LIMIT");
             var (committed, _) = await store.ReplaceAsync(op.Platform, before, next, snapshot.Revision, writeToken).ConfigureAwait(false);
+            Transition(op.Platform, before, committed);
             return committed;
         }, writeToken);
         var committed = await task.WaitAsync(writeToken).ConfigureAwait(false);
@@ -346,6 +358,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         }
     }
 
+    private readonly Func<string, CancellationToken, Task> revokePlatform;
+
     private async Task<MusicAccountStatusRecord> Logout(string platform, CancellationToken token)
     {
         using var op = StartMutation(platform, token, logout: true);
@@ -356,6 +370,11 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             Guard(op);
             var result = Status(platform, await Commit(op, before, null, null, false).ConfigureAwait(false));
             committed = true;
+            try { await revokePlatform(platform, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceWarning("Music logout saved; runtime revoke failed: {0}", AccountRules.Error(error));
+            }
             return result;
         }
         finally { Finish(op); if (committed) Notify(platform); }
@@ -465,7 +484,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                 state.Current = value;
                 if (value.Cookie is not null)
                 {
-                    session = new(platform, value.Scope!, value.Generation, value.Profile!.UserId, value.Cookie);
+                    session = new(platform, value.Scope!, value.Generation, value.Profile!.UserId, value.Cookie, isValidated: value.ValidatedAt is not null);
                     leases.Add(session, new(state.Identity));
                 }
             }

@@ -5,7 +5,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Native favorite rows anchored on canonical work identity. The runtime owns history, manual matches and blocks.</summary>
 public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime.IRuntimeClient runtime) : IAsyncDisposable
 {
-    public const string StorageOwner = "film.library";
+    public const string StorageOwner = "film.playback.library";
     private readonly FilmPlaybackSession.Transport transport = new(runtime);
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly object lifecycle = new();

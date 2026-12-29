@@ -42,26 +42,25 @@ public struct MusicAccountStatus: Sendable, Equatable, Identifiable {
 
 public struct MusicAccountMembership: Codable, Sendable, Equatable {
     public let vip: Bool?, tier: String, expiresAt: Date?
-    public let checkedAt: Date?, recheckAt: Date?, retryAt: Date?
+    public let checkedAt: Date?, recheckAt: Date?
     public let verificationDeferred: Bool
     public let errorCode: String?
     public let audioLevels: [String]
     public init(vip: Bool? = nil, tier: String = "", expiresAt: Date? = nil, checkedAt: Date? = nil,
-                recheckAt: Date? = nil, retryAt: Date? = nil, verificationDeferred: Bool = false,
+                recheckAt: Date? = nil, verificationDeferred: Bool = false,
                 errorCode: String? = nil, audioLevels: [String] = []) {
         self.vip = vip; self.tier = tier; self.expiresAt = expiresAt
-        self.checkedAt = checkedAt; self.recheckAt = recheckAt; self.retryAt = retryAt
+        self.checkedAt = checkedAt; self.recheckAt = recheckAt
         self.verificationDeferred = verificationDeferred; self.errorCode = errorCode; self.audioLevels = audioLevels
     }
     public init(from decoder: Decoder) throws {
-        enum K: String, CodingKey { case vip, tier, expiresAt, checkedAt, recheckAt, retryAt, verificationDeferred, errorCode, audioLevels }
+        enum K: String, CodingKey { case vip, tier, expiresAt, checkedAt, recheckAt, verificationDeferred, errorCode, audioLevels }
         let c = try decoder.container(keyedBy: K.self)
         vip = try c.decodeIfPresent(Bool.self, forKey: .vip)
         tier = try c.decodeIfPresent(String.self, forKey: .tier) ?? ""
         expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
         checkedAt = try c.decodeIfPresent(Date.self, forKey: .checkedAt)
         recheckAt = try c.decodeIfPresent(Date.self, forKey: .recheckAt)
-        retryAt = try c.decodeIfPresent(Date.self, forKey: .retryAt)
         verificationDeferred = try c.decodeIfPresent(Bool.self, forKey: .verificationDeferred) ?? false
         errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
         audioLevels = try c.decodeIfPresent([String].self, forKey: .audioLevels) ?? []
@@ -148,13 +147,21 @@ public struct MusicAccountImportPlan: Equatable, Sendable, CustomStringConvertib
     public var customMirror: Mirror { Mirror(self, children: ["value": "<redacted>"]) }
 }
 
+public enum MusicAccountDrainReason: Sendable, Equatable {
+    case credentialRefresh(userID: String, scope: String)
+    case signedIn(userID: String, scope: String)
+    case signedOut
+    case closing
+}
+
 public struct MusicAccountImportReceipt: Sendable, Equatable {
     public let imported: [MusicAccountPlatform]
     public let skipped: [MusicAccountPlatform]
     public let cancelled: Bool
     public let failed: [MusicAccountPlatform]
-    public init(imported: [MusicAccountPlatform], skipped: [MusicAccountPlatform], cancelled: Bool, failed: [MusicAccountPlatform] = []) {
-        self.imported = imported; self.skipped = skipped; self.cancelled = cancelled; self.failed = failed
+    public let publishWarnings: [MusicAccountPlatform]
+    public init(imported: [MusicAccountPlatform], skipped: [MusicAccountPlatform], cancelled: Bool, failed: [MusicAccountPlatform] = [], publishWarnings: [MusicAccountPlatform] = []) {
+        self.imported = imported; self.skipped = skipped; self.cancelled = cancelled; self.failed = failed; self.publishWarnings = publishWarnings
     }
 }
 

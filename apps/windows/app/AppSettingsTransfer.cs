@@ -43,15 +43,15 @@ internal sealed class AppSettingsTransfer(
         }
         finally { busy = false; }
     }
-    public async Task<bool> ImportAsync(FrameworkElement owner)
+    public async Task<SettingsTransferReceipt?> ImportAsync(FrameworkElement owner)
     {
-        if (stopping || busy) return false;
+        if (stopping || busy) return null;
         busy = true;
         try
         {
             var path = await DesktopFilePicker.OpenAsync(owner, "导入", ".json");
-            if (string.IsNullOrWhiteSpace(path)) return false;
-            await ImportFromFileAsync(path, lifetime.Token); return true;
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            return await ImportFromFileAsync(path, lifetime.Token);
         }
         finally { busy = false; }
     }
@@ -78,14 +78,14 @@ internal sealed class AppSettingsTransfer(
         finally { busy = false; gate.Release(); }
     }
 
-    public async Task ImportFromFileAsync(string path, CancellationToken cancellationToken = default)
+    public async Task<SettingsTransferReceipt> ImportFromFileAsync(string path, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
         await gate.WaitAsync(linked.Token);
         try
         {
-            if (stopping) return;
+            if (stopping) return new SettingsTransferReceipt();
             busy = true;
             byte[] bytes = await File.ReadAllBytesAsync(path, linked.Token);
             string text = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
@@ -93,7 +93,7 @@ internal sealed class AppSettingsTransfer(
             if (json.RootElement.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("SETTINGS_JSON_ROOT_NOT_OBJECT");
             PrevalidateRoot(json.RootElement);
-            await ApplyImportRootAsync(json.RootElement, linked.Token);
+            return await ApplyImportRootAsync(json.RootElement, linked.Token);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -103,7 +103,7 @@ internal sealed class AppSettingsTransfer(
         finally { busy = false; gate.Release(); }
     }
 
-    public async Task ImportFromUrlAsync(string url, CancellationToken cancellationToken = default)
+    public async Task<SettingsTransferReceipt> ImportFromUrlAsync(string url, CancellationToken cancellationToken = default)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             throw new InvalidDataException("SETTINGS_URL_INVALID");
@@ -112,7 +112,7 @@ internal sealed class AppSettingsTransfer(
         await gate.WaitAsync(linked.Token);
         try
         {
-            if (stopping) return;
+            if (stopping) return new SettingsTransferReceipt();
             busy = true;
             using var handler = new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.None };
             using var client = new HttpClient(handler);
@@ -142,8 +142,7 @@ internal sealed class AppSettingsTransfer(
                 using var json = JsonDocument.Parse(Encoding.UTF8.GetString(buffer.ToArray()).TrimStart('\uFEFF'), ReadOptions);
                 ValidateRoot(json.RootElement);
                 PrevalidateRoot(json.RootElement);
-                await ApplyImportRootAsync(json.RootElement, linked.Token);
-                break;
+                return await ApplyImportRootAsync(json.RootElement, linked.Token);
             }
         }
         finally { busy = false; gate.Release(); }
@@ -167,52 +166,6 @@ internal sealed class AppSettingsTransfer(
         foreach (var (name, kind) in new[] { ("general", JsonValueKind.Object), ("windows", JsonValueKind.Object), ("film", JsonValueKind.Object), ("pan", JsonValueKind.Object), ("music", JsonValueKind.Object), ("novel", JsonValueKind.Object) })
             if (root.TryGetProperty(name, out var section) && section.ValueKind is not (JsonValueKind.Null) && section.ValueKind != kind)
                 throw new InvalidDataException("SETTINGS_SECTION_INVALID:" + name);
-        if (root.TryGetProperty("general", out var general) && general.ValueKind == JsonValueKind.Object)
-        {
-            ValidateScalar(general, "imageCacheLimitMb", JsonValueKind.Number);
-            ValidateObject(general, "musicAppearance");
-            ValidateScalar(general, "musicCatalogSource", JsonValueKind.String);
-            if (general.TryGetProperty("playbackVolumes", out var volumes) && volumes.ValueKind != JsonValueKind.Null)
-            {
-                RequireKind(volumes, JsonValueKind.Object, "playbackVolumes");
-                ValidateScalar(volumes, "music", JsonValueKind.Number); ValidateScalar(volumes, "film", JsonValueKind.Number);
-            }
-        }
-        if (root.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.Object)
-        {
-            ValidateScalar(windows, "themeColor", JsonValueKind.String); ValidateScalar(windows, "closeBehavior", JsonValueKind.String);
-            ValidateObject(windows, "mediaControls"); ValidateObject(windows, "desktopLyrics");
-        }
-        if (root.TryGetProperty("music", out var music) && music.ValueKind == JsonValueKind.Object)
-        {
-            ValidateArray(music, "sourceExclusions"); ValidateObject(music, "sync"); ValidateArray(music, "scripts");
-        }
-        if (root.TryGetProperty("film", out var film) && film.ValueKind == JsonValueKind.Object)
-            foreach (var key in new[] { "tmdb", "douban", "preferences", "rules", "cat", "videoSources" }) ValidateObject(film, key);
-        if (root.TryGetProperty("novel", out var novel) && novel.ValueKind == JsonValueKind.Object)
-        {
-            ValidateObject(novel, "reading"); ValidateArray(novel, "rules"); ValidateArray(novel, "sources"); ValidateArray(novel, "cookies");
-        }
-    }
-
-    private static void ValidateScalar(JsonElement block, string key, JsonValueKind kind)
-    {
-        if (block.TryGetProperty(key, out var value) && value.ValueKind != kind)
-            throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
-    }
-    private static void ValidateObject(JsonElement block, string key)
-    {
-        if (block.TryGetProperty(key, out var value) && value.ValueKind is not (JsonValueKind.Null) && value.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
-    }
-    private static void ValidateArray(JsonElement block, string key)
-    {
-        if (block.TryGetProperty(key, out var value) && value.ValueKind is not (JsonValueKind.Null) && value.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
-    }
-    private static void RequireKind(JsonElement value, JsonValueKind kind, string key)
-    {
-        if (value.ValueKind != kind) throw new InvalidDataException("SETTINGS_FIELD_INVALID:" + key);
     }
 
     private static void ValidateRoot(JsonElement root)
@@ -249,50 +202,74 @@ internal sealed class AppSettingsTransfer(
         };
     }
 
-    private async Task ApplyImportRootAsync(JsonElement root, CancellationToken ct)
+    private async Task<SettingsTransferReceipt> ApplyImportRootAsync(JsonElement root, CancellationToken ct)
     {
+        var receipt = new SettingsTransferReceipt();
         bool musicTouched = false;
         bool filmTouched = false;
         try
         {
         if (SettingsTransferJson.TryGetObject(root, "windows", out var winEl))
         {
-            await appearance.ImportTransferJsonAsync(winEl);
-            await closePreferences.ImportTransferJsonAsync(winEl);
+            receipt.Add(await appearance.ImportTransferJsonAsync(winEl));
+            receipt.Add(await closePreferences.ImportTransferJsonAsync(winEl));
             if (SettingsTransferJson.TryGetObject(winEl, "mediaControls", out var mediaEl))
-                await mediaControls.ImportTransferJsonAsync(mediaEl);
+                receipt.Add(await mediaControls.ImportTransferJsonAsync(mediaEl));
+            else if (winEl.TryGetProperty("mediaControls", out var mediaInvalid) && mediaInvalid.ValueKind is not (JsonValueKind.Null))
+                receipt.Add(new SettingsTransferGroupResult("windows", "mediaControls").AddUnadopted("invalid_section"));
             if (SettingsTransferJson.TryGetObject(winEl, "desktopLyrics", out var dlEl))
             {
-                musicTouched = true;
-                await music.ImportDesktopLyricsTransferJsonAsync(dlEl, ct);
+                var lyricsResult = await music.ImportDesktopLyricsTransferJsonAsync(dlEl, ct);
+                receipt.Add(lyricsResult);
+                musicTouched |= lyricsResult.Touched;
             }
+            if (winEl.TryGetProperty("desktopLyrics", out var dlInvalid) && dlInvalid.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
+                receipt.Add(new SettingsTransferGroupResult("windows", "desktopLyrics").AddUnadopted("invalid_section"));
         }
         if (SettingsTransferJson.TryGetObject(root, "general", out var genEl))
         {
-            await cachePreferences.ImportTransferJsonAsync(genEl);
-            musicTouched = true;
-            await music.ImportGeneralTransferJsonAsync(genEl, ct);
-            if (SettingsTransferJson.TryGetObject(genEl, "playbackVolumes", out var volumes) &&
-                SettingsTransferJson.TryGetDouble(volumes, "film", out double volume) && volume is >= 0 and <= 1)
-                await film.ImportPlaybackVolumeTransferAsync(volume, ct);
+            receipt.Add(await cachePreferences.ImportTransferJsonAsync(genEl));
+            var musicGeneral = await music.ImportGeneralTransferJsonAsync(genEl, ct);
+            receipt.Add(musicGeneral);
+            musicTouched |= musicGeneral.Touched;
+            if (SettingsTransferJson.TryGetObject(genEl, "playbackVolumes", out var volumes))
+            {
+                var volumeResult = new SettingsTransferGroupResult("general", "playbackVolumes");
+                if (volumes.TryGetProperty("film", out var rawVolume))
+                {
+                    if (rawVolume.ValueKind == JsonValueKind.Number && rawVolume.TryGetDouble(out double volume) && double.IsFinite(volume) && volume is >= 0 and <= 1)
+                    {
+                        if (await film.ExportPlaybackVolumeTransferAsync(ct) == volume) volumeResult.Unchanged++;
+                        else { await film.ImportPlaybackVolumeTransferAsync(volume, ct); volumeResult.Applied++; filmTouched = true; }
+                    }
+                    else volumeResult.AddUnadopted("invalid_film_volume");
+                }
+                if (volumes.TryGetProperty("music", out var rawMusicVolume) && (rawMusicVolume.ValueKind != JsonValueKind.Number || !rawMusicVolume.TryGetDouble(out double musicVolume) || !double.IsFinite(musicVolume) || musicVolume is < 0 or > 1)) volumeResult.AddUnadopted("invalid_music_volume");
+                if (volumeResult.Applied != 0 || volumeResult.Unchanged != 0 || volumeResult.Unadopted != 0) receipt.Add(volumeResult);
+            }
+            else if (genEl.TryGetProperty("playbackVolumes", out var invalidVolumes) && invalidVolumes.ValueKind is not JsonValueKind.Null)
+                receipt.Add(new SettingsTransferGroupResult("general", "playbackVolumes").AddUnadopted("invalid_section"));
         }
         if (SettingsTransferJson.TryGetObject(root, "pan", out var panEl))
         {
-            filmTouched = true;
-            await panAccounts.ImportTransferJsonAsync(panEl, ct);
+            var panResult = await panAccounts.ImportTransferJsonAsync(panEl, ct);
+            receipt.Add(panResult);
+            filmTouched |= panResult.Touched;
         }
         if (SettingsTransferJson.TryGetObject(root, "film", out var filmEl))
         {
-            filmTouched = true;
-            await film.ImportTransferJsonAsync(filmEl, ct);
+            var filmResult = await film.ImportTransferJsonAsync(filmEl, ct);
+            receipt.Groups.AddRange(filmResult.Groups);
+            filmTouched |= filmResult.Groups.Any(group => group.Touched);
         }
         if (SettingsTransferJson.TryGetObject(root, "music", out var musicEl))
         {
-            musicTouched = true;
-            await music.ImportTransferJsonAsync(musicEl, ct);
+            var musicResult = await music.ImportTransferJsonAsync(musicEl, ct);
+            receipt.Groups.AddRange(musicResult.Groups);
+            musicTouched |= musicResult.Groups.Any(group => group.Touched);
         }
         if (SettingsTransferJson.TryGetObject(root, "novel", out var novelEl))
-            await novel.ImportTransferJsonAsync(novelEl, ct);
+            receipt.Groups.AddRange((await novel.ImportTransferJsonAsync(novelEl, ct)).Groups);
         }
         finally
         {
@@ -301,6 +278,7 @@ internal sealed class AppSettingsTransfer(
             if (filmTouched) try { await film.RefreshSettingsAfterImportAsync(); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "film.refresh.failed", error: error); }
         }
+        return receipt;
     }
 
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());

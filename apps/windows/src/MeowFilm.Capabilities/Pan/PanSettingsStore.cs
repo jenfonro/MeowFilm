@@ -6,6 +6,7 @@ namespace MeowFilm.Capabilities;
 
 internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase database)
 {
+    internal sealed record SaveOutcome(PanAccountSnapshot Account, RuntimeSettingsDelivery Delivery);
     private readonly Dictionary<(string Provider, long Revision), string> verified = new();
     private readonly object verificationLock = new();
     private readonly PanCredentialRepository repository = new(database);
@@ -50,13 +51,13 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         catch (StorageException error) { throw MapStorageError(error); }
     }
 
-    internal Task<PanAccountSnapshot> SaveAsync(string provider, IReadOnlyDictionary<string, object> credentials,
+    internal Task<SaveOutcome> SaveAsync(string provider, IReadOnlyDictionary<string, object> credentials,
         CancellationToken token = default) => ChangeAsync(provider, credentials, "replace", token);
 
-    internal Task<PanAccountSnapshot> ClearAsync(string provider, CancellationToken token = default) =>
+    internal Task<SaveOutcome> ClearAsync(string provider, CancellationToken token = default) =>
         ChangeAsync(provider, new Dictionary<string, object>(), "clear", token);
 
-    private async Task<PanAccountSnapshot> ChangeAsync(string provider, IReadOnlyDictionary<string, object> credentials,
+    private async Task<SaveOutcome> ChangeAsync(string provider, IReadOnlyDictionary<string, object> credentials,
         string action, CancellationToken token)
     {
         var parsed = ParseCredentials(provider, credentials, "INVALID_REQUEST");
@@ -66,10 +67,11 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
             (savedRows, _) = await repository.SaveAsync(provider, parsed, refresh: false, token).ConfigureAwait(false);
         }
         catch (StorageException error) { throw MapStorageError(error); }
-        (runtime as IRuntimeSettingsNotifications)?.NotifySettingsChanged(
-            RuntimeSettingsChange.PanAccounts([provider], action));
+        var delivery = runtime is IRuntimeSettingsNotifications notifications
+            ? await notifications.NotifySettingsChangedWithResultAsync(RuntimeSettingsChange.PanAccounts([provider], action), token).ConfigureAwait(false)
+            : new RuntimeSettingsDelivery.RuntimeNotStarted();
         Invalidate(provider);
-        return ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider));
+        return new(ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider)), delivery);
     }
 
     internal void SetVerified(PanAccountSnapshot account)
@@ -157,10 +159,31 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
                 case "cookie": cookie = text; break;
                 case "username": username = text; break;
                 case "password": password = text; break;
-                case "authorization": authorization = text; break;
+                case "authorization":
+                    if (provider == "yidong" && !ValidYidongAuthorization(text)) throw new BridgeException(code);
+                    authorization = text; break;
             }
         }
         return new PanCredentialsInput(cookie, username, password, authorization, refreshedAt);
+    }
+
+    private static bool ValidYidongAuthorization(string value)
+    {
+        string raw = System.Text.RegularExpressions.Regex.Replace(value.Trim(), "^Basic\\s+", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!raw.Contains(':'))
+        {
+            try { raw = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(raw.Replace('-', '+').Replace('_', '/').PadRight((raw.Length + 3) / 4 * 4, '='))); }
+            catch (FormatException) { return false; }
+        }
+        var pieces = raw.Split(':', 3);
+        return pieces.Length == 3 && pieces.All(piece => !string.IsNullOrWhiteSpace(piece));
+    }
+
+    internal static string YidongAccount(string value)
+    {
+        string raw = System.Text.RegularExpressions.Regex.Replace(value.Trim(), "^Basic\\s+", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!raw.Contains(':')) raw = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(raw.Replace('-', '+').Replace('_', '/').PadRight((raw.Length + 3) / 4 * 4, '=')));
+        return raw.Split(':', 3)[1].Trim();
     }
 
     private static Exception MapStorageError(StorageException error) => error.Error switch

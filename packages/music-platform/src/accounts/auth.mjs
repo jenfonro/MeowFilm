@@ -73,7 +73,7 @@ export function kgLoginData(raw, key) {
   const plain = decrypt(Buffer.from(raw.secu_params, 'hex'), key, 'cbc', key.slice(16));
   try { return object(decodeJSON(plain)); } catch { return { token: utf8(plain) }; }
 }
-export async function readProfile(c, expected = c.account?.userId, authenticate = false, requireIdentity = authenticate) {
+export async function readProfile(c, expected = c.account?.userId, authenticate = false) {
   const account = c.accountRequired();
   let result, cookie = account.cookie;
   try {
@@ -119,8 +119,7 @@ export async function readProfile(c, expected = c.account?.userId, authenticate 
       const data = await c.kg('/v3/get_my_info', { plat: 1 }, 'usercenter.kugou.com',
         { visit_time: time, usertype: 1, p, userid: protocolInteger(userId) });
       const raw = object(data.data);
-      if (authenticate && requireIdentity && raw.userid == null) fail('VERIFICATION_REQUIRED');
-      if (authenticate && raw.userid != null) expectedIdentity(raw.userid, userId);
+      if (raw.userid != null) expectedIdentity(raw.userid, userId);
       result = profile('kg', userId, raw.nickname, raw.pic);
     } else fail('UNSUPPORTED');
   } catch (error) {
@@ -149,8 +148,7 @@ export async function rights(c) {
     throw error;
   }
 }
-export async function observation(c, { expectedUserId } = {}, authenticate = true, includeRights = false,
-  requireIdentity = authenticate, kgPrepared = null) {
+export async function observation(c, { expectedUserId } = {}, authenticate = true, includeRights = false, kgPrepared = null) {
   const client = authenticate ? c.client() : null;
   const used = authenticate && c.platform === 'wy' ? { ...client.cookies, ...cookieFields(c.accountRequired().cookie) } : null;
   if (authenticate && c.platform === 'kg' && !kgPrepared) {
@@ -158,7 +156,7 @@ export async function observation(c, { expectedUserId } = {}, authenticate = tru
   }
   const preparedContext = kgPrepared?.account ? c.withAccount(kgPrepared.account) : c;
   const requestContext = preparedContext;
-  let observed = await readProfile(preparedContext.withAccount(kgPrepared?.account ?? c.account), expectedUserId ?? c.account?.userId, authenticate, requireIdentity);
+  let observed = await readProfile(preparedContext.withAccount(kgPrepared?.account ?? c.account), expectedUserId ?? c.account?.userId, authenticate);
   let result = observed.profile, account = observed.account;
   if (authenticate && c.platform === 'wy') {
     let next = cookieFields(account.cookie);
@@ -246,7 +244,7 @@ export function createAuthOperations() {
         var nextCookie = cookieHeader(updated);
       } else fail('UNSUPPORTED');
       const nextAccount = { ...original, cookie: nextCookie };
-      return observation(c.withAccount(nextAccount), { ...p, expectedUserId: original.userId }, true, true, false,
+      return observation(c.withAccount(nextAccount), { ...p, expectedUserId: original.userId }, true, true,
         prepared ? { ...prepared, account: nextAccount } : null);
     },
   };

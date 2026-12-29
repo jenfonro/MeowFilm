@@ -100,16 +100,18 @@ public actor MusicNativeApplication {
         guard !closed else { throw MusicServiceError.closed }
         guard !started else { return }
         await accountSessions.registerDrain(drainID) { [recommendations, sync, playbackSession, feedback, officialAudio,
-                                                       chorusCache, audioFileCache, homeSnapshot, catalog] platform in
+                                                       chorusCache, audioFileCache, homeSnapshot, catalog] platform, reason in
             await recommendations.revoke(platform: platform)
-            try await sync.resetSyncAccount(platform: platform)
-            try await playbackSession.revoke(platform: platform)
-            try await feedback.revoke(platform: platform)
-            try await officialAudio.revoke(platform: platform)
-            try await chorusCache.clear(platform: platform)
-            try await audioFileCache?.clearOfficial(platform: platform)
-            try await homeSnapshot.clear(platform: platform)
-            try await catalog.clearCachedHome(platform: platform)
+            var failure: Error?
+            do { try await sync.handleAccountTransition(platform: platform, reason: reason) } catch { failure = error }
+            do { try await playbackSession.revoke(platform: platform) } catch { if failure == nil { failure = error } }
+            do { try await feedback.revoke(platform: platform) } catch { if failure == nil { failure = error } }
+            do { try await officialAudio.revoke(platform: platform) } catch { if failure == nil { failure = error } }
+            do { try await chorusCache.clear(platform: platform) } catch { if failure == nil { failure = error } }
+            do { try await audioFileCache?.clearOfficial(platform: platform) } catch { if failure == nil { failure = error } }
+            do { try await homeSnapshot.clear(platform: platform) } catch { if failure == nil { failure = error } }
+            do { try await catalog.clearCachedHome(platform: platform) } catch { if failure == nil { failure = error } }
+            if let failure { throw failure }
         }
         await scripts.start()
         await scripts.setOnRemoved { [weak resolver] id in try await resolver?.scriptRemoved(id) }
@@ -130,6 +132,9 @@ public actor MusicNativeApplication {
         // account snapshot is pushed once the runtime connection becomes ready;
         // reconnects are handled by the client publication queue.
         let sessions = accountSessions
+        await platformClient.setSessionSyncHandler { runtime in
+            try await sessions.synchronizePlatformSessions(using: runtime)
+        }
         Task {
             do { try await sessions.bindPlatformSessions() }
             catch { DebugRuntime.logError(.musicPlayback, sub: "accounts", event: "bindPlatformSessions", error: error) }

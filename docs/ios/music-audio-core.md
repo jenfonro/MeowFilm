@@ -46,3 +46,8 @@ Stop 先同步撤销输入及输出；`AudioDecoder.close()` 严格串行化为 
 缓存检查保持已有源结构、源位深、编码包和预期时长政策，用同一 FFmpeg decoder 解码至实际 EOF；源帧数在重采样前实际计数，不从 48 kHz 输出反向舍入。不创建输出，不将 float PCM 冒充原文件音质。
 
 `MusicAudioDriver` 以会话所有权 token 隔离状态与进度监听。异步 detach 仅能撤销其所拥有的监听；旧会话的释放晚于新会话 attach 时，不得取消新会话的订阅或进度发布。
+
+
+### 定位与交接实时状态
+
+定位完成后以内核最新的恢复意图和速率决定是否恢复输出；定位等待可被调用方取消并中断 decoder。替换媒体定位在返回和提交前复核同步 deadline，过期准备不得提交；提交时由播放 owner 显式提供最新 autoplay 意图。ownership actor 等待旧 owner teardown 后重新核对当前 owner 与 attempt，只有仍持有的请求才可开始系统媒体会话。

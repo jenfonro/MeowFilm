@@ -125,7 +125,7 @@ sequenceDiagram
 | operation | 输入与结果 |
 | --- | --- |
 | `play.resolve` | 会话、`mode`、动作、准确目录身份或目标季集／筛选 → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
-| `play.progress` | 当前 `occurrenceId`、秒级位置、时长与暂停态 → snapshot，并更新真实观看历史 |
+| `play.progress` | 当前 `occurrenceId`、秒级位置（含第 0 秒）、时长与暂停态及可选 `ended:true` → snapshot，并更新真实观看历史／完播状态 |
 | `play.block` | 当前 `occurrenceId`、可选 `wholeItem` → 持久屏蔽及 snapshot |
 | `play.chapters` | 当前 `occurrenceId` 与真实章节 → 标准片头／片尾区间，不自动 seek |
 
@@ -173,3 +173,5 @@ sequenceDiagram
 ### 历史页与设置页的读取边界
 
 历史页只通过 `history.get` 分页，坏记录导致整页 `CORRUPT_STORAGE`，客户端保留上次成功集合与游标并呈现错误。`library.get` 仅承载人工匹配、屏蔽等设置资料；iOS 选片显式请求 `historyTargetLimit` 时只消费 `historyTargets` 的作品 ID 和片名，不依赖历史续播字段。历史删除以 `{removed:true}` 确认，屏蔽删除返回设置快照。
+
+选源 Stage 3 对合资格站点独立并发，每站最多自动展开 3 页并受 15 秒逻辑预算约束；找到可播放候选即交付，不等待其他在途站点。候选按原顺序携带各自 `headers`；本地 HLS/CENC 路由不带上游请求头，直链与 `raw` 回退保留所属候选头。无后缀播放地址通过一次首包探测识别 HLS 或媒体流，`200` 与从 0 开始的 `206` 均复用当前响应。

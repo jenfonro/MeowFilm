@@ -2,6 +2,22 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Library;
 
+internal abstract record MusicSyncTriggerScope
+{
+    internal sealed record Full : MusicSyncTriggerScope;
+    internal sealed record OrderOnly(string CollectionId) : MusicSyncTriggerScope;
+    internal sealed record SubscriptionsOnly(string[] Platforms) : MusicSyncTriggerScope;
+
+    internal static MusicSyncTriggerScope Combine(MusicSyncTriggerScope? current, MusicSyncTriggerScope next) =>
+        (current, next) switch
+        {
+            (null, _) => next,
+            (OrderOnly a, OrderOnly b) when a == b => a,
+            (SubscriptionsOnly a, SubscriptionsOnly b) => new SubscriptionsOnly(a.Platforms.Union(b.Platforms).ToArray()),
+            _ => new Full()
+        };
+}
+
 public sealed record MusicCollectionSyncSnapshot(MusicLibraryAreaRecord Library, MusicLibrarySyncStateRecord State);
 
 public sealed partial class MusicCollectionService(IStorageDatabase database, MusicSongService songsService)
@@ -9,6 +25,7 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
     private const string scope = "local";
     internal static readonly string[] SyncPlatforms = ["wy", "tx", "kg"];
     public event Action? LocalCollectionsChanged;
+    internal event Action<MusicSyncTriggerScope>? LocalEditRecorded;
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
     private Task<T> WriteTransactionAsync<T>(Func<DatabaseSession, T> write, CancellationToken token)
     {
@@ -27,10 +44,16 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
             finally { transactionRollbacks.Value = null; }
         });
     }
-    private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token)
+    private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token,
+        MusicSyncTriggerScope? trigger = null)
     {
         var result = await WriteTransactionAsync(write, token).ConfigureAwait(false);
-        if (result.Mutate) LocalCollectionsChanged?.Invoke();
+        if (result.Mutate)
+        {
+            LocalCollectionsChanged?.Invoke();
+            if (trigger is not MusicSyncTriggerScope.SubscriptionsOnly { Platforms.Length: 0 })
+                LocalEditRecorded?.Invoke(trigger ?? new MusicSyncTriggerScope.Full());
+        }
         return result.Result;
     }
 
@@ -48,7 +71,7 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
 
     internal static MusicLibrarySyncStateRecord EmptyLibrarySync() => new(0,
         SyncPlatforms.ToDictionary(platform => platform, _ => new MusicSyncPlatformRecord(false, false, ""), StringComparer.Ordinal),
-        null, null, null, "idle", 0, "", []);
+        null, null, "idle", 0, "", []);
     private static MusicLibrarySyncStateRecord LibrarySync(DatabaseSession db) => MusicSettingsStore.ReadLibrarySync(db, scope) ?? EmptyLibrarySync();
 
     public Task<MusicCollectionSyncSnapshot> ReadLibrarySyncAsync(CancellationToken token = default) =>
@@ -69,6 +92,58 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
             foreach (var row in songs) AdoptSongs(db, [row.Song], row.HasMetadata);
             return new MusicCollectionSyncSnapshot(LibraryState(db), LibrarySync(db));
         }, token);
+
+    internal async Task<MusicCollectionSyncSnapshot> ImportDownloadAsync(MusicCollectionSyncSnapshot expected,
+        Func<Func<MusicSongRecord, bool, string>, MusicLibraryAreaRecord> import, CancellationToken token)
+    {
+        var result = await WriteTransactionAsync(db =>
+        {
+            CheckSync(db, expected);
+            var next = import((song, metadata) => AdoptSongs(db, [song], metadata)[0].SongId);
+            if (LibraryAreaEquals(expected.Library, next)) return expected;
+            long revision = checked(expected.Library.LibraryRevision + 1);
+            next = next with { StateRevision = revision, LibraryRevision = revision };
+            SaveLibrary(db, expected.Library, next);
+            return expected with { Library = next };
+        }, token).ConfigureAwait(false);
+        if (result != expected) LocalCollectionsChanged?.Invoke();
+        return result;
+    }
+
+    // Receipt and authorization cleanup must survive a simultaneous local library edit.
+    // Only the sync ledger revision is owned here; never write an old library snapshot back.
+    internal Task<MusicLibrarySyncStateRecord> SaveSyncLedgerAsync(long revision,
+        Func<MusicLibrarySyncStateRecord, MusicLibrarySyncStateRecord> update) =>
+        database.WriteAsync(db =>
+        {
+            var previous = LibrarySync(db);
+            MusicRules.Require(previous.Revision == revision, "SYNC_SUPERSEDED");
+            var next = update(previous) with { Revision = checked(revision + 1) };
+            MusicSettingsStore.WriteLibrarySync(db, scope, previous, next);
+            return next;
+        }, CancellationToken.None);
+
+    internal async Task ApplySyncTransitionAsync(Func<MusicLibraryAreaRecord, MusicLibrarySyncStateRecord,
+        (MusicLibraryAreaRecord Library, MusicLibrarySyncStateRecord State)> transition)
+    {
+        bool changed = await database.WriteAsync(db =>
+        {
+            var data = LibraryState(db);
+            var previous = MusicSettingsStore.ReadLibrarySync(db, scope);
+            var state = previous ?? EmptyLibrarySync();
+            var next = transition(data, state);
+            bool mutate = !LibraryAreaEquals(data, next.Library);
+            if (mutate)
+            {
+                long revision = checked(data.LibraryRevision + 1);
+                SaveLibrary(db, data, next.Library with { StateRevision = revision, LibraryRevision = revision });
+            }
+            if (mutate || next.State != state)
+                MusicSettingsStore.WriteLibrarySync(db, scope, previous, next.State with { Revision = checked(state.Revision + 1) });
+            return mutate;
+        }, CancellationToken.None).ConfigureAwait(false);
+        if (changed) LocalCollectionsChanged?.Invoke();
+    }
 
     public async Task<MusicCollectionSyncSnapshot> CommitLibrarySyncAsync(MusicCollectionSyncSnapshot expected,
         MusicLibraryAreaRecord nextLibrary, MusicLibrarySyncStateRecord nextState, CancellationToken token = default)

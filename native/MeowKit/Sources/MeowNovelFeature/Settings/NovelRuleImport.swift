@@ -15,7 +15,7 @@ struct NovelRuleImport {
         var rule = try entry.decoding(NovelRule.self)
         guard !rule.id.isEmpty else { throw NovelError.invalidInput("替换规则标识不能为空") }
         guard !rule.pattern.isEmpty else { throw NovelError.invalidInput("替换规则不能为空") }
-        guard rule.timeoutMillisecond > 0 else { throw NovelError.invalidInput("超时毫秒数无效") }
+        guard (1...3000).contains(rule.timeoutMillisecond) else { throw NovelError.invalidInput("超时毫秒数无效") }
         if rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { rule.name = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines) }
         return rule
     }

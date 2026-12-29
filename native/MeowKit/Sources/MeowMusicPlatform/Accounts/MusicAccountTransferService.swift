@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 
 /// Explicit file-transfer value; diagnostics never reveal credentials.
@@ -47,8 +48,7 @@ public enum MusicAccountTransfer {
                 fields[key] = text
             }
             let entry = MusicAccountTransferEntry(platform: platform, userID: userID,
-                credentials: try canonical(fields, platform: platform))
-            _ = try credential(entry)
+                credentials: fields)
             return entry
         }
     }
@@ -57,7 +57,6 @@ public enum MusicAccountTransfer {
         return .array(try entries.map { entry in
             guard seen.insert(entry.platform).inserted else { throw MusicAccountTransferError.invalidFile }
             let fields = try canonical(entry.credentials, platform: entry.platform)
-            _ = try credential(entry)
             return .object(["platform": .string(entry.platform.rawValue), "userId": .string(entry.userID),
                             "credentials": .object(fields.mapValues(JSONValue.string))])
         })
@@ -158,21 +157,21 @@ public actor MusicAccountTransferService {
     public func importOfflineTransferEntries(_ entries: [MusicAccountTransferEntry]) async throws {
         // Codec owns validation for both whole-app and standalone imports.
         let entries = try MusicAccountTransfer.decode(MusicAccountTransfer.encode(entries))
-        var changed: [MusicAccountPlatform] = []
         for platform in MusicAccountPlatform.allCases where entries.contains(where: { $0.platform == platform }) {
+            guard let entry = entries.first(where: { $0.platform == platform }) else { continue }
+            let credential: AccountCredential
+            do { credential = try MusicAccountTransfer.credential(entry) }
+            catch { continue }
             let baseline = try await sessions.snapshot(platform: platform)
-            let credential = try entries.first { $0.platform == platform }.map(MusicAccountTransfer.credential)
-            let unchanged: Bool
-            if let old = baseline.credential, let credential {
+            let isUnchanged: Bool
+            if let old = baseline.credential {
                 let normalize: (String) -> String = { $0.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted().joined(separator: ";") }
-                unchanged = old.userID == credential.userID && normalize(old.cookie) == normalize(credential.cookie)
-            } else { unchanged = baseline.credential == nil && credential == nil }
-            if unchanged { continue }
+                isUnchanged = old.userID == credential.userID && normalize(old.cookie) == normalize(credential.cookie)
+            } else { isUnchanged = false }
+            if isUnchanged { continue }
             _ = try await sessions.replace(platform: platform, credential: credential,
-                profile: credential.map { _ in .init(nickname: "") }, validatedAt: nil, expected: baseline)
-            if credential != nil { changed.append(platform) }
+                profile: .init(nickname: ""), validatedAt: nil, expected: baseline)
         }
-        await sessions.scheduleBackgroundDetailsRefresh(platforms: changed)
     }
     public func exportAccountDocument() async throws -> Data {
         try MusicAccountTransfer.encodeDocument(await exportTransferEntries())
@@ -186,7 +185,7 @@ public actor MusicAccountTransferService {
     }
     public func executeAccountImport(_ plan: MusicAccountImportPlan, resolution: MusicAccountConflictResolution) async throws -> MusicAccountImportReceipt {
         if resolution == .cancel { return .init(imported: [], skipped: [], cancelled: true) }
-        var imported: [MusicAccountPlatform] = [], skipped: [MusicAccountPlatform] = [], failed: [MusicAccountPlatform] = []
+        var imported: [MusicAccountPlatform] = [], skipped: [MusicAccountPlatform] = [], failed: [MusicAccountPlatform] = [], publishWarnings: [MusicAccountPlatform] = []
         for entry in plan.entries {
             if resolution == .skip, plan.conflicts.contains(entry.platform) { skipped.append(entry.platform); continue }
             do {
@@ -194,12 +193,13 @@ public actor MusicAccountTransferService {
                 try await sessions.check(baseline)
                 let verified = try await sessions.verify(MusicAccountTransfer.credential(entry), platform: entry.platform)
                 guard verified.credential.userID == entry.userID else { throw MusicServiceError.invalidResponse }
-                _ = try await sessions.replace(platform: entry.platform, credential: verified.credential,
+                let committed = try await sessions.replaceWithReceipt(platform: entry.platform, credential: verified.credential,
                     profile: verified.profile, validatedAt: Date(), expected: baseline)
                 imported.append(entry.platform)
+                if !committed.runtimePublished { publishWarnings.append(entry.platform) }
             } catch { failed.append(entry.platform) }
         }
-        return .init(imported: imported, skipped: skipped, cancelled: false, failed: failed)
+        return .init(imported: imported, skipped: skipped, cancelled: false, failed: failed, publishWarnings: publishWarnings)
     }
 }
 
@@ -218,41 +218,47 @@ extension MusicAccountTransferService {
         }
         return try JSONObject.decodeValue(JSONEncoder().encode(JSONValue.array(rows)))
     }
-    public func importOfflineTransferJSON(_ value: Any) async throws {
-        guard let rows = value as? [Any] else { throw MusicAccountTransferError.invalidFile }
+    public func importOfflineTransferJSON(_ value: Any) async throws -> SettingsTransferGroupResult {
+        guard let rows = value as? [Any] else { return SettingsTransferGroupResult(domain: "music", group: "accounts", unadopted: 1) }
         var seen = Set<MusicAccountPlatform>()
         var entries: [MusicAccountTransferEntry] = []
+        var unadopted = 0
         for item in rows {
             guard let row = item as? JSONObject.Fields, let name = row["platform"] as? String,
                   let platform = MusicAccountPlatform(rawValue: name), seen.insert(platform).inserted,
-                  let user = row["userId"], let credentials = row["credentials"] else {
-                throw MusicAccountTransferError.invalidFile
-            }
+                  let user = row["userId"], let credentials = row["credentials"] else { unadopted += 1; continue }
             let userID = user as? String
             let fields = credentials as? JSONObject.Fields
             let emptyIdentity = user is NSNull || userID == ""
             let emptyCredentials = credentials is NSNull || fields?.count == 0
             if emptyIdentity || emptyCredentials {
-                guard emptyIdentity && emptyCredentials else { throw MusicAccountTransferError.invalidFile }
+                guard emptyIdentity && emptyCredentials else { unadopted += 1; continue }
                 continue
             }
-            guard let userID, let fields else { throw MusicAccountTransferError.invalidFile }
-            entries += try MusicAccountTransfer.decode(JSONObject.encode([row]))
+            guard userID != nil, fields != nil else { unadopted += 1; continue }
+            do { entries += try MusicAccountTransfer.decode(JSONObject.encode([row])) }
+            catch { unadopted += 1 }
         }
-        var changed: [MusicAccountPlatform] = []
+        var applied = 0, unchanged = 0
         for platform in MusicAccountPlatform.allCases where seen.contains(platform) {
-            let baseline = try await sessions.snapshot(platform: platform)
-            let credential = try entries.first { $0.platform == platform }.map(MusicAccountTransfer.credential)
-            let unchanged: Bool
-            if let old = baseline.credential, let credential {
-                let normalize: (String) -> String = { $0.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted().joined(separator: ";") }
-                unchanged = old.userID == credential.userID && normalize(old.cookie) == normalize(credential.cookie)
-            } else { unchanged = baseline.credential == nil && credential == nil }
-            if unchanged { continue }
-            _ = try await sessions.replace(platform: platform, credential: credential,
-                profile: credential.map { _ in .init(nickname: "") }, validatedAt: nil, expected: baseline)
-            if credential != nil { changed.append(platform) }
+            do {
+                guard let entry = entries.first(where: { $0.platform == platform }) else { continue }
+                let credential = try MusicAccountTransfer.credential(entry)
+                let baseline = try await sessions.snapshot(platform: platform)
+                let isUnchanged: Bool
+                if let old = baseline.credential {
+                    let normalize: (String) -> String = { $0.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted().joined(separator: ";") }
+                    isUnchanged = old.userID == credential.userID && normalize(old.cookie) == normalize(credential.cookie)
+                } else { isUnchanged = false }
+                if isUnchanged { unchanged += 1; continue }
+                _ = try await sessions.replace(platform: platform, credential: credential,
+                    profile: .init(nickname: ""), validatedAt: nil, expected: baseline)
+                applied += 1
+            } catch {
+                unadopted += 1
+            }
         }
-        await sessions.scheduleBackgroundDetailsRefresh(platforms: changed)
+        return SettingsTransferGroupResult(domain: "music", group: "accounts", applied: applied,
+            unchanged: unchanged, unadopted: unadopted, touched: applied > 0)
     }
 }

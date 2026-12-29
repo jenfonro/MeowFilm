@@ -21,7 +21,7 @@ internal sealed record FilmFavoriteRecord(
 
 internal static class FilmFavoritesStore
 {
-    internal const string Owner = "film.library";
+    internal const string Owner = "film.playback.library";
 
     internal static IReadOnlyList<FilmFavoriteRecord> ReadAll(DatabaseSession db) =>
         db.Query("""

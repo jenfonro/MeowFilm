@@ -89,7 +89,8 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
   const accounts = new Map([...providers.keys()].map(id => [id, freezeAccount({ present: false, revision: 0, rowRevision: 0, credentials: {} })]));
   const pending = new Set(), controllers = new Set(), shared = new Map(), logins = new Map(), loginStarts = new Map();
   const accountListeners = new Set();
-  let closed = false, closing, settingsError, changes = Promise.resolve();
+  const providerErrors = new Map(), pendingDrains = new Map();
+  let closed = false, closing, changes = Promise.resolve();
   const ready = Promise.resolve().then(async () => {
     const document = readDocument(await store.read());
     for (const id of providers.keys()) accounts.set(id, accountValue(document, id));
@@ -102,7 +103,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
     const current = accounts.get(provider);
     const event = Object.freeze({ kind, provider, accountRevision: current.revision, rowRevision: current.rowRevision });
     for (const listener of accountListeners) {
-      try { listener(event); } catch { /* Observation cannot undo an already committed account. */ }
+      try { const work = listener(event); if (work && typeof work.then === 'function') { let drains = pendingDrains.get(provider); if (!drains) pendingDrains.set(provider, drains = new Set()); drains.add(work); work.then(() => drains.delete(work), () => drains.delete(work)); } } catch { /* Observation cannot undo an already committed account. */ }
     }
   }
 
@@ -115,7 +116,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
 
   function assertCurrent(id, account, signal) {
     requireValue(!closed, 'CLOSED');
-    if (settingsError) throw settingsError;
+    if (providerErrors.has(id)) throw providerErrors.get(id);
     const current = accounts.get(id);
     requireValue(Boolean(current) && current.present === account.present && current.revision === account.revision, 'STALE_ACCOUNT');
     requireValue(!signal?.aborted, 'CANCELLED');
@@ -123,6 +124,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
   }
   function accountStatus(id) {
     const account = accounts.get(id);
+    if (providerErrors.has(id)) return { provider: id, errorCode: providerErrors.get(id).code };
     try {
       accountRevision(account);
       const configured = Object.entries(credentialView(providers.get(id), account.credentials))
@@ -150,26 +152,29 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
     debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${id}`, event: 'pan.invalidate', data: { provider: id } });
     return draining;
   }
-  async function reload(change = {}) {
+  async function reload(change = {}, { includeListenerDrains = true } = {}) {
     const draining = [];
+    const targetProviders = change.providers?.length ? change.providers : [...providers.keys()];
     let latest;
     try { latest = readDocument(change.providers?.length ? await store.readProviders(change.providers) : await store.read()); }
     catch (error) {
-      settingsError = error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
-      for (const owner of controllers) owner.controller.abort();
-      await Promise.allSettled([...logins.values()].map(login => terminateLogin(login, 'cancelled')));
-      throw settingsError;
+      const err = error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
+      for (const id of targetProviders) providerErrors.set(id, err);
+      for (const owner of controllers) if (targetProviders.includes(owner.id)) owner.controller.abort();
+      await Promise.allSettled([...logins.values()].filter(login => targetProviders.includes(login.provider.id)).map(login => terminateLogin(login, 'cancelled')));
+      throw err;
     }
-    settingsError = undefined;
-    for (const id of change.providers?.length ? change.providers : providers.keys()) {
+    for (const id of targetProviders) providerErrors.delete(id);
+    for (const id of targetProviders) {
       const next = accountValue(latest, id);
       const old = accounts.get(id);
-      if (sameAccount(old, next)) continue;
+      if (sameAccount(old, next)) { if (includeListenerDrains) draining.push(...(pendingDrains.get(id) ?? [])); continue; }
       accounts.set(id, next);
       draining.push(...invalidate(id, old));
       accountChanged(id, next.revision !== old.revision ? 'account-changed' : 'credentials-rotated');
     }
     debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.reload' });
+    if (includeListenerDrains) for (const id of targetProviders) draining.push(...(pendingDrains.get(id) ?? []));
     return draining;
   }
   function change(run) {
@@ -183,7 +188,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
   }
   const changeQueue = run => change(run);
   async function persist(id, next) {
-    if (settingsError) throw settingsError;
+    if (providerErrors.has(id)) throw providerErrors.get(id);
     const old = accounts.get(id);
     let saved;
     try {
@@ -192,7 +197,8 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
     }
     catch (error) {
       if (error?.code === 'STORAGE_CONFLICT') {
-        await reload({ providers: [id] });
+        const draining = await reload({ providers: [id] }, { includeListenerDrains: false });
+        for (const work of draining) work.catch(error => debug?.emit({ level: 'error', cat: 'film-playback', sub: `pan.${id}`, event: 'pan.invalidation.error', error }));
         throw new PanError('STALE_ACCOUNT');
       }
       throw error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
@@ -211,6 +217,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
       accounts.set(id, persisted);
       const draining = invalidate(id, old, completedLogin);
       accountChanged(id, 'account-changed');
+      draining.push(...(pendingDrains.get(id) ?? []));
       return { status: accountStatus(id), draining };
     }).then(async ({ status, draining }) => { await Promise.allSettled(draining); return status; });
   }
@@ -274,11 +281,11 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
         requireValue(typeof provider.refresh === 'function', 'UNSUPPORTED_OPERATION');
         await together(provider, account, 'refresh', callerSignal, async ctx => {
           try {
-            const rowRevision = account.rowRevision;
+            const beforeRowRevision = accounts.get(id).rowRevision;
             await provider.refresh({}, ctx);
             assertCurrent(id, account, ctx.signal);
             accounts.set(id, freezeAccount({ ...accounts.get(id), status: 'signedIn' }));
-            if (accounts.get(id).rowRevision === rowRevision) accountChanged(id, 'credentials-rotated');
+            if (accounts.get(id).rowRevision === beforeRowRevision) accountChanged(id, 'credentials-rotated');
           } catch (error) {
             assertCurrent(id, account, ctx.signal);
             if (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED') {
@@ -289,7 +296,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
           }
         });
         assertCurrent(id, account, callerSignal);
-        return credentialView(provider, account.credentials);
+        return credentialView(provider, accounts.get(id).credentials);
       },
     };
   }
@@ -466,7 +473,6 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
       }
       return pollLogin(login, params.sessionId, signal);
     }
-    if (settingsError) throw settingsError;
     if (operation === 'settings.get') return { accounts: [...providers.keys()].map(accountStatus) };
     requireValue(['list', 'play', 'refresh', 'login.start'].includes(operation), 'UNSUPPORTED_OPERATION');
     const provider = select(params.provider), account = accounts.get(provider.id);
@@ -550,8 +556,9 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
       async read(id) {
         await ready;
         requireValue(!closed, 'CLOSED');
-        if (settingsError) throw settingsError;
-        const provider = select(id), account = accounts.get(id);
+        const provider = select(id);
+        if (providerErrors.has(id)) throw providerErrors.get(id);
+        const account = accounts.get(id);
         accountRevision(account);
         return { provider: id, revision: account.revision, rowRevision: account.rowRevision,
           credentials: clone({ ...credentialView(provider, account.credentials) }) };
@@ -562,7 +569,8 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
         return () => accountListeners.delete(listener);
       },
     }),
-    settingsChanged: change => ready.then(() => changeQueue(() => reload(change))).then(draining => Promise.allSettled(draining ?? [])).then(() => undefined),
+    settingsChanged: change => ready.then(() => changeQueue(() => reload(change))).then(async draining => { const results = await Promise.allSettled(draining ?? []); const rejected = results.find(result => result.status === 'rejected'); if (rejected) throw rejected.reason; }),
+    rebind: () => ready.then(() => changeQueue(() => reload({}, { includeListenerDrains: true }))).then(async draining => { const results = await Promise.allSettled(draining ?? []); const rejected = results.find(result => result.status === 'rejected'); if (rejected) throw rejected.reason; }),
     diagnostics() {
       return {
         closed,
@@ -612,13 +620,15 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
         closed = true;
         accountListeners.clear();
         for (const owner of controllers) owner.controller.abort();
-        await Promise.allSettled([...logins.values()].map(login => terminateLogin(login, 'cancelled')));
-        const results = await Promise.allSettled([Promise.resolve().then(() => transport.close()), ready, ...pending]);
+        const loginResults = await Promise.allSettled([...logins.values()].map(login => terminateLogin(login, 'cancelled')));
+        const loginFailure = loginResults.find(result => result.status === 'rejected');
+        const results = await Promise.allSettled([Promise.resolve().then(() => transport.close()), ready, ...pending, ...[...pendingDrains.values()].flatMap(set => [...set])]);
         logins.clear();
         shared.clear();
         try { await store.close(); }
         catch { throw new PanError('STORAGE_ERROR'); }
         if (results[0].status === 'rejected') throw new PanError('PAN_FAILURE');
+        if (loginFailure) throw loginFailure.reason;
         debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.close.end' });
       })();
     },

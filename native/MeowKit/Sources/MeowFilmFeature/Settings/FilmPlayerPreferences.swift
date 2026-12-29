@@ -189,56 +189,64 @@ extension FilmPlayerPreferencesStore {
                     "hapticSeek": preferences.hapticSeek,
                 ]
     }
-    public func importTransferFields(_ fields: JSONObject.Fields) async throws {
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
             let current = preferences
             var candidate = current
+            var unadopted = 0
             if let value = fields["videoScale"] {
-                guard let raw = value as? String, let scale = FilmVideoScale(rawValue: raw) else {
-                    throw FilmPlayerPreferencesError.invalidPreferences
+                if let raw = value as? String, let scale = FilmVideoScale(rawValue: raw) { candidate.videoScale = scale }
+                else { unadopted += 1 }
+            }
+            if let value = fields["engine"] {
+                if let raw = value as? String, let eng = PlaybackVideoEngine(rawValue: raw) { candidate.engine = eng }
+                else { unadopted += 1 }
+            }
+            if let value = fields["defaultRate"] {
+                if let r = JSONObject.double(value), FilmPlayerPreferences.defaultRates(for: .ksplayer).contains(r) { candidate.defaultRate = min(r, candidate.engine.maximumRate) }
+                else { unadopted += 1 }
+            }
+            if let value = fields["holdRate"] {
+                if let hr = JSONObject.double(value), FilmPlayerPreferences.holdRates(for: .ksplayer).contains(hr) { candidate.holdRate = min(hr, candidate.engine.maximumRate) }
+                else { unadopted += 1 }
+            }
+            if let value = fields["seekStep"] {
+                if let ss = JSONObject.double(value), FilmPlayerPreferences.seekSteps.contains(ss) { candidate.seekStep = ss }
+                else { unadopted += 1 }
+            }
+            func boolField(_ key: String, _ path: WritableKeyPath<FilmPlayerPreferences, Bool>) {
+                guard let value = fields[key] else { return }
+                guard let boolean = JSONObject.bool(value) else { unadopted += 1; return }
+                candidate[keyPath: path] = boolean
+            }
+            boolField("showsControlCenter", \.showsControlCenter)
+            boolField("recognizesChapters", \.recognizesChapters)
+            boolField("swipeVolume", \.swipeVolume)
+            boolField("swipeBrightness", \.swipeBrightness)
+            boolField("swipeSeek", \.swipeSeek)
+            boolField("swipeEpisodes", \.swipeEpisodes)
+            boolField("hapticHold", \.hapticHold)
+            boolField("hapticBrightness", \.hapticBrightness)
+            boolField("hapticVolume", \.hapticVolume)
+            boolField("hapticSeek", \.hapticSeek)
+            func tapField(_ key: String, accepts: (FilmPlayerTapAction) -> Bool,
+                          assign: (FilmPlayerTapAction) -> Void) {
+                guard let value = fields[key] else { return }
+                guard let raw = value as? String, let action = FilmPlayerTapAction(rawValue: raw), accepts(action) else {
+                    unadopted += 1; return
                 }
-                candidate.videoScale = scale
+                assign(action)
             }
-            if let raw = JSONObject.str(fields["engine"]), let eng = PlaybackVideoEngine(rawValue: raw) {
-                candidate.engine = eng
-            }
-            if let r = JSONObject.double(fields["defaultRate"]), FilmPlayerPreferences.defaultRates(for: .ksplayer).contains(r) {
-                candidate.defaultRate = min(r, candidate.engine.maximumRate)
-            }
-            if let hr = JSONObject.double(fields["holdRate"]), FilmPlayerPreferences.holdRates(for: .ksplayer).contains(hr) {
-                candidate.holdRate = min(hr, candidate.engine.maximumRate)
-            }
-            if let ss = JSONObject.double(fields["seekStep"]), FilmPlayerPreferences.seekSteps.contains(ss) {
-                candidate.seekStep = ss
-            }
-            if let b = JSONObject.bool(fields["showsControlCenter"]) { candidate.showsControlCenter = b }
-            if let b = JSONObject.bool(fields["recognizesChapters"]) { candidate.recognizesChapters = b }
-            if let raw = JSONObject.str(fields["singleTapCenter"]), let act = FilmPlayerTapAction(rawValue: raw), act != .seek {
-                candidate.singleTapCenter = act
-            }
-            if let raw = JSONObject.str(fields["singleTapSides"]), let act = FilmPlayerTapAction(rawValue: raw) {
-                candidate.singleTapSides = act
-            }
-            if let raw = JSONObject.str(fields["doubleTapCenter"]), let act = FilmPlayerTapAction(rawValue: raw),
-               act == .none || act == .playPause {
-                candidate.doubleTapCenter = act
-            }
-            if let raw = JSONObject.str(fields["doubleTapSides"]), let act = FilmPlayerTapAction(rawValue: raw),
-               act != .toggleControls {
-                candidate.doubleTapSides = act
-            }
-            if let b = JSONObject.bool(fields["swipeVolume"]) { candidate.swipeVolume = b }
-            if let b = JSONObject.bool(fields["swipeBrightness"]) { candidate.swipeBrightness = b }
-            if let b = JSONObject.bool(fields["swipeSeek"]) { candidate.swipeSeek = b }
-            if let b = JSONObject.bool(fields["swipeEpisodes"]) { candidate.swipeEpisodes = b }
-            if let b = JSONObject.bool(fields["hapticHold"]) { candidate.hapticHold = b }
-            if let b = JSONObject.bool(fields["hapticBrightness"]) { candidate.hapticBrightness = b }
-            if let b = JSONObject.bool(fields["hapticVolume"]) { candidate.hapticVolume = b }
-            if let b = JSONObject.bool(fields["hapticSeek"]) { candidate.hapticSeek = b }
+            tapField("singleTapCenter", accepts: { $0 != .seek }) { candidate.singleTapCenter = $0 }
+            tapField("singleTapSides", accepts: { _ in true }) { candidate.singleTapSides = $0 }
+            tapField("doubleTapCenter", accepts: { $0 == .none || $0 == .playPause }) { candidate.doubleTapCenter = $0 }
+            tapField("doubleTapSides", accepts: { $0 != .toggleControls }) { candidate.doubleTapSides = $0 }
             try candidate.normalize()
             guard !closed else { throw SQLiteStorageError.closed }
+            guard candidate != current else { return SettingsTransferGroupResult(domain: "film", group: "filmPlayer", unchanged: unadopted == 0 ? 1 : 0, unadopted: unadopted) }
             let candidateToSave = candidate
             await tail?.value
             if let database { try await database.transaction { try FilmPlayerPreferencesRepository.save(candidateToSave, $0) } }
             preferences = candidate; persistenceError = nil
+            return SettingsTransferGroupResult(domain: "film", group: "filmPlayer", applied: 1, unadopted: unadopted, touched: true)
     }
 }

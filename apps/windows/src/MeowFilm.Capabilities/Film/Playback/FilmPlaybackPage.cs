@@ -391,13 +391,13 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         Changed(nameof(OverviewExpanded));
     }
 
-    internal async Task SearchMoreSourcesAsync()
+    internal async Task SearchMoreSourcesAsync(bool manual = true)
     {
         if (!CanSearchMore) return;
         searchMoreBusy = true;
         Changed(nameof(CanSearchMore));
         Changed(nameof(SearchingMore));
-        try { await Session.CommandAsync("search.more"); }
+        try { await Session.CommandAsync("search.more", new { manual }); }
         finally
         {
             searchMoreBusy = false;

@@ -107,8 +107,6 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         }, token).ConfigureAwait(false);
     }
 
-    internal Task InvalidateAsync(string scope, string song, CancellationToken token) => InvalidateAsync(scope, song, "", token);
-
     internal async Task InvalidateAsync(string scope, string song, string signature, CancellationToken token)
     {
         await database.WriteAsync(db =>

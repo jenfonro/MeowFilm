@@ -37,8 +37,10 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     return promise;
   }
 
+  const trackedNetwork = input => track(input.scope, Promise.resolve().then(() => activeNetwork(input)));
+  trackedNetwork.close = () => activeNetwork.close?.();
   const host = createScriptHost({
-    network: input => track(input.scope, Promise.resolve().then(() => activeNetwork(input))),
+    network: trackedNetwork,
     storage: Object.fromEntries(['get', 'set', 'delete'].map(operation =>
       [operation, input => storage(operation, input)])),
     debug,
@@ -195,6 +197,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         // Downloads have no guest session to drain them; wait for the actual adapter.
         await Promise.allSettled([...adapterTasks].filter(task => task.kind === 'download').map(task => task.promise));
         await catalogApi.drainAndClose();
+        try { await activeNetwork.close?.(); } catch (error) { cleanupFailure ??= error; }
         failures.clear(); temporaryUse.clear(); observations.clear();
       }
       requireValue(!cleanupFailure && result?.cleanupComplete && adapterTasks.size === 0, 'SCRIPT_CLEANUP');
@@ -218,7 +221,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       return { item: catalogApi.view(catalogApi.find(params.installationId)) };
     }),
     'music.script.sources.add': business(['installationId', 'sourceRevision'], undefined, importer.addFromUpload),
-    'music.script.sources.download': business(['url', 'installationId'], ['url'], importer.downloadSource),
+    'music.script.sources.download': business(['url', 'installationId', 'enabled'], ['url'], importer.downloadSource),
     'music.script.sources.edit': business(['installationId', 'name', 'url'], ['installationId'], (params, signal) => {
       installation(params.installationId);
       requireValue(params.name !== undefined || params.url !== undefined);

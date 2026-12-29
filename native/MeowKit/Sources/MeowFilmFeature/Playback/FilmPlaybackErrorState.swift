@@ -26,7 +26,7 @@ extension FilmPlaybackModel {
         set { errorState.sessionRelease = newValue }
     }
     public var detailStatusTitle: String? {
-        if snapshot?.noSources == true || presentation == nil && opening || isAutoPreparedPaused { return nil }
+        if snapshot?.noSources == true || presentation == nil && opening { return nil }
         let error = actionError ?? snapshot?.error.map { FilmPlaybackError(code: $0) }
         if let error, !FilmPlaybackError.isCancelled(error) { return error.localizedDescription }
         if playbackStatus == .unavailable { return snapshot?.noSources == true ? nil : "未找到匹配片源" }

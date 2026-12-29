@@ -100,3 +100,9 @@ Web 交互由 `/v1/source/events/{sessionId}` SSE 快照驱动，以 `web.respon
 管理与导入行为、当前协议字段和净化表单遵循[共同管理契约](../common/novel/reading.md#书源与替换管理)。原生书源表单仅提供 Legado 和 QYSG；独立 Cat 输入不由该表单转换。净化导入只消费当前 `pattern/isEnabled/order` 等字段，旧别名只作为普通扩展保留，不回填或改变当前规则语义。
 
 `NovelSettingsView` 的书源与替换标签使用 Desktop 的 `ManagementList`（虚拟化 `ListView`），行模板绑定强类型数据，行启用控件使用共享 `MeowFilm.Switch` 样式。设置编辑与网络导入统一经 `DesktopModalHost.ShowSurfaceAsync`／`ShowDialogAsync` 居中挂入应用窗口。统一搜索页的小说结果复用 CatalogCard，展示聚合／来源与最新章节角标，顶部显示来源进度和“原始列表”切换，封面使用同一个全局 `ArtworkService`。书源编辑器使用固定标题／操作区、公共下拉协议选择器和未保存确认；普通导入与规则浮层保留提交、取消及 Escape 语义。文件选择器显式绑定当前 `DesktopWindow.Handle`，剪贴板使用 Windows DataTransfer；这些平台能力不成为来源或配置 owner。二维码图片由 SkiaSharp 解码，再由锁定的 ZXing.Net 0.16.11 本地读取，Apache-2.0 许可随 Windows 清单发布。
+
+## 搜索、书源修订与 Web 待办
+
+小说搜索不设并发数量上限；页面离开只停止后续新派发，已在途短请求按原会话结算。封面地址携带书源真实 `revision`，历史页在可见时订阅书源变更并按新身份刷新。书源地址互换在同一事务中完成，保留各自安装身份与私有状态；纯调序不推进单源 `revision`。
+
+需要 Web 验证的搜索请求通过不透明 `callId` 关联 SSE 待办。切换搜索或来源后，迟到待办不得呈现在新会话；同一快照中的多个待办按完成顺序继续调度。

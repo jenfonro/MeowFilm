@@ -18,10 +18,9 @@ public actor MusicAccountSessionService {
     private var observersDetails: [UUID: AsyncStream<MusicAccountSnapshot>.Continuation] = [:]
     private var transitions = Set<MusicAccountPlatform>()
     private var work: [UUID: (platform: MusicAccountPlatform, cancel: @Sendable () -> Void, drain: @Sendable () async -> Void)] = [:]
-    private var drains: [UUID: @Sendable (MusicAccountPlatform) async throws -> Void] = [:]
+    private var drains: [UUID: @Sendable (MusicAccountPlatform, MusicAccountDrainReason) async throws -> Void] = [:]
     private var observers: [UUID: AsyncStream<MusicAccountChange>.Continuation] = [:]
     private var logins: [UUID: MusicAccountPlatform] = [:]
-    private var backgroundRefreshes: [UUID: Task<Void, Never>] = [:]
     private static let owner = "music.accounts.v1"
 
     public init(database: SQLiteDatabase, cacheDatabase: SQLiteDatabase? = nil, platformClient: MusicPlatformClient,
@@ -34,6 +33,24 @@ public actor MusicAccountSessionService {
         for platform in MusicAccountPlatform.allCases {
             try await publish(snapshot(platform: platform))
         }
+    }
+
+    public func synchronizePlatformSessions(using runtime: RuntimeHTTPClient) async throws -> [String: String?] {
+        var refreshed: [String: String?] = [:]
+        for platform in MusicAccountPlatform.allCases {
+            let value = try snapshot(platform: platform)
+            let session: RuntimeValue? = value.credential.map { credential in
+                .object(["platform": .string(credential.siteKey), "userId": .string(credential.userID),
+                         "cookie": .string(credential.cookie), "scope": .string(value.scope!),
+                         "generation": .number(Double(value.generation))])
+            }
+            let receipt = try await runtime.call(module: .musicPlatform, operation: "session.update", parameters: .object([
+                "platform": .string(platform.rawValue), "session": session ?? .null
+            ]))
+            guard receipt[music: "published"].musicBool else { throw MusicServiceError.upstreamFailed }
+            refreshed[platform.rawValue] = value.scope
+        }
+        return refreshed
     }
 
     private static func read(_ db: SQLiteConnection, platform: MusicAccountPlatform, cached: (generation: Int, membership: MusicAccountMembership)? = nil) throws -> MusicAccountSnapshot {
@@ -99,7 +116,7 @@ public actor MusicAccountSessionService {
             if closed { continuation.finish() }
         }
     }
-    public func registerDrain(_ id: UUID, _ drain: @escaping @Sendable (MusicAccountPlatform) async throws -> Void) {
+    public func registerDrain(_ id: UUID, _ drain: @escaping @Sendable (MusicAccountPlatform, MusicAccountDrainReason) async throws -> Void) {
         drains[id] = drain
     }
     public func unregisterDrain(_ id: UUID) { drains.removeValue(forKey: id) }
@@ -112,7 +129,7 @@ public actor MusicAccountSessionService {
         defer { work.removeValue(forKey: id) }
         return try await task.value
     }
-    private func drain(_ platform: MusicAccountPlatform) async throws {
+    private func drain(_ platform: MusicAccountPlatform, reason: MusicAccountDrainReason) async throws -> Bool {
         let active = Array(work.values).filter { $0.platform == platform }
         let sms = smsWork.values.filter { $0.platform == platform }
         for value in sms { value.task.cancel() }
@@ -120,13 +137,29 @@ public actor MusicAccountSessionService {
         await client.retireRequests(platform: platform.rawValue)
         for operation in active { await operation.drain() }
         for value in sms { _ = await value.task.result }
+        var runtimeOk = true
+        var drainFailure: Error?
+        func record(_ error: Error) {
+            let failure = MusicServiceError.sanitized(error)
+            if [.runtimeConnectionFailed, .runtimeLaunchFailed, .closed].contains(failure) {
+                runtimeOk = false
+                NSLog("Music account runtime unavailable: %@", failure.rawValue)
+            } else if drainFailure == nil { drainFailure = error }
+        }
         let retired = logins.filter { $0.value == platform }.map(\.key)
-        for id in retired { logins.removeValue(forKey: id); try await cancelQRRequest(id, platform: platform) }
-        try await client.publish(platform: platform.rawValue, session: nil)
-        try await client.drain()
-        for drain in Array(drains.values) { try await drain(platform) }
-        try await client.clear(platform: platform.rawValue)
+        for id in retired {
+            logins.removeValue(forKey: id)
+            do { try await cancelQRRequest(id, platform: platform) } catch { record(error) }
+        }
+        do { try await client.publish(platform: platform.rawValue, session: nil) } catch { record(error) }
+        do { try await client.drain() } catch { record(error) }
+        for operation in Array(drains.values) {
+            do { try await operation(platform, reason) } catch { if drainFailure == nil { drainFailure = error } }
+        }
+        do { try await client.clear(platform: platform.rawValue) } catch { record(error) }
         await cacheLifecycle?(.accountChanged)
+        if let drainFailure { throw drainFailure }
+        return runtimeOk
     }
     private func publish(_ snapshot: MusicAccountSnapshot) async throws {
         let session: RuntimeValue? = snapshot.credential.map { credential in
@@ -142,11 +175,18 @@ public actor MusicAccountSessionService {
     @discardableResult
     func replace(platform: MusicAccountPlatform, credential: AccountCredential?, profile: MusicAccountProfile?,
                  validatedAt: Date?, expected: MusicAccountSnapshot) async throws -> MusicAccountSnapshot {
+        try await replaceWithReceipt(platform: platform, credential: credential, profile: profile, validatedAt: validatedAt, expected: expected).snapshot
+    }
+
+    @discardableResult
+    func replaceWithReceipt(platform: MusicAccountPlatform, credential: AccountCredential?, profile: MusicAccountProfile?,
+                 validatedAt: Date?, expected: MusicAccountSnapshot) async throws -> (snapshot: MusicAccountSnapshot, runtimePublished: Bool) {
         try check(expected)
         let expectedRevision = try database.readSync { try $0.ownerRevision(Self.owner) }
         transitions.insert(platform)
         defer { transitions.remove(platform) }
-        let scope = credential.map { _ in UUID().uuidString.lowercased() }
+        let sameUser = credential != nil && expected.scope != nil && expected.userID == credential?.userID
+        let scope = credential.map { _ in sameUser ? expected.scope! : UUID().uuidString.lowercased() }
         let nextGeneration = expected.generation + 1
         let nextMembership: MusicAccountMembership?
         if credential != nil, let profile {
@@ -169,12 +209,22 @@ public actor MusicAccountSessionService {
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
             return try Self.read(db, platform: platform)
         }
-        try await drain(platform)
-        if let scope = current.scope, let userID = current.userID, let profile, validatedAt != nil { try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: nextMembership ?? profile.membership) } else { try detailsStore.clear(platform: platform) }
+        let drainReason: MusicAccountDrainReason
+        if let credential, let scope { drainReason = sameUser ? .credentialRefresh(userID: credential.userID, scope: scope) : .signedIn(userID: credential.userID, scope: scope) } else { drainReason = .signedOut }
+        var runtimeOk = false
+        var drainFailure: Error?
+        do { runtimeOk = try await drain(platform, reason: drainReason) } catch { drainFailure = error }
+        if let scope = current.scope, let userID = current.userID, let profile, validatedAt != nil {
+            try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: nextMembership ?? profile.membership)
+        } else { try detailsStore.clear(platform: platform) }
         let refreshed = try snapshot(platform: platform)
-        try await publish(refreshed)
+        do { try await publish(refreshed) } catch {
+            let failure = MusicServiceError.sanitized(error)
+            if [.runtimeConnectionFailed, .runtimeLaunchFailed, .closed].contains(failure) { runtimeOk = false } else if drainFailure == nil { drainFailure = error }
+        }
         for observer in observers.values { observer.yield(.init(previous: expected, current: refreshed)) }
-        return refreshed
+        if let drainFailure { throw drainFailure }
+        return (refreshed, runtimeOk)
     }
     private func call(_ platform: MusicAccountPlatform, _ operation: String, _ parameters: RuntimeObject = [:],
                       candidate: RuntimeValue? = nil) async throws -> RuntimeValue {
@@ -189,14 +239,15 @@ public actor MusicAccountSessionService {
     }
     func verify(_ credential: AccountCredential, platform: MusicAccountPlatform, operation: String = "account.verify") async throws -> MusicAccountVerified {
         try await perform(platform: platform) {
-            let value = try await self.call(platform, operation, candidate: .object([
+            let value = try await self.call(platform, operation, ["expectedUserId": .string(credential.userID)], candidate: .object([
                 "platform": .string(credential.siteKey), "userId": .string(credential.userID), "cookie": .string(credential.cookie)]))
             return try await self.verified(value, platform: platform)
         }
     }
-    public func acquireSession(platform: MusicAccountPlatform, authenticated: Bool = true) async throws -> MusicAccountSnapshot {
-        var value = try snapshot(platform: platform)
+    public func acquireSession(platform: MusicAccountPlatform, authenticated: Bool = true, requireValidated: Bool = false) async throws -> MusicAccountSnapshot {
+        let value = try snapshot(platform: platform)
         if authenticated, value.credential == nil { throw MusicServiceError.authRequired }
+        if requireValidated && value.validatedAt == nil { throw MusicServiceError.verificationRequired }
         try check(value); return value
     }
     public func perform<T: Sendable>(account: MusicAccountSnapshot, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -228,6 +279,7 @@ public actor MusicAccountSessionService {
     public func refreshProfile(platform: MusicAccountPlatform) async throws -> MusicAccountStatus {
         let baseline = try snapshot(platform: platform)
         guard baseline.credential != nil else { throw MusicServiceError.authRequired }
+        if baseline.validatedAt == nil { return try await validate(platform: platform) }
         let value = try await perform(account: baseline) { try await self.call(platform, "account.profile") }
         let profile = value[music: "profile"]
         let parsedMembership = Self.membership(from: value)
@@ -252,68 +304,8 @@ public actor MusicAccountSessionService {
         }
         return updated.status
     }
-    public func scheduleBackgroundDetailsRefresh(platforms: [MusicAccountPlatform]) {
-        guard !closed else { return }
-        for platform in platforms {
-            let id = UUID()
-            let task = Task<Void, Never> { [weak self] in
-                guard let self else { return }
-                await self.refreshDetailsInBackground(platform: platform, id: id)
-            }
-            backgroundRefreshes[id] = task
-        }
-    }
-    private func refreshDetailsInBackground(platform: MusicAccountPlatform, id: UUID) async {
-        defer { backgroundRefreshes.removeValue(forKey: id) }
-        guard !closed else { return }
-        var baseline: MusicAccountSnapshot?
-        do {
-            let acquired = try await acquireSession(platform: platform, authenticated: true)
-            baseline = acquired
-            let baseline = acquired
-            guard let _ = baseline.credential, let scope = baseline.scope, let userID = baseline.userID else { return }
-            if let cached = try detailsStore.load(platform: platform, scope: scope, userID: userID) {
-                let now = Date()
-                let membership = cached.profile.membership
-                let profileValid = cached.profileExpiresAt.map { $0 > now } == true
-                let rightsValid: Bool
-                if membership.vip == true { rightsValid = (membership.recheckAt ?? membership.expiresAt).map { $0 > now } == true }
-                else { rightsValid = membership.checkedAt.map { now.timeIntervalSince($0) < 24 * 3600 } == true }
-                if membership.retryAt.map({ $0 > now }) == true || (profileValid && rightsValid) { return }
-            }
-            let response = try await perform(account: baseline) { try await self.call(platform, "account.profile") }
-            guard !closed else { return }
-            let raw = response[music: "profile"]
-            let membership = Self.membership(from: response)
-            let profile = MusicAccountProfile(nickname: raw[music: "displayName"].musicText, avatarURL: MusicArtworkURL.normalized(raw[music: "avatar"].musicText), membership: membership)
-            try check(baseline)
-            _ = try database.transactionSync { db in
-                let persisted = try Self.read(db, platform: platform)
-                guard persisted.generation == baseline.generation, persisted.scope == baseline.scope else { throw SQLiteStorageError.conflict }
-                try db.execute("UPDATE music_accounts SET validated_at_ms=?,profile_display_name=?,profile_avatar=? WHERE platform=?", [.epochMillis(Date()), .text(profile.nickname), .optional(profile.avatarURL?.absoluteString), .text(platform.rawValue)])
-            }
-            try detailsStore.save(platform: platform, scope: scope, userID: userID, profile: profile, membership: membership)
-            let updated = try snapshot(platform: platform)
-            if baseline.validatedAt == nil {
-                for observer in observers.values { observer.yield(.init(previous: baseline, current: updated)) }
-            } else {
-                for observer in observersDetails.values { observer.yield(updated) }
-            }
-        } catch {
-            guard !closed else { return }
-            if let expected = baseline {
-                do {
-                    let current = try snapshot(platform: platform)
-                    if current.scope == expected.scope, let scope = current.scope, let userID = current.userID {
-                        try detailsStore.saveFailureCooldown(platform: platform, scope: scope, userID: userID, errorCode: String(describing: error), retryAt: Date().addingTimeInterval(6 * 3600))
-                    }
-                } catch { DebugRuntime.logError(.storage, sub: "music.accounts", event: "failureCooldown", error: error) }
-            }
-        }
-    }
     public func invalidate(_ account: MusicAccountSnapshot) async throws {
-        _ = try await replace(platform: account.platform, credential: account.credential,
-                              profile: account.profile, validatedAt: nil, expected: account)
+        _ = try await replace(platform: account.platform, credential: account.credential, profile: account.profile, validatedAt: nil, expected: account)
     }
     public func signOut(platform: MusicAccountPlatform) async throws {
         _ = try await replace(platform: platform, credential: nil, profile: nil, validatedAt: nil, expected: snapshot(platform: platform))
@@ -321,36 +313,22 @@ public actor MusicAccountSessionService {
     public func createQR(platform: MusicAccountPlatform) async throws -> MusicLoginChallenge {
         let id = UUID(); logins[id] = platform
         do {
-            let value = try await perform(platform: platform) {
-                try await self.call(platform, "qr.create", ["challengeId": .string(id.uuidString.lowercased())], candidate: .null)
-            }
+            let value = try await perform(platform: platform) { try await self.call(platform, "qr.create", ["challengeId": .string(id.uuidString.lowercased())], candidate: .null) }
             let image: Data
-            if let text = value[music: "imageBase64"].stringValue {
-                guard let bytes = Data(base64Encoded: text) else { throw MusicServiceError.upstreamInvalid }; image = bytes
-            } else { image = try MusicLoginQRCode.encode(value[music: "url"].musicRequiredText()) }
-            guard logins[id] == platform else { throw MusicServiceError.staleResult }
-            guard let expires = MusicWireCodec.date(value[music: "expiresAt"]) else { throw MusicServiceError.upstreamInvalid }
+            if let text = value[music: "imageBase64"].stringValue { guard let bytes = Data(base64Encoded: text) else { throw MusicServiceError.upstreamInvalid }; image = bytes }
+            else { image = try MusicLoginQRCode.encode(value[music: "url"].musicRequiredText()) }
+            guard logins[id] == platform, let expires = MusicWireCodec.date(value[music: "expiresAt"]) else { throw MusicServiceError.staleResult }
             return .init(id: id, platform: platform, image: image, expiresAt: expires)
-        } catch {
-            logins.removeValue(forKey: id)
-            try await cancelQRRequest(id, platform: platform); throw error
-        }
+        } catch { logins.removeValue(forKey: id); try await cancelQRRequest(id, platform: platform); throw error }
     }
     public func pollQR(challengeID: UUID) async throws -> MusicLoginProgress {
-        guard let platform = logins[challengeID] else { throw MusicServiceError.staleResult }
-        let baseline = try snapshot(platform: platform)
-        let value = try await perform(platform: platform) {
-            try await self.call(platform, "qr.poll", ["challengeId": .string(challengeID.uuidString.lowercased())], candidate: .null)
-        }
+        guard let platform = logins[challengeID] else { throw MusicServiceError.staleResult }; let baseline = try snapshot(platform: platform)
+        let value = try await perform(platform: platform) { try await self.call(platform, "qr.poll", ["challengeId": .string(challengeID.uuidString.lowercased())], candidate: .null) }
         guard logins[challengeID] == platform else { throw MusicServiceError.staleResult }
         switch try value[music: "status"].musicRequiredText() {
         case "waiting": return .waiting
         case "confirming": return .scanned
-        case "authenticated":
-            let verified = try verified(value[music: "account"], platform: platform)
-            logins.removeValue(forKey: challengeID)
-            _ = try await replace(platform: platform, credential: verified.credential, profile: verified.profile, validatedAt: Date(), expected: baseline)
-            return .confirmed
+        case "authenticated": let verified = try verified(value[music: "account"], platform: platform); logins.removeValue(forKey: challengeID); _ = try await replace(platform: platform, credential: verified.credential, profile: verified.profile, validatedAt: Date(), expected: baseline); return .confirmed
         case "expired", "refused": logins.removeValue(forKey: challengeID); return .expired
         default: throw MusicServiceError.upstreamInvalid
         }
@@ -391,16 +369,16 @@ public actor MusicAccountSessionService {
     public func close() async throws {
         guard !closed else { return }
         closed = true
-        let pendingRefreshes = Array(backgroundRefreshes.values)
-        for task in pendingRefreshes { task.cancel() }
-        for platform in MusicAccountPlatform.allCases { try await drain(platform) }
-        for task in pendingRefreshes { await task.value }
-        backgroundRefreshes.removeAll()
+        var failure: Error?
+        for platform in MusicAccountPlatform.allCases {
+            do { _ = try await drain(platform, reason: .closing) } catch { if failure == nil { failure = error } }
+        }
         for observer in observers.values { observer.finish() }
         for observer in observersDetails.values { observer.finish() }
         observersDetails.removeAll()
         observers.removeAll()
         await cacheLifecycle?(.closed)
+        if let failure { throw failure }
     }
 }
 

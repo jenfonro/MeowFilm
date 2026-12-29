@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using MeowFilm.Core;
+
 namespace MeowFilm.Capabilities.Accounts;
 
 public sealed partial class MusicAccountOwner
@@ -100,7 +102,7 @@ public sealed partial class MusicAccountOwner
                     string cookie = MusicAccountTransferCredentials.Cookie(entry);
                     var baseline = baselines[platform];
                     CheckTransferBaseline(platform, baseline.Identity);
-                    var verified = await protocol.ValidateAsync(platform, cookie, cancellation.Token).ConfigureAwait(false);
+                    var verified = await protocol.ValidateAsync(platform, cookie, entry.UserId, cancellation.Token).ConfigureAwait(false);
                     var observation = verified.Details;
                     AccountRules.Require(observation.Profile.UserId == entry.UserId, "IDENTITY_MISMATCH");
                     AccountRules.Require(observation.Profile.Platform == platform &&
@@ -147,11 +149,12 @@ public sealed partial class MusicAccountOwner
         var next = new StoredAccount
         {
             Generation = before.Generation + 1, Cookie = cookie,
-            Profile = observation.Profile, Scope = Guid.NewGuid().ToString("D"),
+            Profile = observation.Profile, Scope = before.Scope is not null && before.Profile?.UserId == observation.Profile.UserId ? before.Scope : Guid.NewGuid().ToString("D"),
             ValidatedAt = clock.GetUtcNow().ToUnixTimeMilliseconds()
         };
         lock (gate) { CheckTransferBaseline(platform, identity); token.ThrowIfCancellationRequested(); }
         var (committed, _) = await store.ReplaceAsync(platform, before, next, snapshot.Revision, CancellationToken.None).ConfigureAwait(false);
+        Transition(platform, before, committed);
         StoredAccountDetails? detailsToSave = null;
         object? committedIdentity = null;
         lock (gate)
@@ -200,31 +203,44 @@ public sealed partial class MusicAccountOwner
         finally { Leave(); }
     }
 
-    public Task ImportOfflineEntriesAsync(System.Text.Json.JsonElement entries, CancellationToken token = default) =>
-        ImportOfflineEntriesAsync(MusicAccountTransfer.Decode(entries), token);
+    public Task<SettingsTransferGroupResult> ImportOfflineEntriesAsync(System.Text.Json.JsonElement entries, CancellationToken token = default)
+    {
+        var decoded = MusicAccountTransfer.DecodeSettings(entries, out int invalid);
+        return ImportOfflineEntriesAsync(decoded, invalid, token);
+    }
 
-    public Task ImportOfflineEntriesAsync(IReadOnlyList<MusicAccountTransferEntry> entries, CancellationToken cancellationToken = default) =>
+    private Task<SettingsTransferGroupResult> ImportOfflineEntriesAsync(IReadOnlyList<MusicAccountTransferEntry> entries, int invalid, CancellationToken token) =>
         RunAccountOperationAsync(async token =>
         {
-            foreach (var entry in entries) _ = MusicAccountTransferCredentials.Cookie(entry);
+            var receipt = new SettingsTransferGroupResult("music", "accounts") { Unadopted = invalid };
             var targets = entries.ToDictionary(entry => entry.Platform, StringComparer.Ordinal);
-            var changed = new List<string>(); var written = new List<(string Platform, long Generation)>();
-            foreach (string platform in AccountRules.Platforms)
+            var changed = new List<string>();
+            try
             {
-                var before = await Load(platform, token).ConfigureAwait(false);
-                if (!targets.TryGetValue(platform, out var entry))
+                foreach (string platform in AccountRules.Platforms)
                 {
-                    continue;
+                    var before = await Load(platform, token).ConfigureAwait(false);
+                    if (!targets.TryGetValue(platform, out var entry))
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        string cookie = MusicAccountTransferCredentials.Cookie(entry);
+                        lock (gate) if (before.Cookie == cookie && before.Profile?.UserId == entry.UserId && !states[platform].Revoked) { receipt.Unchanged++; continue; }
+                        await CommitOfflineAsync(platform, cookie, new(platform, entry.UserId, "", null), token).ConfigureAwait(false);
+                        changed.Add(platform); receipt.Applied++;
+                    }
+                    catch (Exception error) when (error is MusicAccountException or ArgumentException)
+                    { receipt.AddUnadopted("invalid_credentials"); }
                 }
-                string cookie = MusicAccountTransferCredentials.Cookie(entry);
-                lock (gate) if (before.Cookie == cookie && before.Profile?.UserId == entry.UserId && !states[platform].Revoked) continue;
-                long generation = await CommitOfflineAsync(platform, cookie, new(platform, entry.UserId, "", null), token).ConfigureAwait(false);
-                changed.Add(platform); written.Add((platform, generation));
             }
-            foreach (var platform in changed) Notify(platform);
-            foreach (var item in written) TriggerBackgroundDetailsRefresh(item.Platform, item.Generation);
-            return true;
-        }, cancellationToken);
+            finally
+            {
+                foreach (var platform in changed) Notify(platform);
+            }
+            return receipt;
+        }, token);
 
     private async Task<long> CommitOfflineAsync(string platform, string cookie, MusicAccountProfile profile, CancellationToken token)
     {
@@ -233,13 +249,15 @@ public sealed partial class MusicAccountOwner
         {
             var before = await Load(platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false); Guard(op);
             AccountRules.Require(before.Generation < AccountRules.MaxInteger, "LIMIT");
-            var next = new StoredAccount { Generation = before.Generation + 1, Cookie = cookie, Profile = profile, Scope = Guid.NewGuid().ToString("D"), ValidatedAt = null };
+            var next = new StoredAccount { Generation = before.Generation + 1, Cookie = cookie, Profile = profile, Scope = before.Scope is not null && before.Profile?.UserId == profile.UserId ? before.Scope : Guid.NewGuid().ToString("D"), ValidatedAt = null };
             var saved = await DiskAsync(async () =>
             {
                 Guard(op); op.Token.ThrowIfCancellationRequested(); var snapshot = await ReadSnapshot(op.Token, platform).ConfigureAwait(false); Guard(op);
                 var current = snapshot.Get(platform);
                 AccountRules.Require(current.Generation == before.Generation && current.Scope == before.Scope && current.Profile?.UserId == before.Profile?.UserId, "STORAGE_CONFLICT");
-                var (committed, _) = await store.ReplaceAsync(platform, before, next, snapshot.Revision, CancellationToken.None).ConfigureAwait(false); return committed;
+                var (committed, _) = await store.ReplaceAsync(platform, before, next, snapshot.Revision, CancellationToken.None).ConfigureAwait(false);
+                Transition(platform, before, committed);
+                return committed;
             }, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
             object identity;
             lock (gate) { Guard(op); var state = states[platform]; state.Identity = new(); identity = state.Identity; state.Revoked = false; state.Current = null; state.Verified = null; FenceDetailsLocked(platform); }

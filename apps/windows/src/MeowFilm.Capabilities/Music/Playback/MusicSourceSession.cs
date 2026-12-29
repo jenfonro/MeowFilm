@@ -7,8 +7,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Owns candidate observations and the progressive stream, independently of pause and view lifetime.</summary>
 internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySettingsResult policy,
     MusicTierCandidates[] tiers, MusicTierCandidates[] browseTiers,
-    Func<bool, Func<bool>, MusicSourceSession, Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers, MusicTierCandidates[] BrowseTiers, bool CompletedAll)>>? discover = null,
-    Action<string>? markPlatformRateLimited = null) : IAsyncDisposable
+    Func<bool, Func<bool>, MusicSourceSession, Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers, MusicTierCandidates[] BrowseTiers, bool CompletedAll)>>? discover = null) : IAsyncDisposable
 {
     internal MusicSongRecord Song { get; private set; } = song;
     private MusicTierCandidates[] activeTiers = tiers;
@@ -27,6 +26,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     private readonly ConcurrentDictionary<string, byte> excludedSourceKeys = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> excludedProviders = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> excludedPlatforms = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Provider, string Platform), byte> excludedChannels = new();
     private readonly object admissionGate = new();
     private MusicAudioFileCache.PreparedFile? prepared;
     private int browsedTierCount;
@@ -37,6 +37,23 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal event Action? CandidateResolved;
     internal bool IsActive => !retired;
     internal bool IsPlatformExcluded(string platform) => excludedPlatforms.ContainsKey(platform);
+    internal void RemoveByProviderAndPlatform(string provider, string platform)
+    {
+        lock (admissionGate) excludedChannels.TryAdd((MusicExclusionService.NormalizeProvider(provider), platform), 0);
+        RemoveExcluded();
+    }
+    internal bool IsExcluded(MusicAudioCandidate item) => excludedSourceKeys.ContainsKey(item.SourceKey) ||
+        excludedProviders.ContainsKey(item.Provider) || excludedPlatforms.ContainsKey(item.Platform) ||
+        excludedChannels.ContainsKey((MusicExclusionService.NormalizeProvider(item.Provider), item.Platform));
+    private void RemoveExcluded()
+    {
+        foreach (var item in Resolved.Where(pair => IsExcluded(pair.Value.Candidate)))
+        {
+            Resolved.TryRemove(item.Key, out _);
+            Failures.TryRemove(item.Key + "\0" + true, out _);
+            Failures.TryRemove(item.Key + "\0" + false, out _);
+        }
+    }
     internal bool HasMoreTiers
     {
         get
@@ -53,17 +70,28 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         }
     }
     internal MusicAudioFileCache.PreparedFile? PreparedFile => prepared;
+    internal void ReleasePrepared() => Interlocked.Exchange(ref prepared, null)?.Dispose();
     internal void Own(MusicAudioFileCache.PreparedFile value)
+    {
+        TrackStream(value);
+        AdoptPrepared(value);
+    }
+    internal void AdoptPrepared(MusicAudioFileCache.PreparedFile? value)
+    {
+        Interlocked.Exchange(ref prepared, value)?.Dispose();
+        if (retired) ReleasePrepared();
+    }
+    internal void TrackStream(MusicAudioFileCache.PreparedFile value)
     {
         var work = value.Work;
         streams.TryAdd(work, 0);
         _ = work.ContinueWith(t => { streams.TryRemove(work, out _); _ = t.Exception; }, TaskScheduler.Default);
-        Interlocked.Exchange(ref prepared, value)?.Dispose();
-        if (retired) Interlocked.Exchange(ref prepared, null)?.Dispose();
     }
     internal void Reject(ResolvedMusic media)
     {
         rejected.TryAdd((media.Candidate.Key, media.Candidate.Cached), 0);
+        if (Resolved.TryGetValue(media.Candidate.Key, out var current) && ReferenceEquals(current, media))
+            Resolved.TryRemove(KeyValuePair.Create(media.Candidate.Key, current));
     }
     internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false, CancellationToken cancellationToken = default)
     {
@@ -82,8 +110,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             }
         }
         if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey((item.Candidate.Key, item.Candidate.Cached)) &&
-            !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) && !excludedProviders.ContainsKey(item.Candidate.Provider) &&
-            !excludedPlatforms.ContainsKey(item.Candidate.Platform)) is { } available) return available;
+            !IsExcluded(item.Candidate)) is { } available) return available;
         var allCodes = Failures.Values.ToArray();
         var codes = allCodes.Where(code => code != "RATE_LIMITED").ToArray();
         string exhaustionCode = allCodes.Length > 0 && allCodes.All(c => c == "RATE_LIMITED") ? "RATE_LIMITED"
@@ -100,13 +127,11 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         .Where(item => (selectedKey is null || selectedKey == item.Key) && Resolved.ContainsKey(item.Key))
         .Select(item => Resolved.TryGetValue(item.Key, out var resolved) ? resolved : null)
         .FirstOrDefault(item => item is not null && !rejected.ContainsKey((item.Candidate.Key, item.Candidate.Cached)) &&
-            !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) && !excludedProviders.ContainsKey(item.Candidate.Provider) &&
-            !excludedPlatforms.ContainsKey(item.Candidate.Platform));
+            !IsExcluded(item.Candidate));
 
     private MusicAudioCandidate[] FilterEligible(MusicAudioCandidate[] tier, bool skipAttempted) =>
         tier.Where(item => !rejected.ContainsKey((item.Key, item.Cached)) &&
-            !excludedSourceKeys.ContainsKey(item.SourceKey) && !excludedProviders.ContainsKey(item.Provider) &&
-            !excludedPlatforms.ContainsKey(item.Platform) &&
+            !IsExcluded(item) &&
             (item.Cached
                 ? !skipAttempted || !flights.ContainsKey((item.Key, true))
                 : !Resolved.ContainsKey(item.Key) &&
@@ -128,23 +153,20 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                     Task<ResolvedMusic>? flight;
                     lock (admissionGate)
                     {
-                        if (retired || cancellationToken.IsCancellationRequested || excludedSourceKeys.ContainsKey(candidate.SourceKey) ||
-                            excludedProviders.ContainsKey(candidate.Provider) || excludedPlatforms.ContainsKey(candidate.Platform)) return;
+                        if (retired || cancellationToken.IsCancellationRequested) return;
+                        if (IsExcluded(candidate)) continue;
                         flight = flights.GetOrAdd((candidate.Key, candidate.Cached), _ => new(() => Resolve(candidate),
                             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                         candidateWork.TryAdd(flight, (candidate.Provider, candidate.Platform));
                     }
                     var result = await flight;
-                    if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider) &&
-                        !excludedPlatforms.ContainsKey(candidate.Platform))
+                    if (!IsExcluded(candidate))
                         first.TrySetResult(result);
                 }
                 catch (Exception error) when (MusicErrors.ErrorCode(error) is { } code && code is not
                     ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
                 {
                     Failures[$"{candidate.Key}\0{candidate.Cached}"] = code;
-                    if (code == "RATE_LIMITED" && candidate.Provider == "official")
-                        markPlatformRateLimited?.Invoke(candidate.Platform);
                 }
                 finally
                 {
@@ -157,12 +179,12 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         async Task<ResolvedMusic> Resolve(MusicAudioCandidate candidate)
         {
             var result = await candidate.Resolve();
-            if (!excludedSourceKeys.ContainsKey(candidate.SourceKey) && !excludedProviders.ContainsKey(candidate.Provider) &&
-                !excludedPlatforms.ContainsKey(candidate.Platform))
+            lock (admissionGate)
             {
+                if (retired || IsExcluded(candidate)) return result;
                 Resolved[candidate.Key] = result;
-                CandidateResolved?.Invoke();
             }
+            CandidateResolved?.Invoke();
             return result;
         }
         var completed = Task.WhenAll(Enumerable.Range(0, Math.Min(3, candidates.Length)).Select(_ => Probe()));
@@ -185,6 +207,13 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     }
     private async Task DiscoverAsync(bool includeKnownPlatforms, CancellationToken cancellationToken)
     {
+        var operation = DiscoverCoreAsync(includeKnownPlatforms, cancellationToken);
+        discoveries.TryAdd(operation, 0);
+        _ = operation.ContinueWith(t => { discoveries.TryRemove(t, out _); _ = t.Exception; }, TaskScheduler.Default);
+        await operation.WaitAsync(cancellationToken);
+    }
+    private async Task DiscoverCoreAsync(bool includeKnownPlatforms, CancellationToken cancellationToken)
+    {
         await discoveryGate.WaitAsync(cancellationToken);
         try
         {
@@ -194,11 +223,8 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             {
                 if (retired) return;
                 flight = discover(includeKnownPlatforms, () => !retired && !cancellationToken.IsCancellationRequested, this);
-                discoveries.TryAdd(flight, 0);
             }
-            (MusicSongRecord Song, MusicTierCandidates[] Tiers, MusicTierCandidates[] BrowseTiers, bool CompletedAll) snapshot;
-            try { snapshot = await flight; }
-            finally { discoveries.TryRemove(flight, out _); }
+            var snapshot = await flight;
             Song = snapshot.Song;
             activeTiers = snapshot.Tiers;
             activeBrowseTiers = snapshot.BrowseTiers;
@@ -231,9 +257,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                 if (retired || browseToken.IsCancellationRequested || (discover is not null && !discoveredAll)) return false;
                 browsedTierCount = index + 1;
                 bool produced = Resolved.Values.Any(item => !before.Contains(item.Candidate.Key) &&
-                    !excludedSourceKeys.ContainsKey(item.Candidate.SourceKey) &&
-                    !excludedProviders.ContainsKey(item.Candidate.Provider) &&
-                    !excludedPlatforms.ContainsKey(item.Candidate.Platform) &&
+                    !IsExcluded(item.Candidate) &&
                     (countsAsNew is null || countsAsNew(item)));
                 if (produced) return true;
             }
@@ -250,17 +274,17 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal void RemoveBySourceKey(string sourceKey)
     {
         lock (admissionGate) excludedSourceKeys.TryAdd(sourceKey, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.SourceKey == sourceKey).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
+        RemoveExcluded();
     }
     internal void RemoveByProvider(string provider)
     {
         lock (admissionGate) excludedProviders.TryAdd(provider, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.Provider == provider).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
+        RemoveExcluded();
     }
     internal void RemoveByPlatform(string platform)
     {
         lock (admissionGate) excludedPlatforms.TryAdd(platform, 0);
-        foreach (var item in Resolved.Where(item => item.Value.Candidate.Platform == platform).Select(item => item.Key).ToArray()) { Resolved.TryRemove(item, out _); Failures.TryRemove(item + "\0" + true, out _); Failures.TryRemove(item + "\0" + false, out _); }
+        RemoveExcluded();
     }
     internal async Task DrainProviderAsync(string provider) => await DrainMutationWorkAsync(item => item.Provider == provider);
     internal async Task DrainPlatformAsync(string platform) => await DrainMutationWorkAsync(item => item.Platform == platform);
@@ -310,7 +334,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal void Retire()
     {
         lock (admissionGate) retired = true;
-        Interlocked.Exchange(ref prepared, null)?.Dispose();
+        ReleasePrepared();
     }
     public ValueTask DisposeAsync()
     {

@@ -14,16 +14,15 @@ public struct FilmPlayPayload: Sendable {
 
     public init(value: RuntimeValue, occurrenceID: String, title: String, position: Double, paused: Bool) throws {
         guard case .object(let fields) = value else { throw FilmPlaybackError.invalidResponse }
-        let headers = try Self.headers(fields["header"], fields["headers"])
         let format = Self.format(fields["format"] ?? fields["type"])
         let decryption = try Self.decryption(fields["drm"])
-        let values = try Self.addresses(fields["url"] ?? fields["playUrl"] ?? fields["play_url"])
+        let values = try Self.addresses(fields["url"] ?? fields["playUrl"] ?? fields["play_url"], topHeader: fields["header"], topHeaders: fields["headers"])
         guard !values.isEmpty else { throw FilmPlaybackError.invalidResponse }
         addresses = try values.enumerated().map { index, value in
             let cleanFormat = Self.cleanLoopbackFormat(value.url)
             let effectiveFormat = cleanFormat ?? (format != .automatic ? format : Self.inferredURLFormat(value.url)) ?? .automatic
             let context: PlaybackVideoRequestContext
-            do { context = try PlaybackVideoRequestContext(headers: headers) }
+            do { context = try PlaybackVideoRequestContext(headers: value.headers) }
             catch { throw FilmPlaybackError(code: "MEDIA_INVALID_HEADERS") }
             let input: PlaybackVideoInput
             do {
@@ -40,13 +39,20 @@ public struct FilmPlayPayload: Sendable {
 
     public var inputs: [PlaybackVideoInput] { addresses.map(\.input) }
 
-    private static func addresses(_ value: RuntimeValue?) throws -> [(label: String, url: URL)] {
+    private static func addresses(_ value: RuntimeValue?, topHeader: RuntimeValue?, topHeaders: RuntimeValue?) throws -> [(label: String, url: URL, headers: [String: String])] {
         guard let value else { throw FilmPlaybackError.invalidResponse }
-        var rows: [(String, URL)] = []
-        func add(_ label: String, _ raw: String) throws {
+        var rows: [(String, URL, [String: String])] = []
+        func add(_ label: String, _ raw: String, _ header: RuntimeValue? = nil, _ headers: RuntimeValue? = nil) throws {
             guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                   url.host?.isEmpty == false else { throw FilmPlaybackError.invalidResponse }
-            rows.append((label, url))
+            let itemHeaders = try Self.headers(header, headers)
+            let candidateHeaders: [String: String]
+            if (header != nil || headers != nil) && itemHeaders.isEmpty {
+                candidateHeaders = [:]
+            } else {
+                candidateHeaders = try Self.headers(topHeader, topHeaders, header, headers)
+            }
+            rows.append((label, url, candidateHeaders))
         }
         switch value {
         case .string(let raw): try add("", raw)
@@ -67,7 +73,7 @@ public struct FilmPlayPayload: Sendable {
                     if let raw = item.filmText { try add("", raw) }
                     else if let object = item.filmObject,
                             let raw = object["url"]?.filmText ?? object["playUrl"]?.filmText {
-                        try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw)
+                        try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw, object["header"], object["headers"])
                     } else { throw FilmPlaybackError.invalidResponse }
                 }
             }
@@ -76,7 +82,7 @@ public struct FilmPlayPayload: Sendable {
                 guard let raw = object["url"]?.filmText ?? object["playUrl"]?.filmText else {
                     throw FilmPlaybackError.invalidResponse
                 }
-                try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw)
+                try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw, object["header"], object["headers"])
             } else {
                 for name in object.keys.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
                     guard let raw = object[name]?.filmText else { throw FilmPlaybackError.invalidResponse }
@@ -88,9 +94,9 @@ public struct FilmPlayPayload: Sendable {
         return rows
     }
 
-    private static func headers(_ primary: RuntimeValue?, _ secondary: RuntimeValue?) throws -> [String: String] {
+    private static func headers(_ values: RuntimeValue?...) throws -> [String: String] {
         var sources: [[String: String]] = []
-        for value in [primary, secondary].compactMap({ $0 }) {
+        for value in values.compactMap({ $0 }) {
             guard case .object(let fields) = value else { throw FilmPlaybackError.invalidResponse }
             var map: [String: String] = [:]
             for name in fields.keys.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
@@ -118,7 +124,7 @@ public struct FilmPlayPayload: Sendable {
                       options: .regularExpression) != nil {
             return .hls
         }
-        guard path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/(?:stream\.mp4|manifest\.mpd)$"#,
+        guard path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}/(?:stream\.mp4|manifest\.mpd)$"#,
                          options: .regularExpression) != nil else { return nil }
         return path.hasSuffix("/manifest.mpd") ? .dash : .progressive
     }

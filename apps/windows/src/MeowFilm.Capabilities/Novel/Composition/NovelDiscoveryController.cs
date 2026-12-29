@@ -107,10 +107,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
             ExploreSource = current;
             return;
         }
-        discoveryLifetime.Cancel();
-        discoveryLifetime.Dispose();
-        discoveryLifetime = new();
-        RetireDiscoveryRequests();
+        RotateDiscoveryLifetime();
         // Keep the selected identity, including a removed source, until the user chooses another.
         ExploreSource = current ?? selected;
         ClearDiscoverySections();
@@ -127,7 +124,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
         ArgumentNullException.ThrowIfNull(source);
         if (ExploreSource?.InstallationId == source.InstallationId && ExploreSource?.Revision == source.Revision)
             return;
-        RetireDiscoveryRequests();
+        RotateDiscoveryLifetime();
         ExploreSource = source;
         ClearDiscoverySections();
         discoveryInvalidated = true;
@@ -156,15 +153,17 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
     {
         token.ThrowIfCancellationRequested();
         if (stopping || disposed) return;
+        var sourceLifetime = discoveryLifetime.Token;
 
         if (forceReloadKinds || NeedsHomeKindsLoad)
         {
             await LoadHomeKindsAsync(token);
         }
 
-        if (!stopping && !disposed && Sections.Count > 0 && ExploreSource is { } active && CanExplore(active))
-        {
+        if (token.IsCancellationRequested || sourceLifetime.IsCancellationRequested || stopping || disposed) return;
 
+        if (Sections.Count > 0 && ExploreSource is { } active && CanExplore(active) && HasLoadedKindsFor(active))
+        {
             var targets = Sections
                 .Where(s => s.State != CatalogSectionState.Ready && !sectionRequests.ContainsKey(s))
                 .ToArray();
@@ -185,8 +184,10 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
 
     internal async Task LoadHomeKindsAsync(CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (stopping || disposed) return;
         RetireDiscoveryRequests();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token, token);
         homeRequest = request;
         DiscoveryError = "";
         HomeState = NovelDiscoveryState.Loading;
@@ -217,6 +218,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
                 return;
             }
 
+            if (stopping || disposed || !ReferenceEquals(homeRequest, request)) return;
             var result = await Sources.InvokeAsync(current, "exploreKinds", new { }, request.Token);
             request.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(homeRequest, request)) return;
@@ -264,14 +266,14 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
 
     private Task StartNovelSectionLoadAsync(
         NovelHomeSection section,
-        CancellationToken cancellationToken)
+        CancellationToken token)
     {
-        if (stopping || disposed || ExploreSource is not { } source || !CanExplore(source))
+        if (token.IsCancellationRequested || stopping || disposed || ExploreSource is not { } source || !CanExplore(source))
             return Task.CompletedTask;
         if (sectionRequests.ContainsKey(section))
             return Task.CompletedTask;
 
-        var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token);
+        var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token, token);
         sectionRequests.Add(section, request);
         section.Begin();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -286,6 +288,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
             {
                 await Task.Yield();
                 request.Token.ThrowIfCancellationRequested();
+                if (!CanPublishSection(section, source, request)) return;
                 var page = await Sources.InvokeAsync(source, "explore",
                     new { url = section.DefaultOption.Url, page = 1 }, request.Token);
                 request.Token.ThrowIfCancellationRequested();
@@ -330,11 +333,14 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
     {
         token.ThrowIfCancellationRequested();
         if (stopping || disposed) return;
+        var sourceLifetime = discoveryLifetime.Token;
 
         if (NeedsHomeKindsLoad)
         {
             await LoadHomeKindsAsync(token);
         }
+        if (token.IsCancellationRequested || sourceLifetime.IsCancellationRequested || stopping || disposed ||
+            ExploreSource is not { } active || !CanExplore(active) || !HasLoadedKindsFor(active)) return;
         if (pendingRestoreSectionKey is { Length: > 0 } restoreKey)
         {
             pendingRestoreSectionKey = null;
@@ -375,10 +381,11 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
 
     private Task StartNovelDataLoadAsync(
         NovelDataSection section,
-        CancellationToken cancellationToken,
+        CancellationToken token,
         bool replace)
     {
-        if (stopping || disposed || !IsData || ExploreSource is not { } source || !CanExplore(source))
+        if (token.IsCancellationRequested || stopping || disposed) return Task.CompletedTask;
+        if (!IsData || ExploreSource is not { } source || !CanExplore(source))
         {
             if (IsData) section.Fail(ExploreSource is null ? "无可用发现书源" : "书源不可用");
             return Task.CompletedTask;
@@ -386,7 +393,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
 
         int nextPage = replace || section.Page == 0 ? 1 : section.Page + 1;
         string url = section.SelectedOption.Url;
-        var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token);
+        var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token, token);
         dataRequest = request;
         dataRequestSection = section;
         section.Begin(replace);
@@ -404,6 +411,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
                 request.Token.ThrowIfCancellationRequested();
                 await Sources.EnsureExecutionReadyAsync(request.Token);
                 request.Token.ThrowIfCancellationRequested();
+                if (!CanPublishData(section, source, request)) return;
                 var page = await Sources.InvokeAsync(source, "explore", new { url, page = nextPage }, request.Token);
                 request.Token.ThrowIfCancellationRequested();
                 var books = NovelBook.ReadList(page.GetProperty("books"), source, "INVALID_DISCOVERY_BOOKS");
@@ -574,22 +582,38 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
         DataSections = [];
     }
 
+    private void RotateDiscoveryLifetime()
+    {
+        discoveryLifetime.Cancel();
+        discoveryLifetime.Dispose();
+        discoveryLifetime = new();
+        RetireDiscoveryRequests();
+    }
+
     private void RetireDiscoveryRequests()
     {
+        var previous = homeRequest;
         homeRequest = null;
+        previous?.Cancel();
         if (HomeState == NovelDiscoveryState.Loading) HomeState = NovelDiscoveryState.Cancelled;
         RetireSectionRequests();
         RetireDataRequest();
     }
     internal void RetireSectionRequests()
     {
-        foreach (var section in sectionRequests.Keys) section.Cancel();
+        foreach (var (section, request) in sectionRequests)
+        {
+            request.Cancel();
+            section.Cancel();
+        }
         sectionRequests.Clear();
     }
     internal void RetireDataRequest()
     {
-        dataRequestSection?.Cancel();
+        var previous = dataRequest;
         dataRequest = null;
+        previous?.Cancel();
+        dataRequestSection?.Cancel();
         dataRequestSection = null;
     }
     internal void PrepareShutdown()

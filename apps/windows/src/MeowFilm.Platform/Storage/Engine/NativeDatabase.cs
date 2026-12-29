@@ -254,9 +254,11 @@ public sealed class NativeDatabase : IStorageDatabase
                     if (--activeOperations == 0) drained.TrySetResult();
                 }
             }
+            Exception? releaseFailure = null;
             if (readLaneStarted)
             {
-                try { readStopped.Task.GetAwaiter().GetResult(); } catch { }
+                try { readStopped.Task.GetAwaiter().GetResult(); }
+                catch (Exception error) { releaseFailure ??= Translate(error); }
             }
             else
             {
@@ -270,13 +272,12 @@ public sealed class NativeDatabase : IStorageDatabase
                 }
                 readStopped.TrySetResult();
             }
-            Exception? releaseFailure = null;
             try
             {
                 writeStatements?.Dispose();
             }
-            catch (Exception error) { releaseFailure = Translate(error); }
-            writeStatements = null;
+            catch (Exception error) { releaseFailure ??= Translate(error); }
+            finally { writeStatements = null; }
             try
             {
                 // COMMIT is durable in the WAL. Closing is not a maintenance operation.
@@ -286,13 +287,16 @@ public sealed class NativeDatabase : IStorageDatabase
             {
                 releaseFailure ??= Translate(error);
             }
-            writeConnection = null;
-            try { readStatements?.Dispose(); } catch (Exception error) { releaseFailure ??= Translate(error); }
-            readStatements = null;
-            try { readConnection?.Dispose(); } catch (Exception error) { releaseFailure ??= Translate(error); }
-            readConnection = null;
+            finally { writeConnection = null; }
+            if (!readLaneStarted)
+            {
+                try { readStatements?.Dispose(); } catch (Exception error) { releaseFailure ??= Translate(error); }
+                finally { readStatements = null; }
+                try { readConnection?.Dispose(); } catch (Exception error) { releaseFailure ??= Translate(error); }
+                finally { readConnection = null; }
+            }
             try { directory?.Dispose(); } catch (Exception error) { releaseFailure ??= Translate(error); }
-            directory = null;
+            finally { directory = null; }
             if (releaseFailure is null) stopped.TrySetResult();
             else stopped.TrySetException(releaseFailure);
         }
@@ -339,11 +343,13 @@ public sealed class NativeDatabase : IStorageDatabase
                     if (--activeOperations == 0) drained.TrySetResult();
                 }
             }
-            try { readStatements?.Dispose(); } catch { }
-            readStatements = null;
-            try { readConnection?.Dispose(); } catch { }
-            readConnection = null;
-            readStopped.TrySetResult();
+            Exception? readReleaseFailure = null;
+            try { readStatements?.Dispose(); } catch (Exception error) { readReleaseFailure ??= Translate(error); }
+            finally { readStatements = null; }
+            try { readConnection?.Dispose(); } catch (Exception error) { readReleaseFailure ??= Translate(error); }
+            finally { readConnection = null; }
+            if (readReleaseFailure is not null) readStopped.TrySetException(readReleaseFailure);
+            else readStopped.TrySetResult();
         }
     }
 

@@ -41,11 +41,11 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 ### 启动与首页发布
 
-`MeowfilmLaunchController` 仅在存在未完成的用户数据清除请求时执行冷启动屏障；SQLite 尚未打开期间由 `MeowfilmLaunchViewController` 展示等待。开库失败不转为空壳错误页，仍创建 `MeowfilmAssembly` 并进入带错误横幅的真实主壳；清除请求排空成功后在同一进程重建双库与页面。
+`MeowfilmLaunchController` 持有启动阶段及装配生命周期。`loading` 由 `MeowfilmLaunchViewController` 展示，先处理未完成的清除请求，再在主线程外校验双库并准备资源。任一库启动失败即进入 `isolated(StorageStartupDiagnosis)`，以独立[维护页](storage.md#启动隔离)取代业务根页面，不创建业务装配或运行器。其他引导或排空失败进入 `failed`；关闭失败时保留旧装配，不允许重置越过排空。仅安装完成才发布 `ready(MeowfilmAssembly)` 并挂载业务协调器。
 
-装配并行启动运行器的九模块校验和本地 SQLite 预读。发布各域模型前，小说装入书架、阅读偏好和书源，影视装入规则、来源、播放偏好、刮削配置、网盘接管与本地账号，音乐装入偏好、错源和搜索设置。首帧直接消费这些本地状态，不等待 Node RPC 或账号在线验证。双库基线失败由 `SQLiteDatabase` 锁存并暴露错误码，但不阻塞主界面：无论 data 或 cache 故障，`MeowfilmAssembly` 仍装配完整真实业务对象图、五主栏和[通用、音乐、影视、小说]四类设置页。故障页顶部常驻错误码横幅，各业务页按所属库显示 `STORAGE_SCHEMA_MISMATCH`、`STORAGE_CORRUPT` 等真实错误；设置→通用→数据管理中的「清除本机数据」可在同一进程排空、删除应用数据根并重建全新 v1 双库，故障锁存随新装配解除。数据库正常时，无论运行器成功或失败都安装五主栏。冷启动的本地 SQLite 偏好快照就绪即呈现主界面，不等待 Node 冷启动或网络探测；`MeowfilmNetworkAccessMonitor` 仅异步观察网络。初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
+装配并行启动运行器的九模块校验和本地 SQLite 预读。发布各域模型前，小说装入书架、阅读偏好和书源，影视装入规则、来源、播放偏好、刮削配置、网盘接管与本地账号，音乐装入偏好、错源和搜索设置。首帧直接消费这些本地状态，不等待账号在线验证。运行器启动结果与本地模型安装分别处理，运行器启动失败不阻止五主栏展示；`MeowfilmNetworkAccessMonitor` 仅异步观察网络。初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
 
-原生音乐和账号服务准备本地账号、首页来源与展示快照后发布模型；不等待远端账号校验、首页 HTTP 或全部脚本装载完成。关闭后不再发布迟到模型。普通终止停止播放，不等待业务排空；同进程用户数据重置先持久记录请求并停止交互／新任务准入，再等待音乐、影视、小说、图片、Web、运行器与存储所有者实际关闭。排空成功后删除应用自有数据根，释放旧装配、页面、导航和缓存，在同一进程内建立新双库、业务 owner、运行器及根页面。任一步失败均阻断新装配，保留未完成重置请求；中断后的冷启动在开库前完成该请求。正常重置无需退出或手动重启应用。
+原生音乐和账号服务准备本地账号、首页来源与展示快照后发布模型；不等待远端账号校验、首页 HTTP 或全部脚本装载完成。关闭后不再发布迟到模型。普通终止停止播放，不等待业务排空；同进程用户数据重置先持久记录请求并停止交互／新任务准入，再等待音乐、影视、小说、图片、Web、运行器与存储所有者实际关闭。排空成功后删除应用自有数据根，释放旧装配、页面、导航和缓存，在同一进程内建立新双库、业务 owner、运行器及根页面。排空或删除失败保留重置请求，中断后的冷启动在开库前完成该请求。删除完成不代表重新可用，重置回执须等新装配就绪。正常重置无需退出或手动重启应用。
 
 `MeowDebug` 的日志事件等待同时使用 `DebugLogger.subscribe` 接收 Swift 日志，以及 `EVFILT_VNODE` 监听日志目录／文件接收内嵌 Node 写入。注册后补读基线，按完整换行字节游标增量解析，并以单一超时取消结束等待，不使用周期轮询。
 
@@ -232,7 +232,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 | `music.home.display.v1`、`music.source-checks.v1` | 首页展示快照和来源发现观察（缓存库） |
 | `music.ui.appearance.v1`、`music.ui.songColors.v1`、`music.ui.lastChannel` | 音乐外观偏好、歌曲取色缓存和频道恢复 |
 | `playback.volume`、播放所有者 `music`／`film` | 共享播放音量与当前播放业务所有者 |
-| `film.library`（`film_favorites`） | 影视收藏身份，以 `target_id`（`work:<sessionKey>`）保存 `keyword`、展示字段及可选 `tmdb`／`douban`／`site_*` 引用，见[影视收藏](film.md#详情和收藏) |
+| `film.playback.library`（`film_favorites`） | 影视收藏身份，以 `target_id`（`work:<sessionKey>`）保存 `keyword`、展示字段及可选 `tmdb`／`douban`／`site_*` 引用，见[影视收藏](film.md#详情和收藏) |
 
 歌曲／录音、来源、队列 occurrence、播放 attempt、账号访问目标身份和文件版本是相互独立的身份，不能用标题、短期 URL 或队列位置替代。
 
@@ -244,3 +244,5 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 跨页通知统一带模块与动作前缀，由根容器的 `PageNoticeBannerView` 呈现；取消、轮次更替和页面失活的迟到通知静默丢弃。页面左缘命中测试采用 `x <= 28pt` 返回优先，再将其余横向手势交给当前页面。
 
 数据管理同时提供本地文件导入与 `http`/`https` 网络导入；导入只更新文件中出现的配置块，缺省块保持原值，只有显式空标记才清除（包括 `pan.accounts`、音乐账号与同步选择）。
+
+影视收藏 owner 使用 `film.playback.library`；运行器历史与会话状态继续由 `film.playback.session` 持有。

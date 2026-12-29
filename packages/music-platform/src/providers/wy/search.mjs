@@ -2,6 +2,7 @@
 // Fixed api-enhanced / iWebPlus search-discovery recipes; see LICENSES/NOTICE.md.
 import { array, record, collection, optionalNumber, text } from '../../model.mjs';
 import { fail } from '../../errors.mjs';
+async function allSettledOrThrow(promises) { const settled = await Promise.allSettled(promises); const failed = settled.find(item => item.status === 'rejected'); if (failed) throw failed.reason; return settled.map(item => item.value); }
 
 export async function wySearchDiscovery(c, { components = ['hot', 'charts', 'suggestions'] }) {
   if (!Array.isArray(components) || !components.every(item => typeof item === 'string')) fail('INVALID_REQUEST');
@@ -17,7 +18,7 @@ export async function wySearchDiscovery(c, { components = ['hot', 'charts', 'sug
     const wantHot = components.includes('hot');
     const wantCharts = components.includes('charts');
     const wantSuggestions = components.includes('suggestions');
-    const [hot, top, suggested] = await Promise.all([
+    const [hot, top, suggested] = await allSettledOrThrow([
       wantHot ? capture('hot', null, async () => {
         const root = await fc.wy('/api/search/pc/chart/list', {}, false, { dataStatus: true }), data = record(root?.data);
         const selected = array(data.tabInfo?.list).find(row => row?.id === 'HOT_SEARCH_SONG#@#');

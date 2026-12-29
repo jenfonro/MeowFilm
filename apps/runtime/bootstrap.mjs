@@ -6,12 +6,12 @@ import { createNodeDebug } from './debug.mjs';
 
 const invalid = () => { throw new BridgeError('INVALID_REQUEST'); };
 const publicCodes = new Set(['INVALID_REQUEST', 'METHOD_NOT_FOUND', 'PERMISSION_DENIED',
-  'CLOSED', 'CANCELLED', 'TIMEOUT', 'INVALID_RESPONSE']);
+  'CLOSED', 'CANCELLED', 'TIMEOUT', 'INVALID_RESPONSE', 'PAYLOAD_TOO_LARGE']);
 const validCode = code => typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code);
 const success = value => ({ ok: true, contract: HTTP_PROTOCOL, value });
 const uploadStatus = reply => reply.ok ? 200 : ({ INVALID_REQUEST: 400, NOT_FOUND: 404,
   METHOD_NOT_FOUND: 404, PERMISSION_DENIED: 403, CLOSED: 503, CANCELLED: 499,
-  TIMEOUT: 504, STORAGE_BUSY: 503, SCRIPT_INTEGRITY: 422 })[reply.code] ?? 502;
+  TIMEOUT: 504, PAYLOAD_TOO_LARGE: 413, STORAGE_BUSY: 503, SCRIPT_INTEGRITY: 422 })[reply.code] ?? 502;
 const failureCode = id => ({ music: 'SCRIPT_FAILURE', source: 'SOURCE_FAILURE',
   cat: 'SCRIPT_EXCEPTION', pan: 'PAN_FAILURE', tmdb: 'UPSTREAM_FORMAT', douban: 'UPSTREAM_FORMAT',
   film: 'UPSTREAM_ERROR', netease: 'SDK_FAILURE', 'music-platform': 'INVALID_RESPONSE' })[id];
@@ -64,8 +64,10 @@ export async function closeModulesInOrder(modules, { debug } = {}) {
   debug?.emit({ level: failed.length ? 'error' : 'info', cat: 'runtime-node', sub: 'runtime.dispose',
     event: failed.length ? 'runtime.dispose.error' : 'runtime.dispose.end', durationMs: debug ? performance.now() - startedAt : undefined,
     data: { moduleCount: list.length, failedCount: failed.length }, error: failed.find(result => result.status === 'rejected')?.reason });
-  if (failed.length)
-    throw new BridgeError('INVALID_RESPONSE');
+  if (failed.length) {
+    const first = failed[0];
+    throw first.status === 'rejected' ? first.reason : first.value;
+  }
 }
 
 /** Lifecycle session configuration; no platform bootstrap or persistent identity. */
@@ -529,7 +531,7 @@ export function createAppRuntime({ sessionId, sessionToken,
             error: failed[0]?.reason,
           });
         }
-        if (results.some(result => result.status === 'rejected')) throw new BridgeError('INVALID_RESPONSE');
+        if (results.some(result => result.status === 'rejected')) throw results.find(result => result.status === 'rejected').reason;
       })();
     },
   });

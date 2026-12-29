@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 using MeowFilm.Core.Debug;
+using MeowFilm.Core;
 
 namespace MeowFilm.Capabilities;
 
@@ -566,7 +567,42 @@ public sealed partial class FilmSourceService : IAsyncDisposable
             return (cat, videoSources);
         }, cancellationToken);
 
+    private static void RecordTransferDiff<TKey, TItem>(SettingsTransferGroupResult group,
+        IEnumerable<TItem> before, IEnumerable<TItem> after, Func<TItem, TKey> keyOf,
+        Func<TItem, TItem, bool> equal, bool explicitlyCleared = false, bool ordered = false) where TKey : notnull
+    {
+        var previous = before.ToArray();
+        var saved = after.ToArray();
+        var plan = SettingsTransferListPlanner.Plan(saved.Length == 0, saved, 0, previous.ToDictionary(keyOf), keyOf, equal);
+        group.Applied += plan.Applied;
+        group.Removed += plan.Removed;
+        group.Unchanged += plan.Unchanged;
+        group.ExplicitlyCleared |= explicitlyCleared && plan.ExplicitlyCleared;
+        if (ordered && plan.Unchanged > 1)
+        {
+            // Compare relative order without counting shifts caused by insertions or removals.
+            var unchanged = plan.UnchangedItems.Select(keyOf).ToHashSet();
+            int reordered = previous.Select(keyOf).Where(unchanged.Contains).Zip(plan.UnchangedItems.Select(keyOf))
+                .Count(pair => !EqualityComparer<TKey>.Default.Equals(pair.First, pair.Second));
+            group.Applied += reordered;
+            group.Unchanged -= reordered;
+        }
+    }
+
+    private static IEnumerable<(string Provider, int Occurrence, IReadOnlyList<string> Aliases)> MappingEntries(
+        IReadOnlyList<CatProviderMapping> mappings)
+    {
+        var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var mapping in mappings)
+        {
+            int occurrence = occurrences.GetValueOrDefault(mapping.Provider);
+            occurrences[mapping.Provider] = occurrence + 1;
+            yield return (mapping.Provider, occurrence, mapping.Aliases);
+        }
+    }
+
     private Task ReplaceCatSettingsAsync(
+        SettingsTransferGroupResult group,
         int? port,
         IReadOnlyDictionary<string, bool>? providers,
         IReadOnlyList<CatProviderMapping>? mappings,
@@ -578,8 +614,10 @@ public sealed partial class FilmSourceService : IAsyncDisposable
             await InStateAsync(async ct =>
             {
                 await LoadAsync(ct).ConfigureAwait(false);
+                CatSettingsState before = null!;
                 var saved = await CatSourceSettingsStore.UpdateAsync(database, current =>
                 {
+                    before = current;
                     int nextPort = port is >= 0 and <= 65535 ? port.Value : current.Port;
 
                     IReadOnlyList<(string Provider, bool Enabled)> nextProviders = current.Providers;
@@ -588,7 +626,8 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                         var list = new List<(string Provider, bool Enabled)>();
                         foreach (var descriptor in PanSettingsStore.Providers)
                         {
-                            bool enabled = !providers.TryGetValue(descriptor.Provider, out bool flag) || flag;
+                            bool enabled = providers.TryGetValue(descriptor.Provider, out bool flag)
+                                ? flag : current.Providers.FirstOrDefault(item => item.Provider == descriptor.Provider).Enabled;
                             list.Add((descriptor.Provider, enabled));
                         }
                         nextProviders = list;
@@ -640,6 +679,19 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     return next;
                 }, ct).ConfigureAwait(false);
 
+                if (before.Port != saved.Port) group.Applied++;
+                if (providers is not null)
+                    RecordTransferDiff(group, before.Providers, saved.Providers, item => item.Provider,
+                        (a, b) => a.Enabled == b.Enabled);
+                if (mappings is not null)
+                    RecordTransferDiff(group, MappingEntries(before.Mappings), MappingEntries(saved.Mappings),
+                        item => (item.Provider, item.Occurrence), (a, b) => a.Aliases.SequenceEqual(b.Aliases),
+                        mappings.Count == 0, ordered: true);
+                if (scripts is not null)
+                    RecordTransferDiff(group, before.Scripts.Where(item => item.SourceType == "network"),
+                        saved.Scripts.Where(item => item.SourceType == "network"), item => item.InstallationId,
+                        (a, b) => a == b, scripts.Count == 0, ordered: true);
+
                 foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
                 ApplyConfiguration(saved.Scripts);
             }, token).ConfigureAwait(false);
@@ -647,6 +699,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         }, cancellationToken);
 
     private Task ReplaceVideoSourcesAsync(
+        SettingsTransferGroupResult group,
         IReadOnlyList<FilmVideoSource>? importedVideos,
         IReadOnlyList<FilmSourceKey>? importedDeleted,
         CancellationToken cancellationToken = default) =>
@@ -654,7 +707,9 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         {
             await LoadAsync(ct).ConfigureAwait(false);
             var configured = await settings.ReadAsync(ct).ConfigureAwait(false);
-            var validIds = configured.Select(c => c.InstallationId).ToHashSet(StringComparer.Ordinal);
+            var networkIds = configured.Where(c => c.SourceType == "network").Select(c => c.InstallationId).ToHashSet(StringComparer.Ordinal);
+            var localDeleted = document.Deleted.Where(key => !networkIds.Contains(key.InstallationId)).ToHashSet();
+            var validIds = networkIds;
 
             var deletedSet = importedDeleted is not null
                 ? importedDeleted
@@ -664,7 +719,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
 
             IEnumerable<FilmCatSource> nextCats = Cats;
             IEnumerable<FilmVideoSource> nextVideos = Videos.Where(v => v.IsBuiltin ||
-                validIds.Contains(v.Key.InstallationId) && !deletedSet.Contains(v.Key));
+                !networkIds.Contains(v.Key.InstallationId) || !deletedSet.Contains(v.Key));
             if (importedVideos is not null)
             {
                 var seenKeys = new HashSet<FilmSourceKey>();
@@ -688,73 +743,124 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                         v.Key, v.Name, v.Api, actions, methods, opts, v.Order >= 0 ? v.Order : index, v.Detection)));
                     index++;
                 }
-                nextVideos = Sorted(normalized);
+                var preserved = Videos.Where(v => v.IsBuiltin || !networkIds.Contains(v.Key.InstallationId));
+                nextVideos = Sorted(preserved.Concat(normalized));
             }
 
-            return await CommitAsync(nextCats, nextVideos, deletedSet, ct).ConfigureAwait(false);
+            var before = document;
+            var change = await CommitAsync(nextCats, nextVideos, localDeleted.Concat(deletedSet).ToHashSet(), ct).ConfigureAwait(false);
+            bool NetworkKey(FilmSourceKey key) => !key.IsBuiltin && networkIds.Contains(key.InstallationId);
+            bool NetworkVideo(FilmVideoSource video) => NetworkKey(video.Key);
+            RecordTransferDiff(group, before.Videos.Where(NetworkVideo), document.Videos.Where(NetworkVideo),
+                video => video.Key, (a, b) => FilmSourceStore.StateEquals(new([a], []), new([b], [])),
+                importedVideos is { Count: 0 }, ordered: true);
+            RecordTransferDiff(group, before.Deleted.Where(NetworkKey), document.Deleted.Where(NetworkKey),
+                key => key, (a, b) => a == b, importedDeleted is { Count: 0 });
+            return change;
         }, token), cancellationToken);
-    public async Task ImportCatTransferJsonAsync(JsonElement catEl, CancellationToken ct = default)
+    public async Task<SettingsTransferReceipt> ImportCatTransferJsonAsync(JsonElement catEl, CancellationToken ct = default)
     {
+        var existingCatSettings = await CatSourceSettingsStore.ReadOrEmptyAsync(database, ct).ConfigureAwait(false);
+        var group = new SettingsTransferGroupResult("film", "cat");
+        foreach (var (key, kind) in new[] { ("providers", JsonValueKind.Object), ("mappings", JsonValueKind.Array), ("scripts", JsonValueKind.Array) })
+            if (catEl.TryGetProperty(key, out var raw) && raw.ValueKind is not (JsonValueKind.Null) && raw.ValueKind != kind) group.AddUnadopted("invalid_" + key);
         int? port = TryGetInt32(catEl, "port", out int p) && p is >= 0 and <= 65535 ? p : null;
+        if (catEl.TryGetProperty("port", out _) && port is null) group.AddUnadopted("invalid_port");
         Dictionary<string, bool>? providers = null;
         if (TryGetObject(catEl, "providers", out var provEl))
         {
             providers = new Dictionary<string, bool>(StringComparer.Ordinal);
             foreach (var prop in provEl.EnumerateObject())
-                if (prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                if (PanSettingsStore.FindProvider(prop.Name) is not null && prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     providers[prop.Name] = prop.Value.GetBoolean();
+                else group.AddUnadopted("invalid_provider");
         }
         List<CatProviderMapping>? mappings = null;
+        int mappingInvalid = 0;
         if (TryGetArray(catEl, "mappings", out var mapEl))
         {
             mappings = [];
             foreach (var item in mapEl.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "provider", out var mProv)) continue;
+                if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "provider", out var mProv) || PanSettingsStore.FindProvider(mProv) is null) { mappingInvalid++; group.AddUnadopted("invalid_mapping"); continue; }
                 string[] aliases = TryGetStringArray(item, "aliases", out var al) ? al : [];
                 mappings.Add(new CatProviderMapping(mProv, aliases));
             }
+            if (mapEl.GetArrayLength() > 0 && mappingInvalid > 0)
+            {
+                if (mappings.Count == 0) mappings = null;
+                else
+                {
+                    var incoming = existingCatSettings.Mappings.ToDictionary(value => value.Provider, StringComparer.Ordinal);
+                    foreach (var item in mappings) incoming[item.Provider] = item;
+                    mappings = incoming.Values.ToList();
+                }
+            }
         }
         List<CatSourceConfiguration>? scripts = null;
+        int scriptInvalid = 0;
         if (TryGetArray(catEl, "scripts", out var scrEl))
         {
             scripts = [];
             foreach (var item in scrEl.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object) continue;
+                if (item.ValueKind != JsonValueKind.Object) { scriptInvalid++; group.AddUnadopted("invalid_script"); continue; }
                 string url = TryGetString(item, "sourceUrl", out var u) ? u : "";
-                if (string.IsNullOrWhiteSpace(url)) continue;
+                if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo)) { scriptInvalid++; group.AddUnadopted("invalid_script"); continue; }
                 string name = TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n : url;
-                string id = TryGetString(item, "installationId", out var inst) ? inst : "";
-                bool enabled = !TryGetBool(item, "enabled", out bool en) || en;
+                string id = TryGetString(item, "installationId", out var inst) && !string.IsNullOrWhiteSpace(inst) ? inst : Guid.NewGuid().ToString("D");
+                var existing = existingCatSettings.Scripts.FirstOrDefault(value => value.SourceType == "network" && value.InstallationId == id) ?? existingCatSettings.Scripts.FirstOrDefault(value => value.SourceType == "network" && value.SourceUrl == url);
+                if (existing is not null) id = existing.InstallationId;
+                else if (existingCatSettings.Scripts.Any(value => value.InstallationId == id) || scripts.Any(value => value.InstallationId == id))
+                    do { id = Guid.NewGuid().ToString("D"); } while (existingCatSettings.Scripts.Any(value => value.InstallationId == id) || scripts.Any(value => value.InstallationId == id));
+                bool enabled = TryGetBool(item, "enabled", out bool en) ? en : existing?.Enabled ?? true;
                 long rev = TryGetInt64(item, "inputRevision", out long r) && r >= 1 ? r : 1;
+                if (scripts.Any(value => value.InstallationId == id)) { scriptInvalid++; group.AddUnadopted("duplicate_installation_id"); continue; }
                 scripts.Add(new CatSourceConfiguration(id, name, "network", url, null, null, enabled, rev));
             }
+            if (scrEl.GetArrayLength() > 0 && scriptInvalid > 0)
+            {
+                if (scripts.Count == 0) scripts = null;
+                else
+                {
+                    var incoming = scripts.ToDictionary(value => value.InstallationId, StringComparer.Ordinal);
+                    foreach (var old in existingCatSettings.Scripts.Where(value => value.SourceType == "network")) incoming.TryAdd(old.InstallationId, old);
+                    scripts = incoming.Values.ToList();
+                }
+            }
         }
-        await ReplaceCatSettingsAsync(port, providers, mappings, scripts, ct);
+        await ReplaceCatSettingsAsync(group, port, providers, mappings, scripts, ct);
+        if (!group.Touched && group.Unadopted == 0 && group.Unchanged == 0) group.Unchanged++;
+        return new SettingsTransferReceipt([group]);
     }
-    public async Task ImportVideoSourcesTransferJsonAsync(JsonElement vsEl, CancellationToken ct = default)
+    public async Task<SettingsTransferReceipt> ImportVideoSourcesTransferJsonAsync(JsonElement vsEl, CancellationToken ct = default)
     {
+        var configuredSources = await settings.ReadAsync(ct).ConfigureAwait(false);
+        var networkIds = configuredSources.Where(value => value.SourceType == "network").Select(value => value.InstallationId).ToHashSet(StringComparer.Ordinal);
+        var group = new SettingsTransferGroupResult("film", "videoSources");
+        foreach (string key in new[] { "videos", "deleted" })
+            if (vsEl.TryGetProperty(key, out var raw) && raw.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null)) group.AddUnadopted("invalid_" + key);
         List<FilmVideoSource>? videos = null;
         if (TryGetArray(vsEl, "videos", out var videosEl))
         {
             videos = [];
-            int idx = 0;
+            int idx = 0; int videoInvalid = 0;
             foreach (var item in videosEl.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object ||
                     !TryGetString(item, "installationId", out var id) ||
                     !TryGetString(item, "siteKey", out var siteKey) ||
                     !TryGetString(item, "name", out var name) ||
-                    !TryGetString(item, "api", out var api)) continue;
-                int order = TryGetInt32(item, "order", out int ord) && ord >= 0 ? ord : idx;
-                bool en = !TryGetBool(item, "enabled", out bool bEn) || bEn;
-                bool home = !TryGetBool(item, "homeVisible", out bool bHome) || bHome;
-                bool search = !TryGetBool(item, "searchEnabled", out bool bSearch) || bSearch;
-                bool agg = TryGetBool(item, "aggregateImages", out bool bAgg) && bAgg;
-                string[] actions = TryGetStringArray(item, "actions", out var vAct) ? vAct : [];
-                var methods = ReadStringDict(item, "methods");
-                FilmSourceDetection? det = null;
+                    !TryGetString(item, "api", out var api)) { videoInvalid++; group.AddUnadopted("invalid_video"); continue; }
+                var existing = Videos.FirstOrDefault(value => value.Key == new FilmSourceKey(id, siteKey));
+                int order = TryGetInt32(item, "order", out int ord) && ord >= 0 ? ord : existing?.Order ?? idx;
+                bool en = TryGetBool(item, "enabled", out bool bEn) ? bEn : existing?.Options.Enabled ?? true;
+                bool home = TryGetBool(item, "homeVisible", out bool bHome) ? bHome : existing?.Options.HomeVisible ?? true;
+                bool search = TryGetBool(item, "searchEnabled", out bool bSearch) ? bSearch : existing?.Options.SearchEnabled ?? true;
+                bool agg = TryGetBool(item, "aggregateImages", out bool bAgg) ? bAgg : existing?.Options.AggregateImages ?? false;
+                string[] actions = TryGetStringArray(item, "actions", out var vAct) ? vAct : existing?.Actions.ToArray() ?? [];
+                var methods = TryGetObject(item, "methods", out _) ? ReadStringDict(item, "methods") : existing?.Methods.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
+                FilmSourceDetection? det = existing?.Detection;
                 if (TryGetObject(item, "detection", out var detEl) &&
                     TryGetString(detEl, "result", out var dRes) &&
                     TryGetInt64(detEl, "checkedAt", out long dChk) &&
@@ -780,22 +886,40 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     new FilmVideoOptions(en, home, search, agg), order, det));
                 idx++;
             }
+            if (videosEl.GetArrayLength() > 0 && videoInvalid > 0)
+            {
+                if (videos.Count == 0) videos = null;
+                else
+                {
+                    var incoming = videos.ToDictionary(value => value.Key);
+                    foreach (var old in Videos.Where(value => networkIds.Contains(value.Key.InstallationId))) incoming.TryAdd(old.Key, old);
+                    videos = incoming.Values.ToList();
+                }
+            }
         }
 
         List<FilmSourceKey>? deleted = null;
         if (TryGetArray(vsEl, "deleted", out var delEl))
         {
-            deleted = [];
+            deleted = []; int deletedInvalid = 0;
             foreach (var item in delEl.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.Object &&
                     TryGetString(item, "installationId", out var id) &&
                     TryGetString(item, "siteKey", out var siteKey))
                     deleted.Add(new FilmSourceKey(id, siteKey));
+                else { deletedInvalid++; group.AddUnadopted("invalid_deleted_item"); }
+            }
+            if (delEl.GetArrayLength() > 0 && deletedInvalid > 0)
+            {
+                if (deleted.Count == 0) deleted = null;
+                else deleted = document.Deleted.Where(key => networkIds.Contains(key.InstallationId)).Concat(deleted).Distinct().ToList();
             }
         }
 
-        await ReplaceVideoSourcesAsync(videos, deleted, ct);
+        await ReplaceVideoSourcesAsync(group, videos, deleted, ct);
+        if (!group.Touched && group.Unadopted == 0 && group.Unchanged == 0) group.Unchanged++;
+        return new SettingsTransferReceipt([group]);
     }
 
     private Task<FilmCatSource> SaveCatConfigurationAsync(string id,

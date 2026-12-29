@@ -80,6 +80,7 @@ final class MusicAccountsViewController: SettingsListViewController {
     private var transferRow: TransferRow?
     private let appearance: MusicAppearancePreferencesStore
     private weak var router: (any MusicUIRouting)?
+    weak var confirmationDialog: MusicSyncOverwriteConfirmationDialog?
     weak var detail: MusicAccountDetailViewController?
 
     private enum TransferRow { case importing, exporting }
@@ -145,6 +146,7 @@ final class MusicAccountsViewController: SettingsListViewController {
     }
 
     private func dismissPresentedAlert() {
+        confirmationDialog?.requestDismiss()
         let host: UIViewController = detail ?? self
         if let alert = host.presentedViewController as? UIAlertController { alert.dismissSelf(animated: false) }
         if let dialog = host.presentedViewController as? MusicAccountConflictDialog {
@@ -291,11 +293,30 @@ final class MusicAccountsViewController: SettingsListViewController {
     }
     func confirmDestructiveSync() {
         guard sync.needsDestructiveConfirmation else { return }
-        confirm(title: "确认继续同步？", message: destructiveConfirmationSummary, action: "继续同步") { [weak self] in
-            self?.detail?.beginSyncAction(.confirmDestructive)
-            self?.runPageTask { [weak self] in await self?.sync.synchronize(confirmDestructive: true) }
+        runPageTask { [weak self, host = detail] in
+            guard let self else { return }
+            let preview = try await sync.loadConfirmationPreview()
+            guard isPageActive, detail === host, !Task.isCancelled else { return }
+            review(preview) { [weak self] in
+                guard let self else { return }
+                detail?.beginSyncAction(.confirmDestructive)
+                Task { [sync] in await sync.confirmSync(token: preview.planDigest) }
+            }
         }
     }
+
+    private func review(_ preview: MusicSyncConfirmationPreview, accepted: @escaping () -> Void) {
+        let dialog = MusicSyncOverwriteConfirmationDialog(preview: preview, themeProvider: themeProvider)
+        dialog.accepted = accepted
+        confirmationDialog = dialog
+        if let detail {
+            dialog.noticeHost = detail.noticeHost
+            detail.present(dialog, animated: true)
+        } else {
+            presentPageModal(dialog)
+        }
+    }
+
     func confirmResetSync(_ platform: MusicAccountPlatform) {
         guard canExecuteSyncReset(for: platform) else { return }
         let message = [platform.title, syncBlockedIssue(for: platform)?.title].compactMap { $0 }.joined(separator: " · ")
@@ -340,8 +361,7 @@ final class MusicAccountsViewController: SettingsListViewController {
             detail?.beginSyncAction(.downloadPlaylists)
             runPageTask { [weak self] in
                 guard let self else { return }
-                if await sync.downloadLibrary(platform: platform) { detail?.noticeHost?.enqueueNotice(.init(key: "music.account.library.downloaded", text: "已下载\(platform.title)歌单")) }
-                else { detail?.enqueueError(sync.error ?? "下载歌单失败") }
+                if await sync.downloadPlatformPlaylists(platform: platform) { detail?.noticeHost?.enqueueNotice(.init(key: "music.account.library.downloaded", text: "已下载\(platform.title)歌单")) }
             }
         case .synchronize:
             if sync.needsDestructiveConfirmation { confirmDestructiveSync() }
@@ -351,43 +371,46 @@ final class MusicAccountsViewController: SettingsListViewController {
 
     private func requestSyncSelection(_ platform: MusicAccountPlatform, kind: MusicLibrarySyncKind, enabled: Bool) {
         guard enabled else {
-            if kind == .favorites { sync.select(platform, favorites: false) }
-            else { sync.select(platform, playlists: false) }
+            sync.select(platform, kind: kind, enabled: false)
             return
         }
-        runPageTask(mapError: { "音乐曲库读取失败：\($0.localizedDescription)" }) { [weak self] in
-            guard let self else { return }
-            let hasContent = try await self.sync.serviceHasLocalContent(kind: kind)
-            guard self.isPageActive else { return }
+        runPageTask { [weak self, weak host = detail] in
+            guard let self, let host else { return }
+            let hasContent = try await sync.hasLocalContent(for: kind, platform: platform)
+            guard isPageActive, detail === host, !Task.isCancelled else { return }
             guard hasContent else {
-                if kind == .favorites { self.sync.select(platform, favorites: true) }
-                else { self.sync.select(platform, playlists: true) }
+                sync.select(platform, kind: kind, enabled: true)
                 return
             }
-            let merge = PageAlertAction(title: "与平台合并") {
-                if kind == .favorites { self.sync.select(platform, favorites: true, overwriteFavorites: false) }
-                else { self.sync.select(platform, playlists: true, overwritePlaylists: false) }
+            let merge = PageAlertAction(title: "与平台合并") { [sync] in
+                sync.select(platform, kind: kind, enabled: true)
             }
-            let overwrite = PageAlertAction(title: "以本地覆盖平台", style: .destructive) {
-                if kind == .favorites { self.sync.select(platform, favorites: true, overwriteFavorites: true) }
-                else { self.sync.select(platform, playlists: true, overwritePlaylists: true) }
+            let overwrite = PageAlertAction(title: "以本地覆盖平台", style: .destructive) { [weak self, weak host] in
+                guard let self, let host else { return }
+                let prepare = { [weak self, weak host] in
+                    guard let self, let host, let revision = self.sync.automaticRevision else { return }
+                    self.runPageTask { [weak self, weak host] in
+                        guard let self, let host else { return }
+                        let preview = try await sync.prepareOverwritePreview(platform: platform, kind: kind)
+                        guard isPageActive, detail === host, !Task.isCancelled else { return }
+                        review(preview) { [sync] in sync.approveOverwrite(preview, ifRevision: revision) }
+                    }
+                }
+                if let alert = host.presentedViewController as? UIAlertController {
+                    alert.dismissSelf(completion: prepare)
+                } else { prepare() }
             }
-            self.detail?.render()
-            let cancel = PageAlertAction(title: "取消", style: .cancel) { [weak self] in
-                self?.detail?.render()
-            }
-            let host: UIViewController = self.detail ?? self
             host.presentPageAlert(
                 title: "开启\(platform.title)\(kind == .favorites ? "收藏同步" : "歌单同步")",
-                message: "本地\(kind == .favorites ? "「我的收藏」" : "歌单")不为空，请选择同步方式：",
-                actions: [merge, overwrite, cancel]
+                message: "本地已有内容，选择同步方式。",
+                actions: [merge, overwrite, PageAlertAction(title: "取消", style: .cancel)]
             )
         }
     }
 
     private func showFailure() {
         guard isPageVisible || detail != nil else { return }
-        let message = ["音乐账号同步", accounts.error ?? sync.error].compactMap { $0 }.joined(separator: "：")
+        let message = (accounts.error ?? sync.error).map { "音乐账号同步：" + $0 }
         syncErrorSource("accounts", message: message)
     }
 
@@ -397,7 +420,7 @@ final class MusicAccountsViewController: SettingsListViewController {
     }
     func syncBlockedIssue(for platform: MusicAccountPlatform) -> MusicLibrarySyncIssue? {
         sync.state.issues.first { ($0.platform == nil || $0.platform == platform) &&
-            ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code) }
+            ["accountChanged", "accountRebindRequired", "automaticBindingRequired", "unconfirmed"].contains($0.code) }
     }
     func canResetSync(for platform: MusicAccountPlatform) -> Bool {
         sync.state.phase == .blocked && (syncBlockedIssue(for: platform) != nil || sync.state.hasUnresolvedFences)
@@ -451,7 +474,8 @@ final class MusicAccountsViewController: SettingsListViewController {
                 summary.failed = receipt.failed
                 selectionCancelled()
                 accounts.reload()
-                showTransferResult(summary.message)
+                let warnings = receipt.publishWarnings.map(\.title).joined(separator: "、")
+                showTransferResult(summary.message + (warnings.isEmpty ? "" : "\n会话发布失败：" + warnings))
             } catch { transferFailed(error) }
         }
     }

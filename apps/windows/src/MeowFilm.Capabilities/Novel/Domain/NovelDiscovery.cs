@@ -20,7 +20,7 @@ internal sealed record NovelCardItem(NovelSourceService Sources, NovelBook Book)
 {
     public string Id => Book.SourceIdentity;
     public string Title => Book.Name;
-    public string Poster => NovelSourceService.BuildCoverAddress(Book.InstallationId, Book.CoverUrl, Book.BookUrl);
+    public string Poster => NovelSourceService.BuildCoverAddress(Book.InstallationId, Book.Revision, Book.CoverUrl, Book.BookUrl);
     public string Score => "";
     public bool HasScore => false;
     public string TextBadge => "";

@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using static MeowFilm.Core.SettingsTransferJson;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Core.Runtime;
+using MeowFilm.Core;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Scripting;
@@ -148,11 +149,13 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             return ReadDetail(await ScriptAsync("sources.detail", new { installationId }, token).ConfigureAwait(false));
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> DownloadAsync(string url, CancellationToken cancellationToken = default, string? installationId = null) =>
+    public Task<MusicScriptSourceDetail> DownloadAsync(string url, CancellationToken cancellationToken = default, string? installationId = null, bool? enabled = null) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(url, null));
-            object parameters = installationId is null ? new { url } : new { url, installationId };
+            var parameters = new Dictionary<string, object?> { ["url"] = url };
+            if (installationId is not null) parameters["installationId"] = installationId;
+            if (enabled is not null) parameters["enabled"] = enabled.Value;
             var detail = ReadDetail(await ScriptAsync("sources.download", parameters, token).ConfigureAwait(false));
             NotifySourcesChanged();
             return detail;
@@ -545,42 +548,70 @@ public sealed class MusicScriptOwner : IAsyncDisposable
 
         return arr;
     }
-    public async Task ImportNetworkTransferJsonAsync(JsonElement scriptsEl, CancellationToken ct = default)
+    public async Task<SettingsTransferGroupResult> ImportNetworkTransferJsonAsync(JsonElement scriptsEl, CancellationToken ct = default)
     {
-        MusicRules.Require(scriptsEl.ValueKind == JsonValueKind.Array, "INVALID_REQUEST");
-        var entries = scriptsEl.EnumerateArray().Select(item =>
+        var result = new SettingsTransferGroupResult("music", "scripts");
+        if (scriptsEl.ValueKind != JsonValueKind.Array) return result.AddUnadopted("invalid_scripts");
+        var entries = new List<(JsonElement Item, string Url, string? Id, string? Name, bool? Enabled)>();
+        foreach (var item in scriptsEl.EnumerateArray())
         {
-            MusicRules.Require(item.ValueKind == JsonValueKind.Object, "INVALID_REQUEST");
-            MusicRules.Require(TryGetString(item, "sourceUrl", out var raw) && Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https", "INVALID_REQUEST");
-            string? normalizedId = TryGetString(item, "installationId", out var id) && Guid.TryParse(id.Trim(), out var parsedId)
-                ? parsedId.ToString("D")
-                : null;
-            return (Item: item, Url: raw.Trim(), Id: normalizedId,
+            if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "sourceUrl", out var raw) || !Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo) || raw.Any(char.IsControl)) { result.AddUnadopted("invalid_script"); continue; }
+            string? normalizedId = null;
+            if (item.TryGetProperty("installationId", out var idValue))
+            {
+                if (idValue.ValueKind != JsonValueKind.String || !Guid.TryParse(idValue.GetString(), out var parsedId)) { result.AddUnadopted("invalid_installation_id"); continue; }
+                normalizedId = parsedId.ToString("D");
+            }
+            bool? enabled = null;
+            if (item.TryGetProperty("enabled", out var enabledValue))
+            { if (enabledValue.ValueKind is JsonValueKind.True or JsonValueKind.False) enabled = enabledValue.GetBoolean(); else { result.AddUnadopted("invalid_enabled"); continue; } }
+            entries.Add((Item: item, Url: raw.Trim(), Id: normalizedId,
                 Name: TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : null,
-                Enabled: !TryGetBool(item, "enabled", out var en) || en);
-        }).ToArray();
+                Enabled: enabled));
+        }
+        if (entries.Count == 0 && scriptsEl.GetArrayLength() > 0) return result;
         var current = await ListSourcesAsync(ct); var locals = current.Items.Where(i => i.Origin.Kind == "network").ToList();
         var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var addedIds = new List<string>(); var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        static string Norm(string raw) { var u = new Uri(raw); var b = new UriBuilder(u) { Fragment = "" }; if ((u.Scheme == "http" && u.Port == 80) || (u.Scheme == "https" && u.Port == 443)) b.Port = -1; return b.Uri.ToString().ToLowerInvariant(); }
+        static string Norm(string raw) { var builder = new UriBuilder(new Uri(raw)) { Fragment = "" }; builder.Scheme = builder.Scheme.ToLowerInvariant(); builder.Host = builder.Host.ToLowerInvariant(); if (builder.Scheme == "http" && builder.Port == 80 || builder.Scheme == "https" && builder.Port == 443) builder.Port = -1; return builder.Uri.AbsoluteUri; }
+        var exact = entries.Select(e => locals.FirstOrDefault(i =>
+            i.InstallationId.Equals(e.Id, StringComparison.OrdinalIgnoreCase) && claimed.Add(i.InstallationId))).ToArray();
         try
         {
-            foreach (var e in entries)
+            for (int index = 0; index < entries.Count; index++)
             {
-                ct.ThrowIfCancellationRequested(); var existing = locals.FirstOrDefault(i => !claimed.Contains(i.InstallationId) && e.Id is not null && i.InstallationId.Equals(e.Id, StringComparison.OrdinalIgnoreCase));
+                ct.ThrowIfCancellationRequested();
+                var e = entries[index];
+                var existing = exact[index];
                 existing ??= locals.FirstOrDefault(i => !claimed.Contains(i.InstallationId) && i.Origin.Url is not null && Norm(i.Origin.Url) == Norm(e.Url));
                 MusicScriptSourceDetail detail;
                 if (existing is not null)
                 {
                     claimed.Add(existing.InstallationId); retained.Add(existing.InstallationId);
-                    if (existing.Origin.Url is not null && Norm(existing.Origin.Url) == Norm(e.Url)) detail = new(existing);
-                    else detail = await DownloadAsync(e.Url, ct, existing.InstallationId);
+                    bool sameUrl = existing.Origin.Url is not null && Norm(existing.Origin.Url) == Norm(e.Url);
+                    bool targetEnabled = e.Enabled ?? existing.Enabled;
+                    bool changed = !sameUrl || targetEnabled != existing.Enabled || e.Name is not null && e.Name != existing.Name;
+                    if (sameUrl) detail = new(existing);
+                    else detail = await DownloadAsync(e.Url, ct, existing.InstallationId, targetEnabled);
                     if (e.Name is not null && e.Name != detail.Item.Name) detail = await EditAsync(detail.Item.InstallationId, e.Name, cancellationToken: ct);
-                    if (e.Enabled != detail.Item.Enabled) await SetEnabledAsync(detail.Item.InstallationId, e.Enabled, cancellationToken: ct);
+                    if (sameUrl && e.Enabled is not null && targetEnabled != existing.Enabled) await SetEnabledAsync(detail.Item.InstallationId, targetEnabled, cancellationToken: ct);
+                    if (changed) result.Applied++; else result.Unchanged++;
                 }
-                else { detail = await DownloadAsync(e.Url, ct, e.Id is not null && !locals.Any(i => i.InstallationId.Equals(e.Id, StringComparison.OrdinalIgnoreCase)) ? e.Id : null); addedIds.Add(detail.Item.InstallationId); }
+                else
+                {
+                    detail = await DownloadAsync(e.Url, ct, e.Id is not null && !current.Items.Any(i => i.InstallationId.Equals(e.Id, StringComparison.OrdinalIgnoreCase)) ? e.Id : null, e.Enabled ?? false);
+                    if (e.Name is not null && e.Name != detail.Item.Name) detail = await EditAsync(detail.Item.InstallationId, e.Name, cancellationToken: ct);
+                    addedIds.Add(detail.Item.InstallationId);
+                    result.Applied++;
+                }
             }
-            foreach (var old in locals) if (!retained.Contains(old.InstallationId)) await RemoveAsync(old.InstallationId, ct);
+            if (result.Unadopted == 0)
+            {
+                foreach (var old in locals)
+                    if (!retained.Contains(old.InstallationId)) { await RemoveAsync(old.InstallationId, ct); result.Removed++; }
+            }
+            if (scriptsEl.GetArrayLength() == 0) result.ExplicitlyCleared = true;
         }
         catch { foreach (var id in addedIds) { try { await RemoveAsync(id, CancellationToken.None); } catch { } } throw; }
+        return result;
     }
 }

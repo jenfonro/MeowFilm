@@ -1,3 +1,4 @@
+using MeowFilm.Core.Runtime;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using MeowFilm.Capabilities.Library;
@@ -26,11 +27,12 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public MusicSettingsPageController(MusicPreferencesService preferences, MusicExclusionService exclusions,
         MusicQueueService queue, MusicSongService songs, MusicScriptOwner scripts,
         Func<string, Task> revokeSource, Func<Task> clearPlaybackCache,
-        Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource, OwnerDispatcher dispatcher)
+        Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource, OwnerDispatcher dispatcher,
+        IRuntimeRecovery? runtimeRecovery)
     {
         this.preferences = preferences; this.exclusions = exclusions; this.queue = queue; this.songs = songs;
         this.clearPlaybackCache = clearPlaybackCache; this.dispatcher = dispatcher;
-        Sources = new(preferences, scripts, revokeSource, checkOfficialSource);
+        Sources = new(preferences, scripts, revokeSource, checkOfficialSource, runtimeRecovery);
         preferences.AppearanceChanged += OnAppearanceChanged; preferences.CatalogSourceChanged += OnCatalogSourceChanged;
         preferences.DesktopLyricsChanged += OnDesktopLyricsChanged; preferences.QualityPolicyChanged += OnQualityPolicyChanged;
         preferences.MetadataPolicyChanged += OnMetadataPolicyChanged; preferences.SearchPolicyChanged += OnSearchPolicyChanged;
@@ -243,7 +245,6 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         preferences.MetadataPolicyChanged -= OnMetadataPolicyChanged; preferences.SearchPolicyChanged -= OnSearchPolicyChanged;
         preferences.OnlineSettingsChanged -= OnOnlineSettingsChanged;
         exclusions.SourceExclusionsChanged -= OnSourceExclusionsChanged;
-        sourceLoad?.GetAwaiter().GetResult();
     }
 
 }

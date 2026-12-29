@@ -11,6 +11,34 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   const WARM_SESSION_IDLE_MS = 30 * 60_000;
   const WARM_SESSION_LIMIT = 24;
 
+  function normalizeSiteEntryKey(rawSite, liveSources) {
+    if (!object(rawSite) || !isIdentifier(rawSite.detailId)) return null;
+    const source = liveSources.find(value =>
+      (rawSite.sourceKey && value.key === rawSite.sourceKey) ||
+      (rawSite.installationId && rawSite.siteKey && value.installationId === rawSite.installationId &&
+        value.siteId === rawSite.siteKey));
+    return source ? identity(source.key, String(rawSite.detailId)) : null;
+  }
+
+  function syncSearchCursors(session, freshSources) {
+    const previousCursors = session.candidates.search;
+    const next = new Map();
+    let changed = false;
+    for (const src of freshSources) {
+      const previous = session.candidates.search.get(src.key);
+      if (previous && previous.generation === src.generation) next.set(src.key, previous);
+      else {
+        changed = true;
+        next.set(src.key, { sourceKey: src.key, generation: src.generation, page: 0,
+          completed: false, loading: false, error: null, seen: new Set() });
+      }
+    }
+    if (next.size !== previousCursors.size) changed = true;
+    session.candidates.search = next;
+    if (changed) session.candidates.discoveryComplete = false;
+    return changed;
+  }
+
   function recordSupplementalMetadataError(session, error, provider) {
     if (['CANCELLED', 'CLOSED'].includes(codeOf(error))) return;
     session.metadata.error = codeOf(error);
@@ -445,6 +473,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         : (Number.isSafeInteger(titleSeason) && titleSeason > 0 ? titleSeason : undefined));
     const requestedEpisode = Number.isSafeInteger(rawEntry.episode) && rawEntry.episode > 0 ? rawEntry.episode : undefined;
 
+    await pruneWarmSessions();
+    requireValue(!runtime.isClosed(), 'CLOSED');
+    const siteEntryKey = normalizeSiteEntryKey(rawEntry.siteEntry, liveSources);
+
     // Reuse existing live keyword session if present!
     const existing = sessionsByKey.get(registryKey);
     if (existing && !existing.playback.released) {
@@ -459,6 +491,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         (Number.isSafeInteger(rawEntry.year) && rawEntry.year > 0 && rawEntry.year !== existing.identity.year) ||
         (requestedSeason !== undefined && requestedSeason !== existing.identity.requestedSeason) ||
         (requestedEpisode !== undefined && requestedEpisode !== existing.identity.requestedEpisode) ||
+        siteEntryKey !== existing.entry.siteEntryKey ||
         Boolean(searchEntry?.groupItems?.length || searchEntry?.crossQueryItems?.length || searchEntry?.selectedSite) ||
         slotChanged(existing.metadata.tmdbSlot, rawEntry.tmdb ?? searchEntry?.tmdb) ||
         slotChanged(existing.metadata.doubanSlot, rawEntry.douban);
@@ -468,13 +501,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         existing.sse.detachedAt = 0;
         existing.playback.stopped = false;
         existing.identity.restoreOnly = input.restoreOnly === true;
+        existing.entry.siteEntryKey = siteEntryKey;
         existing.candidates.rules = capturedRules;
         existing.candidates.sources = liveSources;
-        for (const src of liveSources) {
-          if (!existing.candidates.search.has(src.key)) {
-            existing.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
-          }
-        }
+        syncSearchCursors(existing, liveSources);
         if (existing.playback.stage === 'stopped') {
           existing.playback.stage = 'idle';
           existing.playback.error = null;
@@ -487,13 +517,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.sse.detachedAt = 0;
       existing.playback.stopped = false;
       existing.identity.restoreOnly = input.restoreOnly === true;
+      existing.entry.siteEntryKey = siteEntryKey;
       existing.candidates.rules = capturedRules;
       existing.candidates.sources = liveSources;
-      for (const src of liveSources) {
-        if (!existing.candidates.search.has(src.key)) {
-          existing.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
-        }
-      }
+      syncSearchCursors(existing, liveSources);
       existing.identity.requestedSeason = requestedSeason;
       existing.identity.requestedEpisode = requestedEpisode;
       existing.browsing.userBrowsedSource = false;
@@ -501,7 +528,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         existing.playback.resumePosition = existing.playback.position;
         if (existing.playback.current.candidate?.fileIdentity) existing.playback.resumeCandidateId = existing.playback.current.candidate.id;
       }
-      existing.playback.current?.release?.();
+      existing.playback.affinity = null;
+      delete existing.playback.playIntent.sourceFilter;
+      await existing.playback.current?.release?.();
       existing.playback.current = null;
       existing.candidates.excluded.clear();
       existing.entry.activeInit = null;
@@ -509,6 +538,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.playback.activeResolution = null;
       existing.candidates.activeSearch = null;
       existing.browsing.activeBrowse = null;
+      existing.browsing.loadingMoreToken = null;
 
       const entryIntent = await ingestEntryContext(existing, rawEntry, searchEntry, { isReentry: true });
       existing.candidates.noSources = computeNoSources(existing);
@@ -545,10 +575,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       },
     });
     session.sse.attachmentId = randomUUID();
+    session.entry.siteEntryKey = siteEntryKey;
     session.playback.previewEpisodes = (library.read().previewTargets ?? []).includes(targetId);
     for (const source of liveSources) {
       session.candidates.search.set(source.key, {
-        sourceKey: source.key, page: 0, completed: false, loading: false, error: null, seen: new Set(),
+        sourceKey: source.key, generation: source.generation, page: 0, completed: false, loading: false, error: null, seen: new Set(),
       });
     }
 
@@ -571,7 +602,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function saveHistory(session, selected = session.playback.current, ended = false) {
-    if (!selected || selected.prewarm) return;
+    if (!selected || !selected.hasProgress) return;
     const candidate = selected.candidate;
     const work = metadata.buildWorkInfo(session);
     const share = candidate.share
@@ -609,7 +640,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   function report(session, event, selected = session.playback.current, force = false) {
-    if (!selected || selected.prewarm || selected.play?.watchReport !== true) return;
+    if (!selected || !selected.hasProgress || selected.play?.watchReport !== true) return;
     const payload = {
       sessionId: session.identity.id,
       occurrenceId: selected.occurrenceId,
@@ -645,6 +676,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     session.playback.activeResolution = null;
     session.candidates.activeSearch = null;
     session.browsing.activeBrowse = null;
+    session.browsing.loadingMoreToken = null;
     session.entry.activeInit = null;
     session.metadata.activeTask = null;
     let error;
@@ -674,11 +706,12 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function releaseSession(session, input = {}) {
+    if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 &&
+        input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
+    if (session.playback.released) return { released: true };
     if (!input.keepMedia || input.forceDestroy) await drainShortVideoNeighbors(session);
     session.playback.shortVideo = false;
     session.playback.shortVideoPrefetchKey = null;
-    if (typeof input.attachmentId === 'string' && input.attachmentId.length > 0 && session.sse.attachmentId && input.attachmentId !== session.sse.attachmentId) return { released: false, superseded: true };
-    if (session.playback.released) return { released: true };
     if (input.forceDestroy || runtime.isClosed()) {
       return destroySession(session);
     }
@@ -687,6 +720,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       session.playback.activeResolution = null;
       session.candidates.activeSearch = null;
       session.browsing.activeBrowse = null;
+    session.browsing.loadingMoreToken = null;
       session.entry.activeInit = null;
       session.metadata.activeTask = null;
       return { retained: true };
@@ -719,11 +753,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (session.playback.released) continue;
       const wasNoSources = session.candidates.noSources;
       session.candidates.sources = freshSources;
-      for (const src of freshSources) {
-        if (!session.candidates.search.has(src.key)) {
-          session.candidates.search.set(src.key, { sourceKey: src.key, page: 0, completed: false, loading: false, error: null, seen: new Set() });
-        }
-      }
+      syncSearchCursors(session, freshSources);
       session.candidates.noSources = computeNoSources(session);
       if (session.candidates.noSources && session.playback.stage !== 'playing') {
         session.playback.stage = 'unavailable';
@@ -745,10 +775,15 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       return;
     }
     const sourceScope = object(domain) && domain.kind === 'source' ? domain : null;
-    const matchesSource = source => sourceScope
-      ? source.engine === sourceScope.engine && (sourceScope.installationId === undefined ||
-        source.installationId === sourceScope.installationId)
-      : domain === 'source' ? source.engine !== 'pan' : source.key === domain;
+    const accountScope = object(domain) && domain.kind === 'script-account' ? domain : null;
+    const matchesSource = source => Boolean(source) && (sourceScope
+      ? source.engine === sourceScope.engine &&
+        (sourceScope.sourceKey === undefined || source.key === sourceScope.sourceKey) &&
+        (sourceScope.installationId === undefined || source.installationId === sourceScope.installationId) &&
+        (sourceScope.generation === undefined || source.generation === sourceScope.generation)
+      : accountScope ? source.engine === 'cat' && source.installationId === accountScope.installationId &&
+        source.generation === accountScope.generation
+        : domain === 'source' ? source.engine !== 'pan' : source.key === domain);
     const matchesAccount = provider => Boolean(provider) && (domain === 'pan' || providerFamily(provider) === providerFamily(domain));
 
     for (const session of sessions.values()) {
@@ -773,10 +808,32 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       }
       const selected = session.playback.current;
       if (selected && (matchesSource(selected.candidate.source) || matchesAccount(selected.candidate.panProvider))) {
-        selected.release?.();
+        await selected.release?.();
         session.playback.current = null;
-        session.playback.activeResolution = null;
+        if (session.playback.activeResolution === selected.token) {
+          session.playback.activeResolution = null;
+          session.playback.resolutionWork = null;
+        }
         if (session.playback.stage === 'playing' || session.playback.stage === 'resolving') session.playback.stage = 'idle';
+      }
+      const resolutionCandidate = session.playback.resolvingCandidate;
+      const resolutionSourceAffected = Boolean(resolutionCandidate &&
+        (matchesSource(resolutionCandidate.source) || matchesAccount(resolutionCandidate.panProvider))) ||
+        [...session.candidates.search].some(([sourceKey, cursor]) => cursor.loading &&
+          matchesSource(session.candidates.sources.find(value => value.key === sourceKey)));
+      if (resolutionSourceAffected) {
+        session.playback.activeResolution = null;
+        session.playback.resolutionWork = null;
+        session.playback.resolvingCandidate = null;
+        if (session.playback.stage === 'resolving' || session.playback.stage === 'searching') session.playback.stage = 'idle';
+      }
+      for (const [sourceKey] of session.candidates.search) {
+        const source = session.candidates.sources.find(value => value.key === sourceKey);
+        if (source && matchesSource(source)) {
+          session.candidates.search.set(sourceKey, { sourceKey, generation: source.generation, page: 0,
+            completed: false, loading: false, error: null, seen: new Set() });
+          session.candidates.discoveryComplete = false;
+        }
       }
       runtime.publish(session);
     }
@@ -798,5 +855,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     invalidate,
     updateSourceDisplay,
     refreshSources,
+    drainShortVideoNeighbors,
   };
 }

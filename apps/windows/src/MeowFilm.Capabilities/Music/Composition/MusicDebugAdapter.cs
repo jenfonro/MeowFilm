@@ -1036,6 +1036,9 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                     hasSession = a.HasSession,
                     avatar = row?.Avatar ?? a.Avatar,
                     membership = row?.Membership ?? "",
+                    canDownloadPlaylists = row?.CanDownloadPlaylists,
+                    canToggleFavoritesSync = row?.CanToggleFavoritesSync,
+                    canTogglePlaylistsSync = row?.CanTogglePlaylistsSync,
                     canRefresh = row?.CanRefresh ?? false,
                     isRefreshing = row?.IsRefreshing ?? false,
                     detailsStatus = row?.DetailsStatus ?? "",
@@ -1050,6 +1053,7 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                 canEdit = accounts.LibrarySync.CanEdit,
                 hasConfirmation = accounts.LibrarySync.HasConfirmation,
                 confirmation = accounts.LibrarySync.Confirmation,
+                confirmationPreview = accounts.ConfirmationPreview?.Describe(),
                 needsAccountRebind = accounts.LibrarySync.NeedsAccountRebind,
                 rebindPlatform = accounts.LibrarySync.RebindPlatform,
                 status = accounts.LibrarySync.Status
@@ -1176,6 +1180,7 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
             var row = capability.Accounts.PlatformSettings.FirstOrDefault(item => item.Platform == platform)
                 ?? throw DebugApiException.InvalidArgument($"Unknown music platform '{platform}'.");
             var res = await capability.Accounts.DownloadPlatformPlaylistsAsync(row.Platform, cancellationToken);
+            if (!res.Ok) throw new MusicOperationException(res.Code);
             return new { command = cmd, platform, ok = res.Ok, code = res.Code, phase = res.Phase, status = capability.Accounts.LibrarySync.Status };
         }
         if (cmd == "account.feedback.set")
@@ -1199,18 +1204,17 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                 throw DebugApiException.InvalidArgument("account.sync.set requires 'kind' ('favorites' or 'playlists').");
             bool enabled = DebugParams.GetBool(parameters, "enabled") ?? DebugParams.GetBool(parameters, "value")
                 ?? throw DebugApiException.InvalidArgument("account.sync.set requires boolean 'enabled'.");
-            var modeRaw = DebugParams.GetString(parameters, "mode")?.Trim().ToLowerInvariant();
             if (!capability.Accounts.LibrarySync.IsActive) await capability.Accounts.ActivatePlatformSettingsAsync(cancellationToken);
-            if (enabled && string.IsNullOrEmpty(modeRaw) && await capability.Accounts.LibrarySync.RequiresEnableSyncChoiceAsync(kind, cancellationToken))
+            if (!row.IsLoggedIn) throw new MusicOperationException("AUTH_REQUIRED");
+            if (enabled && row.Account.State == "saved") throw new MusicOperationException("VERIFICATION_REQUIRED");
+            if (!capability.Accounts.LibrarySync.CanEdit) throw new MusicOperationException("SYNC_BUSY");
+            if (enabled && await capability.Accounts.LibrarySync.RequiresEnableSyncChoiceAsync(platform, kind))
             {
-                _ = capability.RunAsync(() => capability.Accounts.SetPlatformSyncAsync(row, kind, true));
+                _ = capability.RunAsync(() => capability.Accounts.ChooseSyncModeAsync(row, kind));
                 await Task.Yield();
                 return new { command = cmd, platform, kind, enabled, dialogOpened = true };
             }
-            var mode = modeRaw is "overwrite" or "overwrite_remote" or "overwriteremote"
-                ? Sync.MusicSyncEnableMode.OverwriteRemote
-                : Sync.MusicSyncEnableMode.Merge;
-            await capability.Accounts.LibrarySync.SetAsync(row.Sync, kind, enabled, true, mode);
+            await capability.Accounts.LibrarySync.SetAsync(row.Sync, kind, enabled);
             return new
             {
                 command = cmd, platform, kind, dialogOpened = false,
@@ -1224,14 +1228,14 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
         if (cmd == "account.sync.confirm")
         {
             if (!capability.Accounts.LibrarySync.IsActive) await capability.Accounts.ActivatePlatformSettingsAsync(cancellationToken);
-            if (DebugParams.GetBool(parameters, "dialog") == true)
-            {
-                _ = capability.RunAsync(capability.Accounts.ConfirmPlatformSyncAsync);
-                await Task.Yield();
-                return new { command = cmd, dialogOpened = true };
-            }
-            await capability.Accounts.LibrarySync.ConfirmAsync(true);
-            return new { command = cmd, hasConfirmation = capability.Accounts.LibrarySync.HasConfirmation, status = capability.Accounts.LibrarySync.Status };
+            _ = capability.RunAsync(capability.Accounts.ConfirmPlatformSyncAsync);
+            return new { command = cmd, reviewRequested = true };
+        }
+        if (cmd == "account.sync.expand")
+        {
+            var view = capability.Accounts.ConfirmationPreview ?? throw DebugApiException.InvalidArgument("No sync preview.");
+            view.Toggle(DebugParams.GetInt(parameters, "index") ?? throw DebugApiException.InvalidArgument("Missing group index."));
+            return new { command = cmd, confirmationPreview = view.Describe() };
         }
         throw DebugApiException.InvalidArgument($"Unsupported music settings command '{cmd}'.");
     }

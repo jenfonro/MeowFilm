@@ -61,11 +61,16 @@ public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<
         if (!CanEdit) await LoadAsync();
         return ThemeColor;
     }
-    public async Task ImportTransferJsonAsync(JsonElement block)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement block)
     {
-        if (!SettingsTransferJson.TryGetString(block, "themeColor", out var value) || !AppearanceColors.TryParse(value, out var parsed)) throw new StorageException(StorageError.Corrupt);
+        var result = new SettingsTransferGroupResult("windows", "appearance");
+        if (!block.TryGetProperty("themeColor", out var raw)) return result;
+        if (raw.ValueKind != JsonValueKind.String || !AppearanceColors.TryParse(raw.GetString(), out var parsed)) return result.AddUnadopted("invalid_value");
         if (!CanEdit) await LoadAsync();
-        await SaveAsync(AppearanceColors.Hex(parsed));
+        var color = AppearanceColors.Hex(parsed);
+        if (ThemeColor == color) result.Unchanged++;
+        else { await SaveAsync(color); result.Applied++; }
+        return result;
     }
 
 }

@@ -123,7 +123,7 @@ public sealed partial class MusicCollectionService
                 : [];
             var intents = new Dictionary<string, MusicCollectionIntentRecord>(order.Length, StringComparer.Ordinal);
             foreach (string songId in order)
-                intents[songId] = new MusicCollectionIntentRecord(true, true, "local", null);
+                intents[songId] = new MusicCollectionIntentRecord(true, true, "local", []);
             var created = new MusicCollectionRecord(newId, name, "playlist", 1, true, false, true, order, [], intents);
             collections.Add(created);
             long nextLibRev = checked(library.LibraryRevision + 1);
@@ -216,7 +216,7 @@ public sealed partial class MusicCollectionService
             targetIndex = list.IndexOf(targetId);
             list.Insert(targetIndex + (after ? 1 : 0), songId);
             return (c.Name, list.ToArray(), false);
-        }, cancellationToken);
+        }, cancellationToken, new MusicSyncTriggerScope.OrderOnly(id));
 
     private static MusicCollectionRecord AtCollectionRevision(MusicLibraryAreaRecord library, string id, long ifRevision)
     {
@@ -231,7 +231,7 @@ public sealed partial class MusicCollectionService
         string id,
         long ifRevision,
         Func<DatabaseSession, MusicCollectionRecord, (string Name, string[] Order, bool UpdateIntents)> transform,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken, MusicSyncTriggerScope? trigger = null) =>
         WriteAsync(doc =>
         {
             var library = LibraryState(doc);
@@ -243,25 +243,26 @@ public sealed partial class MusicCollectionService
                 var beforeSet = new HashSet<string>(c.Order, StringComparer.Ordinal);
                 var nextSet = new HashSet<string>(nextOrder, StringComparer.Ordinal);
                 var mutableIntents = new Dictionary<string, MusicCollectionIntentRecord>(c.Intents, StringComparer.Ordinal);
-                bool unbound = c.Bindings.Length == 0;
+                bool unbound = c.Bindings.All(b => !b.Writable);
                 foreach (string songId in beforeSet)
                 {
                     if (!nextSet.Contains(songId))
                     {
                         if (unbound) mutableIntents.Remove(songId);
-                        else mutableIntents[songId] = new MusicCollectionIntentRecord(false, true, "local", null);
+                        else mutableIntents[songId] = new MusicCollectionIntentRecord(false, true, "local", []);
                     }
                 }
                 foreach (string songId in nextSet)
                 {
                     if (!beforeSet.Contains(songId))
-                        mutableIntents[songId] = new MusicCollectionIntentRecord(true, true, "local", null);
+                        mutableIntents[songId] = new MusicCollectionIntentRecord(true, true, "local", []);
                 }
                 intents = mutableIntents;
             }
             var updated = c with
             {
                 Name = nextName,
+                RenameConflict = nextName == c.Name && c.RenameConflict,
                 Order = nextOrder,
                 ManualOrder = true,
                 Revision = checked(c.Revision + 1),
@@ -278,5 +279,5 @@ public sealed partial class MusicCollectionService
                 Collections = collections
             });
             return (MusicCollectionSummaryRecord.FromCollection(updated), true);
-        }, cancellationToken);
+        }, cancellationToken, trigger);
 }

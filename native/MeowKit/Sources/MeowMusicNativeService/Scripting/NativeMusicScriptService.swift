@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowDebug
 import MeowMusicPlatform
@@ -187,12 +188,13 @@ public actor NativeMusicScriptService {
             return try Self.item(result)
         } catch { throw Self.failure(error) }
     }
-    public func downloadScriptSource(from url: URL, installationID: String? = nil) async throws -> MusicScriptSourceItem {
+    public func downloadScriptSource(from url: URL, installationID: String? = nil, enabled: Bool? = nil) async throws -> MusicScriptSourceItem {
         try await perform { service in
             var parameters: RuntimeObject = ["url": .string(url.absoluteString)]
             if let installationID, !installationID.isEmpty {
                 parameters["installationId"] = .string(installationID)
             }
+            if let enabled { parameters["enabled"] = .bool(enabled) }
             return try Self.item(await service.row("sources.download", parameters))
         }
     }
@@ -383,6 +385,7 @@ public actor NativeMusicScriptService {
                 case "ROLLBACK_UNAVAILABLE": return .sourceUnavailable
                 case "PERMISSION_DENIED": return .permissionDenied
                 case "LIMIT": return .limit
+                case "PAYLOAD_TOO_LARGE": return .limit
                 case "INVALID_REQUEST": return .invalidRequest
                 default: return .scriptFailed
                 }
@@ -412,7 +415,7 @@ extension NativeMusicScriptService {
         return result
 
     }
-    public func importTransferFields(_ scriptsArr: [Any]) async throws {
+    public func importTransferFields(_ scriptsArr: [Any]) async throws -> SettingsTransferGroupResult {
         let allSources = try await scriptSources()
         let existing = allSources.filter { if case .network = $0.origin { return true }; return false }
         func normalizedURL(_ url: URL) -> String {
@@ -421,6 +424,7 @@ extension NativeMusicScriptService {
             }
             components.scheme = components.scheme?.lowercased()
             components.host = components.host?.lowercased()
+            components.fragment = nil
             if (components.scheme == "http" && components.port == 80) || (components.scheme == "https" && components.port == 443) {
                 components.port = nil
             }
@@ -435,52 +439,70 @@ extension NativeMusicScriptService {
                 existingByKey[normalizedURL(url), default: []].append(item)
             }
         }
-        var seenUrls = Set<String>()
         var imported: [MusicScriptSourceItem] = []
         var retainedIDs = Set<String>()
+        var rows: [(url: URL, key: String, installationID: String?, name: String?, enabled: Bool?)] = []
+        var seenIDs = Set<String>()
+        var invalid = 0
         do {
             for raw in scriptsArr {
                 try Task.checkCancellation()
-                guard let obj = JSONObject.dict(raw) else { continue }
+                guard let obj = JSONObject.dict(raw) else { invalid += 1; continue }
                 let urlText = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !urlText.isEmpty,
-                      let url = URL(string: urlText),
-                      let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                      url.host?.isEmpty == false,
-                      seenUrls.insert(urlText).inserted else { continue }
-                let desiredName = JSONObject.str(obj["name"]).flatMap {
-                    let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return t.isEmpty ? nil : t
+                guard !urlText.isEmpty, let url = URL(string: urlText),
+                      let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+                      url.user == nil, url.password == nil else { invalid += 1; continue }
+                let installationID = JSONObject.str(obj["installationId"]).flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased() }
+                if obj["installationId"] != nil && installationID == nil { invalid += 1; continue }
+                if let installationID, !seenIDs.insert(installationID).inserted { invalid += 1; continue }
+                let desiredName = JSONObject.str(obj["name"]).flatMap { let value = $0.trimmingCharacters(in: .whitespacesAndNewlines); return value.isEmpty ? nil : value }
+                if obj["name"] != nil && desiredName == nil { invalid += 1 }
+                let enabled = JSONObject.bool(obj["enabled"])
+                if obj["enabled"] != nil && enabled == nil { invalid += 1 }
+                rows.append((url, normalizedURL(url), installationID, desiredName, enabled))
+            }
+            if !scriptsArr.isEmpty && rows.isEmpty { return SettingsTransferGroupResult(domain: "music", group: "scripts", unadopted: invalid) }
+            if invalid > 0 { retainedIDs.formUnion(existing.map { $0.id.lowercased() }) }
+            var matches: [Int: MusicScriptSourceItem] = [:]
+            var claimed = Set<String>()
+            for (index, row) in rows.enumerated() {
+                guard let id = row.installationID, let item = existingByID[id], claimed.insert(item.id.lowercased()).inserted else { continue }
+                matches[index] = item
+            }
+            for (index, row) in rows.enumerated() where matches[index] == nil {
+                if let item = existingByKey[row.key]?.first(where: { !claimed.contains($0.id.lowercased()) }) {
+                    claimed.insert(item.id.lowercased())
+                    matches[index] = item
                 }
-                let enabled = JSONObject.bool(obj["enabled"]) ?? true
-                let key = normalizedURL(url)
-                let normalizedID = JSONObject.str(obj["installationId"]).flatMap {
-                    UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased()
-                }
-                let matchedByID = normalizedID.flatMap { id -> MusicScriptSourceItem? in
-                    guard !retainedIDs.contains(id) else { return nil }
-                    return existingByID[id]
-                }
-                let matchedByURL = existingByKey[key]?.first { !retainedIDs.contains($0.id.lowercased()) }
-                if let existingItem = matchedByID ?? matchedByURL {
+            }
+            for (index, row) in rows.enumerated() {
+                try Task.checkCancellation()
+                let url = row.url
+                let key = row.key
+                let normalizedID = row.installationID
+                let desiredName = row.name
+                    let enabled = row.enabled ?? false
+                let existingItem = matches[index]
+                if let existingItem {
                     let idKey = existingItem.id.lowercased()
                     retainedIDs.insert(idKey)
                     occupiedIDs.insert(idKey)
                     var currentItem = existingItem
                     let existingKey = existingItem.networkURL.flatMap(URL.init(string:)).map(normalizedURL)
+                    let targetEnabled = row.enabled ?? existingItem.enabled
                     if existingKey != key {
-                        currentItem = try await downloadScriptSource(from: url, installationID: existingItem.id)
+                        currentItem = try await downloadScriptSource(from: url, installationID: existingItem.id, enabled: targetEnabled)
                     }
                     if let desiredName, desiredName != currentItem.name {
                         currentItem = try await editScriptSource(currentItem.id, name: desiredName, networkURL: nil)
                     }
-                    if currentItem.enabled != enabled {
-                        _ = try await setScriptSourceEnabled(currentItem.id, enabled: enabled)
+                    if existingKey == key && currentItem.enabled != targetEnabled {
+                        currentItem = try await setScriptSourceEnabled(currentItem.id, enabled: targetEnabled)
                     }
                     continue
                 }
                 let targetID = normalizedID.flatMap { occupiedIDs.contains($0) ? nil : $0 }
-                let downloaded = try await downloadScriptSource(from: url, installationID: targetID)
+                let downloaded = try await downloadScriptSource(from: url, installationID: targetID, enabled: enabled)
                 occupiedIDs.insert(downloaded.id.lowercased())
                 imported.append(downloaded)
                 if let desiredName, desiredName != downloaded.name {
@@ -497,9 +519,12 @@ extension NativeMusicScriptService {
             }
             throw error
         }
-        for item in existing where !retainedIDs.contains(item.id.lowercased()) {
+        let removed = existing.filter { !retainedIDs.contains($0.id.lowercased()) }
+        for item in removed {
             try await removeScriptSource(item.id)
         }
+        return SettingsTransferGroupResult(domain: "music", group: "scripts", applied: rows.count,
+            removed: removed.count, unadopted: invalid, touched: !rows.isEmpty || !removed.isEmpty)
     }
 }
 

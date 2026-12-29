@@ -1,0 +1,26 @@
+<UserControl
+    x:Class="MeowFilm.Desktop.StorageMaintenanceSurface"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{ThemeResource MeowFilm.Brush.AppBackground}" Padding="28">
+        <ScrollViewer>
+            <StackPanel Spacing="16" MaxWidth="760" HorizontalAlignment="Center">
+                <TextBlock Text="数据库维护" FontSize="28" FontWeight="Normal" />
+                <TextBlock x:Name="DataFault" FontSize="16" FontWeight="Normal" TextWrapping="Wrap" />
+                <TextBlock x:Name="CacheFault" FontSize="16" FontWeight="Normal" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="主动修复数据" Click="OnPreview" />
+                    <Button Content="清空全部数据" Click="OnReset" />
+                    <Button Content="重试启动" Click="OnRetry" />
+                    <Button Content="退出应用" Click="OnQuit" />
+                </StackPanel>
+                <TextBlock x:Name="RepairSummary" FontSize="14" FontWeight="Normal" TextWrapping="Wrap" />
+                <StackPanel x:Name="PreviewChoices" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                    <Button Content="确认启用" Click="OnConfirm" />
+                    <Button Content="取消" Click="OnCancel" />
+                </StackPanel>
+                <TextBlock x:Name="FailureText" FontSize="14" FontWeight="Normal" TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

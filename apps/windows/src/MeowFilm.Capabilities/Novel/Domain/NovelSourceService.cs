@@ -1,7 +1,8 @@
 using System.Text.Json.Nodes;
+using System.Globalization;
 using System.Text;
-using static MeowFilm.Core.SettingsTransferJson;
 using System.Text.Json;
+using MeowFilm.Core;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
@@ -20,14 +21,15 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private readonly NovelOperationLifetime work = new();
     private readonly SemaphoreSlim changes = new(1, 1);
     private readonly object gate = new();
-    private readonly Dictionary<object, (NovelSource Source, CancellationToken Token)> invoking = [];
+    private readonly Dictionary<string, (NovelSource Source, CancellationToken Token)> invoking = [];
     private readonly HashSet<Task> webPumps = [];
     private readonly HashSet<Task> interactions = [];
     private readonly Dictionary<string, CancellationTokenSource> webRequests = [];
     private readonly Guid webSessionId = Guid.NewGuid();
     private IReadOnlyList<NovelSource> sources = [];
     private CancellationTokenSource? webObservation;
-    private Task? webPump;
+    private readonly HashSet<string> cancellingWebRequestIds = [];
+    private readonly SemaphoreSlim webPresentation = new(1, 1);
     private bool initialized;
     public IReadOnlyList<NovelSource> Sources => sources;
     public event EventHandler? Changed;
@@ -55,18 +57,23 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     {
         var previous = sources;
         var previousById = previous.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
-        sources = configuration.Sources.Select(s => previousById.TryGetValue(s.InstallationId, out var prior) && prior.Revision == s.Revision ? prior : s.Source()).OrderBy(s => s.Order)
+        sources = configuration.Sources.Select(s => previousById.TryGetValue(s.InstallationId, out var prior) && prior.Revision == s.Revision && prior.Order == s.Order ? prior : s.Source()).OrderBy(s => s.Order)
             .ThenBy(s => s.Name, StringComparer.CurrentCulture).ThenBy(s => s.InstallationId, StringComparer.Ordinal).ToArray();
         initialized = true;
         var activeById = sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
-        var retired = previous.Where(p => !activeById.TryGetValue(p.InstallationId, out var active) || active.Revision != p.Revision || !active.Enabled)
+        var retired = previous.Where(p => !activeById.TryGetValue(p.InstallationId, out var active) || active.Revision != p.Revision || p.Enabled && !active.Enabled)
             .Select(p => p.InstallationId).ToHashSet(StringComparer.Ordinal);
         Changed?.Invoke(this, new NovelSourceProjectionChange(retired));
     }
     private async Task PublishChangeAsync()
     {
-        var ids = configuration.ChangedIds;
         PublishConfiguration();
+        await NotifyConfigurationAsync();
+    }
+
+    private async Task NotifyConfigurationAsync()
+    {
+        var ids = configuration.ChangedIds;
         if (ids.Count == 0) return;
         try
         {
@@ -109,14 +116,15 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
 
     private async Task<JsonElement> InvokePhysicalAsync(NovelSource source, string action, object payload, CancellationToken webToken)
     {
-        object call = new();
+        webToken.ThrowIfCancellationRequested();
+        string callId = Guid.NewGuid().ToString("D");
         lock (gate)
         {
-            invoking.Add(call, (source, webToken));
+            invoking.Add(callId, (source, webToken));
             if (webObservation is null)
             {
                 webObservation = new();
-                webPump = PumpWebAsync(webObservation);
+                var webPump = PumpWebAsync(webObservation);
                 webPumps.Add(webPump);
                 _ = ObservePumpAsync(webPump);
             }
@@ -125,9 +133,9 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         try
         {
             return await CallAsync("library.invoke", new { installationId = source.InstallationId,
-                revision = source.Revision, action, payload }, CancellationToken.None);
+                revision = source.Revision, action, payload, callId }, CancellationToken.None);
         }
-        finally { lock (gate) invoking.Remove(call); StopIdleWebObservation(); }
+        finally { lock (gate) invoking.Remove(callId); StopIdleWebObservation(); }
     }
 
     private void StopIdleWebObservation()
@@ -151,17 +159,27 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
                 var requests = snapshot.GetProperty("requests").EnumerateArray().ToArray();
                 lock (gate)
                 {
+                    if (token.IsCancellationRequested) return;
                     var ids = requests.Select(r => NovelJson.Text(r, "id")).ToHashSet();
                     foreach (var item in webRequests) if (!ids.Contains(item.Key)) item.Value.Cancel();
                     foreach (var request in requests)
                     {
                         string id = NovelJson.Text(request, "id");
-                        if (webRequests.ContainsKey(id)) continue;
-                        var caller = invoking.Values.FirstOrDefault(call => call.Source.InstallationId == NovelJson.Text(request, "installationId") && !call.Token.IsCancellationRequested);
-                        if (caller.Source is null) continue;
-                        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, caller.Token);
-                        webRequests.Add(id, cancellation);
-                        var operation = InteractAsyncCore(request.Clone(), id, cancellation);
+                        if (webRequests.ContainsKey(id) || cancellingWebRequestIds.Contains(id)) continue;
+                        if (!invoking.TryGetValue(NovelJson.Text(request, "callId"), out var caller) ||
+                            caller.Source.InstallationId != NovelJson.Text(request, "installationId")) continue;
+                        Task operation;
+                        if (caller.Token.IsCancellationRequested)
+                        {
+                            cancellingWebRequestIds.Add(id);
+                            operation = CancelWebRequestAsync(id);
+                        }
+                        else
+                        {
+                            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, caller.Token);
+                            webRequests.Add(id, cancellation);
+                            operation = InteractAsyncCore(request.Clone(), id, cancellation);
+                        }
                         interactions.Add(operation);
                         _ = ObserveAsync(operation);
                     }
@@ -190,14 +208,32 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         bool cancelled = false;
         try
         {
-            result = InteractAsync is { } interact ? await interact(request, cancellation.Token) : null;
-            cancelled = InteractAsync is null || cancellation.IsCancellationRequested;
+            await webPresentation.WaitAsync(cancellation.Token);
+            try
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (InteractAsync is { } interact) result = await interact(request, cancellation.Token);
+                else cancelled = true;
+            }
+            finally { webPresentation.Release(); }
         }
         catch (OperationCanceledException) { cancelled = true; }
         catch (Exception error) { cancelled = true; DebugLog.Warn(DebugCategories.Novel, "web", "interaction.failed", error: error); }
+        try { await RespondToWebAsync(id, result, cancelled || cancellation.IsCancellationRequested); }
+        finally { lock (gate) webRequests.Remove(id); cancellation.Dispose(); }
+    }
+
+    private async Task CancelWebRequestAsync(string id)
+    {
+        await Task.Yield();
+        try { await RespondToWebAsync(id, null, cancelled: true); }
+        finally { lock (gate) cancellingWebRequestIds.Remove(id); }
+    }
+
+    private async Task RespondToWebAsync(string id, object? result, bool cancelled)
+    {
         try { await CallAsync("web.respond", cancelled ? (object)new { id, cancelled = true } : new { id, result }, CancellationToken.None); }
         catch (BridgeException error) when (error.Code is "STALE_SESSION" or "STALE_SOURCE" or "CLOSED" or "CANCELLED") { }
-        finally { lock (gate) webRequests.Remove(id); cancellation.Dispose(); }
     }
     public Task<JsonElement> ImportAsync(string? text = null, string? url = null, string? fileName = null,
         CancellationToken token = default) => work.Run(async ct =>
@@ -313,9 +349,10 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     { await action(ct); return true; }, token);
     internal Task VisualAsync(NovelBook book, Func<CancellationToken, Task> action, CancellationToken token) => VisualAsync(action, token);
 
-    public static string BuildCoverAddress(string installationId, string coverUrl, string? bookUrl = null) =>
-        string.IsNullOrWhiteSpace(installationId) || string.IsNullOrWhiteSpace(coverUrl) ? "" :
-        "/novel-cover/v1?installationId=" + Uri.EscapeDataString(installationId) + "&revision=0&coverUrl=" + Uri.EscapeDataString(coverUrl) +
+    public static string BuildCoverAddress(string installationId, long revision, string coverUrl, string? bookUrl = null) =>
+        revision <= 0 || string.IsNullOrWhiteSpace(installationId) || string.IsNullOrWhiteSpace(coverUrl) ? "" :
+        "/novel-cover/v1?installationId=" + Uri.EscapeDataString(installationId) +
+        "&revision=" + revision.ToString(CultureInfo.InvariantCulture) + "&coverUrl=" + Uri.EscapeDataString(coverUrl) +
         (bookUrl is null ? "" : "&bookUrl=" + Uri.EscapeDataString(bookUrl));
     public Task<byte[]?> LoadCoverBytesAsync(Uri uri, CancellationToken cancellationToken = default) =>
         LoadCoverBytesAsync(uri.IsAbsoluteUri ? uri.PathAndQuery : uri.OriginalString, cancellationToken);
@@ -326,8 +363,12 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         var query = queryText.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(part => part.Split('=', 2))
             .Where(part => part.Length == 2).ToDictionary(part => Uri.UnescapeDataString(part[0]), part => Uri.UnescapeDataString(part[1]), StringComparer.Ordinal);
         await EnsureReadyAsync(cancellationToken);
-        var source = sources.FirstOrDefault(s => s.InstallationId == query["installationId"] && s.Enabled)
+        var source = sources.FirstOrDefault(s => s.InstallationId == query["installationId"])
             ?? throw new BridgeException("SOURCE_DISABLED");
+        if (!long.TryParse(query["revision"], NumberStyles.None, CultureInfo.InvariantCulture, out long expectedRevision) ||
+            source.Revision != expectedRevision)
+            throw new BridgeException("STALE_SOURCE");
+        if (!source.Enabled) throw new BridgeException("SOURCE_DISABLED");
         string? reference = null;
         try
         {
@@ -347,18 +388,8 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     }
     private Task<IReadOnlyList<NovelSourceDefinition>> ExportAllDefinitionsAsync(CancellationToken token = default) =>
         work.Run(ct => configuration.ExportAllAsync(ct), token);
-    private Task ReplaceAllDefinitionsAsync(IReadOnlyList<NovelSourceDefinition> items, CancellationToken token = default) =>
-        work.Run(async ct =>
-        {
-            await changes.WaitAsync(ct);
-            try { await configuration.LoadAsync(ct);
-                await configuration.ReplaceAllAsync(items, ct); await PublishChangeAsync(); return true; }
-            finally { changes.Release(); }
-        }, token);
     private Task<JsonElement> ExportCookiesAsync(CancellationToken token = default) => work.Run(async ct =>
         (await CallAsync("library.exportCookies", new { }, ct)).GetProperty("items").Clone(), token);
-    private Task ReplaceCookiesAsync(JsonElement items, CancellationToken token = default) => work.Run(async ct =>
-        await CallAsync("library.replaceCookies", new { items }, ct), token);
     public async Task<JsonArray> ExportSourcesTransferJsonAsync(CancellationToken token = default)
     {
         var items = await ExportAllDefinitionsAsync(token);
@@ -382,28 +413,42 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
 
         return itemsArr;
     }
-    public async Task ImportSourcesTransferJsonAsync(JsonElement sourcesEl, CancellationToken ct = default)
-    {
-        var sourceItems = new List<NovelSourceDefinition>();
-        int idx = 0;
-        foreach (var item in sourcesEl.EnumerateArray())
+    public Task<SettingsTransferGroupResult> ImportSourcesTransferJsonAsync(JsonElement items, CancellationToken token = default) =>
+        work.Run(async ct =>
         {
-            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("definition", out var defProp) || defProp.ValueKind != JsonValueKind.Object) continue;
-            string defText = defProp.GetRawText();
-            TryGetString(item, "installationId", out var id);
-            TryGetString(item, "name", out var name);
-            TryGetString(item, "sourceUrl", out var url);
-            TryGetString(item, "group", out var grp);
-            double order = TryGetDouble(item, "order", out double ord) ? ord : idx;
-            bool en = !TryGetBool(item, "enabled", out bool ben) || ben;
-            bool exp = !TryGetBool(item, "enabledExplore", out bool bexp) || bexp;
-            TryGetString(item, "protocol", out var proto);
-            sourceItems.Add(new NovelSourceDefinition(id ?? "", 1, name ?? "", url ?? "", grp ?? "", order, en, exp, proto ?? "", defText));
-            idx++;
-        }
-        await ReplaceAllDefinitionsAsync(sourceItems, ct);
-    }
-    public async Task<JsonArray> ExportCookiesTransferJsonAsync(CancellationToken token = default) => (JsonArray)JsonNode.Parse((await ExportCookiesAsync(token)).GetRawText())!;
-    public Task ImportCookiesTransferJsonAsync(JsonElement cookiesEl, CancellationToken token = default) => ReplaceCookiesAsync(cookiesEl, token);
+            await changes.WaitAsync(ct);
+            try
+            {
+                var result = await configuration.ReplaceAllAsync(items, ct);
+                if (!result.Touched) return result;
+                PublishConfiguration();
+                try { await NotifyConfigurationAsync(); }
+                catch (Exception error)
+                {
+                    DebugLog.Warn(DebugCategories.Novel, "settings", "sources.apply_failed", error: error);
+                    result.Warnings.Add("NOVEL_SOURCES_RUNTIME_NOT_APPLIED");
+                }
+                return result;
+            }
+            finally { changes.Release(); }
+        }, token);
 
+    public async Task<JsonArray> ExportCookiesTransferJsonAsync(CancellationToken token = default) =>
+        (JsonArray)JsonNode.Parse((await ExportCookiesAsync(token)).GetRawText())!;
+
+    public Task<SettingsTransferGroupResult> ImportCookiesTransferJsonAsync(JsonElement items, CancellationToken token = default) =>
+        work.Run(async ct =>
+        {
+            var value = await CallAsync("library.replaceCookies", new { items }, ct);
+            var result = new SettingsTransferGroupResult("novel", "cookies")
+            {
+                Applied = value.GetProperty("applied").GetInt32(),
+                Removed = value.GetProperty("cleared").GetInt32(),
+                Unchanged = value.GetProperty("unchanged").GetInt32(),
+                Unadopted = value.GetProperty("skipped").GetInt32(),
+                ExplicitlyCleared = value.GetProperty("mode").GetString() == "cleared"
+            };
+            if (result.Unadopted != 0) result.UnadoptedReasons.Add("INVALID_SOURCE_COOKIE");
+            return result;
+        }, token);
 }

@@ -32,7 +32,8 @@ function wyBatch(c, kind, source, context, extra = {}, algorithms = {}, feedback
 async function wyPlaylist(c, { id, page: current = 1, limit = 100 }, complete = false) {
   id = input(id); current = pageNumber(current); limit = pageNumber(limit, 100);
   return c.cached(['playlist', id, current, limit, complete], async fc => {
-    const data = await fc.wy('/api/v6/playlist/detail', { id, n: complete ? 100 : limit, s: 8 });
+    const requestedN = complete ? 101 : limit;
+    const data = await fc.wy('/api/v6/playlist/detail', { id, n: requestedN, s: 8 });
     const list = record(data?.playlist), info = collection('wy', list);
     const tracks = array(list.tracks), ids = array(list.trackIds ?? tracks);
     const offset = complete ? 0 : (current - 1) * limit;
@@ -60,10 +61,14 @@ async function wyPlaylist(c, { id, page: current = 1, limit = 100 }, complete = 
     available.push(...[...aliases.values(), ...embedded.filter(song => !idOf(song)),
       ...fetched.filter(song => !idOf(song))].map(song => ({ song, position: null })));
     const items = available.map(row => row.song);
-    return page('wy', items, { page: current, limit }, { ...info, total: optionalNumber(list.trackCount) ?? ids.length,
+    const declaredTotal = optionalNumber(list.trackCount);
+    const hasTrackIds = Array.isArray(list.trackIds);
+    const isComplete = !complete || (hasTrackIds ? declaredTotal == null || ids.length >= declaredTotal :
+      declaredTotal != null && ids.length >= declaredTotal && ids.length < requestedN);
+    return page('wy', items, { page: current, limit }, { ...info, total: declaredTotal ?? ids.length,
       more: !complete && current * limit < ids.length, consumed: members.length,
       memberIds: members, sourcePositions: available.map(row => row.position),
-      description: text(list.description), complete });
+      description: text(list.description), complete: isComplete, hasTrackIds });
   }, 3600000);
 }
 async function favorite(c) {

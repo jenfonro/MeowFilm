@@ -4,9 +4,6 @@ namespace MeowFilm.Capabilities.Sync;
 
 internal sealed partial class MusicLibrarySyncEngine
 {
-    private MusicNetworkPlaylistRecord NetworkPlaylist(string id) =>
-        library.NetworkPlaylists.Single(reference => reference.PlaylistId == id);
-
     private void ReplaceNetworkPlaylist(MusicNetworkPlaylistRecord updated)
     {
         var list = library.NetworkPlaylists.ToArray();
@@ -56,6 +53,8 @@ internal sealed partial class MusicLibrarySyncEngine
                     next = next with { Name = remote.Name, Cover = remote.Cover, SongCount = remote.Count };
 
                 next = ApplySubscriptionBaseline(next, adapter, remote);
+                if (next.IntentAccountId == adapter.AccountId && next.IntentPresent == next.SubPresent)
+                    next = next with { IntentAccountId = null, IntentPresent = null };
                 if (next != before) next = next with { Revision = checked(next.Revision + 1) };
                 ReplaceNetworkPlaylist(next);
                 actual.Remove(reference.RemoteId);
@@ -78,87 +77,116 @@ internal sealed partial class MusicLibrarySyncEngine
         return actual;
     }
 
+    private void ImportSubscriptions(MusicSyncAdapter adapter, IReadOnlyList<SyncSubscription> subscriptions)
+    {
+        foreach (var remote in subscriptions)
+        {
+            var existing = library.NetworkPlaylists.SingleOrDefault(r => r.Platform == adapter.Platform && r.RemoteId == remote.Id);
+            var row = existing ?? MusicCollectionService.NewNetworkPlaylist(library, adapter.Platform, remote.Id, remote.Name, remote.Cover, remote.Count);
+            var next = ApplySubscriptionBaseline(row, adapter, remote) with
+            {
+                Present = true, Name = remote.Name, Cover = remote.Cover, SongCount = remote.Count,
+                IntentAccountId = null, IntentPresent = null
+            };
+            if (existing is null) library = library with { NetworkPlaylists = [.. library.NetworkPlaylists, next] };
+            else if (next != existing) ReplaceNetworkPlaylist(next with { Revision = checked(row.Revision + 1) });
+        }
+    }
+
+    private void MergeOverwriteSubscriptions(MusicSyncAdapter adapter, SyncDirectory pull)
+    {
+        foreach (var row in library.NetworkPlaylists.Where(r => r.Platform == adapter.Platform))
+        {
+            var remote = pull.Subscriptions.SingleOrDefault(r => r.Id == row.RemoteId);
+            var next = ApplySubscriptionBaseline(row, adapter, remote);
+            if (row.Present == (remote is not null))
+                next = next with { IntentAccountId = null, IntentPresent = null };
+            if (next != row) ReplaceNetworkPlaylist(next with { Revision = checked(row.Revision + 1) });
+        }
+    }
+
     private async Task PushSubscriptions(MusicSyncAdapter adapter)
     {
-        foreach (string id in library.NetworkPlaylists
-            .Where(r => r.Platform == adapter.Platform && r.IntentAccountId is not null)
-            .Select(r => r.PlaylistId).ToArray())
+        foreach (var reference in library.NetworkPlaylists.Where(r => r.Platform == adapter.Platform && r.IntentAccountId is not null))
         {
             try
             {
-                var reference = NetworkPlaylist(id);
                 MusicRules.Require(reference.IntentAccountId == adapter.AccountId, "ACCOUNT_REBIND_REQUIRED");
-                bool desired = reference.IntentPresent == true;
-                var directory = await ReadSubscriptions(adapter);
+                var directory = pulls[adapter.Platform];
                 MusicRules.Require(!directory.Directory.Any(row => row.Owned && row.Id == reference.RemoteId), "READ_ONLY");
-                var actual = directory.Subscriptions.SingleOrDefault(subscription => subscription.Id == reference.RemoteId);
+                var actual = directory.Subscriptions.SingleOrDefault(s => s.Id == reference.RemoteId);
+                bool desired = reference.IntentPresent == true;
                 if ((actual is not null) == desired)
                 {
-                    var settled = ApplySubscriptionBaseline(reference, adapter, actual) with
+                    ReplaceNetworkPlaylist(ApplySubscriptionBaseline(reference, adapter, actual) with
                     {
-                        IntentAccountId = null,
-                        IntentPresent = null,
-                        Revision = checked(reference.Revision + 1)
-                    };
-                    ReplaceNetworkPlaylist(settled);
+                        IntentAccountId = null, IntentPresent = null, Revision = checked(reference.Revision + 1)
+                    });
                     await Save();
                     continue;
                 }
                 MusicRules.Require(reference.SubAccountId == adapter.AccountId &&
                     (reference.SubPresent == true) == (actual is not null), "REMOTE_CHANGED");
-                string operation = desired ? "subscribe" : "unsubscribe";
-                adapter.CheckWriteCapability(operation);
-                var target = desired
-                    ? await adapter.SubscriptionTargetAsync(reference.RemoteId, reference.Name, reference.Cover, reference.SongCount)
-                    : actual!;
-                var dispatch = await adapter.PrepareSubscriptionAsync(target, desired);
-                await Guard();
-                MusicRules.Require(state.Pending is null, "PENDING_WRITE");
-                state = state with
-                {
-                    Pending = new MusicSyncPendingRecord(
-                        adapter.Platform, adapter.AccountId, id, target.Id, operation,
-                        actual is not null, desired, target.Name,
-                        target.Locator.ListId, target.Locator.CreatorId, target.Locator.CreatorListId,
-                        [], [], [], [])
-                };
-                Status("pushing"); await Save();
-                try
-                {
-                    await dispatch();
-                }
-                catch (MusicSyncWriteException error) when (error.Status is "notSent" or "rejected")
-                { await ClearUnappliedWrite(); throw; }
-                catch (Exception error) when (!Fatal(error)) { Issue(adapter.Platform, id, Error(error)); }
-                await RecoverSubscriptionPending(adapter);
+                var target = actual ?? await adapter.SubscriptionTargetAsync(reference.RemoteId, reference.Name, reference.Cover, reference.SongCount);
+                MusicRules.Require(target.Id == reference.RemoteId, "IDENTITY_MISMATCH");
+                await DispatchSubscription(adapter, target, desired);
             }
             catch (Exception error) when (!Fatal(error))
             {
-                Issue(adapter.Platform, id, Error(error));
+                Issue(adapter.Platform, reference.PlaylistId, Error(error));
                 if (state.Pending is not null) throw;
             }
         }
     }
 
+    private async Task DispatchSubscription(MusicSyncAdapter adapter, SyncSubscription target, bool desired)
+    {
+        var directory = pulls[adapter.Platform];
+        MusicRules.Require(!directory.Directory.Any(row => row.Owned && row.Id == target.Id), "READ_ONLY");
+        var actual = directory.Subscriptions.SingleOrDefault(s => s.Id == target.Id);
+        MusicRules.Require(desired ? actual is null : actual?.Locator == target.Locator, "REMOTE_CHANGED");
+        var dispatch = await adapter.PrepareSubscriptionAsync(target, desired);
+        MusicRules.Require(state.Pending is null, "PENDING_WRITE");
+        string id = MusicCollectionService.NetworkPlaylistId(adapter.Platform, target.Id);
+        state = state with
+        {
+            Pending = new MusicSyncPendingRecord(
+                adapter.Platform, adapter.AccountId, id, target.Id, desired ? "subscribe" : "unsubscribe",
+                actual is not null, desired, target.Name,
+                target.Locator.ListId, target.Locator.CreatorId, target.Locator.CreatorListId,
+                [], [], [], [], adapter.AccountScope, null, null, false, overwrite is not null)
+        };
+        Status("pushing");
+        await Save();
+        try { await dispatch(); }
+        catch (MusicSyncWriteException error) when (error.Status is "notSent" or "rejected")
+        { await SetPendingReceipt(null); throw; }
+        catch (Exception error) when (!Fatal(error)) { Issue(adapter.Platform, id, Error(error)); }
+        await RecoverSubscriptionPending(adapter);
+    }
+
     private async Task RecoverSubscriptionPending(MusicSyncAdapter adapter)
     {
         var pending = state.Pending!;
-        string id = pending.CollectionId;
-        MusicRules.Require(adapter.Platform == pending.Platform && adapter.AccountId == pending.AccountId, "PENDING_ACCOUNT_CHANGED");
         var directory = await ReadSubscriptions(adapter);
+        if (pulls.TryGetValue(adapter.Platform, out var previous))
+            pulls[adapter.Platform] = previous with { Directory = directory.Directory, Subscriptions = directory.Subscriptions };
         MusicRules.Require(!directory.Directory.Any(row => row.Owned && row.Id == pending.RemoteId), "READ_ONLY");
-        var actual = directory.Subscriptions.SingleOrDefault(subscription => subscription.Id == pending.RemoteId);
-        var reference = NetworkPlaylist(id);
+        var actual = directory.Subscriptions.SingleOrDefault(s => s.Id == pending.RemoteId);
         bool desired = pending.DesiredPresent == true;
-        bool applied = (actual is not null) == desired;
-        var next = ApplySubscriptionBaseline(reference, adapter, actual) with { Revision = checked(reference.Revision + 1) };
-        if (applied && next.IntentAccountId == adapter.AccountId && next.IntentPresent == desired)
-            next = next with { IntentAccountId = null, IntentPresent = null };
-        ReplaceNetworkPlaylist(next);
-        // An unchanged directory cannot rule out a late effect from the dispatched request.
-        // Only observing the requested presence can release this durable fence.
-        if (applied) state = state with { Pending = null };
-        await Save();
-        MusicRules.Require(applied, "WRITE_UNCONFIRMED");
+        MusicRules.Require((actual is not null) == desired, "WRITE_UNCONFIRMED");
+        var reference = library.NetworkPlaylists.SingleOrDefault(r => r.PlaylistId == pending.CollectionId);
+        if (reference is not null)
+        {
+            bool pendingEdit = reference.Present != desired;
+            var next = ApplySubscriptionBaseline(reference, adapter, actual) with
+            {
+                Revision = checked(reference.Revision + 1),
+                IntentAccountId = pendingEdit ? adapter.AccountId : null,
+                IntentPresent = pendingEdit ? reference.Present : null
+            };
+            ReplaceNetworkPlaylist(next);
+        }
+        await SettlePending(pending);
     }
 }

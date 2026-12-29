@@ -79,7 +79,7 @@ Windows 呈现依赖精确锁定的 Windows App SDK，Shell、页面、播放器
 
 Windows 的唯一 Node 入口是 `apps/windows/runtime/entries/aggregate.mjs`，从公共 `apps/runtime/entry.mjs` 按序装配 `music@0.8.0`／`music.script.v3`、`cat@0.2.0`／`cat.script.v2`、`source@0.3.0`／`source.runtime.v2`、`pan@0.1.0`／`pan.runtime.v1`、`tmdb@0.1.0`／`tmdb.data.v1`、`douban@0.1.0`／`douban.data.v1`、`film@0.1.0`／`film.playback.v1`、`netease@0.1.0`／`netease.token.v1`、`music-platform@0.1.0`／`music.platform.v1` 九模块。公共层管理 LX/source 原生 QuickJS 线程、Cat Node Worker 和按需网易 token Worker；Windows 目录保留私密启动／存活管道 bootstrap与薄 entry，业务使用完整 HTTP，没有业务 module 副本或第二套 runner。
 
-载荷包含公共 entry/bootstrap/client/contracts、共享九模块及 `source-rules.mjs`、Windows 启动／entry 文件、runtime-bridge、script-host、source-runtime／novel-rules、pan-runtime、film-playback／film-rules／film-search、netease-token／锁定 jsdom、music-platform、Node 兼容及规则解析依赖、锁定的原生 QuickJS-NG addon/source SDK、独立的存储文件锁 addon（`storage_native.node`）和必要许可，没有通用业务文档桥授权。CatNode 实际源码、安装事实和私有卷位于 App 固定 `script-runtime` 数据根，来源意图由原生唯一保存，source 的 Reader/CatVod 不继承该私有卷或服务能力。film 复用同一批 provider，独占影视规则执行、搜索投影、元数据与业务缓存、新增历史／人工匹配／屏蔽及预览选择；普通规则与偏好由原生唯一保存，默认规则单源来自构建嵌入的 `packages/film-rules/defaults.json`，运行器直读共享 SQLite 并统一归一化和执行。网盘、TMDB／豆瓣敏感设置同样归原生，所需读取与网盘生成凭据回写直接访问[共享 SQLite](../common/settings-storage.md)，不是脚本 namespace 授权；原生 `FilmLibrary` 收藏仍为 `film.library`。小说纯规则统一由 source 的 Node owner 执行，书架、历史、阅读偏好与净化配置由原生 owner 读写共享 SQLite `novel_*` 关系表。公共执行、存储与网络边界见[共用运行时](../runtime/script-runtime.md)；source 平台能力以[capability ABI](../runtime/source-capability-abi.md)为唯一来源。Node 无关仅指 source-runtime 规则包，不表示 Node 兼容层无需 Node；Windows 原生小说页面及阅读器见[小说接入](novel.md)。
+载荷包含公共 entry/bootstrap/client/contracts、共享九模块及 `source-rules.mjs`、Windows 启动／entry 文件、runtime-bridge、script-host、source-runtime／novel-rules、pan-runtime、film-playback／film-rules／film-search、netease-token／锁定 jsdom、music-platform、Node 兼容及规则解析依赖、锁定的原生 QuickJS-NG addon/source SDK、独立的存储文件锁 addon（`storage_native.node`）和必要许可，没有通用业务文档桥授权。CatNode 实际源码、安装事实和私有卷位于 App 固定 `script-runtime` 数据根，来源意图由原生唯一保存，source 的 Reader/CatVod 不继承该私有卷或服务能力。film 复用同一批 provider，独占影视规则执行、搜索投影、元数据与业务缓存、新增历史／人工匹配／屏蔽及预览选择；普通规则与偏好由原生唯一保存，默认规则单源来自构建嵌入的 `packages/film-rules/defaults.json`，运行器直读共享 SQLite 并统一归一化和执行。网盘、TMDB／豆瓣敏感设置同样归原生，所需读取与网盘生成凭据回写直接访问[共享 SQLite](../common/settings-storage.md)，不是脚本 namespace 授权；原生 `FilmLibrary` 收藏仍为 `film.playback.library`。小说纯规则统一由 source 的 Node owner 执行，书架、历史、阅读偏好与净化配置由原生 owner 读写共享 SQLite `novel_*` 关系表。公共执行、存储与网络边界见[共用运行时](../runtime/script-runtime.md)；source 平台能力以[capability ABI](../runtime/source-capability-abi.md)为唯一来源。Node 无关仅指 source-runtime 规则包，不表示 Node 兼容层无需 Node；Windows 原生小说页面及阅读器见[小说接入](novel.md)。
 
 App 原生能力装配与 `RuntimeHttpProtocol.Modules` 独立校验：原生能力数量和 `IDesktopModule.Id` 不要求等于脚本模块数量或名称。增加不依赖脚本的原生能力不会被迫增加 Node 模块；脚本清单只决定 App 启动时的 JS 载荷与协议版本。
 
@@ -100,4 +100,6 @@ App 原生能力装配与 `RuntimeHttpProtocol.Modules` 独立校验：原生能
 
 ## 单实例唤醒 / 降级状态机 / 设置传输 装配边界
 
-每个数据根只装配一个 `NodeRuntime` 与一个 Shell 实例；`Local\` 唤醒管道以数据根隔离，重复启动只唤醒同根实例。缓存库故障遵循降级状态机，永久库仍可驱动离线页面，恢复或重置由 AppHost 统一排空后执行。设置页的本地导入与网络 URL 导入均经过同一 typed owner 和统一通知，不在页面复制设置格式解析。
+每个数据根只装配一个 `NodeRuntime` 与一个 Shell 实例；`Local\` 唤醒管道以数据根隔离，重复启动只唤醒同根实例。永久库或缓存库启动校验失败时，业务装配与 NodeRuntime 均不启动，AppHost 显示隔离维护外壳；主动修复、清空、重试和退出由该外壳管理。设置页的本地导入与网络 URL 导入均经过同一 typed owner 和统一通知，不在页面复制设置格式解析。
+
+Windows 影视首页请求受实际导航可见状态准入，启动时默认音乐页不会预先读取影视栏目。

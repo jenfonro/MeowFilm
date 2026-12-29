@@ -54,26 +54,6 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
     MusicScriptOwner scripts, MusicOfficialAudioClient official, MusicSongMatcher matcher, MusicSongService songs,
     MusicSourceCache cache, MusicAudioFileCache audioFiles)
 {
-    private static readonly TimeSpan RateLimitCooldown = TimeSpan.FromSeconds(60);
-    private readonly object rateLimitGate = new();
-    private readonly Dictionary<string, DateTimeOffset> rateLimitedUntil = new(StringComparer.Ordinal);
-
-    private bool IsRateLimited(string platform)
-    {
-        lock (rateLimitGate)
-        {
-            if (!rateLimitedUntil.TryGetValue(platform, out var until)) return false;
-            if (until > DateTimeOffset.UtcNow) return true;
-            rateLimitedUntil.Remove(platform);
-            return false;
-        }
-    }
-
-    private void MarkRateLimited(string platform)
-    {
-        lock (rateLimitGate) rateLimitedUntil[platform] = DateTimeOffset.UtcNow.Add(RateLimitCooldown);
-    }
-
     internal async Task ConfirmAsync(ResolvedMusic media, MusicSongRecord song)
     {
         if (media.Candidate.Provider == "official" && media.Uri is null) return;
@@ -89,28 +69,35 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
     }
     internal Task<PlaybackSourceEntry?> ReadLatestConfirmedPointerAsync(string songId, CancellationToken token = default) =>
         cache.ReadLatestConfirmedPointerAsync(songId, token);
-    internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null)
+    private async Task<MusicScriptSourceSnapshot> AvailableScriptsAsync(CancellationToken token)
     {
-        song = await songs.ReadSongAsync(song.SongId) ?? song;
-        var policy = await preferences.GetQualityPolicyAsync();
-        var enabled = await preferences.GetOfficialSourcesAsync();
-        var excluded = (await exclusions.ListSourceExclusionsAsync(song.SongId)).Items;
-        var installations = await scripts.ListSourcesAsync();
+        try { return await scripts.ListSourcesAsync().WaitAsync(token); }
+        catch (Exception error) when (error is not OperationCanceledException) { return new(0, []); }
+    }
+    internal async Task<bool> ScriptEnabledAsync(string provider, CancellationToken token) =>
+        (await AvailableScriptsAsync(token)).Items.Any(item => item.InstallationId == provider && item.Enabled);
+
+    internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null, CancellationToken token = default)
+    {
+        song = await songs.ReadSongAsync(song.SongId, token) ?? song;
+        var policy = await preferences.GetQualityPolicyAsync(token);
+        var enabled = await preferences.GetOfficialSourcesAsync(token);
+        var excluded = (await exclusions.ListSourceExclusionsAsync(song.SongId, null, token)).Items;
+        var installations = await AvailableScriptsAsync(token);
         var platforms = enabled.Enabled.Concat(installations.Items.Where(item => item.Enabled).SelectMany(item =>
             item.Sites?.Where(site => site.Value.SupportsAction("musicUrl")).Select(site => site.Key) ?? NativeMusicSong.Platforms))
             .Distinct(StringComparer.Ordinal).ToArray();
 
-        var scriptHistory = await audioFiles.ReadScriptHistoryAsync(song.SongId, CancellationToken.None);
+        var scriptHistory = await audioFiles.ReadScriptHistoryAsync(song.SongId, token);
         MusicQualityPolicy.Tier[] playbackTiers = quality is null ? MusicQualityPolicy.Tiers(policy.Settings) :
             MusicQualityPolicy.Exact(quality, policy.Settings) is { } exact ? [exact] : [];
-        async Task<MusicTierCandidates[]> BuildTiersAsync(MusicSongRecord targetSong, MusicQualityPolicy.Tier[] tiers)
+        async Task<MusicTierCandidates[]> BuildTiersAsync(MusicSongRecord targetSong, MusicQualityPolicy.Tier[] tiers, CancellationToken buildToken = default)
         {
             var candidates = new List<MusicTierCandidates>();
             foreach (var tier in tiers)
             {
+                buildToken.ThrowIfCancellationRequested();
                 var items = new List<MusicAudioCandidate>();
-                var coolingOfficial = new List<MusicAudioCandidate>();
-                bool hasReadyOfficial = false;
                 var cachedItems = new List<MusicAudioCandidate>();
                 foreach (var level in tier.Levels)
                 foreach (var info in scriptHistory.Where(info => info.Quality == level &&
@@ -134,8 +121,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                         MusicAudioCandidate candidate = null!;
                         candidate = new("official", MusicSourceRow.OfficialName(row.Platform), row.Platform, row.SourceKey, level,
                             () => official.ResolveAsync(targetSong, row, level, policy.Signature, candidate));
-                        if (IsRateLimited(row.Platform)) coolingOfficial.Add(candidate);
-                        else { hasReadyOfficial = true; items.Add(candidate); }
+                        items.Add(candidate);
                     }
                     if (!MusicQualityPolicy.LxTypes.Contains(level) || !NativeMusicSong.HasRecordingQuality(row, level)) continue;
                     foreach (var installation in installations.Items.Where(item => item.Enabled && !Excluded(item.InstallationId)))
@@ -166,7 +152,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                     try { cachedReceipt = await MusicHeaderVerification.VerifyAsync(cachedReceipt, new Uri(cached.Url!), null, baseline, CancellationToken.None); }
                                     catch (Exception error) when (error is not OperationCanceledException)
                                     {
-                                        await cache.InvalidateAsync(scope, targetSong.SongId, CancellationToken.None);
+                                        await cache.InvalidateAsync(scope, targetSong.SongId, signature, CancellationToken.None);
                                         throw;
                                     }
                                     await cache.PutAsync(scope, targetSong.SongId, signature,
@@ -198,12 +184,11 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                 FileScope: fileScope, FileSignature: fileSignature);
                         });
                         var history = await cache.ReadHistoryAsync("script:" + installation.InstallationId, targetSong.SongId,
-                            policy.Signature, level, CancellationToken.None);
+                            policy.Signature, level, buildToken);
                         if (history?.SourceKey == row.SourceKey) items.Insert(0, candidate);
                         else items.Add(candidate);
                     }
                 }
-                if (!hasReadyOfficial) items.AddRange(coolingOfficial);
                 candidates.Add(new(cachedItems.DistinctBy(item => item.Key).ToArray(), items.DistinctBy(item => item.Key).ToArray()));
             }
             return candidates.ToArray();
@@ -226,9 +211,9 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                 return (current, await BuildTiersAsync(current, playbackTiers),
                     await BuildTiersAsync(current, MusicQualityPolicy.SourceTiers), completedAll);
             };
-        var initialPlaybackTiers = await BuildTiersAsync(song, playbackTiers);
-        var initialBrowseTiers = await BuildTiersAsync(song, MusicQualityPolicy.SourceTiers);
-        return new(song, policy, initialPlaybackTiers, initialBrowseTiers, discover, MarkRateLimited);
+        var initialPlaybackTiers = await BuildTiersAsync(song, playbackTiers, token);
+        var initialBrowseTiers = await BuildTiersAsync(song, MusicQualityPolicy.SourceTiers, token);
+        return new(song, policy, initialPlaybackTiers, initialBrowseTiers, discover);
     }
 }
 

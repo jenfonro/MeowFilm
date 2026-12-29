@@ -174,7 +174,7 @@ public sealed partial class NovelReaderIntroView : UserControl
             displayedTags = tags;
             displayedChapterCount = session.Chapters.Count;
             Cover.DisplayIdentity = book.SourceIdentity;
-            Cover.Address = NovelSourceService.BuildCoverAddress(book.InstallationId, book.CoverUrl, book.BookUrl);
+            Cover.Address = NovelSourceService.BuildCoverAddress(book.InstallationId, book.Revision, book.CoverUrl, book.BookUrl);
             NameText.Text = book.Name;
             AuthorText.Text = string.IsNullOrWhiteSpace(book.Author) ? "未知作者" : book.Author;
             LatestText.Text = latest;

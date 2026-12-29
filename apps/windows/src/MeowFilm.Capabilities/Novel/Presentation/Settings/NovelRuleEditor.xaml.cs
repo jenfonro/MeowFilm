@@ -60,7 +60,7 @@ public sealed partial class NovelRuleEditor : UserControl
 
     internal NovelRule Read()
     {
-        if (!int.TryParse(TimeoutBox.Text, out int value)) throw new InvalidDataException("超时毫秒数无效");
+        if (!int.TryParse(TimeoutBox.Text, out int value) || value is <= 0 or > 3000) throw new InvalidDataException("超时毫秒数无效");
         return original with
         {
             Name = NameBox.Text.Trim(),

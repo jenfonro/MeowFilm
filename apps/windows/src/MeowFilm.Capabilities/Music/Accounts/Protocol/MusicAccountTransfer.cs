@@ -25,11 +25,34 @@ public static class MusicAccountTransfer
                 if (MusicAccountTransferCredentials.Consumed(platform, field.Name))
                 {
                     AccountRules.Require(field.Value.ValueKind == JsonValueKind.String, "TRANSFER_FORMAT");
-                    parts[field.Name] = field.Value.GetString()!;
+                    var key = MusicAccountTransferCredentials.NormalizeField(platform, field.Name);
+                    string value = field.Value.GetString()!;
+                    AccountRules.Require(!parts.TryGetValue(key, out var previous) || previous == value, "TRANSFER_FORMAT");
+                    parts[key] = value;
                 }
             result.Add(new(platform, userId, parts));
         }
-        foreach (var entry in result) _ = MusicAccountTransferCredentials.Cookie(entry);
+        return result;
+    }
+
+    internal static IReadOnlyList<MusicAccountTransferEntry> DecodeSettings(JsonElement rows, out int unadopted)
+    {
+        AccountRules.Require(rows.ValueKind == JsonValueKind.Array, "TRANSFER_FORMAT");
+        var result = new List<MusicAccountTransferEntry>(); var platforms = new HashSet<string>(StringComparer.Ordinal); unadopted = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("userId", out var user) && user.ValueKind == JsonValueKind.Null && row.TryGetProperty("credentials", out var empty) && empty.ValueKind == JsonValueKind.Null) continue;
+            try
+            {
+                using var document = JsonDocument.Parse("[" + row.GetRawText() + "]");
+                var decoded = Decode(document.RootElement);
+                var item = decoded.Single();
+                if (!platforms.Add(item.Platform)) { unadopted++; continue; }
+                result.Add(item);
+            }
+            catch (Exception error) when (error is MusicAccountException or InvalidOperationException or JsonException or ArgumentException)
+            { unadopted++; }
+        }
         return result;
     }
 

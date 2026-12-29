@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowMusicPlatform
 import MeowStorage
@@ -141,10 +142,12 @@ public final class MusicExclusionService: Sendable {
         try db.execute("UPDATE music_playback_settings SET revision=revision+1 WHERE scope=?", [.text(scope)])
     }
 
-    private struct TransferRow: Sendable {
+    private struct TransferRow: Sendable, Equatable {
         let songID, provider, platform, providerName, title, artist: String
         let sourceKey: String?
         let excludedAtMs: Int64
+        let position: Int
+        let id: String?
     }
 
     public func exportSourceExclusionsTransferFields() async throws -> [[String: Any]] {
@@ -156,55 +159,91 @@ public final class MusicExclusionService: Sendable {
     }
 
     private func exportFields(_ db: SQLiteConnection) throws -> [TransferRow] {
-        try db.query("SELECT song_id,provider,platform,provider_name,title,artist,source_key,excluded_at_ms FROM music_source_exclusions WHERE scope=? ORDER BY position", [.text(scope)]) {
-            .init(songID: try $0.text(0), provider: try $0.text(1), platform: try $0.text(2), providerName: try $0.text(3),
-                title: try $0.text(4), artist: try $0.text(5), sourceKey: try $0.optionalText(6), excludedAtMs: try $0.int64(7))
+        try db.query("SELECT exclusion_id,position,song_id,provider,platform,provider_name,title,artist,source_key,excluded_at_ms FROM music_source_exclusions WHERE scope=? ORDER BY position", [.text(scope)]) {
+            .init(songID: try $0.text(2), provider: try $0.text(3), platform: try $0.text(4), providerName: try $0.text(5),
+                title: try $0.text(6), artist: try $0.text(7), sourceKey: try $0.optionalText(8), excludedAtMs: try $0.int64(9),
+                position: Int(try $0.int64(1)), id: try $0.text(0))
         }
     }
 
-    public func importSourceExclusionsTransferFields(_ rows: [Any]) async throws {
+    public func importSourceExclusionsTransferFields(_ rows: [Any]) async throws -> SettingsTransferGroupResult {
         let parsed = Self.parseTransferFields(rows)
-        try await dataDatabase.transaction { [self] db in try importFields(db, rows: parsed) }
-        _ = try await sourceExclusions()
-        publishChange()
+        let old = try await dataDatabase.read { [self] db in try exportFields(db) }
+        func key(_ row: TransferRow) -> String { MusicWireCodec.canonicalStrings([row.songID, row.platform, row.sourceKey ?? row.provider]) }
+        let oldMap = Dictionary(uniqueKeysWithValues: old.map { (key($0), $0) })
+        let plan = SettingsTransferListPlanner.plan(inputWasEmpty: rows.isEmpty, validItems: parsed.items,
+            unadoptedCount: parsed.invalid, transferableExisting: oldMap, keyOf: key,
+            contentEquals: { lhs, rhs in lhs.songID == rhs.songID && lhs.provider == rhs.provider && lhs.platform == rhs.platform && lhs.providerName == rhs.providerName && lhs.title == rhs.title && lhs.artist == rhs.artist && lhs.sourceKey == rhs.sourceKey && lhs.excludedAtMs == rhs.excludedAtMs })
+        let desired: [TransferRow]
+        switch plan.mode {
+        case .clearTransferable: desired = []
+        case .rejectAllInvalid: desired = old
+        case .replaceTransferable: desired = parsed.items
+        case .upsertPreserveExisting:
+            let touched = Set(parsed.items.map(key))
+            desired = old.filter { !touched.contains(key($0)) } + parsed.items
+        }
+        func sameValue(_ lhs: TransferRow, _ rhs: TransferRow) -> Bool {
+            lhs.songID == rhs.songID && lhs.provider == rhs.provider && lhs.platform == rhs.platform &&
+                lhs.providerName == rhs.providerName && lhs.title == rhs.title && lhs.artist == rhs.artist &&
+                lhs.sourceKey == rhs.sourceKey && lhs.excludedAtMs == rhs.excludedAtMs
+        }
+        let changed = desired.count != old.count || !zip(desired, old).allSatisfy { sameValue($0.0, $0.1) && $0.0.position == $0.1.position }
+        if changed {
+            try await dataDatabase.transaction { [self] db in
+                let current = try exportFields(db)
+                let currentMap = Dictionary(uniqueKeysWithValues: current.map { (key($0), $0) })
+                let desiredKeys = Set(desired.map(key))
+                for row in current where !desiredKeys.contains(key(row)) {
+                    try db.execute("DELETE FROM music_source_exclusions WHERE scope=? AND exclusion_id=?", [.text(scope), .text(row.id!)])
+                }
+                for (position, row) in desired.enumerated() {
+                    if let existing = currentMap[key(row)], existing.id != nil {
+                        if sameValue(existing, row) && existing.position == position { continue }
+                        try db.execute("UPDATE music_source_exclusions SET position=?,song_id=?,provider=?,platform=?,provider_name=?,title=?,artist=?,excluded_at_ms=?,source_key=? WHERE scope=? AND exclusion_id=?",
+                            [.integer(Int64(position)), .text(row.songID), .text(row.provider), .text(row.platform), .text(row.providerName), .text(row.title), .text(row.artist), .integer(row.excludedAtMs), .optional(row.sourceKey), .text(scope), .text(existing.id!)])
+                    } else {
+                        try db.execute("INSERT INTO music_source_exclusions(scope,exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms,source_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            [.text(scope), .text(UUID().uuidString.lowercased()), .integer(Int64(position)), .text(row.songID), .text(row.provider), .text(row.platform), .text(row.providerName), .text(row.title), .text(row.artist), .integer(row.excludedAtMs), .optional(row.sourceKey)])
+                    }
+                }
+                try ensurePlaybackSettingsRow(db, scope: scope)
+                try db.execute("UPDATE music_playback_settings SET revision=revision+1 WHERE scope=?", [.text(scope)])
+            }
+            _ = try await sourceExclusions()
+            publishChange()
+        }
+        return SettingsTransferGroupResult(domain: "music", group: "sourceExclusions", applied: plan.added.count + plan.updated.count,
+            removed: plan.removed.count, unchanged: plan.unchanged.count, unadopted: parsed.invalid,
+            explicitlyCleared: plan.explicitlyCleared, touched: changed)
     }
 
-    private static func parseTransferFields(_ rows: [Any]) -> [TransferRow] {
+    private static func parseTransferFields(_ rows: [Any]) -> (items: [TransferRow], invalid: Int) {
         var parsed: [TransferRow] = []
         var seen = Set<String>()
+        var invalid = 0
         for raw in rows {
             guard let fields = raw as? JSONObject.Fields, let rawID = fields.string("songId"),
-                  let platform = fields.string("platform"), MusicPlatformID(rawValue: platform) != nil else { continue }
+                  let platform = fields.string("platform"), MusicPlatformID(rawValue: platform) != nil else { invalid += 1; continue }
             let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty else { continue }
+            guard !id.isEmpty else { invalid += 1; continue }
             let rawProvider = (fields.string("provider") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let provider = rawProvider.isEmpty ? "" : MusicSourceExclusion.providerID(rawProvider, platform: platform)
             let sourceKey: String?
             if fields["sourceKey"] == nil || fields["sourceKey"] is NSNull {
-                guard !provider.isEmpty else { continue }
+                guard !provider.isEmpty else { invalid += 1; continue }
                 sourceKey = nil
             } else {
-                guard let key = fields.string("sourceKey")?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { continue }
+                guard let key = fields.string("sourceKey")?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { invalid += 1; continue }
                 sourceKey = key
             }
             let key = MusicWireCodec.canonicalStrings([id, platform, sourceKey ?? provider])
-            guard seen.insert(key).inserted else { continue }
+            guard seen.insert(key).inserted else { invalid += 1; continue }
             parsed.append(.init(songID: id, provider: provider, platform: platform,
                 providerName: fields.string("providerName") ?? "", title: fields.string("title") ?? "", artist: fields.string("artist") ?? "",
-                sourceKey: sourceKey, excludedAtMs: fields.int64("excludedAtMs") ?? 0))
+                sourceKey: sourceKey, excludedAtMs: fields.int64("excludedAtMs") ?? 0, position: parsed.count, id: nil))
         }
-        return parsed
-    }
-
-    private func importFields(_ db: SQLiteConnection, rows: [TransferRow]) throws {
-        try ensurePlaybackSettingsRow(db, scope: scope)
-        try db.execute("DELETE FROM music_source_exclusions WHERE scope=?", [.text(scope)])
-        for (position, row) in rows.enumerated() {
-            try db.execute("INSERT INTO music_source_exclusions(scope,exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms,source_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                [.text(scope), .text(UUID().uuidString.lowercased()), .integer(position), .text(row.songID), .text(row.provider), .text(row.platform),
-                    .text(row.providerName), .text(row.title), .text(row.artist), .integer(row.excludedAtMs), .optional(row.sourceKey)])
-        }
-        try db.execute("UPDATE music_playback_settings SET revision=revision+1 WHERE scope=?", [.text(scope)])
+        return (parsed, invalid)
     }
 
     private func insertAndRevise(_ db: SQLiteConnection, song: MusicSong, provider: String, platform: String, sourceKey: String?) throws {

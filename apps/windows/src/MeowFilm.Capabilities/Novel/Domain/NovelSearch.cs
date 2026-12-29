@@ -191,7 +191,6 @@ public sealed class NovelSearch
     private async Task<bool> ExecuteBatchAsync(bool first, IReadOnlyList<NovelSearchSourceState> selected,
         CancellationToken webAndAdmission, CancellationToken lifetime)
     {
-        using var concurrency = new SemaphoreSlim(6, 6);
         Exception? preparationError = null;
         try { await sources.EnsureExecutionReadyAsync(lifetime); }
         catch (Exception error) { preparationError = error; }
@@ -237,30 +236,25 @@ public sealed class NovelSearch
         {
             try
             {
-                await concurrency.WaitAsync(webAndAdmission);
-                try
+                if (retired || activeHolders == 0 || webAndAdmission.IsCancellationRequested || !sources.IsCurrent(state.Source))
                 {
-                    if (retired || activeHolders == 0 || webAndAdmission.IsCancellationRequested || !sources.IsCurrent(state.Source))
-                    {
-                        await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
-                        return;
-                    }
-                    await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Searching });
-                    var result = await sources.SearchPageAsync(state.Source, Query, state.Page + 1, webAndAdmission);
-                    var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
-                    if (retired || !sources.IsCurrent(state.Source)) return;
-                    await PublishAsync(current =>
-                    {
-                        var additions = books.Where(book => !current.Candidates.Any(existing => existing.SourceIdentity == book.SourceIdentity)).ToArray();
-                        return current with
-                        {
-                            Candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray(),
-                            States = ReplaceState(current.States, state.Source.InstallationId,
-                                state with { Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1, CanLoadMore = additions.Length > 0, Failure = null })
-                        };
-                    });
+                    await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
+                    return;
                 }
-                finally { concurrency.Release(); }
+                await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Searching });
+                var result = await sources.SearchPageAsync(state.Source, Query, state.Page + 1, webAndAdmission);
+                var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
+                if (retired || !sources.IsCurrent(state.Source)) return;
+                await PublishAsync(current =>
+                {
+                    var additions = books.Where(book => !current.Candidates.Any(existing => existing.SourceIdentity == book.SourceIdentity)).ToArray();
+                    return current with
+                    {
+                        Candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray(),
+                        States = ReplaceState(current.States, state.Source.InstallationId,
+                            state with { Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1, CanLoadMore = additions.Length > 0, Failure = null })
+                    };
+                });
             }
             catch (OperationCanceledException) when (webAndAdmission.IsCancellationRequested)
             {
@@ -316,7 +310,7 @@ public sealed class NovelSearch
             var primary = Read(card.GetProperty("primaryBook")) ?? cardBooks[0];
             string rawPoster = card.GetProperty("poster").GetString()!;
             var posterOwner = cardBooks.FirstOrDefault(book => book.CoverUrl == rawPoster) ?? primary;
-            string poster = NovelSourceService.BuildCoverAddress(posterOwner.InstallationId, rawPoster, posterOwner.BookUrl);
+            string poster = NovelSourceService.BuildCoverAddress(posterOwner.InstallationId, posterOwner.Revision, rawPoster, posterOwner.BookUrl);
             cards.Add(new NovelSearchDisplay(card.GetProperty("displayKey").GetString()!, card.GetProperty("title").GetString()!,
                 card.GetProperty("author").GetString()!, poster, card.GetProperty("badge").GetString()!, card.GetProperty("subtitle").GetString()!,
                 card.GetProperty("sourceCount").GetInt32(), primary, cardBooks));

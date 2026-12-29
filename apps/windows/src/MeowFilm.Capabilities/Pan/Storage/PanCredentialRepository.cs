@@ -24,6 +24,7 @@ internal readonly record struct PanCredentialsInput(
 internal sealed class PanCredentialRepository(IStorageDatabase database)
 {
     internal const string Owner = "pan.accounts";
+    internal sealed record ImportResult(IReadOnlyList<string> Changed, int Applied, int Unchanged, int Unadopted);
 
     private static PanAccountRecord ReadRow(Microsoft.Data.Sqlite.SqliteDataReader row) => new(
         row.GetString(0),
@@ -104,16 +105,68 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             throw new BridgeException("INVALID_REQUEST");
     }
 
-    internal Task<IReadOnlyList<string>> ImportAsync(IReadOnlyDictionary<string, PanCredentialsInput?> values, CancellationToken token) => database.WriteAsync(db =>
+    internal Task<ImportResult> ImportAsync(IReadOnlyDictionary<string, PanCredentialsInput?> values, CancellationToken token) => database.WriteAsync(db =>
     {
         var changed = new List<string>();
+        int applied = 0, unchanged = 0, unadopted = 0;
         foreach (var (provider, credentials) in values)
         {
             ValidateProvider(provider);
-            var current = db.Query("SELECT account_revision,row_revision FROM pan_accounts WHERE provider=$provider", r => (r.GetInt64(0), r.GetInt64(1)), ("$provider", provider)).Single();
-            Save(db, provider, credentials ?? new(), current.Item1, current.Item2, false);
-            changed.Add(provider);
+            var current = db.Query("SELECT account_revision,row_revision,cookie,username,password,authorization,refreshed_at_ms FROM pan_accounts WHERE provider=$provider",
+                r => new PanAccountRecord(provider, r.GetInt64(0), r.GetInt64(1), r.GetNullableString(2), r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5), r.GetNullableInt64(6)), ("$provider", provider)).Single();
+            if (credentials is null)
+            {
+                if (current.AccountRevision == 0) { unchanged++; continue; }
+                Save(db, provider, new(), current.AccountRevision, current.RowRevision, false);
+                changed.Add(provider); applied++; continue;
+            }
+            var next = Merge(provider, current, credentials, out bool accountChanged);
+            if (next is null) { unadopted++; continue; }
+            if (current.Cookie == next.Cookie && current.Username == next.Username && current.Password == next.Password && current.Authorization == next.Authorization && current.RefreshedAtMs == next.RefreshedAtMs)
+            { unchanged++; continue; }
+            if (db.Execute("UPDATE pan_accounts SET account_revision=$account,row_revision=row_revision+1,cookie=$cookie,username=$username,password=$password,authorization=$authorization,refreshed_at_ms=$refreshed WHERE provider=$provider AND row_revision=$row",
+                ("$provider", provider), ("$account", current.AccountRevision + (accountChanged ? 1 : 0)), ("$row", current.RowRevision), ("$cookie", next.Cookie), ("$username", next.Username), ("$password", next.Password), ("$authorization", next.Authorization), ("$refreshed", next.RefreshedAtMs)) != 1) throw new StorageException(StorageError.Conflict);
+            changed.Add(provider); applied++;
         }
-        return (IReadOnlyList<string>)changed;
+        if (changed.Count > 0) { var revision = db.Revision(Owner); db.CommitRevision(Owner, revision); }
+        return new ImportResult(changed, applied, unchanged, unadopted);
     }, token);
+
+    private static PanAccountRecord? Merge(string provider, PanAccountRecord current, PanCredentialsInput incoming, out bool accountChanged)
+    {
+        accountChanged = false;
+        if (provider is "baidu" or "quark" or "uc")
+        {
+            if (incoming.Cookie is null) return null;
+            accountChanged = current.Cookie != incoming.Cookie;
+            return current with { Cookie = incoming.Cookie };
+        }
+        if (provider == "yidong")
+        {
+            if (incoming.Authorization is null)
+            {
+                if (incoming.RefreshedAtMs is null || current.Authorization is null) return null;
+                return current with { RefreshedAtMs = incoming.RefreshedAtMs };
+            }
+            bool sameAccount = current.Authorization is not null && PanSettingsStore.YidongAccount(current.Authorization) == PanSettingsStore.YidongAccount(incoming.Authorization);
+            accountChanged = !sameAccount;
+            return current with { Authorization = incoming.Authorization, RefreshedAtMs = incoming.RefreshedAtMs ?? (sameAccount ? current.RefreshedAtMs : null) };
+        }
+        if (incoming.Username is null && incoming.Password is null)
+        {
+            if (incoming.Cookie is null) return null;
+            if (current.Username is { Length: > 0 } && current.Password is { Length: > 0 }) return null;
+            accountChanged = current.Cookie != incoming.Cookie;
+            return current with { Cookie = incoming.Cookie };
+        }
+        if (incoming.Username is not null && incoming.Password is null && incoming.Cookie is not null &&
+            current.Username == incoming.Username && current.Username is { Length: > 0 } && current.Password is { Length: > 0 })
+            return current with { Cookie = incoming.Cookie };
+        if (incoming.Username is null || incoming.Password is null) return null;
+        bool sameUser = current.Username is { Length: > 0 } && current.Password is { Length: > 0 } && current.Username == incoming.Username;
+        accountChanged = !sameUser;
+        return new(provider, current.AccountRevision, current.RowRevision,
+            incoming.Cookie ?? (sameUser && current.Password == incoming.Password ? current.Cookie : null), incoming.Username, incoming.Password, null, null);
+    }
+
 }

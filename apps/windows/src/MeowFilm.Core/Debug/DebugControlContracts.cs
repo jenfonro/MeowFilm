@@ -105,6 +105,8 @@ public interface IDebugStorageQueryHost
 
 public interface IDebugShellHost
 {
+    bool IsIsolated => false;
+    object? StorageFault => null;
     bool IsWindowReady { get; }
     IReadOnlyList<string> SupportedTargets { get; }
     IReadOnlyList<string> SupportedActions { get; }

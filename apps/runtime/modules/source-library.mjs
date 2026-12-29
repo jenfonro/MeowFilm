@@ -12,19 +12,18 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const emptyPrivate = () => ({ cookies: [], storage: [] });
 const profile = (id, generation) => `source:${id}:${generation}:`;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const MAX_IDLE_ENGINES = 16;
+const IDLE_HIBERNATE_MS = 60_000;
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 128;
 const LIBRARY_LOCK = Symbol('library');
 const STORAGE_LOCK = Symbol('library:storage');
-const EVICTION_LOCK = Symbol('library:eviction');
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const isCorruptStorage = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
 const same = (a, b) => a === b || (a !== undefined && b !== undefined && canonicalJSON(a) === canonicalJSON(b));
 
 /** Lazy shared native source definitions, sessions, and runtime-owned private state. */
-export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
+export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, debug,
   fail, errorCode, guard, lifetime }) {
   if (dataRoot !== undefined && typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
   const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, openDatabase);
@@ -33,7 +32,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   const memoryReaderValues = disk ? null : new Map();
   let knownPrivateIds = new Set();
   let privateRecords = new Map();
-  let usageClock = 0, pendingWakeSlots = 0;
+
   let readFailure, imageBytes = 0;
 
   const require = (value, code = 'INVALID_REQUEST') => { if (!value) throw fail(code); };
@@ -183,8 +182,18 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     }
     for (const stream of streams) if (stream.installationId === id) stream.dispose();
   }
+  function clearIdleTimer(state) { if (state?.idleTimer) clearTimeout(state.idleTimer); if (state) state.idleTimer = null; }
+  function triggerBackgroundHibernate(id) {
+    hibernate(id).catch(error => { if (!lifetime.signal.aborted) debug?.emit({ level: 'warn', cat: 'novel', sub: 'source-library', event: 'hibernate.failed', data: { id, code: errorCode(error) } }); });
+  }
+  function scheduleIdleHibernate(id, state) {
+    clearIdleTimer(state);
+    state.idleTimer = setTimeout(() => { state.idleTimer = null; triggerBackgroundHibernate(id); }, IDLE_HIBERNATE_MS);
+    state.idleTimer.unref?.();
+  }
   function retire(id) {
     const state = states.get(id);
+    clearIdleTimer(state);
     state?.controller.abort();
     if (state) state.accepting = false;
     web.retire(`source:${id}:`);
@@ -193,7 +202,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
   function stage(item) {
     retire(item.installationId);
     const state = { controller: new AbortController(), accepting: false, trial: true,
-      revision: item.revision, hibernated: false, waking: false, activeCalls: 0, lastUsedAt: ++usageClock,
+      revision: item.revision, hibernated: false, waking: false, activeCalls: 0, idleTimer: null,
       generation: undefined, private: item.private === undefined ? undefined : cloneJSONValue(item.private) };
     states.set(item.installationId, state);
     return state;
@@ -334,128 +343,58 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       return true;
     });
   }
-  async function evictIdleEnginesUnlocked(excludeId = '', limit = MAX_IDLE_ENGINES) {
-    const idle = () => [...states.entries()].filter(([id, s]) => id !== excludeId && s.accepting &&
-      !s.hibernated && !s.trial && !s.waking && s.activeCalls === 0 && !s.controller.signal.aborted);
-    const candidates = idle();
-    if (candidates.length <= limit) return;
-    candidates.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
-    for (const [victimId] of candidates) {
-      if (idle().length <= limit) break;
-      await hibernate(victimId);
-    }
-  }
-  function evictIdleEngines(excludeId = '', targetMax = MAX_IDLE_ENGINES) {
-    if (lifetime.signal.aborted) return Promise.resolve();
-    return operations.run(EVICTION_LOCK, () =>
-      evictIdleEnginesUnlocked(excludeId, Math.max(0, targetMax - pendingWakeSlots)));
-  }
   async function admitted(id, revision, signal) {
     await manage(signal, refreshCatalog);
-    let reservedWakeSlot = false;
-    await operations.run(EVICTION_LOCK, async () => {
-      if (lifetime.signal.aborted) return;
-      const existing = states.get(id);
-      if (existing && !existing.hibernated) return;
-      reservedWakeSlot = true;
-      pendingWakeSlots += 1;
-      try {
-        await evictIdleEnginesUnlocked(id, Math.max(0, MAX_IDLE_ENGINES - pendingWakeSlots));
-      } catch (error) {
-        pendingWakeSlots = Math.max(0, pendingWakeSlots - 1);
-        reservedWakeSlot = false;
-        throw error;
-      }
-    });
-    try {
-      return await operations.run(`library:${id}`, async () => {
-        await access(signal);
-        const item = record(id, revision);
-        require(item.enabled, 'SOURCE_DISABLED');
-        let state = states.get(id);
-        if (!state) {
-          item.private = await ensurePrivateLoaded(id);
-          state = stage(item);
-          try {
-            await operations.run(STORAGE_LOCK, async () => {
-              try { await disk?.ensureReader(id); }
-              catch (error) {
-                if (error?.code === 'STORAGE_CONFLICT') throw fail('STORAGE_CONFLICT');
-                throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
-              }
-              knownPrivateIds.add(id);
-            });
-            await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
-            require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
-            await release(id, state.generation);
-            await persist();
-            require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
-            state.trial = false;
-            state.accepting = true;
-            state.hibernated = false;
-            state.waking = false;
-          } catch (error) {
-            retire(id);
-            state.trial = false;
-            const code = errorCode(error);
-            state.errorCode = ['INVALID_REQUEST', 'UNSUPPORTED_PROTOCOL'].includes(code)
-              ? 'CORRUPT_STORAGE' : code;
-            if (live(id)) await host.uninstall(id);
-            await release(id);
-            throw fail(state.errorCode);
-          }
-        } else if (state.hibernated) {
-          require(state.accepting && !state.controller.signal.aborted, state.errorCode ?? 'STALE_SOURCE');
-          item.private = await ensurePrivateLoaded(id);
-          state.waking = true;
-          state.generation = undefined;
-          state.private = cloneJSONValue(item.private);
-          try {
-            await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
-            require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
-            await owner.releaseProfiles(`source:${id}:`, `source:${id}:${state.generation}`);
-            await persist();
-            require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
-            state.waking = false;
-            state.hibernated = false;
-          } catch (error) {
-            retire(id);
-            state.waking = false;
-            state.hibernated = false;
-            const code = errorCode(error);
-            state.errorCode = ['INVALID_REQUEST', 'UNSUPPORTED_PROTOCOL'].includes(code)
-              ? 'CORRUPT_STORAGE' : code;
-            if (live(id)) await host.uninstall(id);
-            await release(id);
-            throw fail(state.errorCode);
-          }
+    return operations.run(`library:${id}`, async () => {
+      await access(signal);
+      const item = record(id, revision);
+      require(item.enabled, 'SOURCE_DISABLED');
+      let state = states.get(id);
+      if (state && !state.hibernated) clearIdleTimer(state);
+      if (!state) {
+        item.private = await ensurePrivateLoaded(id);
+        state = stage(item);
+        try {
+          await operations.run(STORAGE_LOCK, async () => {
+            try { await disk?.ensureReader(id); }
+            catch (error) { if (error?.code === 'STORAGE_CONFLICT') throw fail('STORAGE_CONFLICT'); throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR'); }
+            knownPrivateIds.add(id);
+          });
+          await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
+          require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
+          await release(id, state.generation); await persist();
+          require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+          state.trial = false; state.accepting = true; state.hibernated = false; state.waking = false;
+        } catch (error) {
+          retire(id); state.trial = false; const code = errorCode(error);
+          state.errorCode = ['INVALID_REQUEST', 'UNSUPPORTED_PROTOCOL'].includes(code) ? 'CORRUPT_STORAGE' : code;
+          if (live(id)) await host.uninstall(id); await release(id); throw fail(state.errorCode);
         }
-        const current = live(id);
-        require(state?.accepting && !state.hibernated && current?.state === 'ready' &&
-          state.generation === current.generation, state?.errorCode ?? 'STALE_SOURCE');
-        state.activeCalls += 1;
-        state.lastUsedAt = ++usageClock;
-        let released = false;
-        const releaseCall = async () => {
-          if (released) return;
-          released = true;
-          state.activeCalls = Math.max(0, state.activeCalls - 1);
-          state.lastUsedAt = ++usageClock;
-          if (!lifetime.signal.aborted) await evictIdleEngines('', MAX_IDLE_ENGINES);
-        };
-        return { item, state, generation: current.generation, releaseCall,
-          signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
-      });
-    } finally {
-      if (reservedWakeSlot) {
-        await operations.run(EVICTION_LOCK, async () => {
-          pendingWakeSlots = Math.max(0, pendingWakeSlots - 1);
-          if (!lifetime.signal.aborted) {
-            await evictIdleEnginesUnlocked('', Math.max(0, MAX_IDLE_ENGINES - pendingWakeSlots));
-          }
-        });
+      } else if (state.hibernated) {
+        require(state.accepting && !state.controller.signal.aborted, state.errorCode ?? 'STALE_SOURCE');
+        item.private = await ensurePrivateLoaded(id); state.waking = true; state.generation = undefined; state.private = cloneJSONValue(item.private);
+        try {
+          await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
+          require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+          await owner.releaseProfiles(`source:${id}:`, `source:${id}:${state.generation}`); await persist();
+          require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+          state.waking = false; state.hibernated = false;
+        } catch (error) {
+          retire(id); state.waking = false; state.hibernated = false; const code = errorCode(error);
+          state.errorCode = ['INVALID_REQUEST', 'UNSUPPORTED_PROTOCOL'].includes(code) ? 'CORRUPT_STORAGE' : code;
+          if (live(id)) await host.uninstall(id); await release(id); throw fail(state.errorCode);
+        }
       }
-    }
+      const current = live(id);
+      require(state?.accepting && !state.hibernated && current?.state === 'ready' && state.generation === current.generation, state?.errorCode ?? 'STALE_SOURCE');
+      state.activeCalls += 1;
+      let released = false;
+      const releaseCall = async () => {
+        if (released) return; released = true; state.activeCalls = Math.max(0, state.activeCalls - 1);
+        if (state.activeCalls === 0 && !lifetime.signal.aborted) scheduleIdleHibernate(id, state);
+      };
+      return { item, state, generation: current.generation, releaseCall, signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
+    });
   }
   async function invoke(params, signal, admittedCall = undefined) {
     const ownsCall = admittedCall === undefined;
@@ -463,7 +402,8 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     try {
       const { item, state, generation, signal: active } = call;
       const value = await host.invoke({ installationId: item.installationId, generation,
-        siteId: 'source', operation: params.action, payload: params.payload }, { signal: active });
+        siteId: 'source', operation: params.action, payload: params.payload,
+        ...(params.callId !== undefined ? { callId: params.callId } : {}) }, { signal: active });
       guard(active);
       require(records.get(item.installationId) === item && states.get(item.installationId) === state &&
         state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');
@@ -509,84 +449,77 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     'library.replaceCookies': (params, signal) => manage(signal, async () => {
       await refreshCatalog();
       const byUrl = new Map();
-      for (const item of records.values()) {
-        if (typeof item.sourceUrl === 'string' && item.sourceUrl.length > 0) byUrl.set(item.sourceUrl, item);
-      }
+      for (const item of records.values()) if (typeof item.sourceUrl === 'string' && item.sourceUrl.length > 0) byUrl.set(item.sourceUrl, item);
       const grouped = new Map();
-      let nextSeq = 1, applied = 0;
-      const addCookie = (targetId, suffix, cookie) => {
-        let suffixes = grouped.get(targetId);
-        if (!suffixes) grouped.set(targetId, suffixes = new Map());
-        let map = suffixes.get(suffix);
-        if (!map) suffixes.set(suffix, map = new Map());
-        map.set(`${cookie.domain}\0${cookie.path}\0${cookie.name}`, cookie);
-        applied++;
+      let nextSeq = 1, skipped = 0, accepted = 0;
+      const cookieEntries = (targetId, suffix) => {
+        let suffixes = grouped.get(targetId); if (!suffixes) grouped.set(targetId, suffixes = new Map());
+        let map = suffixes.get(suffix); if (!map) suffixes.set(suffix, map = new Map());
+        return map;
       };
       for (const entry of params.items) {
-        if (!object(entry) || !Array.isArray(entry.cookies)) continue;
+        if (!object(entry) || !Array.isArray(entry.cookies)) { skipped++; continue; }
         const target = typeof entry.installationId === 'string' && records.has(entry.installationId)
-          ? records.get(entry.installationId)
-          : typeof entry.sourceUrl === 'string' ? byUrl.get(entry.sourceUrl.trim()) : undefined;
-        if (!target) continue;
+          ? records.get(entry.installationId) : typeof entry.sourceUrl === 'string' ? byUrl.get(entry.sourceUrl.trim()) : undefined;
+        if (!target) { skipped++; continue; }
         const suffix = typeof entry.profileSuffix === 'string' && entry.profileSuffix.length > 0 &&
-          !entry.profileSuffix.includes(':') && !/[\u0000-\u001f\u007f]/.test(entry.profileSuffix)
-          ? entry.profileSuffix : 'http';
-        let defaultDomain = '';
-        try {
-          defaultDomain = new URL(target.sourceUrl).hostname.toLowerCase();
-        } catch { /* Source URL may be a non-HTTP QYSG origin. */ }
+          !entry.profileSuffix.includes(':') && !/[\u0000-\u001f\u007f]/.test(entry.profileSuffix) ? entry.profileSuffix : 'http';
+        let defaultDomain = ''; try { defaultDomain = new URL(target.sourceUrl).hostname.toLowerCase(); } catch {}
+        let entries = entry.cookies.length === 0 ? cookieEntries(target.installationId, suffix) : undefined;
         for (const raw of entry.cookies) {
-          if (!object(raw)) continue;
+          if (!object(raw)) { skipped++; continue; }
           const [cookie] = parseCookieHeader(`${typeof raw.name === 'string' ? raw.name.trim() : ''}=${typeof raw.value === 'string' ? raw.value : ''}`);
-          if (!cookie) continue;
+          if (!cookie) { skipped++; continue; }
           const { name, value } = cookie;
-          const domain = (typeof raw.domain === 'string' ? raw.domain.trim().replace(/^\./, '').toLowerCase() : '') ||
-            defaultDomain;
-          if (!domain || /[\u0000-\u001f\u007f/;:\s]/.test(domain)) continue;
-          const path = typeof raw.path === 'string' && raw.path.startsWith('/') &&
-            !/[\u0000-\u001f\u007f;]/.test(raw.path) ? raw.path : '/';
+          const domain = (typeof raw.domain === 'string' ? raw.domain.trim().replace(/^\./, '').toLowerCase() : '') || defaultDomain;
+          if (!domain || /[\u0000-\u001f\u007f/;:\s]/.test(domain)) { skipped++; continue; }
+          const path = typeof raw.path === 'string' && raw.path.startsWith('/') && !/[\u0000-\u001f\u007f;]/.test(raw.path) ? raw.path : '/';
           const hostOnly = typeof raw.hostOnly === 'boolean' ? raw.hostOnly : true;
           const secure = typeof raw.secure === 'boolean' ? raw.secure : false;
           const httpOnly = typeof raw.httpOnly === 'boolean' ? raw.httpOnly : false;
           const normalizedSameSite = typeof raw.sameSite === 'string' ? raw.sameSite.trim().toLowerCase() : '';
           const sameSite = ['lax', 'strict', 'none'].includes(normalizedSameSite) ? normalizedSameSite : null;
           const expires = typeof raw.expires === 'number' && Number.isSafeInteger(raw.expires) ? raw.expires : null;
-          const sequence = typeof raw.sequence === 'number' && Number.isSafeInteger(raw.sequence) && raw.sequence >= 0
-            ? raw.sequence : nextSeq++;
+          const sequence = typeof raw.sequence === 'number' && Number.isSafeInteger(raw.sequence) && raw.sequence >= 0 ? raw.sequence : nextSeq++;
           if (sequence >= nextSeq) nextSeq = sequence + 1;
-          addCookie(target.installationId, suffix, {
-            name, value, domain, path, hostOnly, secure, httpOnly, sameSite, expires, sequence,
-          });
+          entries ??= cookieEntries(target.installationId, suffix);
+          entries.set(`${domain}\0${path}\0${name}`, { name, value, domain, path, hostOnly, secure, httpOnly, sameSite, expires, sequence });
         }
+        if (entries) accepted++;
       }
+      const explicitEmpty = params.items.length === 0;
+      if (!explicitEmpty && accepted === 0) return { applied: 0, cleared: 0, unchanged: 0, skipped, mode: 'rejected' };
+      const validTargets = new Set(grouped.keys());
+      const fullReplacement = explicitEmpty || skipped === 0;
+      const targets = fullReplacement ? new Set([...records.keys(), ...knownPrivateIds, ...privateRecords.keys()]) : validTargets;
       const nextRecords = new Map();
-      for (const [id, item] of records) {
-        if (!knownPrivateIds.has(id) && !privateRecords.has(id) && !grouped.has(id)) continue;
-        const prevPrivate = await ensurePrivateLoaded(id);
-        const storage = cloneJSONValue(prevPrivate?.storage ?? []);
-        const suffixes = grouped.get(id);
-        const allSuffixes = new Set([
-          ...storage.map(([suffix]) => suffix),
-          ...(suffixes ? suffixes.keys() : []),
-        ]);
-        const cookies = [...allSuffixes].map(suffix => [suffix, [...(suffixes?.get(suffix) ?? [])]]);
-        const storageMap = new Map(storage);
-        const nextStorage = [...allSuffixes].map(suffix => [suffix, storageMap.get(suffix) ?? []]);
-        nextRecords.set(id, { ...item, private: { cookies, storage: nextStorage } });
+      let applied = 0, cleared = 0, unchanged = 0;
+      for (const id of targets) {
+        const item = records.get(id); if (!item) continue;
+        const before = await ensurePrivateLoaded(id);
+        const storage = cloneJSONValue(before?.storage ?? []);
+        const oldCookies = new Map(before?.cookies ?? []), incoming = grouped.get(id);
+        const suffixes = new Set([...oldCookies.keys(), ...(incoming?.keys() ?? [])]);
+        const cookies = [...suffixes].map(suffix => {
+          const old = oldCookies.get(suffix) ?? [];
+          const next = incoming?.has(suffix) ? [...incoming.get(suffix)] : (fullReplacement ? [] : old);
+          if (same(old, next)) { if (!explicitEmpty) unchanged++; } else if (next.length) applied++; else cleared++;
+          return [suffix, next];
+        });
+        nextRecords.set(id, { ...item, private: { cookies, storage } });
       }
-      await persist(nextRecords, [], privateRecords);
-      for (const [id, nextItem] of nextRecords) {
-        const item = records.get(id);
-        if (!item) continue;
-        item.private = nextItem.private;
-        const state = states.get(id);
-        if (!state) continue;
-        if (state.private !== undefined) state.private = cloneJSONValue(item.private);
-        if (state.generation !== undefined && (state.accepting || state.trial)) {
-          owner.restoreProfiles(profile(id, state.generation), item.private);
+      if (nextRecords.size) {
+        await persist(nextRecords, [], privateRecords);
+        for (const [id, nextItem] of nextRecords) {
+          const item = records.get(id); if (!item) continue;
+          item.private = nextItem.private;
+          const state = states.get(id);
+          if (state?.private !== undefined) state.private = cloneJSONValue(item.private);
+          if (state?.generation !== undefined && (state.accepting || state.trial)) owner.restoreProfiles(profile(id, state.generation), item.private);
         }
       }
-      return { applied };
+      const mode = explicitEmpty ? 'cleared' : skipped ? 'partial' : 'replaced';
+      return { applied, cleared, unchanged, skipped, mode };
     }),
     'library.invoke': invoke,
     async 'library.image'(params, signal) {
@@ -752,14 +685,13 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
         dropImage(reference);
         clearedImages++;
       }
+      for (const [id, state] of states) if (state.activeCalls === 0 && !state.hibernated && !lifetime.signal.aborted) { clearIdleTimer(state); triggerBackgroundHibernate(id); }
       return { clearedImages, freedBytes, remainingImages: images.size };
     },
     async close() {
       await Promise.allSettled([ready]);
-      while (operations.has(LIBRARY_LOCK) || operations.has(STORAGE_LOCK) || operations.has(EVICTION_LOCK) ||
-        [...records.keys(), ...states.keys()].some(id => operations.has(`library:${id}`))) {
-        await operations.drain();
-      }
+      for (const state of states.values()) clearIdleTimer(state);
+      await operations.drain();
       await Promise.allSettled([...streams].map(stream => stream.dispose()));
       const results = await Promise.allSettled([...states.keys()].map(id => release(id)));
       await disk?.close();

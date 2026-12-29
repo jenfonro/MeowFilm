@@ -4,13 +4,10 @@ import { createRequire } from 'node:module';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { NativeJsonProgram } from '@meowfilm/script-host/native-json';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
-import { mapWithConcurrency } from './concurrency.js';
 import { clone, codeOf, normalizeWorkKey, object, requireValue, text } from './identity.js';
 import { filmRuleFailure } from './rules.js';
 
 const require = createRequire(import.meta.url);
-const MAX_SITE_CONCURRENCY = 6;
-const MAX_METADATA_DETAIL_CONCURRENCY = 12;
 const itemIdentity = item => stringifyJSONValue([item.siteKey, item.detailId]);
 const metadataIdentity = item => `${item.tmdbType}:${item.tmdbId}`;
 const metadataSearchRequest = query => ({ kind: 'metadata', provider: 'tmdb',
@@ -97,20 +94,23 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     work.then(() => jobs.delete(work), () => jobs.delete(work));
     return work;
   }
-  async function invoke(session, runToken, input) {
-    admitted(session, runToken);
+  async function invoke(session, runToken, input, activeCheck = () => active(session, runToken)) {
+    requireValue(activeCheck(), 'CANCELLED');
     let value;
     try {
       value = await processor.invoke(input, { signal: session.controller.signal });
     } catch (error) {
-      admitted(session, runToken);
+      requireValue(activeCheck(), 'CANCELLED');
       throw filmRuleFailure(error);
     }
-    admitted(session, runToken);
+    requireValue(activeCheck(), 'CANCELLED');
     return value;
   }
 
-  function project(session, runToken) {
+  function project(session, runToken, independent = false) {
+    const isProjectActive = () => independent
+      ? !closed && !session.released && !session.invalidated && !session.stopped && !session.loading
+      : active(session, runToken);
     if (session.projectWork) {
       session.projectDirty = true;
       return session.projectWork;
@@ -118,7 +118,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const work = (async () => {
       do {
         session.projectDirty = false;
-        admitted(session, runToken);
+        requireValue(isProjectActive(), 'CANCELLED');
         const value = await invoke(session, runToken, {
           operation: 'display',
           query: session.query,
@@ -131,8 +131,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           previousPosters: session.lockedPosters,
           previousOrder: session.order,
           previousRawOrder: session.rawOrder,
-        });
-        admitted(session, runToken);
+        }, isProjectActive);
+        requireValue(isProjectActive(), 'CANCELLED');
         session.cards = value.cards;
         session.rawCards = value.rawCards;
         for (const card of session.cards) if (card.sourceKind !== 'tmdb' && card.poster) session.lockedPosters[card.displayKey] = card.poster;
@@ -140,7 +140,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         session.cleanRawCards = catalog.searchCards(value.rawCards);
         for (const card of [...session.cards, ...session.rawCards]) session.selections.set(card.displayKey, card);
         publish(session);
-      } while (session.projectDirty && active(session, runToken));
+      } while (session.projectDirty && isProjectActive());
     })();
     session.projectWork = work;
     void work.finally(() => { if (session.projectWork === work) session.projectWork = null; }).catch(() => {});
@@ -159,7 +159,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     session.siteState = 'loading';
     let succeeded = 0, unsupported = 0;
     try {
-      await mapWithConcurrency(cursors, MAX_SITE_CONCURRENCY, async cursor => {
+      await Promise.all(cursors.map(async cursor => {
         cursor.recovery = true;
         try {
           let read = cursor.pages.get(cursor.page);
@@ -218,7 +218,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           if (error.code === 'STALE_SOURCE') invalidateSession(session);
           throw error;
         }
-      }, { shouldContinue: () => active(session, runToken) });
+      }));
       admitted(session, runToken);
       session.siteState = (succeeded || unsupported === cursors.length) ? 'completed' : 'failed';
     } catch (error) {
@@ -309,7 +309,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       await display(session, runToken);
       const pendingDetails = session.tmdbItems.slice().filter(item =>
         item.tmdbType === 'tv' && !session.detailCompleted.has(metadataIdentity(item)));
-      await mapWithConcurrency(pendingDetails, MAX_METADATA_DETAIL_CONCURRENCY, async item => {
+      await Promise.all(pendingDetails.map(async item => {
         const key = metadataIdentity(item);
         try {
           let payload = session.details.get(key);
@@ -331,7 +331,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.detail.error',
             data: { sessionId: session.id, tmdbType: item.tmdbType, tmdbId: item.tmdbId, code: codeOf(error) } });
         }
-      }, { shouldContinue: () => active(session, runToken) });
+      }));
       admitted(session, runToken);
       session.metadataState = 'completed';
     } catch (error) {
@@ -605,10 +605,12 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       if (session.coverSite === coverSite) continue;
       session.coverSite = coverSite;
       session.lockedPosters = Object.create(null);
-      if (!session.stopped) {
-        const runToken = {};
-        session.activeRun = runToken;
-        work.push(display(session, runToken).catch(error => {
+      if (session.loading && session.activeRun) {
+        work.push(display(session, session.activeRun).catch(error => {
+          if (error?.code !== 'CANCELLED') throw error;
+        }));
+      } else if (!session.loading && !session.stopped) {
+        work.push(project(session, null, true).catch(error => {
           if (error?.code !== 'CANCELLED') throw error;
         }));
       }

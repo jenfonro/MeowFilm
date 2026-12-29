@@ -25,7 +25,7 @@ export function createSourceWebBroker() {
         };
         const abort = () => finish(new ScriptHostError('CANCELLED'));
         pending.set(id, { profile, signal,
-          value: { id, installationId: scope.installationId, mode, request: cloneJSONValue(request) },
+          value: { id, installationId: scope.installationId, ...(scope.callId ? { callId: scope.callId } : {}), mode, request: cloneJSONValue(request) },
           finish });
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();

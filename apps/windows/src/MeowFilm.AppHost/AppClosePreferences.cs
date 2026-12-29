@@ -71,13 +71,18 @@ public sealed class AppClosePreferences(IStorageDatabase database) : AppSettings
             _ => "ask"
         };
     }
-    public async Task ImportTransferJsonAsync(JsonElement block)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement block)
     {
-        if (!SettingsTransferJson.TryGetString(block, "closeBehavior", out var value)) throw new StorageException(StorageError.Corrupt);
+        var result = new SettingsTransferGroupResult("windows", "closeBehavior");
+        if (!block.TryGetProperty("closeBehavior", out var raw)) return result;
+        if (raw.ValueKind != JsonValueKind.String) return result.AddUnadopted("invalid_value");
+        var value = raw.GetString();
         var behavior = value switch { "minimizeToTray" => WindowCloseBehavior.MinimizeToTray, "exit" => WindowCloseBehavior.Exit, "ask" => WindowCloseBehavior.Ask, _ => (WindowCloseBehavior?)null };
-        if (behavior is null) throw new StorageException(StorageError.Corrupt);
+        if (behavior is null) return result.AddUnadopted("invalid_value");
         if (!CanEdit) await LoadAsync();
-        await SaveAsync(behavior.Value);
+        if (Behavior == behavior.Value) result.Unchanged++;
+        else { await SaveAsync(behavior.Value); result.Applied++; }
+        return result;
     }
 
 }

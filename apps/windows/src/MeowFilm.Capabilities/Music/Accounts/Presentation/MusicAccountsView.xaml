@@ -110,13 +110,13 @@
           </Grid>
           <Grid Grid.Column="6">
            <CheckBox Style="{StaticResource Music.AccountPreferenceSwitch}"
-                     Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanEditSync,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.FavoritesSyncEnabled,Mode=OneWay,FallbackValue=False}"
+                     Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanToggleFavoritesSync,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.FavoritesSyncEnabled,Mode=OneWay,FallbackValue=False}"
                      Tag="{x:Bind Source}" Click="FavoritesSync_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=收藏歌曲同步}"/>
            <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
           </Grid>
           <Grid Grid.Column="8">
            <CheckBox Style="{StaticResource Music.AccountPreferenceSwitch}"
-                     Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanEditSync,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.PlaylistsSyncEnabled,Mode=OneWay,FallbackValue=False}"
+                     Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanTogglePlaylistsSync,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.PlaylistsSyncEnabled,Mode=OneWay,FallbackValue=False}"
                      Tag="{x:Bind Source}" Click="PlaylistsSync_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=歌单同步}"/>
            <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
           </Grid>
@@ -124,7 +124,7 @@
            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
             <Button Content="下载歌单" Tag="{x:Bind Source}" Click="DownloadPlaylists_Click" Style="{StaticResource MeowFilm.ManagementRowButton}"
-                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=下载歌单}"/>
+                    IsEnabled="{x:Bind Source.CanDownloadPlaylists,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=下载歌单}"/>
             <Button Content="退出登录" Tag="{x:Bind Source}" Click="Logout_Click" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Margin="8,0,0,0"
                     IsEnabled="{x:Bind Source.CanLogout,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=退出账号}"/>
            </StackPanel>

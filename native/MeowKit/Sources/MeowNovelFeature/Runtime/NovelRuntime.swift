@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowRuntime
 
@@ -11,10 +12,14 @@ public actor NovelRuntime {
     private var references: Set<String> = []
     private var releases: [String: Task<RuntimeValue, Error>] = [:]
     private var closing: Task<Void, Error>?
+    private var callOwners: [String: UUID] = [:]
     private var activeCalls: Set<UUID> = []
     private var activityHandler: (@Sendable (Bool) -> Void)?
     private var closed = false
     public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) { self.connection = connection }
+    func registerCallOwner(_ callId: String, ownerID: UUID) { callOwners[callId] = ownerID }
+    func unregisterCallOwner(_ callId: String) { callOwners[callId] = nil }
+    func ownerID(forCallId callId: String) -> UUID? { callOwners[callId] }
     public func hasActiveCalls() -> Bool { !activeCalls.isEmpty }
     public func events(sessionID: UUID) async throws -> RuntimeHTTPEvents {
         try await connection().events(moduleID: "source", sessionID: sessionID)
@@ -127,8 +132,14 @@ public struct NovelSourceClient: Sendable {
     public init(runtime: NovelRuntime) { self.runtime = runtime }
     public func invoke(_ source: NovelSource, action: String, payload: RuntimeValue = .object([:])) async throws -> RuntimeValue {
         guard source.enabled else { throw NovelError.noSource }
-        return try await runtime.call("library.invoke", .object(["installationId": .string(source.id),
-            "revision": .number(Double(source.revision)), "action": .string(action), "payload": payload]))
+        var fields: RuntimeObject = ["installationId": .string(source.id),
+            "revision": .number(Double(source.revision)), "action": .string(action), "payload": payload]
+        guard let owner = NovelWebBroker.currentOwner else { return try await runtime.call("library.invoke", .object(fields)) }
+        let callId = UUID().uuidString.lowercased()
+        fields["callId"] = .string(callId)
+        await runtime.registerCallOwner(callId, ownerID: owner)
+        defer { Task { await runtime.unregisterCallOwner(callId) } }
+        return try await runtime.call("library.invoke", .object(fields))
     }
     public func search(_ source: NovelSource, keyword: String, page: Int) async throws -> [NovelBook] {
         let value = try await invoke(source, action: "search", payload: .object(["keyword": .string(keyword), "page": .number(Double(page))]))
@@ -153,12 +164,13 @@ public struct NovelSourceClient: Sendable {
     }
     private func books(_ value: RuntimeValue, source: NovelSource) throws -> [NovelBook] {
         guard let items = value.array else { throw NovelError.invalidResponse }
-        let books = try items.map { item -> NovelBook in
-            let book = try NovelBook.parse(item, source: source)
+        let books: [NovelBook] = items.compactMap { item in
+            guard let book = try? NovelBook.parse(item, source: source) else { return nil }
             guard !book.bookUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !book.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NovelError.invalidResponse }
+                  !book.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return book
         }
+        guard items.isEmpty || !books.isEmpty else { throw NovelError.invalidResponse }
         return books
     }
     public func detail(_ book: NovelBook, source: NovelSource) async throws -> NovelBook {
@@ -210,9 +222,16 @@ public struct NovelSourceClient: Sendable {
         guard case .array = value["items"] else { throw NovelError.invalidResponse }
         return value["items"]
     }
-    public func replaceCookies(_ items: RuntimeValue) async throws {
+    @discardableResult
+    public func replaceCookies(_ items: RuntimeValue) async throws -> SettingsTransferGroupResult {
         guard case .array = items else { throw NovelError.invalidInput("Cookie 数据无效") }
-        _ = try await runtime.call("library.replaceCookies", .object(["items": items]))
+        let receipt = try await runtime.call("library.replaceCookies", .object(["items": items]))
+        guard let applied = receipt["applied"].intValue, let removed = receipt["cleared"].intValue,
+              let unchanged = receipt["unchanged"].intValue, let skipped = receipt["skipped"].intValue,
+              let mode = receipt["mode"].string else { throw NovelError.invalidResponse }
+        return .init(domain: "novel", group: "cookies", applied: applied, removed: removed,
+            unchanged: unchanged, unadopted: skipped, explicitlyCleared: mode == "cleared",
+            touched: applied + removed > 0)
     }
 }
 
@@ -220,7 +239,7 @@ extension NovelSourceClient {
     public func exportCookiesTransferFields() async throws -> Any {
         try JSONObject.decodeValue(RuntimeJSON.encode(try await exportCookies()))
     }
-    public func importCookiesTransferFields(_ items: [Any]) async throws {
+    public func importCookiesTransferFields(_ items: [Any]) async throws -> SettingsTransferGroupResult {
         try await replaceCookies(RuntimeJSON.decode(JSONObject.encode(items)))
     }
 }

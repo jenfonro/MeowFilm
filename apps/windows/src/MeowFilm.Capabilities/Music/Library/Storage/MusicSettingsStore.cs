@@ -497,7 +497,7 @@ internal static class MusicSettingsStore
                    pending_before_present,pending_desired_present,pending_name,
                    pending_locator_list_id,pending_locator_creator_id,pending_locator_creator_list_id,
                    confirmation_token,confirmation_code,confirmation_count,
-                   approved_token,approved_code,approved_count,
+                   confirmation_platform,confirmation_account_id,confirmation_account_scope,pending_account_scope,pending_acknowledged_id,pending_acknowledged_name,pending_system_default,pending_from_overwrite,
                    status_phase,status_at_ms,status_code
             FROM windows_music_sync_state
             WHERE scope=$scope
@@ -509,16 +509,21 @@ internal static class MusicSettingsStore
                 PBP: r.GetNullableBool(6), PDP: r.GetNullableBool(7), PName: r.GetNullableString(8),
                 PLL: r.GetNullableString(9), PLC: r.GetNullableString(10), PLCL: r.GetNullableString(11),
                 CTok: r.GetNullableString(12), CCode: r.GetNullableString(13), CCnt: r.GetNullableInt64(14),
-                ATok: r.GetNullableString(15), ACode: r.GetNullableString(16), ACnt: r.GetNullableInt64(17),
-                SPhase: r.GetNullableString(18), SAtMs: r.GetNullableInt64(19), SCode: r.GetNullableString(20)),
+                CPlat: r.GetNullableString(15), CAcc: r.GetNullableString(16), CScope: r.GetNullableString(17),
+                PScope: r.GetNullableString(18), PId: r.GetNullableString(19), PAckName: r.GetNullableString(20),
+                PSystem: r.GetNullableBool(21), POverwrite: r.GetNullableBool(22),
+                SPhase: r.GetNullableString(23), SAtMs: r.GetNullableInt64(24), SCode: r.GetNullableString(25)),
             out var st, ("$scope", scope)))
             return null;
 
         var platforms = new Dictionary<string, MusicSyncPlatformRecord>(StringComparer.Ordinal);
-        foreach (var (plat, fav, pls, ofav, opls, acc) in db.Query("""
-            SELECT platform,favorites,playlists,overwrite_favorites,overwrite_playlists,account_id FROM windows_music_sync_platforms WHERE scope=$scope ORDER BY platform
-            """, r => (r.GetString(0), r.GetBool(1), r.GetBool(2), r.GetBool(3), r.GetBool(4), r.GetNullableString(5) ?? ""), ("$scope", scope)))
-            platforms[plat] = new MusicSyncPlatformRecord(fav, pls, acc, ofav, opls);
+        foreach (var (plat, row) in db.Query("""
+            SELECT platform,favorites,playlists,account_id,account_scope,overwrite_favorites_digest,overwrite_playlists_digest,approved_confirmation_token
+            FROM windows_music_sync_platforms WHERE scope=$scope ORDER BY platform
+            """, r => (r.GetString(0), new MusicSyncPlatformRecord(r.GetBool(1), r.GetBool(2),
+                r.GetNullableString(3) ?? "", r.GetNullableString(4) ?? "", r.GetNullableString(5),
+                r.GetNullableString(6), r.GetNullableString(7))), ("$scope", scope)))
+            platforms[plat] = row;
 
         MusicSyncPendingRecord? pending = null;
         if (st.POp is not null)
@@ -554,13 +559,11 @@ internal static class MusicSettingsStore
                 before.ToArray(),
                 desired.ToArray(),
                 ids.ToArray(),
-                directory.ToArray());
+                directory.ToArray(), st.PScope!, st.PId, st.PAckName, st.PSystem == true, st.POverwrite == true);
         }
 
         MusicSyncConfirmationRecord? confirmation = st.CTok is not null
-            ? new MusicSyncConfirmationRecord(st.CTok, st.CCode ?? "", st.CCnt ?? 0) : null;
-        MusicSyncConfirmationRecord? approved = st.ATok is not null
-            ? new MusicSyncConfirmationRecord(st.ATok, st.ACode ?? "", st.ACnt ?? 0) : null;
+            ? new MusicSyncConfirmationRecord(st.CTok, st.CCode!, st.CCnt!.Value, st.CPlat!, st.CAcc!, st.CScope!) : null;
 
         var issues = db.Query("""
             SELECT platform,collection_id,code FROM windows_music_sync_issues WHERE scope=$scope ORDER BY position
@@ -574,7 +577,6 @@ internal static class MusicSettingsStore
             platforms,
             pending,
             confirmation,
-            approved,
             st.SPhase ?? "idle",
             st.SAtMs ?? 0,
             st.SCode ?? "",
@@ -585,7 +587,6 @@ internal static class MusicSettingsStore
     {
         var pending = value.Pending;
         var conf = value.Confirmation;
-        var appr = value.Approved;
 
         db.Execute("""
             INSERT INTO windows_music_sync_state(
@@ -594,7 +595,7 @@ internal static class MusicSettingsStore
                 pending_before_present,pending_desired_present,pending_name,
                 pending_locator_list_id,pending_locator_creator_id,pending_locator_creator_list_id,
                 confirmation_token,confirmation_code,confirmation_count,
-                approved_token,approved_code,approved_count,
+                confirmation_platform,confirmation_account_id,confirmation_account_scope,pending_account_scope,pending_acknowledged_id,pending_acknowledged_name,pending_system_default,pending_from_overwrite,
                 status_phase,status_at_ms,status_code)
             VALUES(
                 $scope,$rev,
@@ -602,7 +603,7 @@ internal static class MusicSettingsStore
                 $pbp,$pdp,$pn,
                 $pll,$plc,$plcl,
                 $ct,$cc,$ccnt,
-                $at,$ac,$acnt,
+                $cp,$ca,$cs,$ps,$pid,$pan,$sys,$ow,
                 $sph,$sat,$scode)
             ON CONFLICT(scope) DO UPDATE SET
                 revision=excluded.revision,
@@ -620,9 +621,14 @@ internal static class MusicSettingsStore
                 confirmation_token=excluded.confirmation_token,
                 confirmation_code=excluded.confirmation_code,
                 confirmation_count=excluded.confirmation_count,
-                approved_token=excluded.approved_token,
-                approved_code=excluded.approved_code,
-                approved_count=excluded.approved_count,
+                confirmation_platform=excluded.confirmation_platform,
+                confirmation_account_id=excluded.confirmation_account_id,
+                confirmation_account_scope=excluded.confirmation_account_scope,
+                pending_account_scope=excluded.pending_account_scope,
+                pending_acknowledged_id=excluded.pending_acknowledged_id,
+                pending_acknowledged_name=excluded.pending_acknowledged_name,
+                pending_system_default=excluded.pending_system_default,
+                pending_from_overwrite=excluded.pending_from_overwrite,
                 status_phase=excluded.status_phase,
                 status_at_ms=excluded.status_at_ms,
                 status_code=excluded.status_code
@@ -635,38 +641,32 @@ internal static class MusicSettingsStore
             ("$pn", pending?.Name),
             ("$pll", pending?.LocatorListId), ("$plc", pending?.LocatorCreatorId), ("$plcl", pending?.LocatorCreatorListId),
             ("$ct", conf?.Token), ("$cc", conf?.Code), ("$ccnt", conf?.Count),
-            ("$at", appr?.Token), ("$ac", appr?.Code), ("$acnt", appr?.Count),
+            ("$cp", conf?.Platform), ("$ca", conf?.AccountId), ("$cs", conf?.AccountScope),
+            ("$ps", pending?.AccountScope), ("$pid", pending?.AcknowledgedId), ("$pan", pending?.AcknowledgedName),
+            ("$sys", pending?.SystemDefault), ("$ow", pending?.FromOverwrite),
             ("$sph", value.StatusPhase), ("$sat", value.StatusAtMs), ("$scode", value.StatusCode));
 
-        if (previous is null)
+        foreach (var oldPlat in previous?.Platforms.Keys ?? [])
+            if (!value.Platforms.ContainsKey(oldPlat))
+                db.Execute("DELETE FROM windows_music_sync_platforms WHERE scope=$scope AND platform=$plat",
+                    ("$scope", scope), ("$plat", oldPlat));
+        foreach (var (plat, entry) in value.Platforms)
         {
-            db.Execute("DELETE FROM windows_music_sync_platforms WHERE scope=$scope", ("$scope", scope));
-            foreach (var (plat, entry) in value.Platforms)
-                db.Execute("""
-                    INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,overwrite_favorites,overwrite_playlists,account_id)
-                    VALUES($scope,$plat,$fav,$pls,$ofav,$opls,$acc)
-                    """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists), ("$ofav", entry.OverwriteFavorites), ("$opls", entry.OverwritePlaylists), ("$acc", entry.AccountId));
-        }
-        else
-        {
-            foreach (var oldPlat in previous.Platforms.Keys)
-                if (!value.Platforms.ContainsKey(oldPlat))
-                    db.Execute("DELETE FROM windows_music_sync_platforms WHERE scope=$scope AND platform=$plat",
-                        ("$scope", scope), ("$plat", oldPlat));
-            foreach (var (plat, entry) in value.Platforms)
-            {
-                if (previous.Platforms.TryGetValue(plat, out var prevEntry) && prevEntry == entry) continue;
-                db.Execute("""
-                    INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,overwrite_favorites,overwrite_playlists,account_id)
-                    VALUES($scope,$plat,$fav,$pls,$ofav,$opls,$acc)
-                    ON CONFLICT(scope,platform) DO UPDATE SET
-                        favorites=excluded.favorites,
-                        playlists=excluded.playlists,
-                        overwrite_favorites=excluded.overwrite_favorites,
-                        overwrite_playlists=excluded.overwrite_playlists,
-                        account_id=excluded.account_id
-                    """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists), ("$ofav", entry.OverwriteFavorites), ("$opls", entry.OverwritePlaylists), ("$acc", entry.AccountId));
-            }
+            if (previous?.Platforms.GetValueOrDefault(plat) == entry) continue;
+            db.Execute("""
+                INSERT INTO windows_music_sync_platforms(scope,platform,favorites,playlists,overwrite_favorites_digest,
+                    overwrite_playlists_digest,account_id,account_scope,approved_confirmation_token)
+                VALUES($scope,$plat,$fav,$pls,$ofav,$opls,$acc,$session,$approval)
+                ON CONFLICT(scope,platform) DO UPDATE SET
+                    favorites=excluded.favorites,playlists=excluded.playlists,
+                    overwrite_favorites_digest=excluded.overwrite_favorites_digest,
+                    overwrite_playlists_digest=excluded.overwrite_playlists_digest,
+                    account_id=excluded.account_id,account_scope=excluded.account_scope,
+                    approved_confirmation_token=excluded.approved_confirmation_token
+                """, ("$scope", scope), ("$plat", plat), ("$fav", entry.Favorites), ("$pls", entry.Playlists),
+                ("$ofav", entry.OverwriteFavoritesDigest), ("$opls", entry.OverwritePlaylistsDigest),
+                ("$acc", entry.AccountId.Length == 0 ? null : entry.AccountId),
+                ("$session", entry.AccountScope.Length == 0 ? null : entry.AccountScope), ("$approval", entry.ApprovedConfirmationToken));
         }
 
         var prevPending = previous?.Pending is { } pp0 && pp0.Operation is not ("subscribe" or "unsubscribe") ? pp0 : null;

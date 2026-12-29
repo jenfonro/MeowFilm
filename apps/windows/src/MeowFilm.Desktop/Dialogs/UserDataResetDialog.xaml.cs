@@ -8,6 +8,7 @@ namespace MeowFilm.Desktop;
 public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
 {
     private bool confirming;
+    private bool canRetry = true;
 
     internal event Action? ConfirmRequested;
     internal Func<Task>? ConfirmAsync { get; set; }
@@ -21,6 +22,7 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
 
     internal void PrepareOpen()
     {
+        canRetry = true;
         confirming = true;
         IsPending = false;
         DialogTitle.Text = "清除全部数据？";
@@ -30,6 +32,7 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         AutomationProperties.SetName(ConfirmChoice, "清除全部数据");
         DesktopButton.SetIsBusy(ConfirmChoice, false);
         ConfirmChoice.IsEnabled = true;
+        ConfirmChoice.Visibility = Visibility.Visible;
         FailureText.Text = "";
         FailureText.Visibility = Visibility.Collapsed;
     }
@@ -38,6 +41,7 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
 
     internal void SetBusy(string title)
     {
+        canRetry = true;
         confirming = false;
         IsPending = true;
         DialogTitle.Text = title;
@@ -46,18 +50,23 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         ConfirmChoice.Content = "重试清除";
         AutomationProperties.SetName(ConfirmChoice, "重试清除");
         DesktopButton.SetIsBusy(ConfirmChoice, true);
+        ConfirmChoice.Visibility = Visibility.Visible;
+        ConfirmChoice.IsEnabled = true;
         ExitChoice.IsEnabled = false;
         FailureText.Text = "";
         FailureText.Visibility = Visibility.Collapsed;
         DialogFocusTarget.Focus(FocusState.Programmatic);
     }
 
-    internal void ShowFailure(string message)
+    internal void ShowFailure(string message, bool canRetry = true)
     {
+        this.canRetry = canRetry;
         IsPending = false;
         DialogTitle.Text = "清除未完成";
         DesktopButton.SetIsBusy(ConfirmChoice, false);
         ExitChoice.IsEnabled = true;
+        ConfirmChoice.IsEnabled = canRetry;
+        ConfirmChoice.Visibility = canRetry ? Visibility.Visible : Visibility.Collapsed;
         FailureText.Text = message;
         FailureText.Visibility = Visibility.Visible;
         DialogFocusTarget.Focus(FocusState.Programmatic);
@@ -88,7 +97,7 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         Surface: DialogSurface,
         Buttons: confirming
             ? [new("取消", "cancel", !IsPending), new("确认清除", "confirm", !IsPending, "清除全部数据")]
-            : [new("退出", "exit", !IsPending), new("重试清除", "confirm", !IsPending)]);
+            : [new("退出", "exit", !IsPending), new("重试清除", "confirm", !IsPending && canRetry)]);
 
     async Task<object> IDesktopDebugModal.HandleDebugActionAsync(string act)
     {
@@ -108,6 +117,8 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         }
         if (act == "confirm")
         {
+            if (!confirming && !canRetry)
+                throw DebugApiException.InvalidState("User data reset cannot be retried in this process.");
             if (IsPending)
                 throw DebugApiException.InvalidState("User data reset is currently in progress.");
             if (ConfirmAsync is not null) await ConfirmAsync();

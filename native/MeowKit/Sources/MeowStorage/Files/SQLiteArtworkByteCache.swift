@@ -406,17 +406,20 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
         touchFlushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            await self?.flushPendingTouches()
+            await self?.flushPendingTouches(fromTimer: true)
         }
     }
 
-    private func flushPendingTouches() async {
+    private func flushPendingTouches(fromTimer: Bool = false) async {
         guard !closed, database.isAvailable else { return }
-        touchFlushTask?.cancel()
-        touchFlushTask = nil
+        if fromTimer {
+            touchFlushTask = nil
+        } else {
+            touchFlushTask?.cancel()
+            touchFlushTask = nil
+        }
         guard !pendingTouches.isEmpty else { return }
         let touches = pendingTouches
-        pendingTouches.removeAll(keepingCapacity: true)
         let expected = revision
         do {
             try await database.write { db in
@@ -429,6 +432,9 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
                                        [.integer(at), .text(key), .integer(at)])
                     }
                 }
+            }
+            for (key, timestamp) in touches where pendingTouches[key] == timestamp {
+                pendingTouches.removeValue(forKey: key)
             }
         } catch {
             if !(error is CancellationError) {

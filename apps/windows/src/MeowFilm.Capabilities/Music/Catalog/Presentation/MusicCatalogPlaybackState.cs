@@ -15,6 +15,27 @@ internal sealed class MusicCatalogPlaybackState : IDisposable
     private string? preparingKey;
     private Task? preparingFlight;
     private bool disposed;
+    private CancellationTokenSource? activeCollectionPlayIntent;
+
+    internal CancellationTokenSource BeginAsyncCollectionPlay()
+    {
+        CancelPendingCollectionPlay();
+        return activeCollectionPlayIntent = new();
+    }
+
+    internal bool TryConsumeCollectionPlay(CancellationTokenSource intent)
+    {
+        if (!ReferenceEquals(activeCollectionPlayIntent, intent)) return false;
+        activeCollectionPlayIntent = null;
+        return !intent.IsCancellationRequested;
+    }
+
+    internal void CancelPendingCollectionPlay()
+    {
+        var pending = activeCollectionPlayIntent;
+        activeCollectionPlayIntent = null;
+        pending?.Cancel();
+    }
 
     internal event Action? Changed;
 
@@ -62,6 +83,7 @@ internal sealed class MusicCatalogPlaybackState : IDisposable
     {
         if (disposed) return Task.CompletedTask;
         if (IsBusy(card)) return Task.CompletedTask;
+        CancelPendingCollectionPlay();
         if (MatchesActivePlayback(card) && playback.HasCurrent)
             return playback.TogglePlaybackAsync();
         string key = PlaybackKey(card);
@@ -238,6 +260,7 @@ internal sealed class MusicCatalogPlaybackState : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        CancelPendingCollectionPlay();
         playback.PropertyChanged -= OnPlaybackChanged;
         recommendations.Changed -= OnRecommendationChanged;
         preparingKey = null;

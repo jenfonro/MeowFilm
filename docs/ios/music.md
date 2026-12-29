@@ -28,11 +28,10 @@
 - 未登录行显示「未登录」和「登录」，点击打开该平台登录浮窗。已登录行显示「昵称 · YYYY-MM-DD 到期」；明确非 VIP 或会员已过期显示红色「无VIP」。会员状态缺失显示「会员状态未知」，已知 VIP 但无期限显示「VIP · 到期时间未知」，不推断永久会员或播放权限。
 - 登录浮窗（`MusicAccountLoginViewController`，继承 `FloatingCardDialogController`）居中覆盖账号页，使用 `SettingsCapsuleView` 承载输入，默认二维码；网易云和酷狗仅在现有服务支持时提供「验证码登录／扫码登录」切换，QQ 只有扫码。二维码图片不设业务字节配额，仍核对 challenge 身份、平台和非空内容；展示与保存沿用系统图片解码和分享。验证码方式用一行区号＋手机号（网易云可选大陆、香港、澳门、台湾；酷狗固定 +86）和一行验证码＋获取／重新获取／倒计时。登录确认且同平台状态重读完成后自动关闭；失效账号快照不能完成旧提交。扫码由单一可取消 `Task` 按 `min(3s, remainingToExpiresAt)` 节拍执行即时 `qr.poll`，不另设倒计时轮询或异常退避；刷新二维码或切换登录方式先等待在途 `qr.poll` 与 `qr.cancel` 排空，再创建新挑战。离页立即取消轮询任务并在后台完成物理排空，不阻塞浮窗退场。短信重发倒计时由服务端 `retryAt` 截止时间在可见期间计算。
 - 网易云扫码、QQ 扫码、网易云／酷狗验证码的配方由 Node 执行，原生保留浮层、取消和安全提交 owner。挑战临时材料不持久保存为原生匿名客户端文档。
-- 已登录或待验证账号打开详情浮窗（`MusicAccountDetailViewController`，继承 `FloatingCardDialogController`）：头像使用 `MusicArtworkView`，连同昵称、会员（无VIP红色、未知不推断）、会员有效期、收藏歌曲／歌单自动同步，以及「刷新资料」「退出登录」（二次确认）。进入浮窗即刻渲染以显示已缓存头像与资料；待验证状态（`validated_at_ms = NULL`）同样允许手动「刷新资料」，仅自动同步开关待验证通过后启用。验证与刷新会话、立即同步、播放上报及平台推荐收在标题栏居中的「⋮」菜单，浮窗右上角「×」负责关闭。账号详情浮窗与账号列表观察 `$displaySnapshots` 实时刷新资料与权益，不干扰消费 `$snapshots` 凭据栅栏的其他业务模块；操作每次按当前行重建账号目标身份和会话修订上下文，账号退出或访问失效时浮窗关闭。
-- 平台账号列表不再显示正文分组标题，导航保留「平台账号」；列表底部提供「导入账号」「导出账号」。文件格式、字段和逐平台结算遵循[共同账号文件契约](../common/music/account-transfer.md)。账号与音源导入均以 `asCopy: true` 打开系统文件选择器，选择回调立即释放 picker 身份并启动 `ImportedFileReader` 读取与业务导入，不依赖模态关闭 completion 才启动；分块读取至 EOF，不限制总字节。独立账号导入只对当前批次选择一次跳过／覆盖／取消，联网验证后逐平台提交，最终统一汇总。
+- 已登录或待验证账号打开详情浮窗（`MusicAccountDetailViewController`，继承 `FloatingCardDialogController`）：头像使用 `MusicArtworkView`，连同昵称、会员（无VIP红色、未知不推断）、会员有效期、收藏歌曲／歌单自动同步，以及「刷新资料」「退出登录」（二次确认）。进入浮窗即刻渲染以显示已缓存头像与资料；待验证状态（`validated_at_ms = NULL`）同样允许手动「刷新资料」，允许关闭已开的同步开关，验证通过后才可开启同步或下载歌单。验证与刷新会话、立即同步、播放上报及平台推荐收在标题栏居中的「⋮」菜单，浮窗右上角「×」负责关闭。账号详情浮窗与账号列表观察 `$displaySnapshots` 实时刷新资料与权益，不干扰消费 `$snapshots` 凭据栅栏的其他业务模块；操作每次按当前行重建账号目标身份和会话修订上下文，账号退出或访问失效时浮窗关闭。
+- 平台账号列表不再显示正文分组标题，导航保留「平台账号」；列表底部提供「导入账号」「导出账号」。文件格式、字段和逐平台结算遵循[共同账号文件契约](../common/music/account-transfer.md)。账号与音源导入均以 `asCopy: true` 打开系统文件选择器，选择回调立即释放 picker 身份并启动 `ImportedFileReader` 读取与业务导入，不依赖模态关闭 completion 才启动；分块读取至 EOF，不限制总字节。独立账号导入只对当前批次选择一次跳过／覆盖／取消，联网验证后逐平台提交，最终统一汇总，已提交但会话发布失败的平台单独提示。
 - 账号文件读取只消费当前格式、版本、平台、账号身份和许可凭据字段；根对象／账号行的额外字段不阻断导入，未选凭据字段不进入 Cookie。重复 JSON 成员、重复平台、必需凭据类型及 Cookie 分隔边界仍在导入处处理；联网验证与 replacement lease 确认真实目标后才替换账号。
 - `MeowMusicPlatform.MusicAccountSessionService` 保存／撤销凭据、发布强类型 `MusicAccountChange`，并追踪授权请求与账号物理排空；`MusicAccountTransferService` 负责账号交换。平台配方由共同 Node provider 执行，确认保存后才发布会话。`MeowMusicNativeService.MusicFeedbackService` 拥有反馈事实与待发归属。
-- `MusicAccountTransfer` 是独立账号文件与整机设置共用的编解码入口；整机 `meowfilm.settings` 的 `music.accounts` 使用 `[{ platform, userId, credentials }]` 数组，导入经 `importOfflineTransferEntries` 离线恢复：跳过凭据未变更的平台（不触发排空或清空资料），新增或变更凭据写入 `validated_at_ms = NULL` 后触发非阻塞后台资料与权益刷新（持久化至缓存库 `ios_music_account_details`／`ios_music_account_audio_levels`，资料 7 天、非 VIP 24 小时、VIP 按到期时间有效，失败写入 6 小时冷却降级）。独立账号文件仍使用批次冲突选择与在线验证后逐平台结算（校验 `userID` 一致性并将单平台失败计入回执 `failed`）。导出临时目录由装配根显式注入 `tempRoot`，不由 Feature 查询全局存储路径。
 - 导出只读取未撤销的本地已保存凭据（包括待验证状态），不联网、不生成设备身份；在独立临时目录中按标准权限（0644）原子写入账号文件，再由系统导出选择最终文件位置。完成／取消／离页清理本次临时目录，用户目的文件不归应用删除；
 
 ## 音源管理
@@ -48,7 +47,7 @@
 - 自动与手动调用继续核对 installation、generation、site 和录音；HTTP 音频升级 HTTPS，不新增 ATS 豁免，实测音质不由请求推断。
 - `MusicLyricService` 通过共同平台 client 消费规范歌词；通用时间轴和呈现仍在原生，脚本 lyric 的既有回退继续经 `NativeMusicScriptService`。专有格式转换和平台 HTTP 不在 Swift 重复实现。
 - App 内嵌 Node Mobile 18.20.4、`MeowScriptHost.framework`、`MeowStorageNative.framework` 与公共运行器；aggregate 的九模块和方法见[运行器装配](../runtime/music-platform.md)。原生官方平台业务借用同一个 runtime，第三方音乐脚本仍按实际调用／检测执行。
-- 公共运行器启动失败会使平台联网请求及脚本不可用，但不改写原生曲库或凭据；仅显式关闭或物理 `node_start` 进程退出属于不可恢复终止；锁屏挂起回收回环端口时通过原地端口 `rebind` 恢复，单个运行器会话中断则经持久 `AF_UNIX` 监督通道重建会话。音乐脚本服务关闭只取消并排空自身调用，不向共享运行器重复发送模块关闭。App 退役时同时停止运行器与其借用者，运行器统一关闭模块、listener、工作线程及启动通道，并等待 `node_start` 返回；HTTP 成功回执本身不代表 Node 已退出。
+- 公共运行器启动失败会使平台联网请求及脚本不可用，但不改写原生曲库或凭据；仅显式关闭或物理 `node_start` 进程退出属于不可恢复终止；锁屏挂起回收回环端口时通过原地端口 `rebind` 恢复，单个运行器会话中断则经持久 `AF_UNIX` 监督通道重建会话。音乐平台客户端按实际 `RuntimeHTTPClient` 实例识别重连，并以单个同步任务直接向新连接重发全部平台的持久账号态（未登录平台显式撤销）；同步完成后才放行业务请求。运行器 `PAYLOAD_TOO_LARGE` 被映射为本地 `.limit` 错误。音乐脚本服务关闭只取消并排空自身调用，不向共享运行器重复发送模块关闭。App 退役时同时停止运行器与其借用者，运行器统一关闭模块、listener、工作线程及启动通道，并等待 `node_start` 返回；HTTP 成功回执本身不代表 Node 已退出。
 
 ## 曲库与网络歌单
 
@@ -57,7 +56,7 @@
 - `MusicCollection.networkReference` 携带公开平台、真实远端 ID 和作者展示名；`canEdit` 区分内容管理资格，`remoteCollection` 为网络详情路由提供身份。“我的”曲库用「我的歌单／网络歌单」分组，网络行显示平台，打开已有公开详情；长按网络行提供取消收藏，不走 `removePlaylist`。
 - 自管集合保存在 `music_collections` 及成员关系，歌曲实体在 `music_songs`／`music_song_sources`；独立 `networkReferences` 的本地 ID 为 `network:` 加 `[platform, remoteID]` 的 JSON。引用只保存名称、作者、封面、数量、revision、`present/pending` 和可选账号关系 `accountId/baseline/relationID`。酷狗 `relationID` 是当前账号的 `1:listid`，不是作者歌单 ID；酷我／咪咕不持有账号关系或待官方同步状态。
 - 公开详情收藏直接调用 `MusicCollectionService.saveNetworkPlaylist`，不准备 playback source。`saveRemoteCollection` 的必要消费者也只验证显式公开歌单身份、来源授权与操作意图后保存引用；完整 source 读取仅用于播放和筛选。`MusicPublicBrowseViewModel` 每次重新打开歌单时调用 `refreshPublicCollection` 失效详情缓存，再按真实身份读取；专辑没有新增自动失效行为。
-- `MusicSyncStore` 分开可写 `collections` 与零成员 `subscriptions`。仅由网络操作形成的自动轮次由持久 `relationshipPlatforms` 缩窄到所属平台，只调用 `readLibrarySubscriptions`；合并了自管编辑意图的轮次，以及显式设置／手动同步继续沿原自管同步流程。两者共用 `MusicLibrarySyncService` 的同步协调、账号会话检查、library CAS、持久 fence 和读回确认；本地引用保存结果与 `librarySyncState` 的官方同步结果分开。
+- `MusicSyncStore` 分开可写 `collections` 与零成员 `subscriptions`。本地关系意图按平台与账号隔离；`.localMutation` 从持久意图确定范围，纯调序只处理对应集合，仅由网络操作形成的自动轮次由持久 `relationshipPlatforms` 缩窄到所属平台，只调用 `readLibrarySubscriptions`；合并了自管编辑意图的轮次，以及显式设置／手动同步继续沿原自管同步流程。两者共用 `MusicLibrarySyncService` 的同步协调、账号会话检查、library CAS、持久 fence 和读回确认；本地引用保存结果与 `librarySyncState` 的官方同步结果分开。
 - `MusicSyncAdapter` 与 `MusicLibrarySyncService` 直接调用 `MusicPlatformClient.request`，经 `sync.read/target/write` 消费规范目录、关系 locator 和真实写回执；平台 HTTP 与签名不在 Swift 重建。订阅专用读取及关系预检不取得无用成员，破坏性写仍保留实际 baseline、账号授权、持久 fence 与效果读回。
 - 网易订阅／退订另通过 `sync.prepare` 取得短期 preparationId；token 留在 Node，由共同模块借用既有网易 token owner。原生在真实写准入后交回 preparationId，不保存、解析或记录 token，普通账号、播放和目录不因此请求 token。
 - 写回执区分 `confirmed/notSent/rejected/unknown`：只有明确未发送／拒绝可按相应回执结算 fence，已发送未知不因页面取消变成回滚，也不自动重放。HTTP 成功不替代事务目标状态读回。
@@ -124,8 +123,8 @@
 - 搜索偏好按当前结构解码，`songs`、`playlists` 和 `searchPlaylists` 全部必填。整份偏好不存在时使用默认值；存量读取失败时保留最后有效的内存值并报告失败，不自动改写。用户明确保存完整新策略时按 revision CAS 覆盖，不预先解码被覆盖的旧策略。
 - 一次提交是首轮：平台返回后即可融合显示；后续轮次等待该轮所有平台结束后再统一排序追加。已出现录音跨轮只补来源、不重复插入，失败平台不推进游标，后续轮次自动重试。
 - 播放界面的稳定 owner 持有独立 `MusicSearchResultsCache`，同次 App 运行内新建结果页可复用成功页；查询、游标、取消和融合状态仍各页独立。缓存按类型、平台、关键词及请求 page／limit 区分，账号变化时替换并失效旧缓存实例，仅保存在内存；同 owner 共用用户设置的时长和 32 MiB 总预算，缓存满不拒绝当前结果。页数／并发仅影响调度，时长变更只作用于后续未命中的读取，不追溯改变已有到期时间。歌曲与歌单复用同一个顺序接收分页执行器，失败区间不跨越，已成功的推测页可在重试时复用。
-- 搜索访问由 `MusicAccountSessionService` 的强类型 `accountChanges` 驱动，账号变化使旧结果和缓存发布资格失效，不改写播放生命周期，也不另存数字／UUID 搜索目标身份。结果页仅在 `isPageVisible` 时按原词重搜；隐藏时只清空旧账号结果，恢复可见后读取一次。运行器断连／重连保留已有结果，不触发重搜。
-- 跨平台同歌只以归一化后的「歌名 + 歌手」匹配；不再使用时长差硬门槛或无时长早退。`MusicSearchFusion` 按已入库永久 songId 分组，禁止按同名歌单猜测合并；`MusicSongService` 是原生唯一歌曲资料来源。单平台远端缺失仅解绑该平台绑定，剩余绑定为零时才标记自建歌单 `deleted`。
+- 搜索访问由 `MusicAccountSessionService` 的强类型 `accountChanges` 驱动，账号变化使旧结果和缓存发布资格失效，不改写播放生命周期，也不另存数字／UUID 搜索目标身份。结果页仅在 `isPageVisible` 时按原词重搜；隐藏时只清空旧账号结果，恢复可见后读取一次。运行器断连／重连保留已有结果，不触发重搜；平台解析限流按真实请求结果呈现，不附加原生静默冷却。
+- 跨平台同歌只以归一化后的「歌名 + 歌手」匹配；不再使用时长差硬门槛或无时长早退。`MusicSearchFusion` 按已入库永久 songId 分组，禁止按同名歌单猜测合并；`MusicSongService` 是原生唯一歌曲资料来源。远端歌单缺失按[共同绑定规则](../common/music/playlist-ownership.md)处理。
 - 搜索、首页、浏览和集合中的实际歌曲统一采用进 `MusicSongService`；未收藏临时歌曲仅保留在进程内，不写永久 `music_songs`，需要收藏等持久归属时由歌曲 owner 提交永久记录。播放／追加／收藏消费同一歌曲身份与当前 occurrence。`MusicReference` 保留 library／queue 与临时展示 occurrence，普通操作不靠过期平台 handle 或源位置复验内容。
 - 歌曲列表播放链不设 2000 条或页数上限：搜索“播放全部”、队列、展示队列、收藏队列、远程歌单来源、公开歌单详情、历史归档、相似模式队列、推荐列表与收藏整表保存均按真实游标／终止条件读取；保留游标循环检测与身份校验，不设置单页或累计业务字节配额。浏览歌曲列表不因条数自动改为仅展示下一页，歌单个数、收藏成员数量、历史归档和“上一首”的持久回退记录不设人为容量上限。同步账本的待确认操作和问题列表、待发送反馈队列同样不按数量截断；反馈时效、确认和撤销语义保留。
 - `MusicSourceResolver` 在当前曲目实际需要来源时经共同 Node 搜索，并采用到同一仓库；`MusicSourceSession` 消费该资料和来源观察状态。补全不写回队列歌曲副本或推进 queue revision。自动／手动策略及媒体交接见[音源实现](music-sources.md)。
@@ -188,7 +187,7 @@ library／queue／history／playback／feedback／fmSelections／catalogSource �
 
 普通切歌先保留已准入旧遍的排队事实，排空后冻结旧 end，再准入新遍；退休期间不再为旧遍新增平台准入，未准入的 queued start 丢弃。错源、账号／访问撤销仍立即拒绝，不等待排队事实，也不借新队列身份结算旧遍。
 
-正常关闭先同步调用模型 `prepareForClose()`，封住新播放操作与反馈物理发送，在原 owner／candidate 下停止并排空音频输出后再释放播放所有权，避免残留尾音；`close()` 的并发调用共享同一本地 drain，排空已接收事实并冻结 `interrupt`（用户主动切歌为 `ui`），再退休队列及来源 grant。App shutdown 等 `MusicFeature.close()` 排空事实及界面拥有的资源后，再关闭 `MusicNativeApplication`、账号客户端和其余资源；服务只等待本地账号准入／持久登记，网易安全未发交给账号 owner 保留，不等待网络 ACK。已发送但结果未知的事件及依赖它的 end 丢弃，不被普通 lease 释放恢复或转交新账号。
+正常关闭先同步调用模型 `prepareForClose()`，封住新播放操作与反馈物理发送，在原 owner／candidate 下停止并排空音频输出后再释放播放所有权，避免残留尾音；`close()` 的并发调用共享同一本地 drain，排空已接收事实并冻结 `interrupt`（用户主动切歌为 `ui`），再退休队列及来源 grant。关闭路径只将活动网易听音的 `.end` 事实落盘至 outbox，不启动网络上传；普通队列变更等待本地事实消费和落盘，不等待网络回执。App shutdown 等 `MusicFeature.close()` 排空事实及界面拥有的资源后，再关闭 `MusicNativeApplication`、账号客户端和其余资源；服务只等待本地账号准入／持久登记，网易安全未发交给账号 owner 保留，不等待网络 ACK。已发送但结果未知的事件及依赖它的 end 丢弃，不被普通 lease 释放恢复或转交新账号。
 
 来源 proof 只负责准入时的 occurrence／录音／来源真实性。准入后由独立 `MusicQueueAuthorization` 围栏原账号及设置目标身份，正常关闭推荐读取 lease 不抹掉已捕获来源；账号退出／切换、访问撤销及设置 CAS 撤销仍取消旧反馈，不能转交新账号。lease 释放一次，取消的物理 worker 仍追踪到实际完成。QQ 的 `registered` 仍是本地登记，不冒充远端 start ACK；酷狗由 Node 执行现有固定配方及真实回执，原生保留授权与 session 释放。
 
@@ -218,9 +217,9 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 播放偏好由 `MusicPreferencesService` 提交，`MusicQueueController` 回读已提交状态；`MusicMetadataController` 负责活跃歌曲的歌词与封面刷新，设置保存不等待在线资料读取。禁用歌词使旧结果失效；歌词读取、缓存及关闭时的取消／实际排空仍由元数据 owner 管理。
 
-`saveAutomaticLibrarySync` 在原生 CAS 后返回 `MusicAutomaticLibrarySyncSaveResult`：已提交的 `preferences` 与独立的 `synchronization: Task<Result<MusicLibrarySyncState, MusicServiceError>, Never>`。`MusicLibrarySyncViewModel` 的设置回执与 `busy` 只随本地提交结算，另行观察同步句柄；仅当前页面目标身份与偏好 revision 仍匹配时发布业务状态／错误并调用原 `onLibraryChanged`。页面离开只停止该观察，不取消已接受的同步，也不向失效页面发布迟到错误。
+`saveAutomaticLibrarySync` 在原生 CAS 后返回 `MusicAutomaticLibrarySyncSaveResult`：已提交的 `preferences` 与独立的 `synchronization: Task<Result<MusicLibrarySyncState, MusicServiceError>, Never>`。`MusicLibrarySyncViewModel` 的 `savingPreferences` 随本地提交结算，另行观察同步句柄；仅当前页面仍观察该回执时重读状态和偏好，按实际 revision 发布业务状态与错误。页面离开只停止该观察，不取消已接受的同步，也不向失效页面发布迟到错误。
 
-`MusicLibrarySyncService` 持有已接受同步动作的授权，仍立即调度账号绑定和一轮真实同步；同步失败不撤销已保存偏好。新保存撤销旧工作，其业务阶段等待旧工作实际排空后再按当前授权及 revision 执行，不执行被替代的旧意图，也不新增离线重试队列。`close` 及显式取消同步句柄立即撤销业务授权；服务负责实际排空，包括尚在账号绑定、尚未建立同步 engine run 的工作，完成后才清理授权与任务登记。
+`MusicLibrarySyncService` 持有已接受同步动作的授权，仍立即调度账号绑定和一轮真实同步；普通同步失败不撤销已保存偏好，覆盖授权按下述规则结算。新保存撤销旧工作，其业务阶段等待旧工作实际排空后再按当前授权及 revision 执行，不执行被替代的旧意图，也不新增离线重试队列。`close` 及显式取消同步句柄立即撤销业务授权；服务负责实际排空，包括尚在账号绑定、尚未建立同步 engine run 的工作，完成后才清理授权与任务登记。
 
 ## 缓存
 
@@ -268,7 +267,7 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 音乐首页页头左侧频道图标进入频道页，初始频道为“精选”，并保存最近选择；频道页页头按频道选择器、频道标签、搜索入口排列。Library 的三个子页均以固定齿轮按钮进入设置。网易云游客态通过匿名 `MUSIC_A` 会话读取首页；首页显式刷新结果传播到首页展示。MGC 歌单卡片标题及封面与详情使用同一歌单身份和展示资料。
 
-非 FM 播放队列与历史歌曲持久化，恢复时清除已无歌曲实体的队列孤儿；FM 漫游队列不作冷启动恢复。队列歌曲行展示封面、暗色遮罩与共享 `PlayingBarsView` 动态播放指示，并在进入或切换曲目时自动滚动居中当前在播行，队列面板底部不设播放模式按钮。FM 在后台预取队尾，当前失败或试听曲不阻断可继续的队列推进。搜索滚动到底部自动分页，不显示“加载更多”或“取消”按钮；搜索结果文本移除上游 HTML 高亮标签。按平台搜索与解析限流施加短冷却，目录未提供时从实际解码结果回填时长。渐进音频缓存可消费 HTTP 206 Range 响应以支持随机 seek。
+非 FM 播放队列与历史歌曲持久化，恢复时清除已无歌曲实体的队列孤儿；FM 漫游队列不作冷启动恢复。队列歌曲行展示封面、暗色遮罩与共享 `PlayingBarsView` 动态播放指示，并在进入或切换曲目时自动滚动居中当前在播行，队列面板底部不设播放模式按钮。推荐队尾不等待网络；FM 开播后剩余少于三首时后台预取，其他推荐仅在开播并到达队尾时预取。搜索滚动到底部自动分页，不显示“加载更多”或“取消”按钮；搜索结果文本移除上游 HTML 高亮标签。搜索限流错误不触发原生静默冷却，目录未提供时从实际解码结果回填时长。渐进音频缓存可消费 HTTP 206 Range 响应以支持随机 seek。
 
 首页入口卡采用单行标题与单行副标题；排行榜小卡的播放按钮按卡片尺寸等比缩放。进入搜索发现页即加载榜单，不依赖滚动触发；搜索域切换器以图标、当前范围和 chevron 组成统一锚点控件。搜索结果使用下划线标签栏、收紧的 Tab 间距与圆形全部播放操作；搜索自动分页只响应用户向下浏览产生的有效拖动或减速，每次准入后重新锁定，短页回执和布局变化不连续请求。搜索空结果加载中在内容区居中显示转圈，不呈现底部「加载中」文字，已有结果继续加载时仅在列表尾部显示转圈。播放中的结果在标题后显示共享动态竖条指示，不另显示尾随播放按钮。
 
@@ -279,12 +278,19 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 ## 跨平台匹配、同步与导入边界
 
-收藏和歌单中的曲目在某平台找不到时，该平台跳过回写；无任何可用音源的曲目直接跳过播放候选，不生成阻塞性的 `unmapped` 未决项；`MusicSongMatchStore` 持久化 `notFound`／`failed` 负缓存与冷却，冷却内不重复在线搜索。播放源、缓存和跨源重定向均剥离敏感 `Authorization`、Cookie 等请求头，只保留允许转发的媒体头。
+收藏和歌单中的曲目在某平台找不到时，该平台跳过回写；无任何可用音源的曲目直接跳过播放候选，不生成阻塞性的 `unmapped` 未决项；`MusicSongMatchStore` 持久化 `notFound`／`failed` 观察结果；失败观察不设置静默冷却，后续有效查找可再次请求。播放源、缓存和跨源重定向均剥离敏感 `Authorization`、Cookie 等请求头，只保留允许转发的媒体头。
 
 平台账号详情提供纯单向「下载歌单」：一次拉取该平台的 `favorites`、`playlist` 与 `subscriptions`，增量合入本地收藏、自建歌单和网络歌单，不删除本地内容、不向平台 Push，也不改变自动同步开关。同步设置中的「收藏同步」仅控制本地收藏变更的 Push；「歌单同步」控制歌单拉取，并分离 `pullKinds` 与 `pushKinds`。歌单同步开启而收藏同步关闭时，平台收藏歌单只非破坏性合入本地收藏，绝不回写平台。
 
-首次开启同步时，本地为空则静默合并；本地非空显示一次三选提醒：合并、以本地覆盖平台或取消。选择结果写入 `overwrite_favorites`／`overwrite_playlists` 持久标志；同步偏好本地提交与后台同步任务分离，页面离开不取消已接受任务。
+首次开启对应通道时按本地内容决定是否显示方式选择。选择覆盖仅生成预览；`ManagementDialog` 展示不可编辑的按歌单展开清单及逐歌目标平台，明确删除、退订和清空后果。二次确认才按预览时的偏好 revision 提交账号及 scope 绑定的 `overwrite_*_digest`，在 `adopt` 与合并前只读核验冻结计划。完成清摘要，写出前失败清摘要并回退新开关；已有 `from_overwrite` 围栏则撤销摘要，暂留开关待读回结算后关闭并退出，不续删、不切换到合并。界面结算后重读实际偏好与状态。
+
+普通本地操作 Push 不追加同步删除确认。异常 Pull 的 `emptyRemote`／`bulkRemoteDelete` 复用只读清单，按单槽当前令牌提交；`approved_confirmation_token` 按平台与账号作用域保存，后续平台确认不覆盖前一平台批准。
 
 全屏歌词以当前主题强调色提供当前行、译文、逐字 `unsung` 与微光底衬的多维高亮，非当前行透明度退让且保持 Regular 字重；唱片页预览、迷你卡、全屏进度条复用同一高亮语义。登录二维码由 `PhotoLibraryImageSaver` 直接以 `.addOnly` 写入系统相册。全局搜索「综合」首帧固定显示「单曲」「歌单」双栏骨架，切换标签复用同一分页结果与在途请求。
 
-整机 `meowfilm.settings` 导入／导出保持账号文件与配置文件边界：`music.accounts`、`music.sync` 等块仅在显式出现时更新，显式空数组／空对象才清除，缺省块保留现值；平台账号页面仍只提供本地账号文件导入／导出，不增加网络导入。
+整机 `meowfilm.settings` 导入／导出保持账号文件与配置文件边界：`music.accounts`、`music.sync` 等块仅在显式出现时更新，显式空数组／空对象才清除，缺省块保留现值；缺少有效账号、待验、绑定冲突或需要用户选择的同步项保持关闭，不自动绑定或中断后续块；平台账号页面仍只提供本地账号文件导入／导出，不增加网络导入。
+
+离线待验证账号仅在用户显式刷新时执行验号，不再后台认证或写入失败冷却；同号换证保留 `scope`，登出撤销审批，同号重登按曲库账号保留绑定、未决写和重建抑制记录并更新会话作用域，换人创建新 `scope` 并解除旧平台绑定。
+
+
+播放来源完成静音准备后，在交接前按候选实际时长与歌曲基准时长复核（两者均有效且差异超过 10 秒时拒绝），在线非缓存候选还须在准备及提交前确认未过期。暂停／恢复意图归播放 owner，切源交接提交读取实时意图，不保留恢复影子状态。歌词按已启用平台及偏好顺序尝试，仅将非空结果按实际命中 sourceKey 缓存；歌词开关关闭时取消当前发布资格并立即清空显示。正常关闭通过 `finishForClose` 仅完成本地播放事实落盘，不等待网络反馈回执。

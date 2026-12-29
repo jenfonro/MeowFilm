@@ -5,127 +5,97 @@ namespace MeowFilm.Capabilities.Sync;
 
 internal sealed partial class MusicLibrarySyncEngine
 {
-    private async Task Push(string cid, MusicSyncAdapter adapter, SyncDirectory initial)
+    private async Task Push(string cid, MusicSyncAdapter adapter)
     {
-        var c = Collection(cid); string platform = adapter.Platform;
-        var bindings = c.Bindings.Where(b => b.Platform == platform && b.AccountId == adapter.AccountId).ToArray();
-        SyncRemote? created = null;
-        if (bindings.Length == 0 && !c.Deleted)
+        var c = Collection(cid);
+        var binding = c.Bindings.SingleOrDefault(b => b.Platform == adapter.Platform && b.AccountId == adapter.AccountId);
+        SyncRemote? remote = null;
+        if (binding is not null)
         {
-            MusicRules.Require(c.Kind != "favorites", "FAVORITES_UNCONFIRMED");
-            var fresh = await adapter.ReadAsync(Kinds(platform)); Validate(fresh, adapter);
-            adapter.CheckWriteCapability("create");
-            await Journal(cid, adapter, null, "create", [], [], fresh.Collections.Select(r => r.Id).ToArray());
-            try { await adapter.CreateAsync(Collection(cid).Name); }
-            catch (MusicSyncWriteException e) when (e.Status is "notSent" or "rejected")
-            { await ClearUnappliedWrite(); throw; }
-            catch (Exception e) when (!Fatal(e)) { /* Outcome is established only by a fresh full read, never by HTTP success. */ }
-            created = await RecoverPending();
-            bindings = Collection(cid).Bindings.Where(b => b.Platform == platform && b.AccountId == adapter.AccountId).ToArray();
+            remote = pulls[adapter.Platform].Collections.SingleOrDefault(r => r.Id == binding.RemoteId);
+            if (remote is null) { Issue(adapter.Platform, cid, "READ_ONLY"); return; }
+            MusicRules.Require(binding.Baseline.SequenceEqual(remote.Keys), "REMOTE_CHANGED");
         }
-        foreach (string key in bindings.Select(BindingKey).ToArray())
+        if (c.Deleted)
         {
-            c = Collection(cid); var b = Binding(cid, key);
-            var current = created is not null && created.Id == b.RemoteId
-                ? created
-                : initial.Collections.FirstOrDefault(remote => remote.Id == b.RemoteId);
-            if (ReferenceEquals(current, created)) created = null;
-            if (current is null) { if (!c.Deleted) Issue(platform, cid, "REMOTE_MISSING"); continue; }
-            MusicRules.Require(current.Writable && current.Owner == adapter.AccountId, "READ_ONLY");
-            // Never overwrite changes observed since the input merge.
-            MusicRules.Require(b.Baseline.SequenceEqual(current.Keys, StringComparer.Ordinal), "REMOTE_CHANGED");
-            if (c.Deleted)
+            if (remote is not null)
             {
-                MusicRules.Require(current.Kind != "favorites", "FAVORITES_PROTECTED");
-                string sig = current.Signature;
-                if (!IsOverwrite(platform, c.Kind))
-                    await Confirm("DELETE_REMOTE_PLAYLIST", current.Members.Count, w =>
-                    {
-                        w.WriteStartObject();
-                        w.WriteString("platform", platform);
-                        w.WriteString("cid", cid);
-                        w.WriteString("signature", sig);
-                        w.WriteEndObject();
-                    });
-                await Perform(cid, adapter, current, "delete", [], []);
-                continue;
+                MusicRules.Require(remote.Kind != "favorites", "FAVORITES_PROTECTED");
+                await Perform(cid, adapter, remote, "delete", [], []);
             }
-            if (c.Kind == "playlist" && c.Name != current.Name && current.Writable)
-            {
-                current = (await Perform(cid, adapter, current, "rename", [], []))!;
-                b = Binding(cid, key);
-            }
-            var map = b.Map;
-            var intent = c.Intents;
-            var desired = new List<string>();
-            var songs = new Dictionary<string, MusicSongSourceRecord>(StringComparer.Ordinal);
-            var existingBySong = current.Members
-                .GroupBy(m => map.TryGetValue(m.Key, out var mapped) ? mapped : "", StringComparer.Ordinal)
-                .Where(g => g.Key.Length > 0)
-                .ToDictionary(g => g.Key, g => g.Select(m => m.Id).ToArray(), StringComparer.Ordinal);
-            foreach (string id in c.Order)
-            {
-                if (existingBySong.TryGetValue(id, out var existing)) { desired.AddRange(existing); continue; }
-                var song = await songService.ReadSongAsync(id, token).ConfigureAwait(false) ?? throw new MusicLibraryException("SONG_NOT_FOUND");
-                MusicSongSourceRecord? source = null;
-                foreach (var candidate in song.Sources)
-                {
-                    if (adapter.NativeId(candidate) is null) continue;
-                    if (IsSourceExcluded(id, platform, candidate.SourceKey)) continue;
-                    source = candidate;
-                    break;
-                }
-                if (source is null) continue;
-                string native = adapter.NativeId(source)!;
-                desired.Add(native);
-                songs[native] = source;
-            }
-            // Unresolved editions/occurrences are never a deletion instruction.
-            var desiredSet = desired.ToHashSet(StringComparer.Ordinal);
-            if (!IsOverwrite(platform, c.Kind))
-                foreach (var member in current.Members)
-                {
-                    string mapped = map.TryGetValue(member.Key, out var m) ? m : "";
-                    if (!desiredSet.Contains(member.Id) && (mapped.Length == 0 || !intent.TryGetValue(mapped, out var i) || i.Present))
-                        desired.Add(member.Id);
-                }
-            var additions = desired.Except(current.Ids, StringComparer.Ordinal).ToArray();
-            var deletions = current.Ids.Except(desired, StringComparer.Ordinal).ToArray();
-            if (!IsOverwrite(platform, c.Kind) && (deletions.Length >= 20 || current.Members.Count > 0 && desired.Count == 0))
-            {
-                string sig = current.Signature;
-                string[] desiredArr = desired.ToArray();
-                await Confirm("BULK_LOCAL_DELETE", deletions.Length, w =>
-                {
-                    w.WriteStartObject();
-                    w.WriteString("platform", platform);
-                    w.WriteString("cid", cid);
-                    w.WriteString("signature", sig);
-                    MusicNodeSongCodec.WriteStringArray(w, "desired", desiredArr);
-                    w.WriteEndObject();
-                });
-            }
-            foreach (var operation in new[] { "remove", "add" })
-            {
-                string[] values = operation == "remove" ? deletions : additions;
-                foreach (var chunk in values.Chunk(platform == "wy" && current.Kind == "favorites" ? 1 : 100))
-                {
-                    string[] next = operation == "remove"
-                        ? current.Ids.Where(id => !chunk.Contains(id, StringComparer.Ordinal)).ToArray()
-                        : current.Ids.Concat(chunk).ToArray();
-                    current = (await Perform(cid, adapter, current, operation, chunk, next, songs))!;
-                }
-            }
-            MusicRules.Require(current.Ids.Order(StringComparer.Ordinal).SequenceEqual(desired.Order(StringComparer.Ordinal), StringComparer.Ordinal), "MEMBERS_UNCONFIRMED");
-            b = Binding(cid, key);
-            var newMap = b.Map;
-            // Do not regroup A,B,A unless the user actually changed its visible logical order.
-            string[] logicalActual = current.Members.Select(m => newMap.TryGetValue(m.Key, out var v) ? v : "").Distinct(StringComparer.Ordinal).ToArray();
-            var logicalActualSet = new HashSet<string>(logicalActual, StringComparer.Ordinal);
-            string[] logicalDesired = Collection(cid).Order.Where(logicalActualSet.Contains).ToArray();
-            if (!logicalActual.SequenceEqual(logicalDesired, StringComparer.Ordinal) && !current.Ids.SequenceEqual(desired, StringComparer.Ordinal))
-                _ = await Perform(cid, adapter, current, "order", [], desired.ToArray());
+            return;
         }
+        var (desired, sources) = await DesiredMembers(c, adapter, remote, binding?.Map, preserveUnresolved: true);
+        bool rename = remote is { Kind: "playlist", SystemDefault: false } && !c.RenameConflict && c.Name != remote.Name;
+        await PushTarget(adapter, new(cid, remote, c.Name, false, rename, desired, sources));
+    }
+
+    private async Task<(string[] Desired, Dictionary<string, MusicSongSourceRecord> Sources)> DesiredMembers(
+        MusicCollectionRecord c, MusicSyncAdapter adapter, SyncRemote? remote, IReadOnlyDictionary<string, string>? map, bool preserveUnresolved = false)
+    {
+        var desired = new List<string>();
+        var sources = new Dictionary<string, MusicSongSourceRecord>(StringComparer.Ordinal);
+        var existing = (remote?.Members ?? []).GroupBy(m => map?.GetValueOrDefault(m.Key) ?? "")
+            .ToDictionary(g => g.Key, g => g.Select(m => m.Id));
+        var songs = await songService.ReadSongsAsync(c.Order, token);
+        foreach (string id in c.Order)
+        {
+            if (existing.TryGetValue(id, out var occurrences)) { desired.AddRange(occurrences); continue; }
+            var song = songs.GetValueOrDefault(id) ?? throw new MusicLibraryException("SONG_NOT_FOUND");
+            var source = song.Sources.FirstOrDefault(s => adapter.NativeId(s) is not null && !IsSourceExcluded(id, adapter.Platform, s.SourceKey));
+            if (source is null) continue;
+            string native = adapter.NativeId(source)!;
+            desired.Add(native);
+            sources[native] = source;
+        }
+        // Normal merges never infer removal from an unavailable edition.
+        if (remote is not null && preserveUnresolved)
+        {
+            var wanted = desired.ToHashSet();
+            foreach (var member in remote.Members)
+                if (!wanted.Contains(member.Id) && (map?.GetValueOrDefault(member.Key) is not { } id ||
+                    !c.Intents.TryGetValue(id, out var intent) || intent.Present))
+                    desired.Add(member.Id);
+        }
+        return (desired.ToArray(), sources);
+    }
+
+    private async Task PushTarget(MusicSyncAdapter adapter, CollectionTarget target)
+    {
+        string cid = target.CollectionId;
+        var current = target.Remote;
+        if (current is null)
+        {
+            MusicRules.Require(Collection(cid).Kind != "favorites", "FAVORITES_UNCONFIRMED");
+            await Journal(cid, adapter, null, "create", [], [], pulls[adapter.Platform].Directory.Select(r => r.Id).ToArray());
+            SyncCreation created;
+            try { created = await adapter.CreateAsync(target.Name); }
+            catch (MusicSyncWriteException error) when (error.Status is "notSent" or "rejected")
+            { await SetPendingReceipt(null); throw; }
+            catch (MusicSyncWriteException error) when (error.Status == "unknown")
+            { throw new MusicLibraryException("CREATE_UNCONFIRMED"); }
+            MusicRules.Require(!string.IsNullOrEmpty(created.Id), "CREATE_UNCONFIRMED");
+            await SetPendingReceipt(state.Pending! with { AcknowledgedId = created.Id, AcknowledgedName = created.Name });
+            current = (await RecoverPending())!;
+            MusicRules.Require(current.Members.Count == 0, "REMOTE_CHANGED");
+        }
+        if (target.Rename) current = (await Perform(cid, adapter, current, "rename", [], []))!;
+        var desired = target.Desired;
+        foreach (var operation in new[] { "remove", "add" })
+        {
+            var values = (operation == "remove" ? current.Ids.Except(desired) : desired.Except(current.Ids)).ToArray();
+            foreach (var chunk in values.Chunk(adapter.Platform == "wy" && current.Kind == "favorites" ? 1 : 100))
+            {
+                string[] next = operation == "remove" ? current.Ids.Where(id => !chunk.Contains(id)).ToArray() : [.. current.Ids, .. chunk];
+                current = (await Perform(cid, adapter, current, operation, chunk, next, target.Sources))!;
+            }
+        }
+        MusicRules.Require(current.Ids.Order(StringComparer.Ordinal).SequenceEqual(desired.Order(StringComparer.Ordinal)), "MEMBERS_UNCONFIRMED");
+        if (adapter.Platform == "tx" || current.Ids.SequenceEqual(desired)) return;
+        var map = Binding(cid, BindingKey(adapter.Platform, adapter.AccountId, current.Id)).Map;
+        var actual = current.Keys.Select(k => map[k]).Distinct().ToArray();
+        if (overwrite is not null || !actual.SequenceEqual(Collection(cid).Order.Where(actual.Contains)))
+            await Perform(cid, adapter, current, "order", [], desired);
     }
 
     private async Task Journal(string cid, MusicSyncAdapter adapter, SyncRemote? remote, string operation,
@@ -137,111 +107,131 @@ internal sealed partial class MusicLibrarySyncEngine
         {
             Pending = new MusicSyncPendingRecord(
                 adapter.Platform, adapter.AccountId, cid, remote?.Id ?? "", operation,
-                null, null, Collection(cid).Name, null, null, null,
-                remote?.Ids ?? [], desired, ids, directory ?? [])
+                null, null, operation == "delete" ? remote!.Name : Collection(cid).Name, null, null, null,
+                remote?.Ids ?? [], desired, ids, directory ?? [], adapter.AccountScope, null, null,
+                remote?.SystemDefault == true, overwrite is not null)
         };
-        Status("pushing"); await Save();
+        Status("pushing");
+        await Save();
     }
 
     private async Task<SyncRemote?> Perform(string cid, MusicSyncAdapter adapter, SyncRemote remote, string operation,
         string[] ids, string[] desired, IReadOnlyDictionary<string, MusicSongSourceRecord>? songs = null)
     {
-        adapter.CheckWriteCapability(operation); await Guard();
-        var fresh = await adapter.ReadCollectionAsync(remote.Id);
-        MusicRules.Require(fresh is not null && fresh.Signature == remote.Signature && fresh.Writable && fresh.Owner == adapter.AccountId, "REMOTE_CHANGED");
+        MusicRules.Require(remote.Writable && remote.Owner == adapter.AccountId, "READ_ONLY");
         await Journal(cid, adapter, remote, operation, ids, desired);
         try
         {
-            if (operation == "delete") await adapter.DeleteAsync(fresh);
-            else if (operation == "rename") await adapter.RenameAsync(fresh, Collection(cid).Name);
-            else if (operation == "order") await adapter.OrderAsync(fresh, desired);
-            else await adapter.ChangeAsync(fresh, operation == "add", ids, songs ?? new Dictionary<string, MusicSongSourceRecord>(StringComparer.Ordinal));
+            if (operation == "delete") await adapter.DeleteAsync(remote);
+            else if (operation == "rename") await adapter.RenameAsync(remote, Collection(cid).Name);
+            else if (operation == "order") await adapter.OrderAsync(remote, desired);
+            else await adapter.ChangeAsync(remote, operation == "add", ids, songs!);
         }
-        catch (MusicSyncWriteException e) when (e.Status is "notSent" or "rejected")
-        { await ClearUnappliedWrite(); throw; }
-        catch (Exception e) when (!Fatal(e)) { /* Persistent write fence remains until a complete readback confirms the actual result. */ }
+        catch (MusicSyncWriteException error) when (error.Status is "notSent" or "rejected")
+        { await SetPendingReceipt(null); throw; }
+        catch (Exception error) when (!Fatal(error))
+        {
+            // The durable fence, not a transport response, decides the outcome.
+            MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.MusicLibrary, "sync",
+                "sync_write_unknown", new { operation, code = Error(error) });
+        }
         return await RecoverPending();
     }
 
-    private async Task ClearUnappliedWrite()
+    private async Task SetPendingReceipt(MusicSyncPendingRecord? pending)
+    {
+        state = await owner.SaveSyncLedgerAsync(snapshot.State.Revision, previous => previous with { Pending = pending });
+        snapshot = snapshot with { State = state };
+    }
+
+    private async Task SettlePending(MusicSyncPendingRecord pending)
     {
         state = state with { Pending = null };
-        // A definite unsent/rejected receipt settles this exact saved journal even
-        // after cancellation. The owner's snapshot CAS, not a stale account lease,
-        // guards the durable update.
-        snapshot = await owner.CommitLibrarySyncAsync(snapshot, library, state, CancellationToken.None).ConfigureAwait(false);
-        library = snapshot.Library;
-        state = snapshot.State;
+        if (pending.FromOverwrite && overwrite is null)
+        {
+            var row = state.Platforms[pending.Platform];
+            SetPlatform(pending.Platform, row with
+            {
+                Favorites = row.Favorites && PendingKind(pending) != "favorites",
+                Playlists = row.Playlists && PendingKind(pending) != "playlist",
+                OverwriteFavoritesDigest = null, OverwritePlaylistsDigest = null
+            });
+            Status("blocked", "CONFIRMATION_EXPIRED");
+        }
+        await Save();
     }
 
     private async Task<SyncRemote?> RecoverPending()
     {
         var w = state.Pending!;
         string platform = w.Platform, cid = w.CollectionId, operation = w.Operation;
-        MusicRules.Require(adapters.TryGetValue(platform, out var adapter) && adapter.AccountId == w.AccountId, "PENDING_ACCOUNT_CHANGED");
+        MusicRules.Require(adapters.TryGetValue(platform, out var adapter) && adapter.AccountId == w.AccountId &&
+            adapter.AccountScope == w.AccountScope, "PENDING_ACCOUNT_CHANGED");
         await Guard();
         if (operation is "subscribe" or "unsubscribe")
         {
             await RecoverSubscriptionPending(adapter);
             return null;
         }
+        string? target = operation == "create" ? w.AcknowledgedId : w.RemoteId;
+        MusicRules.Require(!string.IsNullOrEmpty(target), "CREATE_UNCONFIRMED");
+        var data = await adapter.ReadCollectionAsync(target);
+        Validate(data, adapter, target);
+        var actual = data.Collections.SingleOrDefault();
+        if (pulls.TryGetValue(platform, out var previous))
+            pulls[platform] = previous with
+            {
+                Directory = data.Directory,
+                Collections = [.. previous.Collections.Where(r => r.Id != target), .. data.Collections]
+            };
+        string key = BindingKey(platform, adapter.AccountId, target);
         if (operation == "create")
         {
-            var data = await adapter.ReadAsync(Kinds(platform)); Validate(data, adapter);
-            var candidates = data.Collections.Where(r => r.Writable && r.Kind == "playlist" && r.Owner == adapter.AccountId &&
-                r.Name == w.Name && !w.Directory.Contains(r.Id, StringComparer.Ordinal)).ToArray();
-            MusicRules.Require(candidates.Length == 1, "CREATE_UNCONFIRMED");
-            var c = Collection(cid); var r = candidates.Single(); string key = BindingKey(platform, adapter.AccountId, r.Id);
-            MusicRules.Require(!library.Collections.Any(other => other.CollectionId != cid && other.Bindings.Any(b => BindingKey(b) == key)), "IDENTITY_MISMATCH");
-            if (!c.Bindings.Any(b => BindingKey(b) == key))
-                ReplaceCollection(c with { Bindings = [.. c.Bindings, NewBinding(adapter, r)] });
-            await UpdateBaseline(cid, key, r);
-            state = state with { Pending = null }; await Save(); return r;
+            MusicRules.Require(actual is { Kind: "playlist", SystemDefault: false } && !w.Directory.Contains(target) &&
+                !library.Collections.Any(c => c.Bindings.Any(b => BindingKey(b) == key)), "CREATE_UNCONFIRMED");
+            var c = Collection(cid);
+            ReplaceCollection(c with { Bindings = [.. c.Bindings, NewBinding(adapter, actual)] });
         }
-        var actual = await adapter.ReadCollectionAsync(w.RemoteId);
-        string bindingKey = BindingKey(platform, adapter.AccountId, w.RemoteId);
-        if (operation == "delete")
+        else if (operation == "delete")
         {
-            MusicRules.Require(actual is null, "DELETE_UNCONFIRMED");
-            ReplaceBinding(cid, bindingKey, Binding(cid, bindingKey) with { Baseline = [] });
-            state = state with { Pending = null }; await Save(); return null;
+            MusicRules.Require(w.SystemDefault ? actual is { SystemDefault: true, Members.Count: 0 } :
+                !data.Directory.Any(d => d.Id == target), "DELETE_UNCONFIRMED");
+            var c = library.Collections.SingleOrDefault(c => c.CollectionId == cid);
+            if (c is not null)
+                ReplaceCollection(c with { Bindings = c.Bindings.Where(b => BindingKey(b) != key).ToArray() });
+            if (w.SystemDefault && !Suppressed(platform, w.AccountId, target))
+                library = library with { SuppressedRemoteCollections = [.. library.SuppressedRemoteCollections, new(platform, w.AccountId, target)] };
+            await SettlePending(w);
+            return null;
         }
-        MusicRules.Require(actual is not null && actual.Writable && actual.Owner == adapter.AccountId, "WRITE_UNCONFIRMED");
+        MusicRules.Require(actual is not null, "WRITE_UNCONFIRMED");
         if (operation == "rename")
         {
-            bool renamed = actual.Name == w.Name;
-            await UpdateBaseline(cid, bindingKey, actual);
-            if (renamed) state = state with { Pending = null };
-            await Save();
-            MusicRules.Require(renamed, "WRITE_UNCONFIRMED");
-            return actual;
+            MusicRules.Require(actual.Name == w.Name, "WRITE_UNCONFIRMED");
+            MusicRules.Require(actual.Ids.SequenceEqual(w.Before), "REMOTE_CHANGED_DURING_WRITE");
         }
-        string[] before = w.Before, desired = w.Desired, ids = w.Ids;
-        // A partial requested delta may be checkpointed; unrelated additions/removals never advance the input baseline.
-        bool unexpected = operation == "order"
-            ? !actual.Ids.Order(StringComparer.Ordinal).SequenceEqual(before.Order(StringComparer.Ordinal), StringComparer.Ordinal)
-            : before.Except(actual.Ids, StringComparer.Ordinal).Any(id => operation != "remove" || !ids.Contains(id, StringComparer.Ordinal)) ||
-              actual.Ids.Except(before, StringComparer.Ordinal).Any(id => operation != "add" || !ids.Contains(id, StringComparer.Ordinal));
-        MusicRules.Require(!unexpected, "REMOTE_CHANGED_DURING_WRITE");
-        await UpdateBaseline(cid, bindingKey, actual);
-        var c2 = Collection(cid); var b2 = Binding(cid, bindingKey);
-        var present = actual.Keys.Select(k => b2.Map.TryGetValue(k, out var v) ? v : "").ToHashSet(StringComparer.Ordinal);
-        var updatedIntents = new Dictionary<string, MusicCollectionIntentRecord>(c2.Intents, StringComparer.Ordinal);
-        foreach (var (id, intent) in c2.Intents)
+        else if (operation is "add" or "remove" or "order")
         {
-            if (present.Contains(id) == intent.Present)
-                updatedIntents[id] = intent with
+            bool complete = operation == "order" ? actual.Ids.SequenceEqual(w.Desired) :
+                actual.Ids.Order(StringComparer.Ordinal).SequenceEqual(w.Desired.Order(StringComparer.Ordinal));
+            if (!complete)
+            {
+                // Commit only observed parts of the requested delta. Never consume unrelated changes.
+                bool unexpected = w.Before.Except(actual.Ids).Any(id => operation != "remove" || !w.Ids.Contains(id)) ||
+                    actual.Ids.Except(w.Before).Any(id => operation != "add" || !w.Ids.Contains(id));
+                MusicRules.Require(!unexpected, "REMOTE_CHANGED_DURING_WRITE");
+                if (operation != "order")
                 {
-                    Acknowledged = (intent.Acknowledged ?? []).Append(bindingKey).Distinct(StringComparer.Ordinal).ToArray()
-                };
+                    await UpdateBaseline(cid, key, actual);
+                    Acknowledge();
+                    await Save();
+                }
+                throw new MusicLibraryException("WRITE_UNCONFIRMED");
+            }
         }
-        ReplaceCollection(c2 with { Intents = updatedIntents });
-        bool complete = operation == "order"
-            ? actual.Ids.SequenceEqual(desired, StringComparer.Ordinal)
-            : actual.Ids.Order(StringComparer.Ordinal).SequenceEqual(desired.Order(StringComparer.Ordinal), StringComparer.Ordinal);
-        if (complete) state = state with { Pending = null };
-        await Save();
-        MusicRules.Require(complete, "WRITE_UNCONFIRMED");
+        await UpdateBaseline(cid, key, actual);
+        Acknowledge();
+        await SettlePending(w);
         return actual;
     }
 
@@ -251,6 +241,6 @@ internal sealed partial class MusicLibrarySyncEngine
         var b = Binding(cid, key);
         var map = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
         foreach (var m in remote.Members) map[m.Key] = await MergeMember(m);
-        ReplaceBinding(cid, key, b with { Map = map, Baseline = remote.Keys, Writable = remote.Writable, Name = remote.Name });
+        ReplaceBinding(cid, key, b with { Map = map, Baseline = remote.Keys, Writable = remote.Writable, Name = remote.Name, SystemDefault = remote.SystemDefault });
     }
 }

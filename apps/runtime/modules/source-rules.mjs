@@ -58,14 +58,12 @@ export function createSourceRules({ debug = null } = {}) {
     if (!Array.isArray(rules)) throw fault('INVALID_REQUEST');
     let totalBudget = 3_000;
     for (const rule of rules) {
-      if (!object(rule)) throw fault('INVALID_REQUEST');
-      if (rule.isEnabled === false) continue;
-      const budget = rule.timeoutMillisecond ?? rule.timeoutMs ?? 3_000;
-      if (!Number.isSafeInteger(budget) || budget <= 0 || budget > 3_000) throw fault('INVALID_REQUEST');
-      totalBudget += budget;
+      if (!object(rule) || rule.isEnabled === false) continue;
+      const raw = rule.timeoutMillisecond ?? rule.timeoutMs;
+      totalBudget += Number.isSafeInteger(raw) && raw > 0 ? Math.min(raw, 3_000) : 3_000;
     }
     // Single cross-thread call: novel-rules tightens each step via __meowRunWithDeadline.
-    return invoke(request, signal, Math.min(30_000, totalBudget));
+    return invoke(request, signal, Math.min(300_000, totalBudget));
   }
   return {
     async process(request, { signal } = {}) {

@@ -306,13 +306,16 @@ public actor MusicRecommendationService {
             defer { boundaries.removeValue(forKey: id) }
             try await MusicDomainWork.run(id) {
                 for _ in 0..<2 {
-                    guard !closed, session === value, continueEnabled, !exhausted else { return }
+                    guard !closed, session === value, continueEnabled, !exhausted,
+                          try preferences.playbackPreferencesSync().mode == .loop else { return }
                     let current = try await queue.state()
                     guard current.entries.count < targetCount else { return }
                     let fetched = try await fetch(value)
-                    guard !closed, session === value, continueEnabled, !fetched.isEmpty else { return }
+                    guard !closed, session === value, continueEnabled, !exhausted, !fetched.isEmpty,
+                          try preferences.playbackPreferencesSync().mode == .loop else { return }
                     let latest = try await queue.state()
-                    guard latest.entries.count < targetCount else { return }
+                    guard latest.entries.count < targetCount, continueEnabled,
+                          try preferences.playbackPreferencesSync().mode == .loop else { return }
                     _ = try await append(value, state: latest)
                     publish()
                 }
@@ -370,12 +373,16 @@ public actor MusicRecommendationService {
         let account = try await accountSessions.acquireSession(platform: .netease, authenticated: authenticated)
         let fetched = try await fetchBeforeInstall(kind: kind, seed: seed, ids: ids, fromHome: fromHome,
             account: account, state: state)
+        let currentState = try await queue.state()
+        guard currentState.revision == state.revision, currentState.currentID == state.currentID else {
+            throw currentState.currentID == state.currentID ? MusicServiceError.staleRevision : MusicServiceError.targetChanged
+        }
         try ensureLoopMode()
         let value = try await install(kind: kind, seed: seed,
             entry: start == .heartbeat ? nil : current?.id, ids: ids, fromHome: fromHome, account: account)
         returnQueue = provider == .heartbeat || provider == .queueRecommendations ? checkpoint : nil
         apply(fetched.page, songs: fetched.songs)
-        return try await enterSimilarMode()
+        return try await enterSimilarMode(expectedRevision: state.revision)
     }
     public func previewSimilarMode() async throws -> MusicSimilarModeSnapshot? {
         let state = try await queue.state()
@@ -391,12 +398,13 @@ public actor MusicRecommendationService {
         _ = try await fetch(value)
         return try await similarModeSnapshot()
     }
-    public func enterSimilarMode() async throws -> MusicSimilarModeResult {
+    public func enterSimilarMode(expectedRevision: Int) async throws -> MusicSimilarModeResult {
         guard let session, case .similar(let provider) = session.kind else { throw MusicServiceError.targetChanged }
         try await check(session)
-        try ensureLoopMode()
         guard !candidates.isEmpty else { throw MusicServiceError.contentUnavailable }
         let before = try await queue.state()
+        guard before.revision == expectedRevision else { throw MusicServiceError.staleRevision }
+        try ensureLoopMode()
         let seed = session.fromHome ? nil : before.entries.first { $0.id == session.seedEntryID }
         let rows = seed.map { seed in candidates.filter { $0.songID != seed.songID } } ?? candidates
         let context = MusicPlayContext(sourceTitle: provider == .heartbeat ? "心动" : "推荐",
@@ -407,7 +415,7 @@ public actor MusicRecommendationService {
         }
         if let seed { entries.insert(seed, at: 0) }
         let result = try await queue.replaceEntries(entries, startIndex: 0, source: context,
-            expectedRevision: before.revision, serial: before.serial + rows.count)
+            expectedRevision: expectedRevision, serial: before.serial + rows.count)
         try retainProofs(result, session: session, addedIDs: Set(entries.filter { $0.id != seed?.id }.map(\.id)))
         active = true
         continueEnabled = true
@@ -420,7 +428,8 @@ public actor MusicRecommendationService {
         guard let session, session.id == snapshotID,
               let index = candidates.indices.first(where: { candidateID == "\(session.id):\($0)" }) else { throw MusicServiceError.targetChanged }
         candidates = Array(candidates[index...]) + Array(candidates[..<index])
-        return try await enterSimilarMode()
+        let state = try await queue.state()
+        return try await enterSimilarMode(expectedRevision: state.revision)
     }
     public func previewQueueRecommendations() async throws -> MusicQueueRecommendationSnapshot? {
         let state = try await queue.state()
@@ -559,6 +568,9 @@ public actor MusicRecommendationService {
     @discardableResult
     private func append(_ value: Session, state: MusicQueueState) async throws -> MusicQueueState {
         try await check(value)
+        guard continueEnabled, try preferences.playbackPreferencesSync().mode == .loop else {
+            throw MusicServiceError.staleRevision
+        }
         let type: String
         switch value.kind {
         case .fm: type = "fm"
@@ -609,35 +621,31 @@ public actor MusicRecommendationService {
             sourceID: value.feedbackSourceID, algorithm: value.algorithm, automatic: automatic,
             origin: .init(kind: kind, platform: .netease, action: action, seedIDs: proof.session.sourceIDs))
     }
-    /// Synchronously fetches and appends the next recommendation batch when the user
-    /// advances past the tail of an active continuing FM or similar-mode queue.
-    /// `allowBeforeTail` lets an automatic skip-chain pull fresh tracks without waiting
-    /// for the queue tail. A fetched batch that de-duplicates to zero candidates keeps
-    /// paging while the provider still reports more pages.
-    public func advanceTailIfNeeded(allowBeforeTail: Bool = false) async throws -> Bool {
-        guard let value = session, continueEnabled, !exhausted else { return false }
+    public func consumeBufferedCandidates(expectedRevision: Int) async throws -> (consumed: Bool, revision: Int) {
+        guard let value = session, continueEnabled,
+              try preferences.playbackPreferencesSync().mode == .loop else { return (false, expectedRevision) }
         try await check(value)
-        guard try preferences.playbackPreferencesSync().mode == .loop else { return false }
-        var state = try await queue.state()
-        if !allowBeforeTail {
-            let lastEligible = state.entries.last(where: { !state.failed.contains($0.id) })?.id
-            let atTail = lastEligible == nil || lastEligible == state.currentID || state.entries.last?.id == state.currentID
-            guard atTail else { return false }
-        }
-        for _ in 0..<5 {
-            if candidates.isEmpty {
-                _ = try await fetch(value)
-                state = try await queue.state()
-            }
-            if !candidates.isEmpty {
-                let beforeCount = state.entries.count
-                let updated = try await append(value, state: state)
+        let state = try await queue.state()
+        guard state.revision == expectedRevision, session === value else { return (false, state.revision) }
+        guard !candidates.isEmpty else {
+            if exhausted {
+                continueEnabled = false
+                let updated = try await persist(state)
                 publish()
-                return updated.entries.count > beforeCount
+                return (false, updated.revision)
             }
-            if exhausted { break }
+            return (false, state.revision)
         }
-        return false
+        let updated = try await append(value, state: state)
+        publish()
+        return (updated.revision != state.revision, updated.revision)
+    }
+
+    public func prefetchTail() async {
+        guard let value = session, continueEnabled, !exhausted, pending == nil,
+              (try? preferences.playbackPreferencesSync().mode) == .loop else { return }
+        let occurrenceID = playing?.occurrence ?? ""
+        schedule(value, occurrenceID: occurrenceID, preview: false)
     }
 
     /// Triggers continuation prefetch when source resolution or playback fails on a continuing session.
@@ -683,11 +691,14 @@ public actor MusicRecommendationService {
         guard let value = session, continueEnabled, !exhausted, pending == nil,
               playing?.attempt == fact.attemptId, playing?.occurrence == fact.occurrenceId,
               state.currentID == fact.occurrenceId,
-              state.entries.last(where: { !state.failed.contains($0.id) })?.id == fact.occurrenceId,
               try preferences.playbackPreferencesSync().mode == .loop else { return }
+        let tail = state.entries.last(where: { !state.failed.contains($0.id) })?.id == fact.occurrenceId
+        let remaining = state.entries.drop(while: { $0.id != fact.occurrenceId }).filter { !state.failed.contains($0.id) }.count
+        let fmPrefetch = { if case .fm = value.kind { return remaining < 3 }; return false }()
+        guard tail || fmPrefetch else { return }
         let boundary = fact.occurrenceId + ":" + String(offset)
         guard attempted.insert(boundary).inserted else { return }
-        schedule(value, occurrenceID: fact.occurrenceId, preview: false)
+        schedule(value, occurrenceID: fact.occurrenceId, preview: fmPrefetch && !tail)
     }
     private func schedule(_ value: Session, occurrenceID: String, preview: Bool) {
         let id = UUID()
@@ -696,7 +707,8 @@ public actor MusicRecommendationService {
             try await MusicDomainWork.run(id) {
             do {
                 if candidates.isEmpty { _ = try await fetch(value) }
-                guard !preview, continueEnabled, session === value else { return }
+                guard !preview, continueEnabled, session === value,
+                      try preferences.playbackPreferencesSync().mode == .loop else { return }
                 let current = try await queue.state()
                 let lastEligible = current.entries.last(where: { !current.failed.contains($0.id) })?.id
                 let atTail = lastEligible == nil || lastEligible == occurrenceID || current.entries.last?.id == occurrenceID

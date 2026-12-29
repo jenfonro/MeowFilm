@@ -12,9 +12,7 @@ public actor MusicSongMatcher {
     private let scope: String
     private var order: UInt64 = 0
     private var pending: [String: Task<MusicSongPage, Error>] = [:]
-    private var rateLimitedUntil: [MusicPlatformID: Date] = [:]
     private var closed = false
-    private static let rateLimitCooldown: TimeInterval = 30
     public init(cacheDatabase: SQLiteDatabase, songs: MusicSongService, preferences: MusicPreferencesService,
                 catalog: MusicPlatformCatalog, scope: String = "device") {
         self.cacheDatabase = cacheDatabase
@@ -29,7 +27,6 @@ public actor MusicSongMatcher {
         guard let key = song.recording.lookupKey else { return [] }
         var result: [MusicSong] = []
         for platform in platforms where force || !song.sources.contains(where: { $0.platform == platform.rawValue }) {
-            if !force, let until = rateLimitedUntil[platform], until > Date() { continue }
             let query = MusicRecordingIdentity.normalize(song.title + " " + song.artistText)
             let previous = cacheDatabase.isAvailable
                 ? try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: song.songID) }
@@ -38,16 +35,12 @@ public actor MusicSongMatcher {
                 let age = Date().timeIntervalSince1970 * 1000 - cached.checkedAt
                 let ttl: Double = cached.outcome == .found ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000
                 if cached.failureCode == nil && [.found, .notFound].contains(cached.outcome) && age < ttl { continue }
-                if cached.outcome == .failed && age < Self.rateLimitCooldown * 1000 { continue }
             }
             let observation = begin(platform: platform.rawValue, query: query)
             let page: MusicSongPage
             do { page = try await search(platform: platform, query: query) }
             catch {
                 let failure = MusicServiceError.sanitized(error)
-                if failure == .rateLimited {
-                    rateLimitedUntil[platform] = Date().addingTimeInterval(Self.rateLimitCooldown)
-                }
                 let failed = observation.result(.failed, checkedAt: Date().timeIntervalSince1970 * 1000, failure: failure)
                 if cacheDatabase.isAvailable {
                     try await cacheDatabase.transaction { try MusicSongMatchStore.record($0, songID: song.songID, observation: failed, sourceKeys: []) }

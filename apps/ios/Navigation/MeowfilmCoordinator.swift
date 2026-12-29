@@ -29,7 +29,6 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private var pendingChannel: MusicPublicBrowseChannel?
     private(set) weak var player: MusicPlayerViewController?
     private weak var queueSheet: UIViewController?
-    private var startupErrorAcknowledged = false
     private var runtimeStartupErrorPresented = false
     private var filmNavigation: Task<Void, Never>?
     private var pendingFilmPlayerPresentation: Task<Void, Never>?
@@ -93,11 +92,6 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         root.installNoticeBanner(in: window)
         window.makeKeyAndVisible()
         assembly.coordinatorErrorHandler = { [weak self] message in self?.root.enqueueError(message) }
-        assembly.resourcesDidOpen = { [weak self] in
-            guard let self, self.main == nil else { return }
-            let retainedSettings = self.navigation.viewControllers.dropFirst()
-            self.navigation.setViewControllers([self.startupPage()] + retainedSettings, animated: false)
-        }
         assembly.$music.receive(on: RunLoop.main).sink { [weak self] model in
             if let model { self?.install(model) }
         }.store(in: &observations)
@@ -113,29 +107,24 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         assembly.$runtimeStartupError.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.showPendingError()
         }.store(in: &observations)
-        assembly.$dataStorageError.receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.showPendingError()
-        }.store(in: &observations)
-        assembly.$cacheStorageError.receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.showPendingError()
-        }.store(in: &observations)
-        assembly.$startupFailed.receive(on: RunLoop.main).sink { [weak self] failed in
-            guard let self, failed, self.main == nil else { return }
-            (self.navigation.viewControllers.first as? MeowfilmLaunchViewController)?.isLoading = false
-            self.showPendingError()
-        }.store(in: &observations)
         assembly.networkAccess.accessRestored.receive(on: RunLoop.main).sink { [weak self] in
             (self?.main?.activeContentViewController as? PageViewController)?.retryIfInitialNetworkFailed()
         }.store(in: &observations)
         if let model = assembly.music { install(model) }
         assembly.restoreFilmPlaybackUI = { [weak self] sessionID in
-            guard let self, let model = assembly.filmMediaPlayback, model.sessionID == sessionID,
+            guard let self, let model = assembly.filmPlaybackModel(forSessionID: sessionID),
                   UIApplication.shared.applicationState != .background else { return false }
             if let page = self.filmPlayer, page.filmPlaybackModel === model {
                 return page.presentingViewController != nil && page.viewIfLoaded?.window != nil &&
                     !page.isBeingPresented && !page.isBeingDismissed
             }
             guard self.root.presentedViewController == nil else { return false }
+            if let pending = self.filmNavigation {
+                pending.cancel()
+                await pending.value
+            }
+            do { try await assembly.activateFilm(model) }
+            catch { return false }
             await model.open()?.value
             guard model.sessionID == sessionID, self.assembly.filmMediaPlayback === model else { return false }
             return await withCheckedContinuation { continuation in
@@ -372,13 +361,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func startupPage() -> MeowfilmLaunchViewController {
-        guard assembly.resources != nil else {
-            let page = MeowfilmLaunchViewController(phase: .loading, retry: {})
-            page.isLoading = !assembly.startupFailed
-            return page
-        }
         let page = MeowfilmLaunchViewController(themeProvider: assembly.pageAppearance)
-        page.isLoading = !assembly.startupFailed
         page.openSettings = { [weak self] in self?.showSettings() }
         return page
     }
@@ -735,73 +718,10 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func showPendingError() {
-        if root.hasInstalledNoticeBanner {
-            if let dataCode = assembly.dataStorageError {
-                root.clearNotice(key: "storage.cache.open.failure")
-                let text: String
-                if let cacheCode = assembly.cacheStorageError {
-                    text = "本地数据库不可用（数据：\(dataCode)，缓存：\(cacheCode)），点击前往「数据管理」清除本机数据"
-                } else {
-                    text = "本地数据库不可用（\(dataCode)），点击前往「数据管理」清除本机数据"
-                }
-                root.enqueueNotice(PageNoticeItem(
-                    key: "storage.open.failure",
-                    text: text,
-                    persistent: true,
-                    priority: 100,
-                    onTap: { [weak self] in self?.openDataManagementForRecovery() }
-                ))
-            } else {
-                root.clearNotice(key: "storage.open.failure")
-                if let cacheCode = assembly.cacheStorageError {
-                    root.enqueueNotice(PageNoticeItem(
-                        key: "storage.cache.open.failure",
-                        text: "缓存数据库不可用（\(cacheCode)），点击前往「缓存管理」重建缓存，或在「数据管理」清除本机数据",
-                        persistent: true,
-                        priority: 50,
-                        onTap: { [weak self] in self?.openCacheManagementForRecovery() }
-                    ))
-                } else {
-                    root.clearNotice(key: "storage.cache.open.failure")
-                }
-            }
-        }
         guard UIApplication.shared.applicationState == .active, root.isPageActive else { return }
-        if assembly.startupFailed, !startupErrorAcknowledged {
-            root.enqueueError("本地数据不可用", acknowledged: { [weak self] in
-                self?.startupErrorAcknowledged = true
-            })
-            return
-        }
         if main != nil, let error = assembly.runtimeStartupError, !runtimeStartupErrorPresented {
             runtimeStartupErrorPresented = true
             root.enqueueError("本地运行器启动失败：\(error)")
-        }
-    }
-
-    private func openDataManagementForRecovery() {
-        let navigate: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
-            if self.navigation.topViewController is MeowfilmDataManagementViewController { return }
-            self.navigation.pushViewController(self.makeDataManagementViewController(), animated: true)
-        }
-        if let modal = root.presentedViewController {
-            modal.dismiss(animated: false, completion: navigate)
-        } else {
-            navigate()
-        }
-    }
-
-    private func openCacheManagementForRecovery() {
-        let navigate: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
-            if self.navigation.topViewController is MeowfilmCacheManagementViewController { return }
-            self.navigation.pushViewController(self.makeCacheManagementViewController(), animated: true)
-        }
-        if let modal = root.presentedViewController {
-            modal.dismiss(animated: false, completion: navigate)
-        } else {
-            navigate()
         }
     }
 

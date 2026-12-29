@@ -102,7 +102,7 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
             return cell
         }
 
-        footer.onLoadMore = { [weak self] in self?.loadMore() }
+        footer.onLoadMore = { [weak self] in self?.loadMore(manual: true) }
         footer.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 44)
         table.tableFooterView = footer
     }
@@ -153,9 +153,9 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
         applyTheme()
     }
 
-    private func loadMore() {
+    private func loadMore(manual: Bool) {
         guard let menu = currentSnapshot?.sourceMenu, menu.canLoadMore, !menu.loadingMore else { return }
-        model?.command("search.more")
+        model?.command("search.more", parameters: ["manual": .bool(manual)])
     }
 
     @objc private func refreshSources() {
@@ -178,14 +178,14 @@ public final class FilmSourcePickerDialogController: FloatingCardDialogControlle
     }
 
     public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        if indexPath.row >= rows.count - 2 { loadMore() }
+        if indexPath.row >= rows.count - 2 { loadMore(manual: false) }
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView.isDragging || scrollView.isDecelerating, scrollView.contentOffset.y > 0,
               scrollView.contentSize.height > 0 else { return }
         guard scrollView === table else { return }
-        if scrollView.contentOffset.y + scrollView.bounds.height > scrollView.contentSize.height - 80 { loadMore() }
+        if scrollView.contentOffset.y + scrollView.bounds.height > scrollView.contentSize.height - 80 { loadMore(manual: false) }
     }
 
     public override func dialogWillClose() {

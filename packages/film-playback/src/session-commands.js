@@ -1,9 +1,7 @@
 import { recognizeChapters } from './chapters.js';
-import { mapWithConcurrency } from './concurrency.js';
 import { codeOf, fail, isIdentifier, object, playbackTime, requireValue, text } from './identity.js';
-import { cancelled } from './session-helpers.js';
+import { cancelled, raceBudget } from './session-helpers.js';
 
-const SEARCH_MORE_CONCURRENCY = 5;
 
 export function createSessionCommands({ runtime, metadata, candidates, browsing, selection, lifecycle, snapshot }) {
   const { library } = runtime;
@@ -57,18 +55,27 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
         break;
       case 'episodes.more': detachedBrowsing(session, browsing.loadMoreSmartEpisodes(session)); break;
       case 'search.more': {
+        requireValue(input.manual === undefined || typeof input.manual === 'boolean', 'INVALID_REQUEST');
+        const isManual = input.manual !== false;
         if (session.candidates.noSources) break;
         delete session.playback.playIntent.sourceFilter;
         runtime.detached(session, (async () => {
-          await session.entry.initialization;
+          const attachmentId = session.sse.attachmentId;
           const token = {};
           session.candidates.activeSearch = token;
+          await session.entry.initialization;
+          if (!runtime.isActive(session, 'search', token) || !session.sse.attached ||
+              session.sse.attachmentId !== attachmentId || session.playback.stopped) return;
           const sources = session.candidates.sources
             .filter(value => value.enabled !== false && value.searchable !== false);
-          await mapWithConcurrency(sources, SEARCH_MORE_CONCURRENCY, async source => {
-            if (!runtime.isActive(session, 'search', token)) return;
-            await candidates.searchPage(session, source, token);
-          }, { shouldContinue: () => runtime.isActive(session, 'search', token) });
+          await Promise.all(sources.map(source => {
+            const canSchedule = () => runtime.isActive(session, 'search', token);
+            if (!canSchedule()) return undefined;
+            if (isManual) return candidates.searchPage(session, source, { canSchedule });
+            const deadline = Date.now() + 15_000;
+            return raceBudget(candidates.searchPage(session, source, { canSchedule, timeoutMs: 15_000, maxPages: 3 }),
+              deadline - Date.now(), runtime.closeSignal);
+          }));
           if (runtime.isActive(session, 'search', token) && session.metadata.sources.length === 0 &&
               !session.browsing.userBrowsedSource && browsing.hasSmartList(session) && session.browsing.sourceId !== 'smart') {
             await browsing.selectSource(session, 'smart');
@@ -107,14 +114,17 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     requireValue(current?.occurrenceId === input.occurrenceId, 'STALE_SESSION');
     const position = playbackTime(input.position), duration = playbackTime(input.duration);
     requireValue(typeof input.paused === 'boolean');
+    requireValue(input.ended === undefined || typeof input.ended === 'boolean');
+    current.hasProgress = true;
     current.prewarm = false;
     const changedPause = session.playback.paused !== input.paused;
     session.playback.position = position;
     session.playback.duration = duration;
     session.playback.paused = input.paused;
-    await lifecycle.saveHistory(session, current);
+    await lifecycle.saveHistory(session, current, input.ended === true);
     if (runtime.isClosed() || session.playback.released || session.playback.current !== current) return snapshot.build(session);
-    lifecycle.report(session, 'progress', current, changedPause);
+    if (input.ended === true) session.playback.stage = 'ended';
+    if (input.ended !== true || changedPause) lifecycle.report(session, 'progress', current, changedPause);
     runtime.publish(session);
     return snapshot.build(session);
   }
@@ -128,6 +138,10 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     const block = { targetId: session.identity.targetId, sourceKey: candidate.source.key,
       detailId: candidate.detailId ?? candidate.source.detailId, ...(wholeItem ? {} : { lineId: candidate.lineId }) };
     await library.addBlock(block);
+    await lifecycle.drainShortVideoNeighbors(session, entry =>
+      entry.candidate.source.key === candidate.source.key &&
+      (entry.candidate.detailId ?? entry.candidate.source.detailId) === (candidate.detailId ?? candidate.source.detailId) &&
+      (wholeItem || entry.candidate.lineId === candidate.lineId));
     if (session.playback.current !== selected) return { blocked: true, snapshot: snapshot.build(session) };
     runtime.excluded(session, candidate);
     if (session.playback.affinity?.sourceKey === candidate.source.key &&

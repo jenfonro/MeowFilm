@@ -19,10 +19,6 @@ internal static class MusicCollectionsStore
         return new MusicCollectionMembership(false, null, revision);
     }
 
-    internal static IReadOnlyList<(string Platform, string? AccountId, bool Favorites, bool Playlists, bool OverwriteFavorites, bool OverwritePlaylists)> ReadSyncPlatforms(DatabaseSession db, string scope) =>
-        db.Query("SELECT platform,account_id,favorites,playlists,overwrite_favorites,overwrite_playlists FROM windows_music_sync_platforms WHERE scope=$scope ORDER BY platform",
-            r => (r.GetString(0), r.GetNullableString(1), r.GetBool(2), r.GetBool(3), r.GetBool(4), r.GetBool(5)), ("$scope", scope));
-
     internal static MusicLibraryAreaRecord? ReadRecord(DatabaseSession db, string scope)
     {
         if (!db.TryQuerySingle("""
@@ -79,7 +75,7 @@ internal static class MusicCollectionsStore
 
         var bindingsByCol = new Dictionary<string, List<MusicCollectionBindingRecord>>(StringComparer.Ordinal);
         foreach (var (cid, binding) in db.Query("""
-            SELECT collection_id,binding_index,platform,account_id,remote_id,writable,name
+            SELECT collection_id,binding_index,platform,account_id,remote_id,writable,name,system_default
             FROM music_collection_bindings
             WHERE scope=$scope
             ORDER BY collection_id, binding_index
@@ -97,7 +93,7 @@ internal static class MusicCollectionsStore
                     baselineByBinding.TryGetValue(k, out var bl) ? bl.ToArray() : [],
                     mapByBinding.TryGetValue(k, out var mp)
                         ? mp
-                        : new Dictionary<string, string>(StringComparer.Ordinal)));
+                        : new Dictionary<string, string>(StringComparer.Ordinal), r.GetBool(7)));
             }, ("$scope", scope)))
         {
             if (!bindingsByCol.TryGetValue(cid, out var list)) bindingsByCol[cid] = list = [];
@@ -131,7 +127,7 @@ internal static class MusicCollectionsStore
                     r.GetBool(2),
                     r.GetBool(3),
                     r.GetNullableString(4) ?? "local",
-                    acksByIntent.TryGetValue((colId, key), out var acks) ? acks.ToArray() : null));
+                    acksByIntent.TryGetValue((colId, key), out var acks) ? acks.ToArray() : []));
             }, ("$scope", scope)))
         {
             if (!intentsByCol.TryGetValue(cid, out var dict))
@@ -140,7 +136,7 @@ internal static class MusicCollectionsStore
         }
 
         var collections = db.Query("""
-            SELECT collection_id,name,kind,revision,manual_order,deleted,locally_created
+            SELECT collection_id,name,kind,revision,manual_order,deleted,locally_created,rename_conflict
             FROM music_collections
             WHERE scope=$scope
             ORDER BY position
@@ -159,7 +155,7 @@ internal static class MusicCollectionsStore
                     bindingsByCol.TryGetValue(cid, out var bl) ? bl.ToArray() : [],
                     intentsByCol.TryGetValue(cid, out var it)
                         ? it
-                        : new Dictionary<string, MusicCollectionIntentRecord>(StringComparer.Ordinal));
+                        : new Dictionary<string, MusicCollectionIntentRecord>(StringComparer.Ordinal), r.GetBool(7));
             }, ("$scope", scope)).ToArray();
 
         var networkPlaylists = db.Query("""
@@ -188,7 +184,9 @@ internal static class MusicCollectionsStore
 
         return new MusicLibraryAreaRecord(
             state.Revision, state.OwnerId, state.LibraryRevision, state.NextId,
-            accounts, collections, networkPlaylists);
+            accounts, collections, networkPlaylists,
+            db.Query("SELECT platform,account_id,remote_id FROM music_sync_suppressed_remote_collections WHERE scope=$scope ORDER BY platform,account_id,remote_id",
+                r => new MusicSyncSuppressedCollectionRecord(r.GetString(0), r.GetString(1), r.GetString(2)), ("$scope", scope)).ToArray());
     }
 
     internal static void Save(DatabaseSession db, string scope, MusicLibraryAreaRecord? previous, MusicLibraryAreaRecord next)
@@ -218,6 +216,13 @@ internal static class MusicCollectionsStore
                 ("$lrev", next.LibraryRevision), ("$next", next.NextId));
         }
 
+        var suppressed = previous?.SuppressedRemoteCollections ?? [];
+        foreach (var item in suppressed.Except(next.SuppressedRemoteCollections))
+            db.Execute("DELETE FROM music_sync_suppressed_remote_collections WHERE scope=$scope AND platform=$p AND account_id=$a AND remote_id=$r",
+                ("$scope", scope), ("$p", item.Platform), ("$a", item.AccountId), ("$r", item.RemoteId));
+        foreach (var item in next.SuppressedRemoteCollections.Except(suppressed))
+            db.Execute("INSERT INTO music_sync_suppressed_remote_collections(scope,platform,account_id,remote_id) VALUES($scope,$p,$a,$r)",
+                ("$scope", scope), ("$p", item.Platform), ("$a", item.AccountId), ("$r", item.RemoteId));
         DiffAccounts(db, scope, previous?.Accounts, next.Accounts);
         DiffCollections(db, scope, previous?.Collections, next.Collections);
         DiffNetworkPlaylists(db, scope, previous?.NetworkPlaylists, next.NetworkPlaylists);
@@ -286,8 +291,8 @@ internal static class MusicCollectionsStore
             if (oldCol is null || oldPos != cIdx || !col.HeaderEquals(oldCol))
             {
                 db.Execute("""
-                    INSERT INTO music_collections(scope,collection_id,position,name,kind,revision,manual_order,deleted,locally_created)
-                    VALUES($scope,$cid,$pos,$name,$kind,$rev,$manual,$del,$local)
+                    INSERT INTO music_collections(scope,collection_id,position,name,kind,revision,manual_order,deleted,locally_created,rename_conflict)
+                    VALUES($scope,$cid,$pos,$name,$kind,$rev,$manual,$del,$local,$conflict)
                     ON CONFLICT(scope,collection_id) DO UPDATE SET
                         position=excluded.position,
                         name=excluded.name,
@@ -295,11 +300,11 @@ internal static class MusicCollectionsStore
                         revision=excluded.revision,
                         manual_order=excluded.manual_order,
                         deleted=excluded.deleted,
-                        locally_created=excluded.locally_created
+                        locally_created=excluded.locally_created,rename_conflict=excluded.rename_conflict
                     """,
                     ("$scope", scope), ("$cid", col.CollectionId), ("$pos", cIdx),
                     ("$name", col.Name), ("$kind", col.Kind), ("$rev", col.Revision),
-                    ("$manual", col.ManualOrder), ("$del", col.Deleted), ("$local", col.LocallyCreated));
+                    ("$manual", col.ManualOrder), ("$del", col.Deleted), ("$local", col.LocallyCreated), ("$conflict", col.RenameConflict));
             }
 
             if (oldCol is null || !col.Order.SequenceEqual(oldCol.Order, StringComparer.Ordinal))
@@ -322,12 +327,12 @@ internal static class MusicCollectionsStore
                 {
                     var b = col.Bindings[bIdx];
                     db.Execute("""
-                        INSERT INTO music_collection_bindings(scope,collection_id,binding_index,platform,account_id,remote_id,writable,name)
-                        VALUES($scope,$cid,$bidx,$plat,$acc,$rid,$wr,$name)
+                        INSERT INTO music_collection_bindings(scope,collection_id,binding_index,platform,account_id,remote_id,writable,name,system_default)
+                        VALUES($scope,$cid,$bidx,$plat,$acc,$rid,$wr,$name,$system)
                         """,
                         ("$scope", scope), ("$cid", col.CollectionId), ("$bidx", bIdx),
                         ("$plat", b.Platform), ("$acc", b.AccountId), ("$rid", b.RemoteId),
-                        ("$wr", b.Writable), ("$name", b.Name));
+                        ("$wr", b.Writable), ("$name", b.Name), ("$system", b.SystemDefault));
                     for (int i = 0; i < b.Baseline.Length; i++)
                         db.Execute("""
                             INSERT INTO music_collection_binding_baseline(scope,collection_id,binding_index,position,native_id)
@@ -364,9 +369,7 @@ internal static class MusicCollectionsStore
                         """,
                         ("$scope", scope), ("$cid", col.CollectionId), ("$ikey", ikey),
                         ("$pres", intent.Present), ("$pend", intent.Pending), ("$orig", intent.Origin));
-                    bool acksSame = oldIntent is not null && (intent.Acknowledged is null
-                        ? oldIntent.Acknowledged is null
-                        : oldIntent.Acknowledged is not null && intent.Acknowledged.SequenceEqual(oldIntent.Acknowledged, StringComparer.Ordinal));
+                    bool acksSame = (oldIntent?.Acknowledged ?? []).SequenceEqual(intent.Acknowledged ?? [], StringComparer.Ordinal);
                     if (!acksSame)
                     {
                         db.Execute("DELETE FROM music_collection_intent_acks WHERE scope=$scope AND collection_id=$cid AND intent_key=$ikey",

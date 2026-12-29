@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import MeowStorage
 import MeowRuntime
@@ -81,9 +82,9 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     private static let panProviders: Set<String> = ["baidu", "quark", "uc", "tianyi", "yidong"]
 
     let database: SQLiteDatabase
-    private let changed: @Sendable (RuntimeSettingsChange) async -> Void
+    private let changed: @Sendable (RuntimeSettingsChange) async -> RuntimeSettingsDelivery
 
-    public init(database: SQLiteDatabase, changed: @escaping @Sendable (RuntimeSettingsChange) async -> Void = { _ in }) {
+    public init(database: SQLiteDatabase, changed: @escaping @Sendable (RuntimeSettingsChange) async -> RuntimeSettingsDelivery = { _ in .runtimeNotStarted }) {
         self.database = database
         self.changed = changed
     }
@@ -179,7 +180,8 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         username: String?,
         password: String?,
         authorization: String?,
-        refreshedAtMs: Int64?
+        refreshedAtMs: Int64?,
+        notify: Bool = true
     ) async throws -> (accounts: [FilmPanAccountRecord], revision: Int64) {
         guard Self.panProviders.contains(provider),
               expectedAccountRevision >= 0, expectedRowRevision >= 0 else {
@@ -205,7 +207,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         }
         let action = cookie == nil && username == nil && password == nil && authorization == nil && refreshedAtMs == nil
             ? "clear" : "replace"
-        await changed(.panAccounts(providers: [provider], action: action))
+        if notify { await changed(.panAccounts(providers: [provider], action: action)) }
         return result
     }
 
@@ -701,32 +703,62 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         }
     }
 
-    public func replaceImportedPanAccounts(_ accounts: [String: ExportedPanAccountRecord?]) async throws {
+    @discardableResult public func replaceImportedPanAccounts(_ accounts: [String: ExportedPanAccountRecord?]) async throws -> (providers: [String], delivery: RuntimeSettingsDelivery) {
         let providers = PanProviderID.allCases.map(\.rawValue)
         guard Set(accounts.keys).isSubset(of: Set(providers)) else { throw FilmSettingsStorageError.invalidData }
-        _ = try await mapErrors {
-            try await database.transaction { db -> [FilmPanAccountRecord] in
-                for provider in providers {
+        let changedProviders = try await mapErrors {
+            try await database.transaction { db -> [String] in
+                let existing = Dictionary(uniqueKeysWithValues: try Self.loadPanAccounts(db).accounts.map { ($0.provider, $0) })
+                var changed: [String] = []
+                for provider in providers where accounts.keys.contains(provider) {
                     let entry = accounts[provider] ?? nil
+                    let current = existing[provider]
                     let allowed = Set(PanProvider.all.first { $0.id.rawValue == provider }!.credentialFields)
                     for (field, value) in [(PanCredentialField.cookie, entry?.cookie), (.username, entry?.username), (.password, entry?.password), (.authorization, entry?.authorization)] {
                         guard allowed.contains(field), let value else { continue }
-                        if value.utf8.contains(10) || value.utf8.contains(13) || value.utf8.contains(0) { throw FilmSettingsStorageError.invalidPanCredentials }
+                        if value.utf8.contains(0) || field != .password && (value.utf8.contains(10) || value.utf8.contains(13)) {
+                            throw FilmSettingsStorageError.invalidPanCredentials
+                        }
                     }
                     func clean(_ field: PanCredentialField, _ value: String?) -> String? {
                         guard allowed.contains(field), let value, !value.utf8.contains(0) else { return nil }
-                        let trimmed = FilmInputWhitespace.trim(value); return trimmed.isEmpty ? nil : trimmed
+                        let cleaned = field == .password ? value : FilmInputWhitespace.trim(value)
+                        return cleaned.isEmpty ? nil : cleaned
                     }
                     let cookie = clean(.cookie, entry?.cookie), username = clean(.username, entry?.username)
                     let password = clean(.password, entry?.password), authorization = clean(.authorization, entry?.authorization)
                     let refreshed = allowed.contains(.refreshedAt) ? entry?.refreshedAtMs : nil
-                    try db.execute("INSERT INTO pan_accounts(provider,account_revision,row_revision,cookie,username,password,authorization,refreshed_at_ms) VALUES(?,?,1,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET account_revision=pan_accounts.account_revision+1,row_revision=pan_accounts.row_revision+1,cookie=excluded.cookie,username=excluded.username,password=excluded.password,authorization=excluded.authorization,refreshed_at_ms=excluded.refreshed_at_ms", [.text(provider), .integer(1), .optional(cookie), .optional(username), .optional(password), .optional(authorization), refreshed.map(SQLiteValue.integer) ?? .null])
+                    guard current?.cookie != cookie || current?.username != username || current?.password != password || current?.authorization != authorization || current?.refreshedAtMs != refreshed else { continue }
+                    let oldIdentity: String?
+                    let newIdentity: String?
+                    switch provider {
+                    case "tianyi":
+                        oldIdentity = (current?.username?.isEmpty == false || current?.password?.isEmpty == false)
+                            ? "account:\(current?.username ?? "")" : current?.cookie.map { "cookie:\($0)" }
+                        newIdentity = (username?.isEmpty == false || password?.isEmpty == false)
+                            ? "account:\(username ?? "")" : cookie.map { "cookie:\($0)" }
+                    case "yidong": oldIdentity = Self.mobileAccount(current?.authorization); newIdentity = Self.mobileAccount(authorization)
+                    default: oldIdentity = current?.cookie; newIdentity = cookie
+                    }
+                    let identityChanged = oldIdentity != newIdentity
+                    let accountRevision = (current?.accountRevision ?? 0) + (identityChanged ? 1 : 0)
+                    let rowRevision = (current?.rowRevision ?? 0) + 1
+                    try db.execute("INSERT INTO pan_accounts(provider,account_revision,row_revision,cookie,username,password,authorization,refreshed_at_ms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET account_revision=excluded.account_revision,row_revision=excluded.row_revision,cookie=excluded.cookie,username=excluded.username,password=excluded.password,authorization=excluded.authorization,refreshed_at_ms=excluded.refreshed_at_ms", [.text(provider), .integer(accountRevision), .integer(rowRevision), .optional(cookie), .optional(username), .optional(password), .optional(authorization), refreshed.map(SQLiteValue.integer) ?? .null])
+                    changed.append(provider)
                 }
-                _ = try Self.advance(db, block: .panAccounts)
-                return try Self.loadPanAccounts(db).accounts
+                if !changed.isEmpty { _ = try Self.advance(db, block: .panAccounts) }
+                return changed
             }
         }
-        await changed(.panAccounts(providers: providers, action: "replace"))
+        let delivery = changedProviders.isEmpty ? RuntimeSettingsDelivery.runtimeNotStarted : await changed(.panAccounts(providers: changedProviders))
+        return (changedProviders, delivery)
+    }
+
+    private static func mobileAccount(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let value = Data(base64Encoded: raw).flatMap { String(data: $0, encoding: .utf8) } ?? raw
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count == 3 ? String(parts[1]) : nil
     }
 
 }
@@ -757,15 +789,29 @@ extension FilmSettingsRepository {
             "siteCleanKeywords": value.siteCleanKeywords, "iosAutoPrepare": value.iosAutoPrepare,
             "metadataViewProvider": value.metadataViewProvider.rawValue]
     }
-    public func importPreferencesTransferFields(_ fields: JSONObject.Fields) async throws {
-            try await saveImportedPreferences(
-                ruleOrder: JSONObject.strArray(fields["ruleOrder"]),
-                panOrder: JSONObject.strArray(fields["panOrder"]),
-                keywords: JSONObject.strArray(fields["keywords"]),
-                siteCleanKeywords: JSONObject.strArray(fields["siteCleanKeywords"]),
-                iosAutoPrepare: JSONObject.bool(fields["iosAutoPrepare"]),
-                metadataViewProvider: JSONObject.str(fields["metadataViewProvider"])
-            )
+    public func importPreferencesTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
+        let current = try await exportPreferencesRecord()
+        var unadopted = 0
+        func array(_ key: String) -> [String]? {
+            guard let raw = fields[key] else { return nil }
+            guard let values = JSONObject.strArray(raw) else { unadopted += 1; return nil }
+            return values
+        }
+        let ruleOrder = array("ruleOrder"), panOrder = array("panOrder"), keywords = array("keywords"), clean = array("siteCleanKeywords")
+        let autoPrepare: Bool?
+        if let raw = fields["iosAutoPrepare"] { autoPrepare = JSONObject.bool(raw); if autoPrepare == nil { unadopted += 1 } }
+        else { autoPrepare = nil }
+        let metadata: String?
+        if let raw = fields["metadataViewProvider"] { metadata = JSONObject.str(raw); if metadata == nil { unadopted += 1 } }
+        else { metadata = nil }
+        if ruleOrder != nil || panOrder != nil || keywords != nil || clean != nil || autoPrepare != nil || metadata != nil {
+            try await saveImportedPreferences(ruleOrder: ruleOrder, panOrder: panOrder, keywords: keywords,
+                siteCleanKeywords: clean, iosAutoPrepare: autoPrepare, metadataViewProvider: metadata)
+        }
+        let after = try await exportPreferencesRecord()
+        let changed = current != after
+        return SettingsTransferGroupResult(domain: "film", group: "preferences", applied: changed ? 1 : 0,
+            unchanged: changed ? 0 : (unadopted == 0 ? 1 : 0), unadopted: unadopted, touched: changed)
     }
     public func exportPanTransferFields() async throws -> [String: Any] {
         let accounts = try await exportPanAccountRecords()
@@ -786,19 +832,99 @@ extension FilmSettingsRepository {
 
         return accountsObj
     }
-    public func importPanTransferFields(_ accountsObj: JSONObject.Fields) async throws {
+    public func importPanTransferFields(_ accountsObj: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
         let providers = Set(PanProviderID.allCases.map(\.rawValue))
-        guard Set(accountsObj.map(\.key)).isSubset(of: providers) else { throw FilmSettingsStorageError.invalidData }
+        var unadopted = 0
+        var unchanged = 0
         var map: [String: ExportedPanAccountRecord?] = [:]
-        for provider in providers {
-            guard let raw = accountsObj[provider] else { continue }
-            guard let creds = JSONObject.dict(raw) else { map[provider] = nil; continue }
-            let allowed = Set(PanProvider.all.first { $0.id.rawValue == provider }!.credentialFields.map(\.rawValue))
-            guard Set(creds.map(\.key)).isSubset(of: allowed.union(["refreshedAt"])) else { throw FilmSettingsStorageError.invalidData }
-            let cookie = JSONObject.str(creds["cookie"]), username = JSONObject.str(creds["username"]), password = JSONObject.str(creds["password"]), authorization = JSONObject.str(creds["authorization"]), refreshed = JSONObject.int64(creds["refreshedAt"])
-            let hasAny = [cookie, username, password, authorization].contains { $0?.isEmpty == false } || refreshed != nil
-            map[provider] = hasAny ? ExportedPanAccountRecord(provider: provider, cookie: cookie, username: username, password: password, authorization: authorization, refreshedAtMs: refreshed) : nil
+        let current = Dictionary(uniqueKeysWithValues: try await readPanAccounts().accounts.map { ($0.provider, $0) })
+        func text(_ fields: JSONObject.Fields, _ key: String, trim: Bool = true) -> (Bool, String?, Bool) {
+            guard let raw = fields[key] else { return (false, nil, true) }
+            if raw is NSNull { return (true, nil, true) }
+            guard let value = JSONObject.str(raw) else { return (true, nil, false) }
+            guard !value.utf8.contains(0), key == "password" || (!value.utf8.contains(10) && !value.utf8.contains(13)) else {
+                return (true, nil, false)
+            }
+            let cleaned = trim ? FilmInputWhitespace.trim(value) : value
+            return (true, cleaned.isEmpty ? nil : cleaned, true)
         }
-        try await replaceImportedPanAccounts(map)
+        for (provider, raw) in accountsObj {
+            let rowUnadoptedBefore = unadopted
+            guard providers.contains(provider) else { unadopted += 1; continue }
+            if raw is NSNull {
+                let old = current[provider]
+                if old?.cookie == nil && old?.username == nil && old?.password == nil && old?.authorization == nil && old?.refreshedAtMs == nil { unchanged += 1 }
+                else { map.updateValue(nil, forKey: provider) }
+                continue
+            }
+            guard let fields = JSONObject.dict(raw) else { unadopted += 1; continue }
+            let old = current[provider]
+            var cookie = old?.cookie, username = old?.username, password = old?.password
+            var authorization = old?.authorization, refreshed = old?.refreshedAtMs
+            switch provider {
+            case "baidu", "quark", "uc":
+                let (has, value, valid) = text(fields, "cookie")
+                if !valid { unadopted += 1 }
+                else if has, let value { cookie = value }
+                else if !has || fields["cookie"] is NSNull || value == nil { unadopted += 1 }
+            case "yidong":
+                let (hasAuth, newAuth, authValid) = text(fields, "authorization")
+                let hasDate = fields["refreshedAt"] != nil
+                var newDate: Int64?
+                if let rawDate = fields["refreshedAt"], !(rawDate is NSNull) {
+                    guard let value = JSONObject.int64(rawDate), (0...9_007_199_254_740_991).contains(value) else {
+                        unadopted += 1
+                        continue
+                    }
+                    newDate = value
+                }
+                if hasAuth {
+                    guard authValid, let newAuth, let nextAccount = Self.mobileAccount(newAuth) else {
+                        unadopted += 1
+                        continue
+                    }
+                    if hasDate || Self.mobileAccount(authorization) != nextAccount { refreshed = newDate }
+                    authorization = newAuth
+                } else if hasDate {
+                    guard authorization != nil else { unadopted += 1; continue }
+                    refreshed = newDate
+                }
+            case "tianyi":
+                let (hasCookie, newCookie, cookieValid) = text(fields, "cookie")
+                let (hasUser, newUser, userValid) = text(fields, "username")
+                let (hasPass, newPass, passValid) = text(fields, "password", trim: false)
+                guard cookieValid, userValid, passValid,
+                    !hasCookie || newCookie != nil, !hasUser || newUser != nil, !hasPass || newPass != nil else {
+                    unadopted += 1
+                    continue
+                }
+                let hasCurPair = !(old?.username ?? "").isEmpty && !(old?.password ?? "").isEmpty
+                let sameUser = hasCurPair && newUser == old?.username
+                if let newUser, let newPass {
+                    username = newUser; password = newPass
+                    if hasCookie || !sameUser || newPass != old?.password { cookie = newCookie }
+                } else if hasPass || (hasUser && (!sameUser || !hasCookie)) ||
+                    (!hasUser && hasCurPair && hasCookie && newCookie != old?.cookie) {
+                    unadopted += 1
+                    continue
+                } else if let newCookie {
+                    cookie = newCookie
+                }
+            default: unadopted += 1
+            }
+            let desired = ExportedPanAccountRecord(provider: provider, cookie: cookie, username: username,
+                password: password, authorization: authorization, refreshedAtMs: refreshed)
+            if old?.cookie == desired.cookie && old?.username == desired.username && old?.password == desired.password &&
+                old?.authorization == desired.authorization && old?.refreshedAtMs == desired.refreshedAtMs {
+                if unadopted == rowUnadoptedBefore { unchanged += 1 }
+            }
+            else { map[provider] = desired }
+        }
+        let result = try await replaceImportedPanAccounts(map)
+        let warnings: [String]
+        if case .failed(let reason) = result.delivery { warnings = ["RUNTIME_SETTINGS_NOT_APPLIED_\(reason)"] }
+        else { warnings = [] }
+        return SettingsTransferGroupResult(domain: "pan", group: "accounts", applied: result.providers.count,
+            unchanged: unchanged, unadopted: unadopted, warnings: warnings, touched: !result.providers.isEmpty)
     }
 }

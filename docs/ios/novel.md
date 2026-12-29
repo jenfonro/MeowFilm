@@ -157,3 +157,7 @@ HTTP 路由要求 `library.releaseImage` 以原大小写进入受信 source HTTP
 阅读器覆盖、平移、无动画和上下滚屏四模式共享三槽环形复用；后台 Tile 预光栅化只更新即将可见页。模式切换保存 `capturedAnchor` 与 `inkHeight`，以正文锚点定位而非页号跳转；排版变更经防抖后持久化，实时重排保持句子锚点。
 
 书源管理支持多行 URL 并发网络导入，批量预览合并后提交；QYSG HTML 书源的 `origin` URL 在预览与保存中保留。`NovelHomeViewController` 直继 `PosterHomeViewController`，不再通过独立 discovery 内容控制器承载首页。
+
+## 搜索、待办与阅读位置
+
+小说搜索不设置六路并发上限。Web 待办通过 `callId` 与搜索会话关联；同一快照存在多个有效待办时，完成或关闭前一项后自动继续下一项，迟到待办不覆盖新会话。普通分页统一使用章节响应 URL 与锚点地址，换章时释放上一章插图资源；书源纯调序不递增单源 `revision`，内容变更才刷新相关栏目与缓存。

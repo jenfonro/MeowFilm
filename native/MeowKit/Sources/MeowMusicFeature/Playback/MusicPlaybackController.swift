@@ -232,24 +232,53 @@ public final class MusicPlaybackController: ObservableObject {
         wantsPlay = true
         queue.bindPendingPlaybackToCurrent()
         if let nativeAttempt, terminalAttemptID == nil || phase == .ended {
-            do { try candidate?.fileAuthorization?.check(); try candidate?.playbackAuthorization?.check() } catch { retireSelection(reason: .ui); beginPrepareCurrent(automatic: false); return }
-            if let selection = candidate?.resolvedSelection, let current = queue.current,
-               try await services.exclusions.isSourceExcluded(songID: current.songID,
-                   provider: selection.installationId, platform: selection.siteId) {
-                preparation?.cancel()
-                preparation = Task { [weak self] in
-                    guard let self, !Task.isCancelled else { return }
-                    // The source session reports the switch failure even when the donor survives.
-                    do { try await self.sourceSession.select(.quality(selection.quality)) } catch {}
-                }
-            } else {
-                terminalAttemptID = nil
-                if !transport.resume(attempt: nativeAttempt) { retireSelection(reason: .ui); beginPrepareCurrent(automatic: false) }
+            guard try await isCurrentMediaAuthorized(), self.nativeAttempt == nativeAttempt,
+                  self.candidate?.attemptId == candidate?.attemptId else {
+                guard self.nativeAttempt == nativeAttempt else { return }
+                retireSelection(reason: .ui)
+                beginPrepareCurrent(automatic: false)
+                return
             }
+            terminalAttemptID = nil
+            if !transport.resume(attempt: nativeAttempt) { retireSelection(reason: .ui); beginPrepareCurrent(automatic: false) }
         } else {
             if nativeAttempt == nil, candidate != nil || activeAttemptID != nil { retireSelection(reason: .ui) }
             beginPrepareCurrent(automatic: false)
         }
+    }
+
+    private func isCurrentMediaAuthorized() async throws -> Bool {
+        guard let candidate, let nativeAttempt, let current = queue.current,
+              current.id == candidate.occurrenceId, transport.isCurrent(nativeAttempt) else { return false }
+        try candidate.fileAuthorization?.check()
+        try candidate.playbackAuthorization?.check()
+        let song = try await services.songs.readSong(current.songID)
+        guard song.sources.contains(where: { $0.sourceKey == candidate.resolvedSelection.sourceKey &&
+            $0.platform == candidate.resolvedSelection.siteId }) else { return false }
+        if try await services.exclusions.recordingExclusions(for: song).contains(candidate.resolvedSelection.sourceKey) {
+            return false
+        }
+        if try await services.exclusions.isSourceExcluded(songID: song.songID,
+            provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId) {
+            return false
+        }
+        let preferences = try await services.preferences.playbackPreferences()
+        if candidate.resolvedSelection.installationId.hasPrefix("official:") {
+            guard let platform = MusicAccountPlatform(rawValue: candidate.resolvedSelection.siteId),
+                  preferences.officialSources.contains(platform) else { return false }
+        } else {
+            let declarations = try await services.scripts.sources()
+            guard declarations.contains(where: { declaration in
+                declaration.item.id == candidate.resolvedSelection.installationId &&
+                declaration.generation == candidate.resolvedSelection.generation && declaration.item.enabled &&
+                [.idle, .ready].contains(declaration.item.state) &&
+                declaration.capabilities.contains(where: {
+                    $0.siteID == candidate.resolvedSelection.siteId && $0.actions.contains("musicUrl")
+                })
+            }) else { return false }
+        }
+        return self.nativeAttempt == nativeAttempt && self.candidate?.attemptId == candidate.attemptId &&
+            self.queue.current?.id == current.id && !self.isClosed && !self.isClosing
     }
 
     private func pause() {
@@ -281,11 +310,18 @@ public final class MusicPlaybackController: ObservableObject {
                     return
                 }
                 do {
+                    let authorized = try await self.isCurrentMediaAuthorized()
+                    guard self.controlIdentity === identity, self.accounts.snapshots == access,
+                          self.selectionIdentity == occurrence, self.nativeAttempt == attempt,
+                          !Task.isCancelled else { return }
+                    guard authorized else {
+                        self.retireSelection(reason: .ui)
+                        self.beginPrepareCurrent(automatic: false)
+                        return
+                    }
                     if self.terminalAttemptID != nil, self.phase != .ended {
                         do { try await self.prepareCurrent() } catch {}
                     } else {
-                        try self.candidate?.fileAuthorization?.check()
-                        try self.candidate?.playbackAuthorization?.check()
                         let terminal = self.terminalAttemptID
                         self.terminalAttemptID = nil
                         if !self.transport.resume(attempt: attempt) { self.terminalAttemptID = terminal }
@@ -358,14 +394,7 @@ public final class MusicPlaybackController: ObservableObject {
               candidate.occurrenceId == id,
               terminalAttemptID == candidate.attemptId, transport.isCurrent(nativeAttempt),
               !queue.queueState.failed.contains(id) else { return false }
-        do {
-            try candidate.fileAuthorization?.check()
-            try candidate.playbackAuthorization?.check()
-        } catch { return false }
-        let selection = candidate.resolvedSelection
-        if let current = queue.current,
-           (try? await services.exclusions.isSourceExcluded(songID: current.songID,
-               provider: selection.installationId, platform: selection.siteId)) == true { return false }
+        guard (try? await isCurrentMediaAuthorized()) == true else { return false }
         guard !isClosed, !isClosing, phase == .ended,
               self.nativeAttempt == nativeAttempt,
               self.candidate?.attemptId == candidate.attemptId,
@@ -678,7 +707,7 @@ public final class MusicPlaybackController: ObservableObject {
         await sourceSession.waitForRecovery()
         if services.songs.dataDatabase.isAvailable {
             try await flushPlaybackFacts()
-            try await feedback.finish(reason: .interrupt)
+            try await feedback.finishForClose(reason: .interrupt)
         } else {
             await factTail?.value
         }

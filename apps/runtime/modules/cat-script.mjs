@@ -160,8 +160,10 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
       requireValue(typeof input.siteId === 'string' && input.siteId.length > 0 &&
         !/[\u0000-\u001f\u007f]/.test(input.siteId));
       if (input.generation !== undefined) integer(input.generation);
+      if (context.timeoutMs !== undefined) integer(context.timeoutMs);
       requireValue(input.payload === undefined || object(input.payload));
-      return runtime.invoke({ ...input, payload: input.payload ?? {} }, { signal });
+      return runtime.invoke({ ...input, payload: input.payload ?? {} }, { signal,
+        ...(context.timeoutMs === undefined ? {} : { timeoutMs: context.timeoutMs }) });
     });
   method('probe', ['installationId', 'generation', 'siteId', 'siteApi', 'actions'], (input, signal) => {
     identifier(input.installationId);

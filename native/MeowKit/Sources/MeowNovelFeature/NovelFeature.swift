@@ -154,22 +154,21 @@ public final class NovelFeature: ObservableObject {
         }
     }
 
-    @discardableResult
-    public func recordProgressInMemoryAndEnqueueSave(_ book: NovelBook, identity: String, anchor: NovelAnchor) -> String {
-        let existing = NovelLibrary.find(in: local.entries, book: book, identity: identity)
-        var resolved = book
-        if let existing { resolved.id = existing.id }
-        else if UUID(uuidString: book.id) == nil { resolved.id = UUID().uuidString.lowercased() }
-        let now = Date()
-        local.updateProgress(.init(book: resolved, identity: identity, onShelf: false, pinnedAt: nil,
-                                   addedAt: now, readAt: now, anchor: anchor))
+    func enqueueProgressSave(_ book: NovelBook, identity: String, anchor: NovelAnchor) -> Task<String, Error> {
         let previous = progressSave
-        progressSave = Task { [weak self, library, resolved] in
+        let write = Task { [library] in
             await previous?.value
-            do { try await library.record(resolved, identity: identity, anchor: anchor) }
-            catch { self?.error = "阅读进度保存失败：" + error.localizedDescription }
+            do {
+                let entry = try await library.record(book, identity: identity, anchor: anchor)
+                local.updateProgress(entry)
+                return entry.id
+            } catch {
+                self.error = "阅读进度保存失败：" + error.localizedDescription
+                throw error
+            }
         }
-        return resolved.id
+        progressSave = Task { _ = await write.result }
+        return write
     }
 
     public func makeReader(book: NovelBook) -> NovelReadingSession {

@@ -5,6 +5,7 @@ using MeowFilm.Core.Debug;
 using MeowFilm.Threading;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Core;
 
 namespace MeowFilm.Capabilities;
 
@@ -31,28 +32,57 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
 
     public async Task<JsonObject> ExportTmdbTransferJsonAsync(CancellationToken token = default) { var s = await GetSettingsAsync(token); return new JsonObject { ["apiBase"] = s.ApiBase, ["imageBase"] = s.ImageBase, ["apiKey"] = s.ApiKey, ["accessToken"] = s.AccessToken, ["language"] = s.Language, ["region"] = s.Region, ["includeAdult"] = s.IncludeAdult }; }
     public async Task<JsonObject> ExportDoubanTransferJsonAsync(CancellationToken token = default) { var s = await GetDoubanSettingsAsync(token); return new JsonObject { ["apiBase"] = s.ApiBase, ["searchBase"] = s.SearchBase, ["imageBase"] = s.ImageBase, ["apiProxy"] = s.ApiProxy, ["imageProxy"] = s.ImageProxy, ["cookie"] = s.Cookie }; }
-    public async Task ImportTmdbTransferJsonAsync(JsonElement el, CancellationToken token = default)
+    public async Task<SettingsTransferGroupResult> ImportTmdbTransferJsonAsync(JsonElement el, CancellationToken token = default)
     {
+        var result = new SettingsTransferGroupResult("film", "tmdb");
         var patch = new Dictionary<string, object?>();
         var defaults = FilmMetadataSettingsStore.TmdbDefaults;
         foreach (string key in new[] { "apiBase", "imageBase", "apiKey", "accessToken", "language", "region" })
         {
             string fallback = key == "apiBase" ? defaults.ApiBase : key == "imageBase" ? defaults.ImageBase : "";
-            if (el.TryGetProperty(key, out var raw) && TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value;
+            if (el.TryGetProperty(key, out var raw)) { if (TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value; else result.AddUnadopted("invalid_" + key); }
         }
-        if (el.TryGetProperty("includeAdult", out var flag) && TryNormalizeBoolField(flag, out bool include)) patch["includeAdult"] = include;
-        if (patch.Count > 0) await SaveSettingsAsync(patch, token);
+        if (el.TryGetProperty("includeAdult", out var flag)) { if (TryNormalizeBoolField(flag, out bool include)) patch["includeAdult"] = include; else result.AddUnadopted("invalid_includeAdult"); }
+        var current = await GetSettingsAsync(token);
+        var changed = patch.Where(pair => pair.Key switch
+        {
+            "apiBase" => !Equals(pair.Value, current.ApiBase),
+            "imageBase" => !Equals(pair.Value, current.ImageBase),
+            "apiKey" => !Equals(pair.Value, current.ApiKey),
+            "accessToken" => !Equals(pair.Value, current.AccessToken),
+            "language" => !Equals(pair.Value, current.Language),
+            "region" => !Equals(pair.Value, current.Region),
+            "includeAdult" => !Equals(pair.Value, current.IncludeAdult),
+            _ => false
+        }).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        if (changed.Count > 0) { await SaveSettingsAsync(changed, token); result.Applied = changed.Count; }
+        else if (result.Unadopted == 0 && patch.Count > 0) result.Unchanged = patch.Count;
+        return result;
     }
-    public async Task ImportDoubanTransferJsonAsync(JsonElement el, CancellationToken token = default)
+    public async Task<SettingsTransferGroupResult> ImportDoubanTransferJsonAsync(JsonElement el, CancellationToken token = default)
     {
+        var result = new SettingsTransferGroupResult("film", "douban");
         var patch = new Dictionary<string, object?>();
         var defaults = FilmMetadataSettingsStore.DoubanDefaults;
         foreach (string key in new[] { "apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie" })
         {
             string fallback = key switch { "apiBase" => defaults.ApiBase, "searchBase" => defaults.SearchBase, "imageBase" => defaults.ImageBase, _ => "" };
-            if (el.TryGetProperty(key, out var raw) && TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value;
+            if (el.TryGetProperty(key, out var raw)) { if (TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value; else result.AddUnadopted("invalid_" + key); }
         }
-        if (patch.Count > 0) await SaveDoubanSettingsAsync(patch, token);
+        var current = await GetDoubanSettingsAsync(token);
+        var changed = patch.Where(pair => pair.Key switch
+        {
+            "apiBase" => !Equals(pair.Value, current.ApiBase),
+            "searchBase" => !Equals(pair.Value, current.SearchBase),
+            "imageBase" => !Equals(pair.Value, current.ImageBase),
+            "apiProxy" => !Equals(pair.Value, current.ApiProxy),
+            "imageProxy" => !Equals(pair.Value, current.ImageProxy),
+            "cookie" => !Equals(pair.Value, current.Cookie),
+            _ => false
+        }).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        if (changed.Count > 0) { await SaveDoubanSettingsAsync(changed, token); result.Applied = changed.Count; }
+        else if (result.Unadopted == 0 && patch.Count > 0) result.Unchanged = patch.Count;
+        return result;
     }
 
     internal async Task PreloadAsync(CancellationToken token = default)

@@ -168,14 +168,20 @@ enum NovelLibraryRepository {
         try db.execute("DELETE FROM novel_books WHERE on_shelf=0")
     }
 
-    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> String {
-        let matches = try db.queryOne(
-            "SELECT 1 FROM novel_books WHERE book_id=? AND installation_id=? AND book_url=? AND identity_key=?",
-            [.text(incoming.id), .text(incoming.installationId), .text(incoming.bookUrl), .text(incoming.identity)]
-        ) { _ in true }
-        let resolvedID = matches == true ? incoming.id : try retain(incoming, shelf: false, db)
+    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> NovelBookStorageRecord {
+        let resolvedID = try retain(incoming, shelf: false, db)
         try saveProgress(resolvedID, anchor: anchor, readAt: Date(), db)
-        return resolvedID
+        let nodes = try db.query(
+            "SELECT \(SQLiteValueTree.selectColumns) FROM novel_book_variables WHERE book_id=? ORDER BY node_id",
+            [.text(resolvedID)]
+        ) { try SQLiteValueTree.readNodeRow($0) }
+        guard let entry = try db.queryOne(
+            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone " +
+            "FROM novel_books b JOIN novel_progress p ON p.book_id=b.book_id JOIN ios_novel_progress_extras e ON e.book_id=p.book_id WHERE b.book_id=?",
+            [.text(resolvedID)],
+            map: { try decodeJoinedRecord($0, nodes: nodes) }
+        ) else { throw NovelError.corruptStorage }
+        return entry
     }
 
     private static func saveProgress(_ resolvedID: String, anchor: NovelAnchor, readAt: Date, _ db: SQLiteConnection) throws {
@@ -497,6 +503,12 @@ enum NovelLibraryRepository {
             values: values,
             key: ["book_id"]
         )
+        let previousNodes = try db.query(
+            "SELECT \(SQLiteValueTree.selectColumns) FROM novel_book_variables WHERE book_id=? ORDER BY node_id",
+            [.text(record.id)]
+        ) { try SQLiteValueTree.readNodeRow($0) }
+        let previous = previousNodes.isEmpty ? nil : try SQLiteValueTree.decode(previousNodes)
+        guard previous != record.variables else { return }
         try db.execute("DELETE FROM novel_book_variables WHERE book_id=?", [.text(record.id)])
         if let variables = record.variables {
             let nodes = try SQLiteValueTree.rows(variables)

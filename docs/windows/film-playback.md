@@ -58,7 +58,7 @@ Debug CLI 支持 `playback shortvideo [true|false]`、`playback panel rate`，�
 
 ## 收藏与数据
 
-原生 `FilmLibrary/FilmFavoritesStore` 在 `film.library` revision 事务内写共享 `film_favorites` typed 行，稳定主键为 `target_id = work:<sessionKey>`，保存 keyword、展示字段和可选上游引用。心形 `FavoriteButton` 的状态与无障碍名称同步，失败经统一通知呈现。收藏身份不随浏览资料或播放文件变化，持久边界见[共享 SQLite 契约](../common/settings-storage.md)。
+原生 `FilmLibrary/FilmFavoritesStore` 在 `film.playback.library` revision 事务内写共享 `film_favorites` typed 行，稳定主键为 `target_id = work:<sessionKey>`，保存 keyword、展示字段和可选上游引用。心形 `FavoriteButton` 的状态与无障碍名称同步，失败经统一通知呈现。收藏身份不随浏览资料或播放文件变化，持久边界见[共享 SQLite 契约](../common/settings-storage.md)。
 
 播放器会话错误已显示在播放器画布时不再重复派发操作失败通知；非致命的用户 seek 失败仍由统一通知呈现。播放按钮在原生输出存在或当前页面可播放且播放器不忙时可用。
 
@@ -73,3 +73,5 @@ Windows 历史页的分页唯一调用是 `history.get`；当页任一历史卡�
 ## 短视频播放管线
 
 播放处于 preparing 状态时，暂停意图立即更新 `DesiredPlaying=false` 并在首帧提交后保持暂停；继续播放设置 `DesiredPlaying=true`，不被准备阶段的旧快照覆盖。短视频纵向手势切集使用 `prev`／`cur`／`next` 三槽预缓冲环，切换只重绑槽位并复用跨集管线。Season 选择器的 `CommonStates` 为单选状态，切集不复制播放器 owner。
+
+播放控制在已有媒体输出时直接将暂停态下发至 libmpv；播放尚未产生输出且不在转换期时，播放意图触发正常起播。自然完播上报 `play.progress` 的 `ended:true`，末集没有下一集时停驻。播放候选逐条解析 `header`／`headers`，本地逐候选 CENC 地址必须匹配 `/cenc/<ownerId>/<resourceId>/(manifest.mpd|stream.mp4)`。预缓冲任务由自身释放 `CancellationTokenSource`，环清理只撤销并等待任务结束。

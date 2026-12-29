@@ -22,7 +22,7 @@ struct FilmFavoriteRecord: Equatable, Sendable {
 
 /// Strongly-typed SQLite repository for unified cross-platform `film_favorites`.
 enum FilmFavoriteRepository {
-    private static let ownerKey = "film.library"
+    private static let ownerKey = "film.playback.library"
 
     static func load(_ db: SQLiteConnection) throws -> [FilmFavoriteRecord] {
         try db.query(

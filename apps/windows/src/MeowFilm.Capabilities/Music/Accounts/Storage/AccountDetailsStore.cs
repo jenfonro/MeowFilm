@@ -25,7 +25,7 @@ internal static class AccountDetailsStore
                    profile_fetched_at_ms,profile_expires_at_ms,
                    profile_platform,profile_user_id,profile_display_name,profile_avatar,
                    rights_vip,rights_tier,rights_expires_at_ms,rights_checked_at_ms,rights_recheck_at_ms,
-                   rights_verification_deferred,rights_error_code,rights_retry_at_ms
+                   rights_verification_deferred,rights_error_code
             FROM windows_music_account_details
             WHERE platform=$plat
             """,
@@ -46,7 +46,6 @@ internal static class AccountDetailsStore
                 long rRecheck = row.GetNullableInt64(12) ?? 0;
                 bool rDeferred = row.GetNullableBool(13) ?? false;
                 string? rError = row.GetNullableString(14);
-                long rRetry = row.GetNullableInt64(15) ?? 0;
 
                 return (
                     Scope: scope,
@@ -58,8 +57,7 @@ internal static class AccountDetailsStore
                     CheckedAt: rChecked,
                     RecheckAt: rRecheck,
                     Deferred: rDeferred,
-                    ErrorCode: rError,
-                    RetryAt: rRetry);
+                    ErrorCode: rError);
             },
             out var rowData,
             ("$plat", platform)))
@@ -76,8 +74,7 @@ internal static class AccountDetailsStore
             rowData.RecheckAt,
             Array.AsReadOnly(levels),
             rowData.Deferred,
-            rowData.ErrorCode,
-            rowData.RetryAt);
+            rowData.ErrorCode);
         return new StoredAccountDetails(
             rowData.Scope, rowData.UserId,
             rowData.Profile, rowData.Fetched, rowData.Expires, rights);
@@ -92,13 +89,13 @@ internal static class AccountDetailsStore
                 profile_fetched_at_ms,profile_expires_at_ms,
                 profile_platform,profile_user_id,profile_display_name,profile_avatar,
                 rights_vip,rights_tier,rights_expires_at_ms,rights_checked_at_ms,rights_recheck_at_ms,
-                rights_verification_deferred,rights_error_code,rights_retry_at_ms)
+                rights_verification_deferred,rights_error_code)
             VALUES(
                 $plat,$scope,$uid,
                 $pf,$pe,
                 $pp,$puid,$pname,$pava,
                 $rvip,$rtier,$rexp,$rchk,$rrech,
-                $rdef,$rerr,$rret)
+                $rdef,$rerr)
             ON CONFLICT(platform) DO UPDATE SET
                 account_scope=excluded.account_scope,
                 user_id=excluded.user_id,
@@ -114,8 +111,7 @@ internal static class AccountDetailsStore
                 rights_checked_at_ms=excluded.rights_checked_at_ms,
                 rights_recheck_at_ms=excluded.rights_recheck_at_ms,
                 rights_verification_deferred=excluded.rights_verification_deferred,
-                rights_error_code=excluded.rights_error_code,
-                rights_retry_at_ms=excluded.rights_retry_at_ms
+                rights_error_code=excluded.rights_error_code
             """,
             ("$plat", platform),
             ("$scope", next.AccountScope),
@@ -132,8 +128,7 @@ internal static class AccountDetailsStore
             ("$rchk", rights.CheckedAt),
             ("$rrech", rights.RecheckAt),
             ("$rdef", rights.VerificationDeferred),
-            ("$rerr", rights.ErrorCode),
-            ("$rret", rights.RetryAt));
+            ("$rerr", rights.ErrorCode));
 
         db.Execute("DELETE FROM windows_music_account_audio_levels WHERE platform=$plat", ("$plat", platform));
         for (int i = 0; i < rights.AudioLevels.Count; i++)

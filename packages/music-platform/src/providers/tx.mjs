@@ -22,11 +22,16 @@ async function playlist(c, p) {
   } else args.onlysonglist = 0;
   const data = record(await c.tx('music.srfDissInfo.DissInfo', 'CgiGetDiss', args));
   const info = record(data.dirinfo), items = array(data.songlist).map(txSong);
-  const more = hasMoreFlag(data.hasmore);
+  const total = optionalNumber(data.total_song_num), rawMore = data.hasmore != null ? hasMoreFlag(data.hasmore) : null;
+  const pageFull = items.length >= limit;
+  const more = rawMore ?? ((total != null ? offset + items.length < total : true) && pageFull);
+  const truncated = (rawMore === true && items.length === 0) ||
+    (rawMore === false && total != null && offset + items.length < total && pageFull) ||
+    (rawMore === null && !more && (total == null || offset + items.length < total));
   return { ...page('tx', items, { page: current, limit }, { id: favorites ? 'favorites' : scalar(first(info.id, info.tid, info.dissid)),
     name: text(first(info.title, info.dissname, info.name, favorites ? '我喜欢' : '')),
-    cover: images(info.picurl, info.cover, info.logo), total: optionalNumber(data.total_song_num),
-    more, consumed: items.length,
+    cover: images(info.picurl, info.cover, info.logo), total,
+    more, truncated, consumed: items.length,
     memberIds: items.map(song => song.sources[0]?.musicInfo.songmid ?? ''), source: 'tx', engine: 'QQ' }),
   continuation: more && items.length ? { page: current + 1, offset: offset + items.length } : null };
 }
@@ -64,14 +69,16 @@ export const txProvider = {
   },
   async 'playlist.complete'(c, p) {
     const id = input(p.id), items = [], members = [];
-    let result, current = 1, offset = 0;
+    let result, current = 1, offset = 0, lastConsumed = 0;
     do {
       result = await playlist(c, { ...p, id, page: current, offset, limit: 100 });
       items.push(...result.items); members.push(...result.memberIds);
+      lastConsumed = result.consumed;
       if (!result.consumed) break;
       offset += result.consumed; current++;
     } while (result.more);
-    return { ...result, page: 1, items, memberIds: members, count: items.length, complete: !result.more };
+    return { ...result, page: 1, items, memberIds: members, count: items.length,
+      complete: !result.more && !result.truncated && !(result.total != null && items.length < result.total && lastConsumed >= 100) };
   },
   async personalPlaylists(c, { kind = 'all', page: current = 1, limit = 30, continuation }) {
     const account = c.accountRequired(), uid = account.userId, cookies = cookieFields(account.cookie);
@@ -91,23 +98,34 @@ export const txProvider = {
     if (kind === 'created') return page('tx', created.slice((current - 1) * limit, current * limit),
       { page: current, limit }, { total: created.length, more: current * limit < created.length, accountId: uid });
     let phase = continuation?.txPhase ?? (kind === 'subscribed' ? 'subscribed' : 'created'), items = [];
+    let createdSliceLen = 0;
     if (phase === 'created') {
       items = created.slice(offset, offset + limit);
+      createdSliceLen = items.length;
       offset += items.length;
       if (offset >= created.length) { phase = 'subscribed'; offset = 0; }
     }
-    let more = true, total = null;
+    let more = true, total = null, truncated = false;
     if (phase === 'subscribed' && items.length < limit) {
       const data = await c.tx('music.musicasset.PlaylistFavRead', 'CgiGetPlaylistFavInfo',
         { uin: input(first(cookies.encrypt_uin, cookies.encryptUin)), offset, size: limit - items.length });
       if (data?.hide) fail('FORBIDDEN');
       const source = array(data?.v_list);
       items.push(...source.map(row => personalItem(row, uid, false)).filter(row => !created.some(own => own.id === row.id)));
-      offset += source.length; more = hasMoreFlag(data?.hasmore); total = kind === 'subscribed' ? optionalNumber(data?.total) : null;
-      if (more && !source.length)
-        return { platform: 'tx', accountId: uid, collection: kind, items, page: current, limit, total, more, continuation: null };
+      const subSize = limit - createdSliceLen;
+      offset += source.length;
+      const subTotal = optionalNumber(data?.total);
+      total = kind === 'subscribed' ? subTotal : null;
+      const rawMore = data?.hasmore != null ? hasMoreFlag(data.hasmore) : null;
+      const pageFull = subSize > 0 && source.length >= subSize;
+      more = rawMore === true && source.length === 0
+        ? false
+        : rawMore ?? ((subTotal != null ? offset < subTotal : true) && pageFull);
+      truncated = (rawMore === true && source.length === 0) ||
+        (rawMore === false && subTotal != null && offset < subTotal && pageFull) ||
+        (rawMore === null && !more && (subTotal == null || offset < subTotal));
     }
-    return { platform: 'tx', accountId: uid, collection: kind, items, page: current, limit, total, more,
+    return { platform: 'tx', accountId: uid, collection: kind, items, page: current, limit, total, more, truncated,
       continuation: more ? { page: current + 1, txPhase: phase, txOffset: offset } : null };
   },
   async recommendations(c, { kind, page: current = 1 }) {

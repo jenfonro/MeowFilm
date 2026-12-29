@@ -127,7 +127,7 @@ CREATE TABLE novel_rules (
     scope TEXT NOT NULL DEFAULT '',
     exclude_scope TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
-    timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK (timeout_ms > 0)
+    timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK (timeout_ms > 0 AND timeout_ms <= 3000)
 ) STRICT;
 
 CREATE INDEX idx_novel_rules_order ON novel_rules(position, rule_id);

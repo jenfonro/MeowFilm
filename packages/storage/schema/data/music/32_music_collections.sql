@@ -24,6 +24,7 @@ CREATE TABLE music_collections (
     manual_order INTEGER NOT NULL DEFAULT 0 CHECK (manual_order IN (0, 1)),
     deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
     locally_created INTEGER NOT NULL DEFAULT 0 CHECK (locally_created IN (0, 1)),
+    rename_conflict INTEGER NOT NULL DEFAULT 0 CHECK (rename_conflict IN (0, 1)),
     PRIMARY KEY (scope, collection_id)
 ) STRICT;
 
@@ -50,6 +51,7 @@ CREATE TABLE music_collection_bindings (
     remote_id TEXT NOT NULL,
     writable INTEGER NOT NULL DEFAULT 0 CHECK (writable IN (0, 1)),
     name TEXT,
+    system_default INTEGER NOT NULL DEFAULT 0 CHECK (system_default IN (0, 1)),
     PRIMARY KEY (scope, collection_id, binding_index),
     FOREIGN KEY (scope, collection_id) REFERENCES music_collections(scope, collection_id) ON DELETE CASCADE
 ) STRICT;
@@ -98,4 +100,12 @@ CREATE TABLE music_collection_intent_acks (
     PRIMARY KEY (scope, collection_id, intent_key, position),
     FOREIGN KEY (scope, collection_id, intent_key)
         REFERENCES music_collection_intents(scope, collection_id, intent_key) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE music_sync_suppressed_remote_collections (
+    scope TEXT NOT NULL REFERENCES music_library_state(scope) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
+    account_id TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    PRIMARY KEY (scope, platform, account_id, remote_id)
 ) STRICT;

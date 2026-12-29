@@ -17,7 +17,7 @@
     let compiled;
     try { compiled = new RegExp(source, 'g'); }
     catch (error) {
-      if (error instanceof SyntaxError) throw fault('INVALID_RULE');
+      if (error instanceof SyntaxError) throw fault('Invalid regex', 'INVALID_RULE');
       throw error;
     }
     if (regexCache.size >= MAX_REGEX_CACHE) {
@@ -184,36 +184,30 @@
 
   function transform(input) {
     const book = input.book || {}, source = input.source || {};
-    if (typeof input.title !== 'string' || !Array.isArray(input.blocks) || !Array.isArray(input.rules)) {
-      throw fault('INVALID_CHAPTER');
-    }
-    let title = input.title;
-    let blocks = input.blocks.slice();
-    for (const { rule } of input.rules.map((rule, index) => {
-      if (!object(rule)) throw fault('INVALID_RULE');
-      return { rule, index };
-    }).filter(({ rule }) => rule.isEnabled !== false)
-      .sort((left, right) => (left.rule.order ?? 0) - (right.rule.order ?? 0) || left.index - right.index)) {
+    if (typeof input.title !== 'string' || !Array.isArray(input.blocks) || !Array.isArray(input.rules)) throw fault('INVALID_CHAPTER');
+    let title = input.title, blocks = input.blocks.slice();
+    const ordered = input.rules.map((rule, index) => ({ rule, index })).filter(({ rule }) => object(rule) && rule.isEnabled !== false)
+      .sort((left, right) => (left.rule.order ?? 0) - (right.rule.order ?? 0) || left.index - right.index);
+    for (const { rule } of ordered) {
+      if ((rule.scopeTitle !== undefined && typeof rule.scopeTitle !== 'boolean') ||
+          (rule.scopeContent !== undefined && typeof rule.scopeContent !== 'boolean') ||
+          (rule.scope !== undefined && typeof rule.scope !== 'string') ||
+          (rule.excludeScope !== undefined && typeof rule.excludeScope !== 'string')) continue;
+      const scope = rule.scope ?? '', excludeScope = rule.excludeScope ?? '';
+      if (scope.trim() && !inScope(scope, book, source)) continue;
+      if (inScope(excludeScope, book, source)) continue;
       const content = rule.scopeContent !== false && blocks.some(block => block?.type === 'text');
       if (rule.scopeTitle !== true && !content) continue;
-      const scope = rule.scope ?? '';
-      if (typeof scope !== 'string') throw fault('INVALID_RULE');
-      if (scope.trim() && !inScope(scope, book, source)) continue;
-      const excludeScope = rule.excludeScope ?? '';
-      if (typeof excludeScope !== 'string') throw fault('INVALID_RULE');
-      if (inScope(excludeScope, book, source)) continue;
-      const started = Date.now(), budget = rule.timeoutMillisecond ?? 3000;
-      if (typeof rule.pattern !== 'string' ||
+      const started = Date.now(), budget = rule.timeoutMillisecond ?? rule.timeoutMs ?? 3000;
+      if (typeof rule.pattern !== 'string' || !rule.pattern ||
           rule.replacement !== undefined && typeof rule.replacement !== 'string' ||
-          !Number.isSafeInteger(budget) || budget <= 0 || budget > 3_000) throw fault('INVALID_RULE');
+          !Number.isSafeInteger(budget) || budget <= 0 || budget > 3_000) continue;
       const applyRule = () => {
         const pattern = rule.isRegex !== false ? compiledRegex(rule.pattern) : null;
         const replace = value => {
           if (Date.now() - started >= budget) throw fault('RULE_TIMEOUT', 'TIMEOUT');
           if (pattern) pattern.lastIndex = 0;
-          const result = pattern
-            ? value.replace(pattern, rule.replacement ?? '')
-            : value.split(rule.pattern).join(rule.replacement ?? '');
+          const result = pattern ? value.replace(pattern, rule.replacement ?? '') : value.split(rule.pattern).join(rule.replacement ?? '');
           if (Date.now() - started >= budget) throw fault('RULE_TIMEOUT', 'TIMEOUT');
           return result;
         };
@@ -221,50 +215,35 @@
         if (content) {
           const next = [];
           for (let index = 0; index < blocks.length;) {
-            if (blocks[index]?.type !== 'text') {
-              next.push(blocks[index++]);
-              continue;
-            }
+            if (blocks[index]?.type !== 'text') { next.push(blocks[index++]); continue; }
             const run = [];
             while (index < blocks.length && blocks[index]?.type === 'text') {
               if (typeof blocks[index].text !== 'string') throw fault('INVALID_BLOCK');
               run.push(blocks[index++]);
             }
-            const original = run.map(block => block.text).join('\n');
-            const result = replace(original);
-            if (result === original) next.push(...run);
-            else next.push(...result.split('\n').map(value => ({ type: 'text', text: value })));
+            const original = run.map(block => block.text).join('\n'), result = replace(original);
+            if (result === original) next.push(...run); else next.push(...result.split('\n').map(value => ({ type: 'text', text: value })));
           }
           blocks = next;
         }
       };
-      if (runWithDeadline) runWithDeadline(budget, applyRule);
-      else applyRule();
+      try { if (runWithDeadline) runWithDeadline(budget, applyRule); else applyRule(); }
+      catch (error) { if (error?.code === 'INVALID_RULE') continue; throw error; }
     }
     const conversion = input.conversion ?? 'none';
     if (!['none', 'simplified', 'traditional'].includes(conversion)) throw fault('INVALID_CONVERSION');
     if (conversion !== 'none') {
       const map = conversion === 'traditional' ? simplifiedToTraditional : traditionalToSimplified;
-      const convert = value => {
-        if (typeof value !== 'string') throw fault('INVALID_BLOCK');
-        return [...value].map(character => map[character] || character).join('');
-      };
-      const applyConversion = () => {
-        title = convert(title);
-        blocks = blocks.map(block => block?.type === 'text' ? { ...block, text: convert(block.text) } : block);
-      };
-      if (runWithDeadline) runWithDeadline(3000, applyConversion);
-      else applyConversion();
+      const convert = value => { if (typeof value !== 'string') throw fault('INVALID_BLOCK'); return [...value].map(character => map[character] || character).join(''); };
+      const applyConversion = () => { title = convert(title); blocks = blocks.map(block => block?.type === 'text' ? { ...block, text: convert(block.text) } : block); };
+      if (runWithDeadline) runWithDeadline(3000, applyConversion); else applyConversion();
     }
     return { title, blocks };
   }
 
   function prepareSearchRules(source) {
     if (!Array.isArray(source)) throw fault('INVALID_INPUT');
-    return source.map((rule, index) => {
-      if (!object(rule)) throw fault('INVALID_RULE');
-      return { rule, index };
-    }).filter(({ rule }) => rule.isEnabled !== false)
+    return source.map((rule, index) => ({ rule, index })).filter(({ rule }) => object(rule) && rule.isEnabled !== false)
       .sort((a, b) => (a.rule.position ?? a.rule.order ?? 0) - (b.rule.position ?? b.rule.order ?? 0) || a.index - b.index);
   }
   function cleanSearch(input, prepared = null) {
@@ -273,8 +252,8 @@
     const rules = prepared ?? prepareSearchRules(input.rules);
     for (const { rule } of rules) {
       const budget = rule.timeoutMillisecond ?? rule.timeoutMs ?? 3000;
-      if (typeof rule.pattern !== 'string' || rule.replacement !== undefined && typeof rule.replacement !== 'string' ||
-          !Number.isSafeInteger(budget) || budget <= 0 || budget > 3_000) throw fault('INVALID_RULE');
+      if (typeof rule.pattern !== 'string' || !rule.pattern || rule.replacement !== undefined && typeof rule.replacement !== 'string' ||
+          !Number.isSafeInteger(budget) || budget <= 0 || budget > 3_000) continue;
       const started = Date.now();
       const apply = () => {
         const regex = rule.isRegex === false ? null : compiledRegex(rule.pattern);
@@ -283,7 +262,8 @@
           : result.split(rule.pattern).join(rule.replacement ?? '');
         if (Date.now() - started >= budget) throw fault('RULE_TIMEOUT', 'TIMEOUT');
       };
-      if (runWithDeadline) runWithDeadline(budget, apply); else apply();
+      try { if (runWithDeadline) runWithDeadline(budget, apply); else apply(); }
+      catch (error) { if (error?.code === 'INVALID_RULE') continue; throw error; }
     }
     return { text: result.trim() };
   }

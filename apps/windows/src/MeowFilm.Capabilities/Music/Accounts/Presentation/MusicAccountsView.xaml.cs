@@ -130,7 +130,13 @@ public sealed partial class MusicAccountsView : UserControl
     }
     private async void DownloadPlaylists_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: MusicPlatformSettingsRow row }) await RunAsync("accounts.playlists", () => Accounts.DownloadPlatformPlaylistsAsync(row.Platform));
+        if (sender is not Button { Tag: MusicPlatformSettingsRow row }) return;
+        await RunAsync("accounts.playlists", async () =>
+        {
+            var result = await Accounts.DownloadPlatformPlaylistsAsync(row.Platform);
+            if (!result.Ok) throw new MusicOperationException(result.Code);
+            NoticeOutlet.Post(this, $"已下载{row.Name}歌单", "accounts.playlists.downloaded");
+        });
     }
     private async void Feedback_Click(object sender, RoutedEventArgs e)
     {
@@ -143,8 +149,9 @@ public sealed partial class MusicAccountsView : UserControl
     private async Task SetSync(object sender, string kind)
     {
         if (sender is not CheckBox { Tag: MusicPlatformSettingsRow row } box) return;
-        await RunAsync("accounts.sync." + row.Platform, () => Accounts.SetPlatformSyncAsync(row, kind, box.IsChecked == true));
+        bool enabled = box.IsChecked == true;
         box.IsChecked = kind == "favorites" ? row.FavoritesSyncEnabled : row.PlaylistsSyncEnabled;
+        await RunAsync("accounts.sync." + row.Platform, () => Accounts.SetPlatformSyncAsync(row, kind, enabled));
     }
     private async void ConfirmSync_Click(object sender, RoutedEventArgs e) => await RunAsync("accounts.sync", Accounts.ConfirmPlatformSyncAsync);
     private async void ResetSyncAccount_Click(object sender, RoutedEventArgs e) => await RunAsync("accounts.sync", () => Accounts.ResetPlatformSyncAccountAsync(Accounts.LibrarySync.RebindPlatform));

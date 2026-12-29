@@ -367,25 +367,32 @@ extension MusicAppearancePreferencesStore {
             "colorMode": value.colorMode.rawValue, "colorPalette": Self.encodePalette(value.colorPalette)],
             ["lockLyric": value.lockLyric, "lyricTranslation": value.lyricTranslation, "lyricBackground": value.lyricBackground])
     }
-    public func importTransferFields(_ fields: JSONObject.Fields?, extras: JSONObject.Fields?) async throws {
-        guard fields != nil || extras != nil else { return }
-            let pv = fields.flatMap { JSONObject.str($0["playlistView"]) }.flatMap(MusicPlaylistAppearance.init(rawValue:))
-            let pt = fields.flatMap { JSONObject.str($0["playerTheme"]) }.flatMap(MusicPlayerAppearance.init(rawValue:))
-            let cm = fields.flatMap { JSONObject.str($0["colorMode"]) }.flatMap(MusicColorMode.init(rawValue:))
-            let cp = fields.flatMap { JSONObject.str($0["colorPalette"]) }.flatMap(MusicAppearanceRepository.parsePalette)
-            let lockLyric = extras.flatMap { JSONObject.bool($0["lockLyric"]) }
-            let lyricTrans = extras.flatMap { JSONObject.bool($0["lyricTranslation"]) }
-            let lyricBg = extras.flatMap { JSONObject.bool($0["lyricBackground"]) }
-
-            try await importPreferences { prefs in
-                if let pv { prefs.playlistView = pv }
-                if let pt { prefs.playerTheme = pt }
-                if let cm { prefs.colorMode = cm }
-                if let cp { prefs.colorPalette = cp }
-                if let lockLyric { prefs.lockLyric = lockLyric }
-                if let lyricTrans { prefs.lyricTranslation = lyricTrans }
-                if let lyricBg { prefs.lyricBackground = lyricBg }
-            }
+    public func importTransferFields(_ fields: JSONObject.Fields?, extras: JSONObject.Fields?) async throws -> SettingsTransferGroupResult {
+        guard fields != nil || extras != nil else { return SettingsTransferGroupResult(domain: "music", group: "appearance") }
+        var invalid = 0
+        let pvRaw = fields?["playlistView"]
+        let ptRaw = fields?["playerTheme"]
+        let cmRaw = fields?["colorMode"]
+        let cpRaw = fields?["colorPalette"]
+        let pv = fields.flatMap { JSONObject.str($0["playlistView"]) }.flatMap(MusicPlaylistAppearance.init(rawValue:))
+        let pt = fields.flatMap { JSONObject.str($0["playerTheme"]) }.flatMap(MusicPlayerAppearance.init(rawValue:))
+        let cm = fields.flatMap { JSONObject.str($0["colorMode"]) }.flatMap(MusicColorMode.init(rawValue:))
+        let cp = fields.flatMap { JSONObject.str($0["colorPalette"]) }.flatMap(MusicAppearanceRepository.parsePalette)
+        for (raw, value) in [(pvRaw, pv), (ptRaw, pt), (cmRaw, cm), (cpRaw, cp)] where raw != nil && value == nil { invalid += 1 }
+        let lockRaw = extras?["lockLyric"], transRaw = extras?["lyricTranslation"], bgRaw = extras?["lyricBackground"]
+        let lockLyric = extras.flatMap { JSONObject.bool($0["lockLyric"]) }
+        let lyricTrans = extras.flatMap { JSONObject.bool($0["lyricTranslation"]) }
+        let lyricBg = extras.flatMap { JSONObject.bool($0["lyricBackground"]) }
+        invalid += [lockRaw, transRaw, bgRaw].filter { $0 != nil }.count - [lockLyric, lyricTrans, lyricBg].filter { $0 != nil }.count
+        let before = preferences
+        var after = before
+        if let pv { after.playlistView = pv }; if let pt { after.playerTheme = pt }
+        if let cm { after.colorMode = cm }; if let cp { after.colorPalette = cp }
+        if let lockLyric { after.lockLyric = lockLyric }; if let lyricTrans { after.lyricTranslation = lyricTrans }
+        if let lyricBg { after.lyricBackground = lyricBg }
+        guard after != before else { return SettingsTransferGroupResult(domain: "music", group: "appearance", unchanged: invalid == 0 ? 1 : 0, unadopted: invalid) }
+        try await importPreferences { $0 = after }
+        return SettingsTransferGroupResult(domain: "music", group: "appearance", applied: 1, unadopted: invalid, touched: true)
     }
     private func importPreferences(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async throws {
         guard !closed else { throw SQLiteStorageError.closed }
@@ -399,6 +406,7 @@ extension MusicAppearancePreferencesStore {
                 return value
             }
         } else { var value = preferences; change(&value); next = value }
+        guard next != preferences else { return }
         publishPreferences(next); persistenceError = nil; persistColors()
     }
 }

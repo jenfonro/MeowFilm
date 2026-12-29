@@ -128,7 +128,7 @@ public final class PanLoginModel: ObservableObject {
         do { credentials = try provider.credentials(from: draft) }
         catch { busy = false; notice = PanAccountNotice(error); return }
         let receipt = operations.performLocal(provider.id) { [weak self, service, provider] in
-            let pending: PanAccount
+            let pending: PanAccountMutationReceipt
             do {
                 pending = try await service.replace(provider.id, credentials: credentials)
             } catch {
@@ -138,7 +138,10 @@ public final class PanLoginModel: ObservableObject {
                 return
             }
             guard let self else { return }
-            self.saveTask = nil; self.update(pending); self.saved = true
+            self.saveTask = nil; self.update(pending.account); self.saved = true
+            if case .failed = pending.runtimeDelivery {
+                self.notice = PanAccountNotice("凭据已保存本地，运行器暂未生效")
+            }
             self.draft.removeAll(); self.busy = false
         }
         saveTask = Task { _ = await receipt.result }

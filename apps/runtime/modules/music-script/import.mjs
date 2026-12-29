@@ -80,6 +80,7 @@ export function createMusicImporter({
   }
 
   async function downloadSource(params, signal) {
+    requireValue(params.enabled === undefined || typeof params.enabled === 'boolean', 'INVALID_REQUEST');
     const url = sourceURL(params.url);
     if (params.installationId === undefined || params.installationId === null) {
       const id = randomUUID();
@@ -105,13 +106,7 @@ export function createMusicImporter({
         try {
           guard(scoped);
           prepared = catalogApi.prepare(bytes, sourceBasename(url));
-          if (currentItem.current.contentHash === prepared.version.contentHash) {
-            if (currentItem.origin.url !== url) {
-              await catalogApi.edit(id, target => { target.origin = { kind: 'network', url }; });
-            }
-            return { item: catalogApi.view(catalogApi.find(id)) };
-          }
-          return await invoker.replace(id, prepared.version, currentItem.current, scoped, { origin: { kind: 'network', url } });
+          return await invoker.replace(id, prepared.version, currentItem.current, scoped, { origin: { kind: 'network', url }, enabled: params.enabled });
         } finally { if (prepared) catalogApi.releaseSource(prepared.version); }
       });
     }

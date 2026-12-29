@@ -14,7 +14,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
     private readonly SemaphoreSlim lane = new(1, 1);
     private readonly SemaphoreSlim authorization = new(1, 1);
     private CancellationTokenSource network = new();
-    private bool stopping;
+    private volatile bool stopping;
     private bool initialized;
     private Task? startupDrain;
     internal bool IsInitialized => initialized;
@@ -34,7 +34,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
             initialized = true;
             startupDrain = Task.Run(async () =>
             {
-                try { await DrainCoreAsync(network.Token).ConfigureAwait(false); }
+                try { await DrainAsync(network.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (network.IsCancellationRequested) { }
                 catch (Exception error) { LastError = error.Message; }
             }, CancellationToken.None);
@@ -43,7 +43,7 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
     }
     internal async Task AdmitAsync(MusicPlatformSession account, MusicFeedbackStart input, CancellationToken token)
     {
-        await lane.WaitAsync(token).ConfigureAwait(false);
+        await authorization.WaitAsync(token).ConfigureAwait(false);
         try
         {
             Guard(account, token);
@@ -52,14 +52,15 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
             var value = NeteasePlaybackTransport.Start(account, input, settings.Revision);
             await NeteasePlaybackOutboxStore.UpsertAsync(database, value, CancellationToken.None).ConfigureAwait(false);
         }
-        finally { lane.Release(); }
+        finally { authorization.Release(); }
     }
-    internal async Task EndAsync(MusicPlatformSession account, Guid id, MusicFeedbackEnd end, CancellationToken token)
+    internal async Task RecordEndLocallyAsync(MusicPlatformSession account, Guid id, MusicFeedbackEnd end, CancellationToken token)
     {
-        await lane.WaitAsync(token).ConfigureAwait(false);
+        await authorization.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            Guard(account, token);
+            token.ThrowIfCancellationRequested();
+            MusicFeedbackService.Require(initialized && account.Platform == "wy" && accounts.IsCurrent(account), "SESSION_CHANGED");
             await database.WriteAsync(db =>
             {
                 int changed = db.Execute("""
@@ -72,9 +73,8 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
                 if (changed == 0) DebugLog.Warn(DebugCategories.MusicPlayback, "feedback.outbox", "end_row_missing", new { playbackId = id });
                 return true;
             }, CancellationToken.None).ConfigureAwait(false);
-            await DrainCoreAsync(token).ConfigureAwait(false);
         }
-        finally { lane.Release(); }
+        finally { authorization.Release(); }
     }
     private void Guard(MusicPlatformSession account, CancellationToken token)
     {
@@ -104,10 +104,19 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
                 if (next.Inflight) { await NeteasePlaybackOutboxStore.DeleteAsync(database, row.PlaybackId, CancellationToken.None).ConfigureAwait(false); break; }
                 using var upload = await transport.PrepareAsync(account, value, next, request.Token).ConfigureAwait(false);
                 bool start = value.Start?.Id == next.Id;
-                var inflight = next with { Inflight = true };
-                value = start ? value with { Start = inflight } : value with { End = inflight };
-                await NeteasePlaybackOutboxStore.UpsertAsync(database, value, CancellationToken.None).ConfigureAwait(false);
+                // Update only this event: end may be recorded while start is on the wire.
+                Task SetInflightAsync(bool inflight) => database.WriteAsync(db => db.Execute(start
+                    ? "UPDATE windows_music_feedback_outbox SET start_inflight=$flag WHERE start_event_id=$id"
+                    : "UPDATE windows_music_feedback_outbox SET end_inflight=$flag WHERE end_event_id=$id",
+                    ("$flag", inflight ? 1 : 0), ("$id", next.Id.ToString("D"))), CancellationToken.None);
+                await SetInflightAsync(true).ConfigureAwait(false);
                 try { await upload.SendAsync(request.Token).ConfigureAwait(false); LastError = null; }
+                catch (Exception error) when (error is MusicFeedbackException { WriteStatus: "notSent" } or OperationCanceledException)
+                {
+                    await SetInflightAsync(false).ConfigureAwait(false);
+                    LastError = error.Message;
+                    return;
+                }
                 catch
                 {
                     LastError = "FEEDBACK_UPLOAD_UNCONFIRMED";
@@ -116,7 +125,11 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
                 }
                 value = start ? value with { Start = null, StartConfirmed = true } : value with { End = null };
                 if (!start) await NeteasePlaybackOutboxStore.DeleteAsync(database, row.PlaybackId, CancellationToken.None).ConfigureAwait(false);
-                else await NeteasePlaybackOutboxStore.UpsertAsync(database, value, CancellationToken.None).ConfigureAwait(false);
+                else await database.WriteAsync(db => db.Execute("""
+                    UPDATE windows_music_feedback_outbox SET start_confirmed=1,
+                        start_event_id=NULL,start_at_ms=NULL,start_inflight=NULL,start_position_sec=NULL,
+                        start_realtime_sec=NULL,start_reason=NULL,start_rate=NULL WHERE start_event_id=$id
+                    """, ("$id", next.Id.ToString("D"))), CancellationToken.None).ConfigureAwait(false);
             }
         }
     }
@@ -142,10 +155,11 @@ internal sealed class NeteasePlaybackOutbox(IStorageDatabase database, MusicPref
         try { await DrainCoreAsync(token).ConfigureAwait(false); }
         finally { lane.Release(); }
     }
-    internal async Task PrepareShutdownAsync()
+    internal Task PrepareShutdownAsync()
     {
-        stopping = true; network.Cancel();
-        await lane.WaitAsync().ConfigureAwait(false); lane.Release();
+        stopping = true;
+        network.Cancel();
+        return Task.CompletedTask;
     }
     public async ValueTask DisposeAsync() { await PrepareShutdownAsync().ConfigureAwait(false); if (startupDrain is { } pending) await pending.ConfigureAwait(false); network.Dispose(); lane.Dispose(); authorization.Dispose(); }
 }

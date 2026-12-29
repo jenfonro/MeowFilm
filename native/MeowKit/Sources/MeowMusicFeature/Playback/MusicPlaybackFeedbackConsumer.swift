@@ -111,6 +111,11 @@ public final class MusicPlaybackFeedbackConsumer: ObservableObject {
         try await service.finishCurrent(reason: reason)
     }
 
+    public func finishForClose(reason: MusicPlaybackFeedbackReport.Reason = .interrupt) async throws {
+        await tail?.value
+        try await service.finishCurrentLocallyForClose(reason: reason)
+    }
+
     public func flush() async throws {
         await tail?.value
     }

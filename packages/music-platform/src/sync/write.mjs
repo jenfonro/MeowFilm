@@ -177,13 +177,33 @@ export function createSyncWriteOperations(prepared) {
               source: 1, is_pri: action === 'create' ? 1 : 0, list_create_gid: action === 'create' ? '' : input(id ?? remote?.id), from_shupinmv: 0,
               ...(action === 'subscribe' ? { list_create_userid: input(remote?.locator?.creatorId), list_create_listid: input(remote?.locator?.creatorListId) } : {}) };
             break;
-          case 'delete': case 'unsubscribe': {
+          case 'unsubscribe': {
             let listId = remote?.locator?.listId;
             if (listId == null) { id = input(id ?? remote?.id); listId = id.slice(id.indexOf(':') + 1); }
             raw = await kgCloud(c, '/v2/delete_list', { listid: protocolInteger(listId), total_ver: 0, type: 1 }, callbacks); break;
           }
+          case 'delete': {
+            let listId = remote?.locator?.listId;
+            if (listId == null) { id = input(id ?? remote?.id); listId = id.slice(id.indexOf(':') + 1); }
+            if (remote?.locator?.systemDefault === true) {
+              const result = await kgProvider['playlist.complete'](c, { id: remote.id ?? ('0:' + listId),
+                personal: remote.locator, refresh: true });
+              if (!result.complete) fail('INCOMPLETE_PAGE');
+              const memberIds = result.memberIds ?? [];
+              for (let offset = 0; offset < memberIds.length; offset += 100) {
+                await c.kg('/v4/delete_songs', {}, 'cloudlist.service.kugou.com', { ...credential,
+                  listid: input(listId), list_ver: 0, type: 0,
+                  data: memberIds.slice(offset, offset + 100).map(fileid => ({ fileid: protocolInteger(fileid) })) },
+                undefined, undefined, callbacks);
+              }
+              c.invalidateCache();
+              return { clearedDefaultCollection: true };
+            }
+            raw = await kgCloud(c, '/v2/delete_list', { listid: protocolInteger(listId), total_ver: 0, type: 1 }, callbacks); break;
+          }
           case 'rename': {
             const locator = remote?.locator ?? {};
+            if (locator.systemDefault === true) fail('UNSUPPORTED');
             let listId = locator.listId;
             if (listId == null) { id = input(id ?? remote?.id); listId = id.slice(id.indexOf(':') + 1); }
             body = { total_ver: protocolInteger(locator.totalVersion), listid: protocolInteger(listId), type: 0, name: input(name) };

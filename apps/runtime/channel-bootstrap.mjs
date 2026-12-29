@@ -92,33 +92,30 @@ export async function startRuntimeOnChannel(stream, {
     const closeStart = debug ? performance.now() : 0;
     log('info', 'bootstrap.close.begin', activeSessionId ? { sessionId: activeSessionId } : undefined);
     closing = (async () => {
+      let firstError;
+      const capture = error => { if (!firstError && error) firstError = error; };
       try {
-        const assembled = await assembling?.catch(() => null);
-        await startingRuntime?.catch(() => {});
-        if (runtime) await runtime.close();
-        else if (assembled?.modules) {
-          await closeModulesInOrder(assembled.modules, { debug });
-        }
-      } finally {
-        try { await storageHost?.close(); }
-        finally {
-          for (const release of protectedPorts) release();
-          protectedPorts.clear();
-          stream.off('data', data);
-          stream.off('end', ended);
-          stream.off('close', ended);
-          stream.off('error', ended);
-          if (!stream.closed) {
-            await new Promise(done => {
-              stream.once('close', done);
-              stream.destroy();
-            });
-          }
-          log('info', 'bootstrap.close.end', activeSessionId ? { sessionId: activeSessionId } : undefined,
-            { durationMs: debug ? performance.now() - closeStart : undefined });
-          await debug?.flush?.();
-        }
+        const assembled = await assembling?.catch(error => { capture(error); return null; });
+        await startingRuntime?.catch(capture);
+        if (runtime) await runtime.close().catch(capture);
+        else if (assembled?.modules) await closeModulesInOrder(assembled.modules, { debug }).catch(capture);
+        await storageHost?.close().catch(capture);
+      } catch (error) { capture(error); }
+      try { for (const release of protectedPorts) release(); } catch (error) { capture(error); }
+      protectedPorts.clear();
+      stream.off('data', data);
+      stream.off('end', ended);
+      stream.off('close', ended);
+      stream.off('error', ended);
+      if (!stream.closed) {
+        await new Promise(done => { stream.once('close', done); stream.destroy(); });
       }
+      if (firstError) log('error', 'bootstrap.close.error', activeSessionId ? { sessionId: activeSessionId } : undefined,
+        { durationMs: debug ? performance.now() - closeStart : undefined, error: firstError });
+      else log('info', 'bootstrap.close.end', activeSessionId ? { sessionId: activeSessionId } : undefined,
+        { durationMs: debug ? performance.now() - closeStart : undefined });
+      try { await debug?.flush?.(); } catch (error) { if (!firstError) firstError = error; }
+      if (firstError) throw firstError;
     })();
     return closing;
   };
@@ -129,7 +126,7 @@ export async function startRuntimeOnChannel(stream, {
     log('warn', 'bootstrap.stop', { ...(activeSessionId ? { sessionId: activeSessionId } : {}), code });
     rejectConfig(stopError);
     rejectStopped(stopError);
-    void close().catch(() => { if (started) onStartedCloseFailure?.(); });
+    void close().catch(error => { if (started) onStartedCloseFailure?.(error, debug); });
   };
 
   const ended = () => stop('CLOSED');
@@ -219,7 +216,6 @@ export async function startRuntimeOnChannel(stream, {
         product,
         sessionId: configuration.sessionId,
         ...(configuration.sessionToken === undefined ? {} : { sessionToken: configuration.sessionToken }),
-        ...(configuration.sessionToken === undefined ? {} : { sessionToken: configuration.sessionToken }),
         debug,
         storageHost,
         modules,
@@ -266,31 +262,34 @@ export async function startRuntimeOnChannel(stream, {
   }
 }
 
-export function reportChannelStartFailure({ platform, prefix, error, stage, allowedStages }) {
+export function reportChannelStartFailure({ platform, prefix, error, stage, allowedStages, debug }) {
+  let category = 'UNKNOWN';
+  try {
+    const code = error?.code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)) category = code;
+  } catch { /* Unknown thrown values cannot replace the safe diagnostic. */ }
   if (stage !== undefined) {
-    let category = 'UNKNOWN';
-    try {
-      const code = error?.code;
-      if (typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)) category = code;
-    } catch { /* Unknown thrown values cannot replace the safe diagnostic. */ }
     const initialization = allowedStages?.has(stage) ? stage : 'unknown';
     process.stderr.write(`${prefix} stage=${initialization} category=${category}\n`);
+  } else if (prefix === 'WINDOWS_RUNTIME_CLOSE_FAILED') {
+    process.stderr.write(`${prefix} code=${category}\n`);
   } else {
     process.stderr.write(`${prefix}\n`);
   }
   const debugInfo = error?.[DEBUG_ERROR_SYMBOL];
-  if (debugInfo?.debug) {
-    const cause = debugInfo.cause ?? error;
-    const serialized = serializeDebugError(cause);
-    debugInfo.debug.emit({
-      level: 'fatal',
-      cat: 'runtime-node',
-      sub: `${platform}.bootstrap`,
-      event: 'bootstrap.start_failed',
-      data: { code: cause?.code ?? null, ...(stage !== undefined ? { stage } : {}) },
-      error: cause,
+  const activeDebug = debug ?? debugInfo?.debug;
+  const cause = debugInfo?.cause ?? error;
+  if (activeDebug) {
+    activeDebug.emit({
+      level: 'fatal', cat: 'runtime-node', sub: `${platform}.bootstrap`,
+      event: prefix === 'WINDOWS_RUNTIME_CLOSE_FAILED' ? 'bootstrap.close_failed' : 'bootstrap.start_failed',
+      data: { code: cause?.code ?? null, ...(stage !== undefined ? { stage } : {}) }, error: cause,
     });
-    process.stderr.write(`${prefix}_DEBUG ${JSON.stringify(serialized)}\n`);
+  }
+  if (prefix === 'WINDOWS_RUNTIME_CLOSE_FAILED') {
+    process.stderr.write(`${prefix}_DEBUG ${JSON.stringify(serializeDebugError(cause))}\n`);
+  } else if (activeDebug) {
+    process.stderr.write(`${prefix}_DEBUG ${JSON.stringify(serializeDebugError(cause))}\n`);
   }
   process.exitCode = 1;
 }

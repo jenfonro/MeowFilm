@@ -15,6 +15,8 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     private var server: DebugHTTPServer?
     @MainActor weak var window: UIWindow?
     @MainActor weak var coordinator: MeowfilmCoordinator?
+    @MainActor weak var maintenance: MeowfilmMaintenanceViewController?
+    @MainActor var isIsolatedMode: Bool { maintenance != nil && coordinator == nil }
     weak var appDelegate: MeowfilmAppDelegate?
     private let shutdownLock = NSLock()
     private var didShutdown = false
@@ -51,10 +53,12 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     }
 
     @MainActor
-    func attach(window: UIWindow?, coordinator: MeowfilmCoordinator?) {
-        self.window = window; self.coordinator = coordinator
+    func attach(window: UIWindow?, coordinator: MeowfilmCoordinator?, maintenance: MeowfilmMaintenanceViewController? = nil) {
+        self.window = window
+        self.coordinator = coordinator
+        self.maintenance = maintenance
         DebugRuntime.log(.lifecycle, sub: "debug.host", event: "window.attached", data: .object([
-            "windowReady": .bool(window != nil), "coordinatorReady": .bool(coordinator != nil)
+            "windowReady": .bool(isWindowReady), "coordinatorReady": .bool(coordinator != nil), "isolated": .bool(maintenance != nil)
         ]))
     }
 
@@ -79,27 +83,38 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
 
     // MARK: - Session & Config
 
-    func debugHealth() async throws -> DebugJSONValue {
+    @MainActor func debugHealth() async throws -> DebugJSONValue {
         let meta = runtime.session.currentMetadata
-        let (windowReady, runtimeStatus) = await MainActor.run { () -> (Bool, RuntimeSession?) in
-            (self.isWindowReady, self.assembly?.resources?.scriptSession)
-        }
+        let runtimeStatus = isIsolatedMode ? nil : assembly?.resources?.scriptSession
         var runtimeConnected = false
         var runtimeBaseUrl: String? = nil
         if let runtimeStatus {
             let health = await runtimeStatus.probeDebugHealth()
-            runtimeConnected = health.connected
-            runtimeBaseUrl = health.connected ? health.baseUrl : nil
+            if !isIsolatedMode {
+                runtimeConnected = health.connected
+                runtimeBaseUrl = health.connected ? health.baseUrl : nil
+            }
         }
+        let fault: DebugJSONValue = maintenance.map { page in
+            .object(["dataError": .optional(page.diagnosis.dataErrorCode),
+                     "cacheError": .optional(page.diagnosis.cacheErrorCode)])
+        } ?? .null
         return .object([ "platform": .string("ios"), "pid": .int(meta.pid), "appVersion": .string(meta.appVersion),
             "sessionId": .string(meta.sessionId), "sessionDir": .string(meta.sessionDir),
             "controlUrl": .string(meta.controlUrl), "uptimeMs": .number((runtime.session.uptimeMs * 100).rounded() / 100),
             "runtimeConnected": .bool(runtimeConnected), "runtimeBaseUrl": .optional(runtimeBaseUrl),
-            "windowReady": .bool(windowReady), "dataRoot": .string(meta.dataRoot)
+            "windowReady": .bool(isWindowReady), "dataRoot": .string(meta.dataRoot),
+            "isolated": .bool(isIsolatedMode), "storageFault": fault
         ])
     }
 
-    func debugCapabilities() async throws -> DebugJSONValue {
+    @MainActor func debugCapabilities() async throws -> DebugJSONValue {
+        if isIsolatedMode {
+            return .object([
+                "platform": .string("ios"), "targets": .array([.string("app.maintenance")]),
+                "actions": .array(MeowfilmMaintenanceViewController.debugActions.map(DebugJSONValue.string))
+            ])
+        }
         let supportedTargets = [
             "music.home", "music.channels", "music.discovery", "music.personal",
             "music.daily", "music.fm", "music.library", "music.favorites",
@@ -200,8 +215,9 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         ])
     }
 
-    func performDebugQuit() async -> DebugJSONValue {
+    @MainActor func performDebugQuit() async throws -> DebugJSONValue {
         DebugRuntime.log(.uiAction, sub: "debug.action", event: "app.quit")
+        try await maintenance?.cancelActivePreviewIfNeeded()
         let (lastError, state) = await self.drainForQuit()
         let clean = (lastError == nil)
         server?.scheduleAfterNextResponse { [weak self] in
@@ -233,7 +249,8 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
 
     // MARK: - Runtime Invoke & Read-Only SQLite Query
 
-    func debugRuntimeInvoke(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    @MainActor func debugRuntimeInvoke(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+        if isIsolatedMode { throw DebugAPIError.runtimeUnavailable("RUNTIME_UNAVAILABLE") }
         let method = body["method"]?.stringValue
         let module = body["module"]?.stringValue
         let operation = body["operation"]?.stringValue
@@ -249,7 +266,8 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         )
     }
 
-    func debugStorageQuery(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    @MainActor func debugStorageQuery(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+        if isIsolatedMode { throw DebugAPIError.invalidState("Storage query unavailable in isolated mode") }
         guard let sql = body["sql"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !sql.isEmpty else {
             throw DebugAPIError.invalidArgument("storage/query requires non-empty string 'sql'")
         }
@@ -378,7 +396,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         let vmRegions = runtime.diagnostics.vmRegionsSummary(limit: vmLimit)
         let exceptions = runtime.exceptionBuffer.snapshot(limit: 100, kind: "all")
         let uiState = await self.debugUIState()
-        let playback = await self.debugPlaybackState()
+        let playback = await self.playbackSnapshot()
 
         let report: DebugJSONValue = .object([ "schemaVersion": .int(1), "generatedAt": .string(DebugTimestamp.iso8601UTC()),
             "sessionId": .string(runtime.session.sessionId), "mode": .string(mode), "summary": summary, "threads": threads,
@@ -397,12 +415,14 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         ])
     }
 
-    func debugDiagNodeHeapSnapshot() async throws -> DebugJSONValue {
+    @MainActor func debugDiagNodeHeapSnapshot() async throws -> DebugJSONValue {
+        if isIsolatedMode { throw DebugAPIError.runtimeUnavailable("RUNTIME_UNAVAILABLE") }
         let client = try await requireRuntimeClient()
         return try await client.debugNodeHeapSnapshot()
     }
 
-    func debugDiagNodeCPUProfile(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    @MainActor func debugDiagNodeCPUProfile(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+        if isIsolatedMode { throw DebugAPIError.runtimeUnavailable("RUNTIME_UNAVAILABLE") }
         let durationMs: Int
         if let rawDuration = body["durationMs"] {
             guard let parsed = rawDuration.intValue, parsed >= 500, parsed <= 60000 else {

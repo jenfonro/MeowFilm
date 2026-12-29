@@ -12,7 +12,14 @@ internal static class MusicAccountTransferCredentials
         fields.Where(p => Allowed(platform).Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
     internal static string[] Allowed(string platform) => platform switch { "wy" => Wy, "tx" => Tx, "kg" => Kg, _ => [] };
     internal static bool Consumed(string platform, string key) =>
-        Allowed(platform).Contains(key);
+        Allowed(platform).Contains(key) || platform == "tx" && TxAliases.ContainsKey(key);
+    internal static readonly IReadOnlyDictionary<string, string> TxAliases = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["strMusicid"] = "str_musicid", ["refreshToken"] = "refresh_token", ["accessToken"] = "access_token",
+        ["refreshKey"] = "refresh_key", ["expiredAt"] = "expired_at", ["musickeyCreateTime"] = "musickey_create_time",
+        ["keyExpiresIn"] = "key_expires_in", ["loginType"] = "login_type", ["encryptUin"] = "encrypt_uin"
+    };
+    internal static string NormalizeField(string platform, string key) => platform == "tx" && TxAliases.TryGetValue(key, out var canonical) ? canonical : key;
     private static void RequireTransferUserId(string? userId, string code = "INVALID_CREDENTIALS") =>
         AccountRules.Require(
             !string.IsNullOrEmpty(userId) &&

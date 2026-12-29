@@ -36,7 +36,7 @@ public final class FilmHomeModel: ObservableObject {
     private var snapshots: [Source: Snapshot] = [:]
     private var loads: [Source: Task<Void, Never>] = [:]
     private var isClosed = false
-    var isPageVisible: () -> Bool = { true }
+    var isPageVisible: () -> Bool = { false }
 
     public init(sources: [DoubanFilmSource]) {
         doubanSources = sources

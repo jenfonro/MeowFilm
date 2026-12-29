@@ -19,12 +19,14 @@ public protocol SearchResultContent: AnyObject {
     func submit(_ query: String)
     func applyTheme(_ theme: PageTheme)
     func cancel()
+    func setPresentationVisible(_ visible: Bool)
     func close()
 }
 
 @MainActor
 public extension SearchResultContent {
     var trailingAccessoryView: UIView? { nil }
+    func setPresentationVisible(_ visible: Bool) {}
 }
 
 @MainActor

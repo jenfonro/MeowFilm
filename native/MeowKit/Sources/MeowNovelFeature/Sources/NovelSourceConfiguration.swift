@@ -1,4 +1,5 @@
 import Foundation
+import MeowContracts
 import MeowJSON
 import CryptoKit
 import MeowStorage
@@ -118,21 +119,33 @@ public actor NovelSourceConfiguration {
         try await updateBatch([(source, patch)])
     }
     public func updateBatch(_ updates: [(NovelSource, RuntimeObject)]) async throws {
-        let changes = try updates.compactMap { source, patch -> (NovelSource, NovelSource)? in
-            let next = try Self.applying(patch, to: source)
-            return next == source ? nil : (source, next)
+        let changes = try updates.compactMap { source, patch -> (NovelSource, NovelSource, Bool)? in
+            var next = try Self.applying(patch, to: source)
+            guard next != source else { return nil }
+            let order = next.order
+            next.order = source.order
+            let contentChanged = next != source
+            next.order = order
+            return (source, next, contentChanged)
         }
         guard !changes.isEmpty else { return }
         try await database.transaction { db in
             let revision = try db.ownerRevision(Self.owner)
-            for (source, next) in changes {
-                let count = try db.execute("UPDATE novel_sources SET revision=?,name=?,source_group=?,sort_order=?,enabled=?,enabled_explore=? WHERE installation_id=? AND revision=?",
-                    [.integer(source.revision + 1), .text(next.name), .text(next.group), .real(next.order), .bool(next.enabled), .bool(next.enabledExplore), .text(source.id), .integer(source.revision)])
+            for (source, next, contentChanged) in changes {
+                let count: Int
+                if contentChanged {
+                    count = try db.execute("UPDATE novel_sources SET revision=?,name=?,source_group=?,sort_order=?,enabled=?,enabled_explore=? WHERE installation_id=? AND revision=?",
+                        [.integer(source.revision + 1), .text(next.name), .text(next.group), .real(next.order), .bool(next.enabled), .bool(next.enabledExplore), .text(source.id), .integer(source.revision)])
+                } else {
+                    count = try db.execute("UPDATE novel_sources SET sort_order=? WHERE installation_id=? AND revision=?",
+                        [.real(next.order), .text(source.id), .integer(source.revision)])
+                }
                 guard count == 1 else { throw SQLiteStorageError.conflict }
             }
             try db.commitOwnerRevision(Self.owner, expectedRevision: revision)
         }
-        await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changes.map { $0.0.id }))
+        let changedIDs = changes.compactMap { $0.2 ? $0.0.id : nil }
+        if !changedIDs.isEmpty { await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changedIDs)) }
     }
     private static func applying(_ patch: RuntimeObject, to source: NovelSource) throws -> NovelSource {
         var next = source
@@ -463,46 +476,136 @@ extension NovelSourceConfiguration {
         }
         return novelSourcesJSON
     }
-    public func importTransferFields(_ sourcesArr: [Any]) async throws {
-            var items: [ExportedNovelSourceItem] = []
-            for (idx, raw) in sourcesArr.enumerated() {
-                guard let obj = JSONObject.dict(raw), let defVal = obj["definition"] else { throw NovelError.invalidInput("书源数据无效") }
-                let defText: String
-                guard defVal is JSONObject.Fields else { throw NovelError.invalidInput("书源定义无效") }
-                defText = String(decoding: try JSONObject.encode(defVal), as: UTF8.self)
-                guard !defText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NovelError.invalidInput("书源定义无效") }
-                let id = JSONObject.str(obj["installationId"]) ?? ""
-                let name = JSONObject.str(obj["name"]) ?? ""
-                let url = JSONObject.str(obj["sourceUrl"]) ?? ""
-                let grp = JSONObject.str(obj["group"]) ?? ""
-                let ord: Double
-                if let rawOrder = obj["order"] {
-                    guard let number = rawOrder as? JSONNumber,
-                          let order = Double(number.literal), order.isFinite else {
-                        throw NovelError.invalidInput("书源排序无效")
-                    }
-                    ord = order
-                } else {
-                    ord = Double(idx)
-                }
-                let en = JSONObject.bool(obj["enabled"]) ?? true
-                let exp = JSONObject.bool(obj["enabledExplore"]) ?? true
-                let proto = JSONObject.str(obj["protocol"]) ?? ""
-                items.append(ExportedNovelSourceItem(
-                    installationId: id,
-                    revision: 1,
-                    name: name,
-                    sourceUrl: url,
-                    group: grp,
-                    order: ord,
-                    enabled: en,
-                    enabledExplore: exp,
-                    protocolName: proto,
-                    definition: defText
-                ))
+    public func importTransferFields(_ sourcesArr: [Any]) async throws -> SettingsTransferGroupResult {
+        let items: [RuntimeValue?] = sourcesArr.map { try? RuntimeJSON.decode(JSONObject.encode($0)) }
+        let (receipt, changedIDs) = try await database.transaction { db in
+            let sources = try Self.list(db)
+            let existing = try sources.map { Self.exported($0, definition: try Self.definition($0, db, includeCustomOrder: true)) }
+            let byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.installationId, $0) })
+            let byURL = Dictionary(uniqueKeysWithValues: existing.map { ($0.sourceUrl, $0) })
+            var valid: [(Int, ExportedNovelSourceItem)] = [], rejected: [Int] = []
+            var ids = Set<String>(), urls = Set<String>()
+            for (index, item) in items.enumerated() {
+                if let item, let parsed = try? Self.transferSource(item, index: index, byID: byID, byURL: byURL),
+                   !ids.contains(parsed.installationId), !urls.contains(parsed.sourceUrl) {
+                    ids.insert(parsed.installationId); urls.insert(parsed.sourceUrl)
+                    valid.append((index, parsed))
+                } else { rejected.append(index) }
             }
-            try await replaceAllDefinitions(items)
+            if !rejected.isEmpty {
+                // Partial imports cannot take the address of a retained installation.
+                // Re-evaluate when a rejected move leaves its original address occupied.
+                while true {
+                    let moving = Dictionary(uniqueKeysWithValues: valid.map { ($0.1.installationId, $0.1.sourceUrl) })
+                    let conflicts = Set(valid.compactMap { index, item -> Int? in
+                        guard let occupant = byURL[item.sourceUrl], occupant.installationId != item.installationId,
+                              moving[occupant.installationId] == nil else { return nil }
+                        return index
+                    })
+                    if conflicts.isEmpty { break }
+                    rejected.append(contentsOf: conflicts)
+                    valid.removeAll { conflicts.contains($0.0) }
+                }
+            }
+            let plan = SettingsTransferListPlanner.plan(inputWasEmpty: items.isEmpty, validItems: valid.map(\.1),
+                unadoptedCount: rejected.count, transferableExisting: byID, keyOf: { $0.installationId }, contentEquals: { before, after in
+                    before.name == after.name && before.sourceUrl == after.sourceUrl && before.group == after.group &&
+                        before.order == after.order && before.enabled == after.enabled && before.enabledExplore == after.enabledExplore &&
+                        before.protocolName == after.protocolName &&
+                        (try? RuntimeJSON.decode(Data(before.definition.utf8))) == (try? RuntimeJSON.decode(Data(after.definition.utf8)))
+                })
+            let applied = plan.added.count + plan.updated.count
+            let touched = applied + plan.removed.count > 0
+            let receipt = SettingsTransferGroupResult(domain: "novel", group: "sources", applied: applied,
+                removed: plan.removed.count, unchanged: plan.unchanged.count, unadopted: plan.unadopted,
+                unadoptedReasons: rejected.sorted().map { "sources[\($0)]" }, explicitlyCleared: plan.explicitlyCleared,
+                touched: touched)
+            guard touched else { return (receipt, [String]()) }
+            let expectedRevision = try db.ownerRevision(Self.owner)
+            for id in plan.removed {
+                try db.execute("DELETE FROM novel_sources WHERE installation_id=?", [.text(id)])
+            }
+            var changedIDs = plan.removed
+            for item in plan.updated + plan.added {
+                let prior = byID[item.installationId]
+                let definition = try RuntimeJSON.decode(Data(item.definition.utf8))
+                let definitionChanged = try prior.map {
+                    try Self.ruleDefinition(RuntimeJSON.decode(Data($0.definition.utf8))) != Self.ruleDefinition(definition)
+                } ?? true
+                let contentChanged = prior.map {
+                    definitionChanged || $0.name != item.name || $0.group != item.group || $0.sourceUrl != item.sourceUrl ||
+                        $0.enabled != item.enabled || $0.enabledExplore != item.enabledExplore || $0.protocolName != item.protocolName
+                } ?? true
+                let revised = ExportedNovelSourceItem(installationId: item.installationId,
+                    revision: prior.map { $0.revision + (contentChanged ? 1 : 0) } ?? 1, name: item.name, sourceUrl: item.sourceUrl,
+                    group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
+                    protocolName: item.protocolName, definition: item.definition)
+                try Self.save(revised, definition: definitionChanged, db, parsedDefinition: definition, validateDuplicate: false)
+                if contentChanged { changedIDs.append(item.installationId) }
+            }
+            try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
+            return (receipt, changedIDs)
+        }
+        if !changedIDs.isEmpty {
+            await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changedIDs))
+        }
+        return receipt
     }
+
+    private static func ruleDefinition(_ value: RuntimeValue) -> RuntimeValue {
+        guard case .object(var fields) = value else { return value }
+        for key in ["bookSourceName", "bookSourceUrl", "bookSourceGroup", "enabled", "enabledExplore", "customOrder"] {
+            fields[key] = nil
+        }
+        return .object(fields)
+    }
+
+    private static func transferSource(_ item: RuntimeValue, index: Int, byID: [String: ExportedNovelSourceItem],
+                                       byURL: [String: ExportedNovelSourceItem]) throws -> ExportedNovelSourceItem {
+        guard case .object(let fields) = item, case .object(var definition) = item["definition"] else {
+            throw NovelError.invalidInput("书源定义无效")
+        }
+        func string(_ key: String) throws -> String? {
+            guard let raw = fields[key] else { return nil }
+            guard let value = raw.string else { throw NovelError.invalidInput("书源数据无效") }
+            return value
+        }
+        func flag(_ key: String) throws -> Bool? {
+            guard let raw = fields[key] else { return nil }
+            guard case .bool(let value) = raw else { throw NovelError.invalidInput("书源启用状态无效") }
+            return value
+        }
+        let id = try string("installationId")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let importedURL = try string("sourceUrl")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceURL = importedURL.flatMap { $0.isEmpty ? nil : $0 } ?? definition["bookSourceUrl"]?.string
+        let prior = byID[id] ?? sourceURL.flatMap { byURL[$0] }
+        if let sourceURL { definition["bookSourceUrl"] = .string(sourceURL) }
+        let parsed = try parseValue(.object(definition), old: prior.map(source), order: Double(index))
+        let order: Double
+        if let raw = fields["order"] {
+            switch raw {
+            case .number(let value): order = value
+            case .exactNumber(let value): guard let number = Double(value.literal) else { throw NovelError.invalidInput("排序无效") }; order = number
+            default: throw NovelError.invalidInput("排序无效")
+            }
+            guard order.isFinite, order > -1e308, order < 1e308 else { throw NovelError.invalidInput("排序无效") }
+        } else { order = prior?.order ?? parsed.order }
+        let protocolName = try string("protocol") ?? parsed.protocolName
+        guard protocolName.isEmpty || protocolName == parsed.protocolName else { throw NovelError.invalidInput("书源协议无效") }
+        let name = try string("name")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? prior?.name ?? parsed.name
+        let group = try string("group") ?? prior?.group ?? parsed.group
+        let enabled = try flag("enabled") ?? prior?.enabled ?? parsed.enabled
+        let enabledExplore = try flag("enabledExplore") ?? prior?.enabledExplore ?? parsed.enabledExplore
+        let url = parsed.sourceUrl
+        let normalizedName = name.isEmpty ? url : name
+        definition["bookSourceName"] = .string(normalizedName); definition["bookSourceUrl"] = .string(url)
+        definition["bookSourceGroup"] = .string(group); definition["enabled"] = .bool(enabled)
+        definition["enabledExplore"] = .bool(enabledExplore); definition["customOrder"] = .number(order)
+        return .init(installationId: prior?.installationId ?? (id.isEmpty ? parsed.installationId : id), revision: prior?.revision ?? 1,
+            name: normalizedName, sourceUrl: url, group: group, order: order, enabled: enabled, enabledExplore: enabledExplore,
+            protocolName: parsed.protocolName, definition: String(decoding: try RuntimeJSON.encode(.object(definition)), as: UTF8.self))
+    }
+
 }
 
 extension NovelSourceConfiguration {

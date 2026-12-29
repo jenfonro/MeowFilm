@@ -23,6 +23,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
     private readonly Func<NovelEntry, Task> openNovelAsync;
     private readonly Action<string> reportError;
     private readonly Action onModeChanged;
+    private readonly Func<CancellationToken> getVisibilityToken;
     private JsonElement? filmHistoryCursor;
     private bool isData;
     private bool loading;
@@ -34,7 +35,8 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         Func<FilmCardItem, Task> openFilmAsync,
         Func<NovelEntry, Task> openNovelAsync,
         Action<string> reportError,
-        Action onModeChanged)
+        Action onModeChanged,
+        Func<CancellationToken> getVisibilityToken)
     {
         this.domain = domain;
         this.film = film;
@@ -43,6 +45,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         this.openNovelAsync = openNovelAsync;
         this.reportError = reportError;
         this.onModeChanged = onModeChanged;
+        this.getVisibilityToken = getVisibilityToken;
 
         bool isFilm = domain == "film";
         string favEmpty = isFilm ? "暂无收藏" : "暂无收藏";
@@ -218,36 +221,19 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         await novel.Library.InitializeAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var sourceNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        try
+        var sourceById = novel.Sources.Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        ICatalogCardDisplay Card(NovelEntry entry, string badge)
         {
-            foreach (var source in novel.Sources.Sources)
-                sourceNames[source.InstallationId] = source.Name;
+            var source = sourceById.GetValueOrDefault(entry.Book.InstallationId);
+            string subtitle = source?.Name is { Length: > 0 } name ? name : entry.Book.Author;
+            return new HistoryNovelCardItem(entry, source?.Revision ?? entry.Book.Revision, badge, subtitle);
         }
-        catch (InvalidOperationException) { }
 
         var shelfCards = novel.Library.OrderedShelfEntries()
-            .Select(entry =>
-            {
-                string badge = entry.PinnedAt is not null
-                    ? "置顶"
-                    : (entry.Anchor?.ChapterTitle ?? "");
-                string sub = sourceNames.GetValueOrDefault(entry.Book.InstallationId) is { Length: > 0 } sn
-                    ? sn
-                    : entry.Book.Author;
-                return (ICatalogCardDisplay)new HistoryNovelCardItem(entry, badge, sub);
-            })
+            .Select(entry => Card(entry, entry.PinnedAt is not null ? "置顶" : entry.Anchor?.ChapterTitle ?? ""))
             .ToArray();
-
         var historyCards = novel.Library.OrderedHistoryEntries()
-            .Select(entry =>
-            {
-                string badge = entry.Anchor?.ChapterTitle ?? "";
-                string sub = sourceNames.GetValueOrDefault(entry.Book.InstallationId) is { Length: > 0 } sn
-                    ? sn
-                    : entry.Book.Author;
-                return (ICatalogCardDisplay)new HistoryNovelCardItem(entry, badge, sub);
-            })
+            .Select(entry => Card(entry, entry.Anchor?.ChapterTitle ?? ""))
             .ToArray();
 
         FavoritesSection.PresentItems(shelfCards);
@@ -274,7 +260,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         return Task.CompletedTask;
     }
 
-    public Task RefreshSectionAsync(CatalogHomeSection section) => ReloadAsync(CancellationToken.None);
+    public Task RefreshSectionAsync(CatalogHomeSection section) => ReloadAsync(getVisibilityToken());
 
     public async Task InvokeSectionActionAsync(CatalogHomeSection section, FrameworkElement owner)
     {
@@ -282,8 +268,8 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
             await ConfirmAndClearHistoryAsync(owner);
     }
 
-    public Task RetrySectionAsync(CatalogHomeSection section) => ReloadAsync(CancellationToken.None);
-    public Task RetryHomeAsync() => ReloadAsync(CancellationToken.None);
+    public Task RetrySectionAsync(CatalogHomeSection section) => ReloadAsync(getVisibilityToken());
+    public Task RetryHomeAsync() => ReloadAsync(getVisibilityToken());
 
 
     public Task ActivateCardAsync(ICatalogCardDisplay card) => card switch
@@ -293,7 +279,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         _ => Task.CompletedTask
     };
 
-    public Task RefreshDataAsync() => ReloadAsync(CancellationToken.None);
+    public Task RefreshDataAsync() => ReloadAsync(getVisibilityToken());
 
     public async Task InvokeDataActionAsync(FrameworkElement owner)
     {
@@ -301,7 +287,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
             await ConfirmAndClearHistoryAsync(owner);
     }
 
-    public Task RetryDataAsync() => ReloadAsync(CancellationToken.None);
+    public Task RetryDataAsync() => ReloadAsync(getVisibilityToken());
 
     public async Task LoadMoreDataAsync()
     {
@@ -310,7 +296,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         HistoryDataSection.Begin(replace: false);
         try
         {
-            var (items, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, cursor, CancellationToken.None);
+            var (items, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, cursor, getVisibilityToken());
             filmHistoryCursor = nextCursor;
             HistoryDataSection.AppendPageItems(items, more: nextCursor is not null);
         }
@@ -361,8 +347,9 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
             CloseButtonText = "取消",
             DefaultButton = DesktopDialogDefaultButton.Close
         };
-        if (await DesktopModalHost.ShowDialogAsync(owner, request, CancellationToken.None) == DesktopDialogResult.Primary)
-            await ClearHistoryDirectAsync(CancellationToken.None);
+        var token = getVisibilityToken();
+        if (await DesktopModalHost.ShowDialogAsync(owner, request, token) == DesktopDialogResult.Primary)
+            await ClearHistoryDirectAsync(token);
     }
 
     private void Changed([CallerMemberName] string? property = null) =>
@@ -376,6 +363,7 @@ internal sealed class FilmHistoryProvider : HistoryProviderBase
         Func<FilmCardItem, Task> openFilmAsync,
         Func<NovelEntry, Task> openNovelAsync,
         Action<string> reportError,
-        Action onModeChanged)
-        : base("film", film, novel, openFilmAsync, openNovelAsync, reportError, onModeChanged) { }
+        Action onModeChanged,
+        Func<CancellationToken> getVisibilityToken)
+        : base("film", film, novel, openFilmAsync, openNovelAsync, reportError, onModeChanged, getVisibilityToken) { }
 }

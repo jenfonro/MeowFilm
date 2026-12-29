@@ -1,10 +1,11 @@
 import { isItemBlocked, isLineBlocked } from './policy.js';
 import { codeOf, fail, identity, isIdentifier, requireValue, text } from './identity.js';
-import { formatQualityBadge, replaceLine } from './session-helpers.js';
+import { formatQualityBadge, raceBudget, replaceLine } from './session-helpers.js';
 import { qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 
-const SMART_BATCH_SIZE = 4;
+const AUTO_MAX_SEARCH_PAGES = 3;
+const AUTO_SEARCH_BUDGET_MS = 15_000;
 import { SERVER_QUALITY_ORDER as QUALITY_ORDER } from '@meowfilm/film-rules/quality';
 const QUALITY_RANK = new Map(QUALITY_ORDER.map((key, index) => [key, QUALITY_ORDER.length - index]));
 const movieQualityRank = quality => QUALITY_RANK.get(qualityKey(quality)) ?? 0;
@@ -76,13 +77,17 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     return { orderedSeasons, seasonEpisodes, eligible };
   }
 
+  function isLoadingMore(session) {
+    return Boolean(session.browsing.loadingMoreToken && session.browsing.activeBrowse === session.browsing.loadingMoreToken);
+  }
+
   function canLoadMoreSources(session) {
     if (session.candidates.noSources) return false;
     return session.candidates.sources
       .filter(s => s.enabled !== false && s.searchable !== false)
       .some(s => {
         const st = session.candidates.search.get(s.key);
-        return st && !st.completed;
+        return st && !st.completed && st.page < AUTO_MAX_SEARCH_PAGES;
       });
   }
 
@@ -93,10 +98,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     return hasUnexpanded || canLoadMoreSources(session);
   }
 
-  async function expandResultForSmartList(session, result, admitted) {
+  async function expandResultForSmartList(session, result, admitted, onPopulated) {
     if (!result.detail) {
       const detail = await candidates.loadDetail(session, result, session.browsing.activeBrowse, true, false);
       if (!detail || !admitted()) return;
+      onPopulated?.();
     }
     if (result.detail?.lines?.some(lineHasUnexpandedShare)) {
       for (let i = 0; i < result.detail.lines.length && admitted(); i++) {
@@ -108,6 +114,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           if (!admitted()) return;
           replaceLine(result, result.detail, i, expanded);
           await candidates.ensureRecognized(session, result, 'session');
+          onPopulated?.();
           if (resultHasPlayableInlineEpisodes(result)) break;
         } catch (error) {
           runtime.debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'film.playback', event: 'playback.share.expand.failed', data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, lineId: line.id, error: codeOf(error) } });
@@ -115,6 +122,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       }
     } else if (result.detail) {
       await candidates.ensureRecognized(session, result, 'session');
+      onPopulated?.();
     }
   }
 
@@ -159,14 +167,20 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       if ((current.seasonEpisodes.get(seasonToFill)?.size ?? 0) > 0) return;
       const matching = current.eligible.filter(r =>
         !r.detail && (r.seasonHint === seasonToFill || (seasonToFill === 1 && r.seasonHint === 0)));
-      const candidatesToLoad = (matching.length ? matching : current.eligible.filter(r => !r.detail))
-        .slice(0, SMART_BATCH_SIZE);
-      for (const item of candidatesToLoad) {
+      const candidatesToLoad = matching.length ? matching : current.eligible.filter(r => !r.detail);
+      let resolvePopulated;
+      const populated = new Promise(resolve => { resolvePopulated = resolve; });
+      const work = Promise.all(candidatesToLoad.map(async item => {
         if (!admitted()) return;
-        await expandResultForSmartList(session, item, admitted);
-        const next = smartListSeasons(session);
-        if ((next.seasonEpisodes.get(seasonToFill)?.size ?? 0) > 0) break;
-      }
+        await expandResultForSmartList(session, item, admitted, () => {
+          if ((smartListSeasons(session).seasonEpisodes.get(seasonToFill)?.size ?? 0) > 0) resolvePopulated();
+        });
+        if ((smartListSeasons(session).seasonEpisodes.get(seasonToFill)?.size ?? 0) > 0) resolvePopulated();
+      }));
+      runtime.tracked(work);
+      work.catch(() => {});
+      if ((smartListSeasons(session).seasonEpisodes.get(seasonToFill)?.size ?? 0) > 0) return;
+      await Promise.race([work, populated]);
     };
 
     await populateSeason(session.browsing.season ?? targetSeason);
@@ -183,11 +197,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   }
 
   async function loadMoreSmartEpisodes(session) {
-    if (!hasSmartList(session) || session.browsing.loadingMoreEpisodes) return;
+    if (!hasSmartList(session) || isLoadingMore(session)) return;
     const token = {};
     session.browsing.activeBrowse = token;
+    session.browsing.loadingMoreToken = token;
     const admitted = () => runtime.isActive(session, 'browsing', token);
-    session.browsing.loadingMoreEpisodes = true;
     runtime.publish(session);
     try {
       let { eligible } = smartListSeasons(session);
@@ -196,7 +210,13 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
 
       if (!unexpanded.length && canLoadMoreSources(session)) {
         const searchable = session.candidates.sources.filter(s => s.enabled !== false && s.searchable !== false);
-        await Promise.all(searchable.map(s => candidates.searchPage(session, s)));
+        await Promise.all(searchable.filter(s => { const st = session.candidates.search.get(s.key); return st && st.page < AUTO_MAX_SEARCH_PAGES && !st.completed; })
+          .map(s => {
+            const deadline = Date.now() + AUTO_SEARCH_BUDGET_MS;
+            const remainingMs = deadline - Date.now();
+            const work = candidates.searchPage(session, s, { canSchedule: admitted, maxPages: AUTO_MAX_SEARCH_PAGES, timeoutMs: Math.max(1, remainingMs) });
+            return raceBudget(work, remainingMs, runtime.closeSignal);
+          }));
         if (!admitted()) return;
         eligible = smartListSeasons(session).eligible;
         unexpanded = eligible.filter(r =>
@@ -211,15 +231,15 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         return (a.source.order ?? 999999) - (b.source.order ?? 999999);
       });
 
-      const batch = unexpanded.slice(0, SMART_BATCH_SIZE);
-      for (const result of batch) {
+      const batch = unexpanded;
+      await Promise.all(batch.map(async result => {
         if (!admitted()) return;
         await expandResultForSmartList(session, result, admitted);
-      }
+      }));
     } finally {
-      if (admitted()) {
-        session.browsing.loadingMoreEpisodes = false;
-        runtime.publish(session);
+      if (session.browsing.loadingMoreToken === token) {
+        session.browsing.loadingMoreToken = null;
+        if (admitted()) runtime.publish(session);
       }
     }
   }
@@ -329,7 +349,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   async function selectSource(session, sourceId, { lineId, season, refresh = false, preferredSmartResultId = null } = {}) {
     const token = {};
     session.browsing.activeBrowse = token;
-    session.browsing.loadingMoreEpisodes = false;
     const admitted = () => runtime.isActive(session, 'browsing', token);
 
     if (typeof sourceId === 'string' && sourceId.startsWith('meta:')) {
@@ -645,7 +664,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         })),
         selectedSeason,
         canLoadMore: canLoadMoreSmartEpisodes(session),
-        loadingMore: Boolean(session.browsing.loadingMoreEpisodes),
+        loadingMore: isLoadingMore(session),
         previewEpisodes: false,
         canTogglePreview: false,
         items,

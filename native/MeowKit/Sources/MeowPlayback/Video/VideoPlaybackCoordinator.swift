@@ -307,6 +307,11 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         return true
     }
 
+    public func muteOutputTemporarily(attempt: PlayAttempt? = nil) {
+        if let attempt, !isCurrent(attempt) { return }
+        activeTransport?.output.volume = 0
+    }
+
     @discardableResult
     public func setNowPlayingVisible(_ visible: Bool, attempt: PlayAttempt? = nil) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }

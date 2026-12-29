@@ -13,7 +13,7 @@ Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独�
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
-- `packages/storage/generated/schema-data-windows.sql`（118 张 `STRICT` 表、54 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
+- `packages/storage/generated/schema-data-windows.sql`（120 张 `STRICT` 表、54 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
 - `packages/storage/generated/schema-cache-windows.sql`（30 张 `STRICT` 表、26 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
 两份产物均不含 `ios_*` 表，Windows 聚合运行器以 `target: 'windows'` 核对同一对 schema identity。第三方开放定义通过 `StorageValue` 与 `TypedValueNodes` 保存；内部类型、时间表示和格式拒绝条件遵循共享存储契约。
@@ -42,7 +42,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 原生 UI 可以直接写库，不依赖运行器在线。Node 登录／刷新网盘凭据等受信写入使用 provider revision CAS；设置成功通知只传块标识与可选细分目标，不带凭据或完整设置值。SQLite 串行化物理事务，纯整数 `owner_revisions` CAS 与具体行 revision 解决 stale-write；不以共享内存快照回写覆盖另一 writer。读写范围由受信 owner 契约限定，启动管道只传单行配置与就绪结果，不提供 SQLite 表级安全 ACL。
 
-猫源配置 `cat_scripts` 位于 `data/runtime/12_cat_runtime.sql`，与只含运行器安装事实的 `cat_installations` 按安装身份关联；客户端只读运行器状态目录，不持久复制安装或站点镜像。视频源设置与检测保存在 `film_video_*`，删除意图保存在 `film_source_deletions`。原生影视收藏 owner 为 `film.library`，`film_favorites.target_id` 以 `work:` 作品身份为主键，可选 `site_*` 列保留准确站点引用。历史、人工匹配、屏蔽与点映选择的 `target_id` 同样由 `20_film_playback.sql` 的 `work:` `CHECK` 约束，详见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)。
+猫源配置 `cat_scripts` 位于 `data/runtime/12_cat_runtime.sql`，与只含运行器安装事实的 `cat_installations` 按安装身份关联；客户端只读运行器状态目录，不持久复制安装或站点镜像。视频源设置与检测保存在 `film_video_*`，删除意图保存在 `film_source_deletions`。原生影视收藏 owner 为 `film.playback.library`，`film_favorites.target_id` 以 `work:` 作品身份为主键，可选 `site_*` 列保留准确站点引用。历史、人工匹配、屏蔽与点映选择的 `target_id` 同样由 `20_film_playback.sql` 的 `work:` `CHECK` 约束，详见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)。
 
 `NovelSourceStore` 读写共享 `26_shared_novel.sql` 的 `novel_sources`／`novel_source_definition_nodes`，由原生 `novel.sources` owner 提交，管理列与定义树保持独立。`NovelLibraryStore` 将阅读背景图保存在共享 `novel_reading_settings.background_image_blob`。整机 `meowfilm.settings` 的 Base64、数值排序与规则启用字段遵循[共同交换契约](../common/settings-storage.md#共享设置直读与变更通知)；保存后使用 `RuntimeSettingsChange.NovelSources` 通知运行器直读，不传配置快照。
 
@@ -62,6 +62,8 @@ JSON 的外部交换及脚本私有卷边界遵循[共享 SQLite 契约](../comm
 
 显式重置在所有 owner、Node runtime 和受理操作真实关闭后，清除当前应用拥有的数据根，再建立新的当前格式双库。该流程不是格式迁移或错误自愈；不探测、读取、转换、回退或自动删除旧存储路径，不触碰应用根之外的用户文件、第三方未纳管数据或其它产品数据。
 
-## 数据根与降级启动
+## 数据根与隔离启动
 
-数据根、单实例唤醒和运行器会话严格绑定：唤醒管道使用 `Local\` 前缀且每个 data root 独立，`sessionToken` 不落入用户设置。缓存库不可用时仅进入降级状态，永久库不被删除或重建；只有显式重置在完整排空后清除数据根。
+数据根、单实例唤醒和运行器会话严格绑定：唤醒管道使用 `Local\` 前缀且每个 data root 独立，`sessionToken` 不落入用户设置。永久库或缓存库任一无法打开、身份／版本／Schema 校验失败或 SQLite WAL 文件头损坏时，AppHost 在创建业务 owner 与 NodeRuntime 前关闭两侧句柄并进入隔离维护外壳；此时不写 `database.ready`，不开放业务存储查询。维护外壳提供 Schema 驱动修复预览与确认、清空全部数据、重试启动和退出；永久库原件归档保留，缓存库按可重建数据处理。
+
+原生影视收藏由 `film.playback.library` owner 写入 `film_favorites`；影视与小说历史由历史页注入的可见期取消令牌约束，切换历史标签或离开页面停止对应新读取。

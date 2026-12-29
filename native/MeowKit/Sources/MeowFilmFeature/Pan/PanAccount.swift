@@ -104,6 +104,8 @@ public enum PanAccountAction: Sendable, Equatable { case login, replaceCredentia
 public struct PanAccount: Equatable, Sendable {
     public enum ErrorCode: String, Equatable, Sendable {
         case corruptStorage = "CORRUPT_STORAGE"
+        case storageError = "STORAGE_ERROR"
+        case closed = "CLOSED"
     }
     public let provider: PanProviderID
     public let revision: Int64?
@@ -116,7 +118,10 @@ public struct PanAccount: Equatable, Sendable {
         configured = !fields.isEmpty; self.status = status; errorCode = nil
     }
     init(corrupt provider: PanProviderID) {
-        self.provider = provider; errorCode = .corruptStorage
+        self.init(error: .corruptStorage, provider: provider)
+    }
+    init(error: ErrorCode, provider: PanProviderID) {
+        self.provider = provider; errorCode = error
         revision = nil; configured = nil; fields = nil; status = nil
     }
     init(_ value: RuntimeValue) throws {
@@ -125,8 +130,8 @@ public struct PanAccount: Equatable, Sendable {
             throw PanAccountError.invalidResponse
         }
         if let error = fieldsObj["errorCode"] {
-            guard error == .string(ErrorCode.corruptStorage.rawValue) else { throw PanAccountError.invalidResponse }
-            self.init(corrupt: provider)
+            guard let code = error.stringValue.flatMap(ErrorCode.init(rawValue:)) else { throw PanAccountError.invalidResponse }
+            self.init(error: code, provider: provider)
             return
         }
         guard let revision = fieldsObj["revision"]?.panInteger,
@@ -168,6 +173,7 @@ public enum PanAccountError: Error, LocalizedError, Equatable {
 struct PanAccountNotice: Identifiable, Equatable {
     let id = UUID()
     let message: String
+    init(_ message: String) { self.message = message }
     init(_ error: Error) {
         if let error = error as? PanAccountError { message = error.localizedDescription; return }
         if let error = error as? FilmSettingsStorageError { message = error.localizedDescription; return }

@@ -96,8 +96,12 @@ export async function startIOSAppRuntime({
       const value = JSON.parse(rawLine.toString('utf8'));
       parsedSessionId = value?.sessionId;
       if (value?.op === 'close') {
-        await closeActiveSession();
-        await write(`${JSON.stringify({ protocol: 'runtime.http.v1', closed: true, sessionId: parsedSessionId })}\n`);
+        try {
+          await closeActiveSession();
+          await write(`${JSON.stringify({ protocol: 'runtime.http.v1', closed: true, ...(typeof parsedSessionId === 'string' ? { sessionId: parsedSessionId } : {}) })}\n`);
+        } catch (error) {
+          await write(`${JSON.stringify({ protocol: 'runtime.http.v1', closed: false, error: typeof error?.code === 'string' ? error.code : 'CLOSE_FAILED', ...(typeof parsedSessionId === 'string' ? { sessionId: parsedSessionId } : {}) })}\n`);
+        }
         return;
       }
       if (value?.op === 'rebind') {
@@ -153,7 +157,14 @@ export async function startIOSAppRuntime({
       if (stopping) return stopping;
       channel.off('data', data);
       const draining = closeActiveSession();
-      stopping = Promise.allSettled([commands, draining]).then(closeActiveSession).finally(() => {
+      stopping = Promise.allSettled([commands, draining]).then(async results => {
+        const failed = results.find(result => result.status === 'rejected');
+        let trailing;
+        try { await closeActiveSession(); } catch (error) { trailing = error; }
+        if (error) throw error;
+        if (failed) throw failed.reason;
+        if (trailing) throw trailing;
+      }).finally(() => {
         removeProcessHooks();
         channel.destroy();
       });

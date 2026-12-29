@@ -250,7 +250,7 @@ public extension FilmPlaybackModel {
             guard snapshot?.sourceMenu.canLoadMore == true else {
                 throw DebugAPIError.invalidState("Current session cannot search more sources")
             }
-            await self.command("search.more")?.value
+            await self.command("search.more", parameters: ["manual": .bool(params["manual"]?.boolValue ?? true)])?.value
         case "select_video_track", "select_audio_track", "select_subtitle_track":
             guard canControlPlayback else {
                 throw DebugAPIError.invalidState("No active film playback for track selection")

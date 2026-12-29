@@ -6,9 +6,9 @@ namespace MeowFilm.Capabilities.Accounts;
 
 public sealed partial class MusicAccountOwner
 {
-    private const long DetailsFailureCooldownMs = 6L * 3600 * 1000;
     internal event Action<string>? DetailsChanged;
     private readonly HashSet<DetailsFlight> detailsFlights = [];
+    private readonly HashSet<(string Platform, string Scope, long Generation)> autoRefreshedScopes = [];
     private readonly SemaphoreSlim detailsCacheGate = new(1, 1);
     private sealed class DetailsFlight(StoredAccount before, StoredAccountDetails? cache,
         MusicPlatformSession session, object identity, TimeSpan remaining) : IDisposable
@@ -29,9 +29,9 @@ public sealed partial class MusicAccountOwner
         public override string ToString() => "AccountDetailsFlight (private)";
     }
     private sealed record DetailsBaseline(StoredAccount Account, StoredAccountDetails? Cache, object Identity, bool Hidden);
-    private void FenceDetailsLocked(string platform)
+    private void FenceDetailsLocked(string platform, DetailsFlight? except = null)
     {
-        foreach (var flight in detailsFlights.Where(f => f.Session.Platform == platform).ToArray())
+        foreach (var flight in detailsFlights.Where(f => f.Session.Platform == platform && !ReferenceEquals(f, except)).ToArray())
             flight.Abort(closed ? "CLOSED" : "SESSION_CHANGED");
     }
     private void ObserveDetailsAccountChange(string platform)
@@ -118,7 +118,7 @@ public sealed partial class MusicAccountOwner
                 if (flight is null)
                 {
                     var account = baseline.Account;
-                    var session = new MusicPlatformSession(platform, account.Scope!, account.Generation, account.Profile!.UserId, account.Cookie!);
+                    var session = new MusicPlatformSession(platform, account.Scope!, account.Generation, account.Profile?.UserId ?? "", account.Cookie!);
                     leases.Add(session, new(baseline.Identity));
                     var left = TimeSpan.FromSeconds(25) - System.Diagnostics.Stopwatch.GetElapsedTime(started);
                     AccountRules.Require(left > TimeSpan.Zero, "TIMEOUT");
@@ -146,15 +146,22 @@ public sealed partial class MusicAccountOwner
         try
         {
             DetailsGuard(flight);
+            if (flight.Before.ValidatedAt is null)
+            {
+                var verified = await protocol.ValidateAsync(platform, flight.Before.Cookie!, flight.Before.Profile?.UserId, flight.Deadline.Token).ConfigureAwait(false);
+                var committed = await CommitValidatedOfflineAsync(flight, verified.Cookie, verified.Details).ConfigureAwait(false);
+                result = DetailsView(platform, committed.Account, committed.Details, false, verified.Details.Entitlements);
+                DetailsChanged?.Invoke(platform);
+                flight.Completion.TrySetResult(result);
+                return;
+            }
             var observed = await protocol.ReadAccountDetailsAsync(flight.Session, flight.Deadline.Token).ConfigureAwait(false);
             DetailsGuard(flight);
             var profile = observed.Profile;
             var rights = observed.Entitlements;
             // WY/QQ keep a prior known cache on unknown/outage. The current
             // refresh still returns unknown, never the old active rights as new proof.
-            var persistRights = rights.Membership.Vip is null && platform is "wy" or "tx" &&
-                flight.Cache is { } old && old.BelongsTo(flight.Before) && old.Rights.Membership.Vip is not null
-                    ? old.Rights with { RetryAt = rights.RetryAt > 0 ? rights.RetryAt : clock.GetUtcNow().ToUnixTimeMilliseconds() + DetailsFailureCooldownMs } : rights;
+            var persistRights = rights;
             var next = new StoredAccountDetails(
                 flight.Before.Scope!, flight.Session.UserId, profile,
                 observed.ProfileFetchedAt, observed.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, persistRights);
@@ -176,18 +183,22 @@ public sealed partial class MusicAccountOwner
                 else if (!IsCurrent(flight.Session)) code = "SESSION_CHANGED";
                 else if (flight.Deadline.IsCancellationRequested) code = "TIMEOUT";
             }
-            if (code is "AUTH_REQUIRED" or "AUTH_EXPIRED" or "INVALID_CREDENTIALS" or "IDENTITY_MISMATCH")
-                Revoke(flight.Session); // Exact issued snapshot only; a late failure cannot revoke its replacement.
-            if (code is "NETWORK_ERROR" or "TIMEOUT" or "UPSTREAM_HTTP" or "UPSTREAM_ERROR" or "RATE_LIMITED" or "INVALID_RESPONSE" or "UNKNOWN")
+            if (flight.Before.ValidatedAt is not null && code is ("AUTH_REQUIRED" or "AUTH_EXPIRED" or "INVALID_CREDENTIALS" or "IDENTITY_MISMATCH"))
+            {
+                try { await InvalidateValidatedAsync(flight).ConfigureAwait(false); }
+                catch (Exception invalidateError)
+                { DebugLog.Warn(DebugCategories.MusicAccount, "details", "invalidate_failed", new { platform, error = invalidateError.Message }, error: invalidateError); }
+            }
+            if (flight.Before.ValidatedAt is not null && code is ("NETWORK_ERROR" or "TIMEOUT" or "UPSTREAM_HTTP" or "UPSTREAM_ERROR" or "RATE_LIMITED" or "INVALID_RESPONSE" or "UNKNOWN"))
             {
                 try
                 {
                     GuardDetailsSession(flight);
                     var profile = flight.Cache?.Profile ?? flight.Before.Profile ?? new MusicAccountProfile(platform, flight.Session.UserId, "", null);
-                    long now = clock.GetUtcNow().ToUnixTimeMilliseconds(), retryAt = now + DetailsFailureCooldownMs;
+                    long now = clock.GetUtcNow().ToUnixTimeMilliseconds();
                     var rights = flight.Cache is { } old && old.BelongsTo(flight.Before) && old.Rights.Membership.Vip is not null
-                        ? old.Rights with { RetryAt = retryAt }
-                        : new MusicAccountEntitlements(new(null, "unknown", null), now, 0, Array.Empty<string>(), ErrorCode: code, RetryAt: retryAt);
+                        ? old.Rights
+                        : new MusicAccountEntitlements(new(null, "unknown", null), now, 0, Array.Empty<string>(), ErrorCode: code);
                     var fallback = new StoredAccountDetails(flight.Before.Scope!, flight.Session.UserId, profile,
                         flight.Cache?.ProfileFetchedAt ?? 0, flight.Cache?.ProfileExpiresAt ?? 0, rights);
                     await SaveDetailsCacheAsync(platform, fallback, () => GuardDetailsSession(flight)).ConfigureAwait(false);
@@ -195,7 +206,7 @@ public sealed partial class MusicAccountOwner
                 }
                 catch (Exception saveError)
                 {
-                    DebugLog.Warn(DebugCategories.MusicAccount, "details", "cooldown_cache_save_failed", new { platform, error = saveError.Message });
+                    DebugLog.Warn(DebugCategories.MusicAccount, "details", "details_fallback_cache_save_failed", new { platform, error = saveError.Message });
                 }
             }
             failure = new MusicAccountException(code);
@@ -208,6 +219,34 @@ public sealed partial class MusicAccountOwner
         if (failure is not null) flight.Completion.TrySetException(failure);
         else flight.Completion.TrySetResult(result!);
     }
+    private async Task<(StoredAccount Account, StoredAccountDetails Details)> CommitValidatedOfflineAsync(DetailsFlight flight, string cookie, MusicAccountDetailsObservation observation)
+    {
+        AccountRules.Require(flight.Before.Profile?.UserId is null || flight.Before.Profile.UserId == observation.Profile.UserId, "IDENTITY_MISMATCH");
+        var nextAccount = new StoredAccount { Generation = flight.Before.Generation + 1, Cookie = cookie, Profile = observation.Profile, Scope = flight.Before.Scope, ValidatedAt = clock.GetUtcNow().ToUnixTimeMilliseconds() };
+        var committed = await DiskAsync(async () =>
+        {
+            var snapshot = await ReadSnapshot(flight.Deadline.Token, flight.Session.Platform).ConfigureAwait(false);
+            var current = snapshot.Get(flight.Session.Platform);
+            AccountRules.Require(current.Generation == flight.Before.Generation && current.Scope == flight.Before.Scope, "STORAGE_CONFLICT");
+            return (await store.ReplaceAsync(flight.Session.Platform, flight.Before, nextAccount, snapshot.Revision, flight.Deadline.Token).ConfigureAwait(false)).Item1;
+        }, flight.Deadline.Token).ConfigureAwait(false);
+        var details = new StoredAccountDetails(committed.Scope!, observation.Profile.UserId, observation.Profile, observation.ProfileFetchedAt, observation.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, observation.Entitlements);
+        object identity;
+        lock (gate) { var state = states[flight.Session.Platform]; identity = state.Identity = new(); state.Revoked = false; state.Current = committed; state.Verified = committed; FenceDetailsLocked(flight.Session.Platform, flight); }
+        await SaveDetailsCacheAsync(flight.Session.Platform, details, () => CheckCommittedIdentity(flight.Session.Platform, identity)).ConfigureAwait(false);
+        Notify(flight.Session.Platform);
+        return (committed, details);
+    }
+
+    private async Task InvalidateValidatedAsync(DetailsFlight flight)
+    {
+        using var bounded = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var next = new StoredAccount { Generation = flight.Before.Generation + 1, Cookie = flight.Before.Cookie, Profile = flight.Before.Profile, Scope = flight.Before.Scope, ValidatedAt = null };
+        await DiskAsync(async () => { var snap = await ReadSnapshot(bounded.Token, flight.Session.Platform).ConfigureAwait(false); var cur = snap.Get(flight.Session.Platform); AccountRules.Require(cur.Generation == flight.Before.Generation && cur.Scope == flight.Before.Scope, "STORAGE_CONFLICT"); await store.ReplaceAsync(flight.Session.Platform, flight.Before, next, snap.Revision, bounded.Token).ConfigureAwait(false); return true; }, bounded.Token).ConfigureAwait(false);
+        lock (gate) { var st = states[flight.Session.Platform]; st.Identity = new(); st.Current = next; st.Verified = null; st.Revoked = false; FenceDetailsLocked(flight.Session.Platform, flight); }
+        await DeleteDetailsCacheAsync(flight.Session.Platform).ConfigureAwait(false); Notify(flight.Session.Platform); DetailsChanged?.Invoke(flight.Session.Platform);
+    }
+
     private async Task SaveDetails(DetailsFlight flight, StoredAccountDetails next)
     {
         // Re-observe the authoritative credential before publishing an observation.
@@ -289,14 +328,15 @@ public sealed partial class MusicAccountOwner
 
     internal void TriggerBackgroundDetailsRefresh(string platform, long expectedGeneration)
     {
-        lock (gate) { if (closed) return; Enter(isPhysical: true); }
-        _ = Run();
-        async Task Run()
+        lock (gate)
         {
-            try { await RefreshDetailsAsync(platform, expectedGeneration, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception error) { DebugLog.Warn(DebugCategories.MusicAccount, "details", "background_refresh_failed", new { platform, error = error.Message }); }
-            finally { Leave(isPhysical: true); }
+            if (closed) return;
+            var account = states[platform].Current;
+            if (account?.ValidatedAt is null || account.Scope is null) return;
+            var key = (platform, account.Scope, expectedGeneration);
+            if (!autoRefreshedScopes.Add(key)) return;
         }
+        _ = Task.Run(async () => { try { await RefreshDetailsAsync(platform, expectedGeneration).ConfigureAwait(false); } catch { } });
     }
 
     private MusicAccountDetails DetailsView(string platform, StoredAccount account, StoredAccountDetails? cache,
@@ -305,7 +345,7 @@ public sealed partial class MusicAccountOwner
         var state = states[platform];
         hidden |= state.Revoked;
         string status = hidden ? "revoked" : account.Cookie is null ? "none" :
-            state.Verified is { } verified && Same(verified, account) ? "verified" : "saved";
+            account.ValidatedAt is not null ? "verified" : "saved";
         if (hidden || account.Cookie is null)
             return new(platform, account.Generation, status, null, 0, 0, new(null, "unknown", null), 0, 0, Array.Empty<string>());
         if (cache?.BelongsTo(account) != true) cache = null;
@@ -322,7 +362,7 @@ public sealed partial class MusicAccountOwner
         return new(platform, account.Generation, status, profile, fetched, expires, membership,
             rights?.CheckedAt ?? 0, rights?.RecheckAt ?? 0,
             fresh || observed is not null ? Array.AsReadOnly(rights!.AudioLevels.ToArray()) : Array.Empty<string>(),
-            rights?.VerificationDeferred ?? false, rights?.ErrorCode, rights?.RetryAt ?? 0,
+            rights?.VerificationDeferred ?? false, rights?.ErrorCode,
             profile is null ? MusicAccountDetailsFreshness.Missing : expires > now
                 ? MusicAccountDetailsFreshness.Fresh : MusicAccountDetailsFreshness.Stale, membershipFreshness);
     }

@@ -218,25 +218,31 @@ export function createMusicInvoker({
   }
 
   /** Caller owns this installation's operation; catalog publication is synchronous. */
-  async function replace(id, current, previous, signal, { origin } = {}) {
+  async function replace(id, current, previous, signal, { origin, enabled } = {}) {
+    const finalEnabled = enabled === undefined ? catalogApi.find(id).enabled : enabled;
     guard(signal);
     const item = catalogApi.find(id);
     if (item.current.contentHash === current.contentHash) {
-      if (origin && (item.origin.kind !== origin.kind || item.origin.url !== origin.url)) {
-        await catalogApi.edit(id, target => { target.origin = origin; });
+      if (finalEnabled === false && (item.enabled || live(id))) {
+        temporaryUse.delete(id); observations.delete(id); await retire(id); cleanup(id); failures.delete(id);
+      } else if (finalEnabled === true && !item.enabled) {
+        await ensureLoaded(item, signal, true);
+        observations.set(id, host.observe(id));
+      }
+      if ((origin && (item.origin.kind !== origin.kind || item.origin.url !== origin.url)) || finalEnabled !== item.enabled) {
+        await catalogApi.edit(id, target => { if (origin) target.origin = origin; target.enabled = finalEnabled; });
       }
       return { item: catalogApi.view(catalogApi.find(id)) };
     }
     const priorLive = live(id);
     const hadHealthyPrevious = priorLive?.state === 'ready' && priorLive.contentHash === item.current.contentHash;
-    const candidate = { ...item, current, previous, ...(origin ? { origin } : {}) };
+    const candidate = { ...item, current, previous, enabled: finalEnabled, ...(origin ? { origin } : {}) };
     let record;
     try {
-      if (item.enabled) record = await ensureLoaded(candidate, signal, true);
-      else if (live(id)) {
+      if (finalEnabled === true) record = await ensureLoaded(candidate, signal, true);
+      else {
         temporaryUse.delete(id); observations.delete(id);
-        await retire(id);
-        cleanup(id);
+        await retire(id); cleanup(id); failures.delete(id);
       }
       guard(signal);
       await catalogApi.edit(id, target => {
@@ -245,6 +251,7 @@ export function createMusicInvoker({
           previous,
           declared: record ? catalogApi.declaredOf(record) : null,
           check: null,
+          enabled: finalEnabled,
           ...(origin ? { origin } : {}),
         });
       });

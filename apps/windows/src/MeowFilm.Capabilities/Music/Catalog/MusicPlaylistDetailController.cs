@@ -25,7 +25,6 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     private readonly MusicCollectionService collections;
     private readonly MusicAccountOwner accounts;
     private readonly IMusicContentActions actions;
-    private readonly Func<string, Task> synchronizeNetworkPlaylist;
     private readonly Dictionary<string, Detail> details = [];
     private readonly Dictionary<(Detail Detail, int Page, string Cursor), Task> flights = [];
     private string active = "";
@@ -67,11 +66,9 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     internal MusicCatalogPlaybackState CatalogPlayback => actions.CatalogPlayback;
 
     internal MusicPlaylistDetailController(MusicNativeCatalogOwner catalog, MusicCollectionService collections,
-        MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher,
-        Func<string, Task> synchronizeNetworkPlaylist) : base(dispatcher)
+        MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
     {
         (this.catalog, this.collections, this.accounts, this.actions) = (catalog, collections, accounts, actions);
-        this.synchronizeNetworkPlaylist = synchronizeNetworkPlaylist;
         accounts.SessionChanged += SessionChanged;
     }
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
@@ -247,6 +244,5 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     {
         if (!CanSaveNetworkPlaylist || Current is not { } detail) return;
         await collections.SaveNetworkPlaylistAsync(detail.Target.Platform, detail.Target.Params.Id!, detail.Name, detail.Cover, detail.Count);
-        await synchronizeNetworkPlaylist(detail.Target.Platform);
     });
 }

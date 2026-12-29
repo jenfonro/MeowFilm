@@ -7,6 +7,10 @@ public actor MusicPlatformClient {
     private let connect: @Sendable () async throws -> RuntimeHTTPClient
     private var connection: RuntimeHTTPClient?
     private var connecting: Task<RuntimeHTTPClient, Error>?
+    private var publishedConnectionID: ObjectIdentifier?
+    private var syncTask: Task<[String: String?], Error>?
+    private var syncTaskConnectionID: ObjectIdentifier?
+    private var sessionSyncHandler: (@Sendable (RuntimeHTTPClient) async throws -> [String: String?])?
     private var publications: [String: Task<Void, Error>] = [:]
     private var scopes: [String: String] = [:]
     private var work: [UUID: (platform: String, writing: Bool, task: Task<RuntimeValue, Error>)] = [:]
@@ -16,17 +20,54 @@ public actor MusicPlatformClient {
         "dailyStyle.save", "sync.write", "feedback.send", "feedback.upload", "vip.checkIn", "sms.send"
     ]
     public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) { connect = connection }
+    private func syncSessionsIfNeeded(_ value: RuntimeHTTPClient) async throws {
+        guard ObjectIdentifier(value) != publishedConnectionID, let handler = sessionSyncHandler else { return }
+        let targetID = ObjectIdentifier(value)
+        let sync: Task<[String: String?], Error>
+        if let existing = syncTask, syncTaskConnectionID == targetID { sync = existing }
+        else {
+            sync = Task { try await handler(value) }
+            syncTask = sync
+            syncTaskConnectionID = targetID
+        }
+        do {
+            let refreshed = try await sync.value
+            if let connection, ObjectIdentifier(connection) == targetID {
+                publishedConnectionID = targetID
+                scopes = refreshed.compactMapValues { $0 }
+            }
+            if syncTaskConnectionID == targetID { syncTask = nil; syncTaskConnectionID = nil }
+        } catch {
+            if syncTaskConnectionID == targetID { syncTask = nil; syncTaskConnectionID = nil }
+            throw error
+        }
+    }
     private func runtime() async throws -> RuntimeHTTPClient {
         guard !closed else { throw MusicServiceError.closed }
-        if let connection, !connection.isClosed { return connection }
+        if let connection, !connection.isClosed {
+            try await syncSessionsIfNeeded(connection)
+            guard self.connection === connection, !connection.isClosed else { return try await runtime() }
+            return connection
+        }
         connection = nil
-        if let connecting { return try await connecting.value }
+        if let connecting {
+            let value = try await connecting.value
+            if connection == nil || connection?.isClosed == true { connection = value }
+            try await syncSessionsIfNeeded(value)
+            guard self.connection === value, !value.isClosed else { return try await runtime() }
+            return value
+        }
         let task = Task { try await connect() }
         connecting = task
         defer { connecting = nil }
         let value = try await task.value
         connection = value
+        try await syncSessionsIfNeeded(value)
+        guard self.connection === value, !value.isClosed else { return try await runtime() }
         return value
+    }
+    public func setSessionSyncHandler(_ handler: @escaping @Sendable (RuntimeHTTPClient) async throws -> [String: String?]) {
+        sessionSyncHandler = handler
     }
     public func contentRevision(platform: String) async throws -> String? {
         guard !closed else { throw MusicServiceError.closed }
@@ -77,6 +118,10 @@ public actor MusicPlatformClient {
             if Self.writes.contains(operation), operation != "sms.send" {
                 if let remote = error as? RuntimeHTTPError, case .remote(let code) = remote {
                     return .object(["status": .string("notSent"), "errorCode": .string(code)])
+                }
+                if let service = error as? MusicServiceError,
+                   [.cancelled, .authRequired, .sessionExpired, .accessUnavailable, .staleAccess, .staleResult, .targetChanged, .closed].contains(service) {
+                    return .object(["status": .string("notSent"), "errorCode": .string(service.rawValue)])
                 }
                 return .object(["status": .string("unknown"), "errorCode": .string(Self.error(error).rawValue)])
             }
@@ -157,6 +202,11 @@ public actor MusicPlatformClient {
                 case "STORAGE_ERROR": return .storageFailed
                 case "STORAGE_CONFLICT": return .storageConflict
                 case "VERIFICATION_REQUIRED", "SIGNATURE_REQUIRED": return .verificationRequired
+                case "INCOMPLETE_PAGE": return .incompletePage
+                case "CONFIRMATION_EXPIRED": return .confirmationExpired
+                case "CREATE_UNCONFIRMED": return .createUnconfirmed
+                case "PENDING_TARGET_DISABLED": return .pendingTargetDisabled
+                case "ACCOUNT_REBIND_REQUIRED": return .accountRebindRequired
                 case "NOT_FOUND": return .notFound
                 case "LIMIT": return .limit
                 case "UNSUPPORTED": return .unsupported

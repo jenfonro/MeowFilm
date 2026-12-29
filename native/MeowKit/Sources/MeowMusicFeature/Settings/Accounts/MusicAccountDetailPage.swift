@@ -165,7 +165,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         registerPrimaryLabel(label)
         control.accessibilityLabel = title
         control.accessibilityIdentifier = "music.accounts.detail." + identifier
-        control.changed = changed
+        control.changed = { [weak self] enabled in
+            self?.render()
+            changed(enabled)
+        }
         registerThemeable(control)
         let row = UIStackView(arrangedSubviews: [label, control])
         row.alignment = .center
@@ -195,7 +198,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     var canResetSync: Bool {
         sync.state.phase == .blocked && (sync.state.hasUnresolvedFences || sync.state.issues.contains {
-            ($0.platform == nil || $0.platform == platform) && ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code)
+            ($0.platform == nil || $0.platform == platform) && ["accountChanged", "accountRebindRequired", "automaticBindingRequired", "unconfirmed"].contains($0.code)
         })
     }
     override func applyTheme() {
@@ -223,12 +226,12 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         if view.window != nil, presentedViewController == nil { avatar.load(account.profile?.avatarURL) }
         let signedIn = account.phase == .signedIn
         let hasSession = signedIn || account.phase == .requiresValidation
-        let ready = hasSession && !accounts.isBusy && !sync.savingPreferences && sync.automaticRevision != nil
+        let ready = hasSession && !sync.busy && !accounts.isBusy && !sync.savingPreferences && sync.automaticRevision != nil
         let selection = sync.selection(platform)
         if syncFavoritesSwitch.isOn != selection.favorites { syncFavoritesSwitch.setOn(selection.favorites, animated: view.window != nil) }
         if syncPlaylistsSwitch.isOn != selection.playlists { syncPlaylistsSwitch.setOn(selection.playlists, animated: view.window != nil) }
-        syncFavoritesSwitch.isEnabled = ready
-        syncPlaylistsSwitch.isEnabled = ready
+        syncFavoritesSwitch.isEnabled = ready && (signedIn || (account.phase == .requiresValidation && syncFavoritesSwitch.isOn))
+        syncPlaylistsSwitch.isEnabled = ready && (signedIn || (account.phase == .requiresValidation && syncPlaylistsSwitch.isOn))
         syncConfirmButton.isHidden = !sync.needsDestructiveConfirmation
         syncConfirmButton.isBusy = sync.busy && activeSyncAction == .confirmDestructive
         syncConfirmButton.isEnabled = sync.canSync
@@ -236,9 +239,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         syncResetButton.isBusy = sync.busy && activeSyncAction == .reset
         syncResetButton.isEnabled = canResetSync && !sync.busy
         downloadPlaylistsButton.isBusy = sync.downloadingPlatform == platform
-        downloadPlaylistsButton.isEnabled = ready && !sync.busy && sync.downloadingPlatform == nil
+        downloadPlaylistsButton.isEnabled = signedIn && ready && sync.downloadingPlatform == nil
         let syncIssue = sync.state.issues.first {
-            ($0.platform == nil || $0.platform == platform) && ["accountChanged", "automaticBindingRequired", "unconfirmed"].contains($0.code)
+            ($0.platform == nil || $0.platform == platform) && ["accountChanged", "accountRebindRequired", "automaticBindingRequired", "unconfirmed"].contains($0.code)
         }
         let syncStatus = canResetSync ? (syncIssue?.title ?? sync.state.phase.title) :
             ([.pulling, .pushing].contains(sync.state.phase) ? sync.state.phase.title : nil)
@@ -364,6 +367,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
 
     override func performDebugDialogAction(_ action: DebugDialogActionDescriptor) throws {
+        guard action.enabled else { return }
         switch action.label {
         case "关闭": actions.close()
         case "刷新资料": actions.perform(.refreshProfile)
@@ -373,11 +377,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         case "下载歌单": actions.perform(.downloadPlaylists)
         case "收藏同步":
             let next = !syncFavoritesSwitch.isOn
-            syncFavoritesSwitch.setOn(next, animated: false)
             actions.perform(.favorites(next))
         case "歌单同步":
             let next = !syncPlaylistsSwitch.isOn
-            syncPlaylistsSwitch.setOn(next, animated: false)
             actions.perform(.playlists(next))
         default: break
         }

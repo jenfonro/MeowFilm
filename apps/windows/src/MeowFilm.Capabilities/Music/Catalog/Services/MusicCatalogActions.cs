@@ -38,7 +38,7 @@ internal static class MusicCatalogActions
 
     internal static Task OpenAsync(IMusicContentActions actions, MusicCatalogCard card) => !card.CanOpen
         ? Task.CompletedTask : card.Song is { } song ? actions.PlayAsync([song.Record], 0)
-        : card.Kind is "fm" or "similar" or "heartbeat" ? actions.RecommendAsync(Target(card), card)
+        : card.Kind is "fm" or "similar" or "heartbeat" ? actions.RecommendAsync(Target(card) with { Params = Target(card).Params with { Restore = card.Kind != "fm" } }, card)
         : actions.OpenAsync(Target(card));
 
     internal static async Task PlayAsync(MusicNativeCatalogOwner catalog, IMusicContentActions actions, MusicCatalogCard card, bool append = false)
@@ -48,11 +48,24 @@ internal static class MusicCatalogActions
         { if (append) await actions.AppendAsync([song.Record]); else await actions.PlayAsync([song.Record], 0); return; }
         if (card.Kind is "fm" or "similar" or "heartbeat") { await actions.RecommendAsync(Target(card), card); return; }
         var target = Target(card);
-        var reply = card.Kind == "playlist"
-            ? await catalog.QueryAsync(card.Platform, MusicPlatformSongShape.Page,
-                (port, token) => port.CompletePlaylistAsync(new(card.Platform, card.ActionId, Personal: card.Locator), token))
-            : await MusicCatalogDispatcher.InvokeOperationAsync(catalog, target.Operation, target.Platform, target,
-                null, "", "", 1, null, false, CancellationToken.None);
+        using var intent = append ? null : actions.CatalogPlayback.BeginAsyncCollectionPlay();
+        var signal = intent?.Token ?? CancellationToken.None;
+        System.Text.Json.JsonElement reply;
+        try
+        {
+            reply = card.Kind == "playlist"
+                ? await catalog.QueryAsync(card.Platform, MusicPlatformSongShape.Page,
+                    (port, token) => port.CompletePlaylistAsync(new(card.Platform, card.ActionId, Personal: card.Locator), token), signal)
+                : await MusicCatalogDispatcher.InvokeOperationAsync(catalog, target.Operation, target.Platform, target,
+                    null, "", "", 1, null, false, signal);
+        }
+        catch (OperationCanceledException) when (signal.IsCancellationRequested) { return; }
+        catch
+        {
+            if (intent is not null) actions.CatalogPlayback.TryConsumeCollectionPlay(intent);
+            throw;
+        }
+        if (intent is not null && !actions.CatalogPlayback.TryConsumeCollectionPlay(intent)) return;
         var records = MusicCatalogDto.Rows(MusicCatalogDto.Field(reply, "items")).Select(item => MusicNodeSongCodec.ReadSong(item)).ToArray();
         var context = MusicPlayContextRecord.Empty with { SourceType = card.Kind, SourceId = card.ActionId,
             SourcePlatform = card.Platform, SourceTitle = card.Title };

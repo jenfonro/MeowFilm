@@ -585,6 +585,8 @@ public partial class FilmPlaybackView : UserControl
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
+            if (FilmPlaybackError.Code(error) == "STALE_SESSION" &&
+                (!ReferenceEquals(boundPage, page) || !page.HasExecution)) return;
             if (ReferenceEquals(boundPage, page) && !FilmPlaybackError.IsCancelled(error))
                 NoticeOutlet.Post(this, FilmPlaybackError.Message(error, failure));
         }

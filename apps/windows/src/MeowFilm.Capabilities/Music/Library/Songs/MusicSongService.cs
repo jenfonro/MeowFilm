@@ -84,6 +84,32 @@ public sealed class MusicSongService(IStorageDatabase database)
         return result.Songs;
     }
 
+    internal Task<string?> MatchSyncMemberAsync(MusicSongRecord raw, CancellationToken token) =>
+        database.ReadSnapshotAsync(db =>
+        {
+            lock (tempGate)
+            {
+                var song = NativeMusicSong.Normalize(raw);
+                var key = NativeMusicSong.SourceKey(song);
+                var owner = db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", key))
+                    ?? tempSourceOwners.GetValueOrDefault(key);
+                return owner ?? UniqueFingerprintMatch(db, song);
+            }
+        }, token);
+
+    private string? UniqueFingerprintMatch(DatabaseSession db, MusicSongRecord incoming)
+    {
+        if (!NativeMusicSong.IsOnline(incoming)) return null;
+        var identity = NativeMusicSong.ReadIdentity(incoming);
+        if (identity.Fingerprint.Length == 0) return null;
+        var candidates = db.Query("SELECT song_id FROM music_songs WHERE match_key=$key ORDER BY song_id",
+            row => row.GetString(0), ("$key", identity.Fingerprint));
+        var matches = MusicSongStore.LoadSongsBatch(db, candidates).Values.Concat(temporary.Values)
+            .Where(song => NativeMusicSong.IsOnline(song) && NativeMusicSong.ReadIdentity(song).Compatible(identity))
+            .DistinctBy(song => song.SongId).ToArray();
+        return matches.Length == 1 ? matches[0].SongId : null;
+    }
+
     internal MusicSongRecord? ReadRecordOrTemporary(DatabaseSession db, string songId)
     {
         var song = MusicSongStore.ReadRecord(db, songId);
@@ -120,25 +146,18 @@ public sealed class MusicSongService(IStorageDatabase database)
                     MusicRules.Require(incoming.Sources.Select(source => source.SourceKey).Distinct(StringComparer.Ordinal).Count() == incoming.Sources.Length &&
                         incoming.Sources.All(source => NativeMusicSong.Platforms.Contains(source.Platform) && source.InfoSource == source.Platform &&
                             NativeMusicSong.InfoId(source).Length > 0 && source.SourceKey == NativeMusicSong.InfoKey(source)), "RECORDING_UNAVAILABLE");
-                    string? id = incoming.Sources.Select(source => Owner(source.SourceKey)).FirstOrDefault(owner => owner is not null);
+                    var owners = incoming.Sources.Select(source => Owner(source.SourceKey)).OfType<string>().Distinct().ToArray();
+                    MusicRules.Require(owners.Length <= 1, "SONG_ID_CONFLICT");
+                    string? id = owners.SingleOrDefault();
                     if (id is null && incoming.LocalFileId is { Length: > 0 } file)
                         id = db.Scalar<string>("SELECT song_id FROM windows_music_song_local_files WHERE local_file_id=$file", ("$file", file)) ??
                             temporary.Values.FirstOrDefault(song => song.LocalFileId == file)?.SongId;
                     if (id is null && incoming.SongId.Length > 0 && ReadRecordOrTemporary(db, incoming.SongId) is not null) id = incoming.SongId;
-                    if (id is null && NativeMusicSong.IsOnline(incoming))
-                    {
-                        var identity = NativeMusicSong.ReadIdentity(incoming);
-                        IReadOnlyList<string> candidates = identity.Fingerprint.Length == 0 ? [] : db.Query(
-                            "SELECT song_id FROM music_songs WHERE match_key=$key ORDER BY song_id",
-                            row => row.GetString(0), ("$key", identity.Fingerprint));
-                        var matches = MusicSongStore.LoadSongsBatch(db, candidates).Values.Concat(temporary.Values).Where(song =>
-                            NativeMusicSong.IsOnline(song) && NativeMusicSong.ReadIdentity(song).Compatible(identity)).DistinctBy(song => song.SongId).ToArray();
-                        if (matches.Length > 0) id = matches[0].SongId;
-                    }
+                    id ??= UniqueFingerprintMatch(db, incoming);
                     var persistedPrev = id is null ? null : MusicSongStore.ReadRecord(db, id);
                     var previous = persistedPrev ?? (id is null ? null : temporary.GetValueOrDefault(id));
                     id ??= Guid.NewGuid().ToString("D");
-                    var eligible = incoming.Sources.Where(source => Owner(source.SourceKey) is not { } owner || owner == id).ToArray();
+                    var eligible = incoming.Sources;
                     var next = new NativeMusicSong.Recordings(previous ?? incoming, previous?.Sources ?? eligible) { Id = id };
                     if (previous is not null) next.TryMerge(new NativeMusicSong.Recordings(incoming, eligible) { Id = id }, authoritative);
                     var saved = next.ToSong();

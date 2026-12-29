@@ -136,8 +136,7 @@ CREATE TABLE windows_music_account_details (
     rights_checked_at_ms INTEGER,
     rights_recheck_at_ms INTEGER,
     rights_verification_deferred INTEGER CHECK (rights_verification_deferred IS NULL OR rights_verification_deferred IN (0, 1)),
-    rights_error_code TEXT,
-    rights_retry_at_ms INTEGER
+    rights_error_code TEXT
 ) STRICT;
 
 CREATE TABLE windows_music_account_audio_levels (

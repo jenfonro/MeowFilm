@@ -92,3 +92,9 @@ iOS `POST /debug/v1/ui/action` 通过 `capabilities.actions` 声明自定义弹�
 - **`diag/dump`**：在 `dumps/<timestamp>-ios-diag.json` 原子输出包含 summary、线程堆栈、Mach `vm_region_recurse_64` 内存区域分布、异常缓冲、UI 状态与播放态的完整诊断报告，并可通过 `GET /debug/v1/files/<relpath>` 下载。
 - **`diag/exceptions`**：维护容量 500 的线程安全异常环形缓冲，串联 `NSSetUncaughtExceptionHandler` 与关键 Swift 错误。
 - **Node 透传与降级**：`RuntimeEmbeddedLauncher` 在 Debug 启动时向 socketpair 握手首行附加 `debug` 配置块；`RuntimeHTTPClient` 透传 `X-Meow-Debug-Op` / `X-Meow-Debug-Trace`，与 Node 内置 `/v1/debug/*` 端点及 `scripts/debug.mjs` 统一 CLI 全链路联通。当内嵌 Node 尚未启动或已断开时，`diag/summary` / `diag/gc` 标记 `node.available = false`，`diag/node/heapsnapshot` / `diag/node/cpu-profile` 返回 `503 RUNTIME_UNAVAILABLE`，不影响原生诊断与离线会话拉取。
+
+### 隔离维护
+
+隔离页加载并挂载到可见窗口后，`health` 才报告 `windowReady: true`，同时返回 `isolated: true`、`runtimeConnected: false` 与按角色区分的 `storageFault`。仅可导航至 `app.maintenance`。状态与内容来自实际维护页及其确认弹窗，包含当前阶段、故障、操作错误与分项预览；不通过业务协调器查询故障库。
+
+维护页允许 `maintenance.repair.preview`、`maintenance.repair.confirm`、`maintenance.repair.cancel`、`maintenance.retry`、`maintenance.reset_all`、`dialog.action` 与 `app.quit`。只有 `preview_ready` 且 `repairId` 匹配当前预览才可启用。直接清空必须传入 `confirm: "RESET_ALL_USER_DATA"`。退出先清理未确认预览。普通导航、其他业务动作、存储查询、播放与小说命令返回 `409 INVALID_STATE`；运行器调用与 Node 专属诊断返回 `503 RUNTIME_UNAVAILABLE`。

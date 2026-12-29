@@ -319,16 +319,17 @@ export function createSessionCandidates({ runtime, metadata }) {
     return true;
   }
 
-  async function loadDetail(session, result, token, forBrowse = false, refresh = false) {
+  async function loadDetail(session, result, token, forBrowse = false, refresh = false, { canSchedule } = {}) {
     const blocks = library.read().blocks;
     if (!forBrowse && isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) {
       return null;
     }
     const admitted = () => runtime.isActive(session, forBrowse ? 'browsing' : 'playback', token) &&
-      runtime.currentSource(session, result.source);
+      (canSchedule ? canSchedule() : true) && runtime.currentSource(session, result.source);
     if (!refresh && result.detail && result.detailEntry) {
+      if (!admitted()) return null;
       await ensureRecognized(session, result);
-      return result.detail;
+      return admitted() ? result.detail : null;
     }
     result.state = 'loading'; result.error = null; runtime.publish(session);
     try {
@@ -363,13 +364,13 @@ export function createSessionCandidates({ runtime, metadata }) {
     }
   }
 
-  async function searchPage(session, source, searchToken = session.candidates.activeSearch, { timeoutMs } = {}) {
+  async function searchPage(session, source, { canSchedule, timeoutMs, maxPages } = {}) {
     if (!source || source.enabled === false || source.searchable === false) return false;
     const state = session.candidates.search.get(source.key);
-    if (!state || state.completed) return false;
+    if (!state || state.completed || (maxPages !== undefined && state.page >= maxPages)) return false;
     if (state.work) return state.work;
-    const admitted = () => runtime.isActive(session, 'search', searchToken) &&
-      session.candidates.search.get(source.key) === state && runtime.currentSource(session, source);
+    const admitted = () => !runtime.isClosed() && !session.playback.released &&
+      (canSchedule ? canSchedule() : true) && session.candidates.search.get(source.key) === state && runtime.currentSource(session, source);
     const work = (async () => {
       state.loading = true; state.error = null; runtime.publish(session);
       try {

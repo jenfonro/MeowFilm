@@ -47,6 +47,10 @@ public final class PlaybackPreparedReplacement {
         do {
             let actual = try await withTaskCancellationHandler { try await operation.value }
                 onCancel: { operation.cancel() }
+            guard ContinuousClock.now < deadline else {
+                try? await close()
+                throw NativePlaybackError.seekTimedOut
+            }
             media.updateObservedPosition(actual)
         } catch is CancellationError {
             if ContinuousClock.now >= deadline { throw NativePlaybackError.seekTimedOut }

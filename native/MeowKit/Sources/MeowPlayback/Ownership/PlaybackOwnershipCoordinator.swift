@@ -85,20 +85,21 @@ public actor PlaybackOwnershipCoordinator {
             activeOwner = owner
             activeAttempt = attempt
             activeTeardown = onTeardown
-            if let previousTeardown, activeOwner == owner, activeAttempt == attempt {
-                await previousTeardown()
-            }
+            if let previousTeardown { await previousTeardown() }
+            guard !isClosed, activeOwner == owner, activeAttempt == attempt else { return }
         } else {
             activeTeardown = onTeardown
         }
         #if os(iOS)
+        guard !isClosed, activeOwner == owner, activeAttempt == attempt else { return }
+        let generation = attempt.id
         await MainActor.run { [self] in
             let session = ensureSystemSessionOnMain()
             self.systemEventHandler = onSystemEvent
             self.systemCommandHandler = onCommand
             self.systemNavigationHandler = onNavigation
             self.systemOutputUnavailableHandler = onOutputUnavailable
-            session.beginSession(generation: attempt.id, owner: owner)
+            session.beginSession(generation: generation, owner: owner)
         }
         #endif
     }
